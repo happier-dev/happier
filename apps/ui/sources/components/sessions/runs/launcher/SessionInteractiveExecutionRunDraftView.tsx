@@ -193,8 +193,7 @@ import { requestActionOperationStop } from '@/components/inbox/actionOperations/
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { ReviewEngineOptionsPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
-import { canReviewLauncherImprove, canStartReviewWithoutAccountInventory, compileReviewLauncherInput, readReviewLauncherFixRounds, isReviewLauncherReviewerUnavailable, readReviewInventoryItemForReviewer, readReviewLauncherFileChangers, reviewLauncherRolesStartApart } from './reviewLauncherSelection';
-import { isSessionWithoutRequesterSignInCauseV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { canReviewLauncherImprove, compileReviewLauncherInput, readReviewLauncherFixRounds, isReviewLauncherReviewerUnavailable, readReviewInventoryItemForReviewer, readReviewLauncherFileChangers, reviewLauncherRolesStartApart } from './reviewLauncherSelection';
 import { buildReviewStartWorkflowDraftSeed } from './reviewStartWorkflowDraft';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
@@ -675,16 +674,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     // What reviewers, or testers alone, are asked when the person writes nothing.
     const reviewsDocument = intent === 'review' && readReviewLauncherDocument(actionInput) !== null;
     const defaultReviewInstructions = t(reviewsDocument ? 'documentReview.instructions' : reviewKind === 'qa' ? 'reviewWalkthrough.start.tryIt.defaultInstructions' : 'reviewWalkthrough.dialog.defaultInstructions');
-    const reviewInventoryRefused = reviewInventory.status === 'error';
-    const reviewInventoryFailure = reviewInventoryRefused ? reviewInventory.failure : undefined;
-    const needsReviewInventory = !(props.sessionId === null && props.comparisonReview == null
-        && isSessionWithoutRequesterSignInCauseV1(reviewInventoryFailure?.failureCause)
-        && canStartReviewWithoutAccountInventory(actionInput, defaultReviewInstructions));
-    const reviewFailure = reviewProfileRefusal?.failure ?? (needsReviewInventory ? comparisonReview.fields.failure : undefined);
-    const reviewError = reviewProfileRefusal?.error ?? (needsReviewInventory ? comparisonReview.fields.error : null);
+    const reviewFailure = reviewProfileRefusal?.failure ?? comparisonReview.fields.failure;
+    const reviewError = reviewProfileRefusal?.error ?? comparisonReview.fields.error;
     const chooseWho = t(reviewKind === 'qa' ? 'reviewWalkthrough.start.tryIt.testerNeeded' : 'agentStart.chips.reviewerNeeded');
     const tryItBlock = reviewLauncherNeedsTryItApp(actionInput, shownTryItApp) ? t('reviewWalkthrough.start.tryIt.notReady') : null;
-    const reviewRefusalWords = (startsRun && reviewInventoryRefused && needsReviewInventory) || reviewProfileRefusal?.noneCanRun
+    const reviewRefusalWords = (startsRun && reviewInventory.status === 'error') || reviewProfileRefusal?.noneCanRun
         ? (reviewFailure ? presentActionExecutionFailure(reviewFailure).reason : reviewError) ?? t('common.requestFailed') : null;
     const retryReviewInventory = reviewProfileRefusal ? reviewInventory.refresh : comparisonReview.fields.onRetry;
     // One Retry asks again for everything this start still has no answer to.

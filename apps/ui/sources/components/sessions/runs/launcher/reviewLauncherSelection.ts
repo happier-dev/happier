@@ -6,10 +6,6 @@ import { compileReviewTryItStep, isReviewTryItStep, withoutReviewTesterTargets, 
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { parseAuthoredNumber } from '@/components/workflows/editor/parseAuthoredNumber';
 import { joinList } from '@/utils/text/joinList';
-import { readInitialDetachedReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
-import { readBackgroundRunAgentTargetV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
-import { readBackgroundRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import {
     ReviewEngineReviewerSelectionV1Schema,
@@ -128,24 +124,6 @@ export function readReviewLauncherDocument(input: Record<string, unknown>): Revi
     if (input.scope !== 'document') return null;
     const subject = ReviewDocumentSubjectV1Schema.safeParse(input.subject);
     return subject.success ? subject.data : null;
-}
-
-/** An explicitly placed Provider can proceed to normal Start admission when the Machine withholds Account inventory. */
-export function canStartReviewWithoutAccountInventory(input: Record<string, unknown>, instructions: string): boolean {
-    const compiled = compileReviewLauncherInput({ ...input, target: { kind: 'detached' } }, instructions, null);
-    const reviewers = readReviewLauncherReviewers(compiled);
-    const [reviewer] = reviewers;
-    if (compiled.narrator !== undefined || (Array.isArray(compiled.outputs) && compiled.outputs.includes('walkthrough'))) return false;
-    if (reviewer?.kind === 'model') {
-        // Add an agent authors a concrete launch. Its Workflow step owns admission and does not resolve a Review engine.
-        const { modelSelection, profileId } = reviewer.launch;
-        return reviewers.length === 1 && compiled.steps === undefined && (compiled.then ?? 'report') === 'report' && profileId === undefined
-            && modelSelection !== undefined && readSessionModelSelectionProviderConnectionId(modelSelection) !== null;
-    }
-    if (reviewer?.kind !== 'engine' || reviewer.profileId !== undefined || reviewer.runnerAgentTarget !== undefined) return false;
-    const selection = readInitialDetachedReviewEngineRunSelectionV1(compiled)?.selection;
-    return !!selection && !!readBackgroundRunAgentTargetV1(selection)
-        && (selection.teamCredentialModel !== undefined || readBackgroundRunSignInNeedsV1(selection).providerConnectionIds.size > 0);
 }
 
 /** An explicit Profile resolves through the selected rows of the same inventory read. */
