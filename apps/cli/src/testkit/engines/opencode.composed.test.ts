@@ -9,6 +9,7 @@ import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendReq
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { deriveSubAgentSidechainSubagents } from '@happier-dev/session-core/transcript';
 import { applyReducedMessages, type OrderedTranscript } from '@happier-dev/session-core/transcript/orderedMessages';
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { normalizeRawMessages } from '@happier-dev/session-core/raw';
@@ -22,6 +23,7 @@ import { describeEngine, describeEngineEffort } from './engineContract';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { projectNativeAgentCliRuntimeDescriptor } from '@/plugins/projection/registry/agentCliRuntimeDescriptor';
@@ -32,7 +34,7 @@ import { createStablePluginExecService } from '@/plugins/runtime/invocation/serv
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { createRunParentSession, ENGINE_MACHINE_ID, openSession, startRun, withRuntimeObserver } from './host';
-import { withOpenCodeEngine } from './opencode';
+import { withOpenCodeEngine, type OpenCodeVendor } from './opencode';
 import helperApproval from './recordings/opencode-helper-approval.conversation.json';
 import v1Retry from './recordings/opencode-v1-retry.json';
 import twoThoughts from './recordings/opencode-two-thoughts.json';
@@ -1390,6 +1392,178 @@ it.each(['Session', 'kept Run', 'one-time Run'] as const)('retracts only the Ope
   } finally { await conversation.dispose(); }
 }));
 
+// OpenCode 2.6.7, F/out-F4/oc2-stop-late-helper.wire.jsonl.
+async function acknowledgeBackgroundHelper(vendor: OpenCodeVendor, id: string, sessionID: string) {
+  const call = { sessionID: '$conversation', assistantMessageID: '$assistant', id };
+  await vendor.replay!([
+    { type: 'session.tool.input.started', data: { ...call, name: 'subagent' } },
+    { type: 'session.tool.called', data: { ...call,
+      input: { description: 'Look it up', prompt: 'Check the fixtures', agent: 'general', background: true }, executed: false } },
+    { type: 'session.tool.success', data: { ...call, content: [{ type: 'text', text: 'The subagent is working in the background.' }],
+      metadata: { sessionID, status: 'running', truncated: false } } },
+  ]);
+}
+
+it.each(['Session', 'attached kept Run'] as const)('reports OpenCode V2 helpers after the answer and uses the existing Session row Stop (%s)', surface => withOpenCodeV2Engine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const observed = withRuntimeObserver(engine, event => { events.push(event); });
+  const conversation = surface === 'Session' ? await openSession(observed, 'Ask a helper')
+    : await startRun(observed, 'Ask a helper', { attached: createRunParentSession(observed) });
+  const { vendor } = engine;
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    // Deliver the parent acknowledgement before receiving any child stream events.
+    const helper = vendor.openV2ChildModelRequest('ses_helper', undefined, true, { discovery: 'inventory' });
+    const unrelated = vendor.openV2ChildModelRequest('ses_unrelated', 'ses_unrelated_parent');
+    const sibling = vendor.openV2ChildModelRequest('ses_sibling', undefined, true, { interruption: 'unconfirmed' });
+    const refused = vendor.openV2ChildModelRequest('ses_refused', undefined, true, { interruption: 'refused' });
+    const shell = 'stopNativeSubagent' in conversation ? vendor.launchBackgroundShell('echo SHELL_DONE') : undefined;
+    await acknowledgeBackgroundHelper(vendor, 'toolu_helper', 'ses_helper');
+    await acknowledgeBackgroundHelper(vendor, 'toolu_sibling', 'ses_sibling');
+    await acknowledgeBackgroundHelper(vendor, 'toolu_refused', 'ses_refused');
+    await vendor.say('The helper is still working.');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+    expect(conversation.working).toBe(false);
+    expect(helper.signal.aborted).toBe(false);
+    const readHelper = (id: string) => {
+      const { rows, agentState } = conversation.readAppTranscriptSources();
+      const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
+      return deriveSubAgentSidechainSubagents({ messages }).find(agent => agent.transcript?.sidechainId === id);
+    };
+    if ('stopNativeSubagent' in conversation) {
+      await vi.waitFor(() => {
+        for (const id of ['ses_helper', 'ses_sibling', 'ses_refused']) {
+          expect(readHelper(id)).toMatchObject({ status: 'running', capabilities: { canStop: true } });
+        }
+        expect(events.findLast(event => event.kind === 'runtime-activity-snapshot')).toMatchObject({ state: 'active', activeCount: 3 });
+      });
+      const toolId = readHelper('ses_helper')?.transcript?.nativeControlToolId;
+      const siblingToolId = readHelper('ses_sibling')?.transcript?.nativeControlToolId;
+      if (!toolId || !siblingToolId) throw new Error('A running helper row did not carry its control identity');
+      expect(await conversation.stopNativeSubagent(toolId)).toEqual({ status: 'requested' });
+      await vi.waitFor(() => expect(readHelper('ses_helper')).toMatchObject({
+        status: 'cancelled', capabilities: { canStop: false },
+      }));
+      expect(helper.signal.aborted).toBe(true);
+      expect(await conversation.stopNativeSubagent(toolId)).toEqual({ status: 'not_running' });
+      expect(sibling.receivedInterrupt()).toBe(false);
+      expect(unrelated.receivedInterrupt()).toBe(false);
+      const refusedToolId = readHelper('ses_refused')?.transcript?.nativeControlToolId;
+      if (!refusedToolId) throw new Error('The helper that refuses Stop did not carry its control identity');
+      const unconfirmed = await conversation.stopNativeSubagent(siblingToolId);
+      const refusedStop = await conversation.stopNativeSubagent(refusedToolId);
+      expect([unconfirmed, refusedStop]).toEqual([{ status: 'unavailable' }, { status: 'unavailable' }]);
+      expect(sibling.receivedInterrupt()).toBe(true);
+      expect(refused.receivedInterrupt()).toBe(true);
+      expect(sibling.signal.aborted).toBe(false);
+      expect(refused.signal.aborted).toBe(false);
+      for (const id of ['ses_sibling', 'ses_refused']) {
+        expect(readHelper(id)).toMatchObject({ status: 'running', capabilities: { canStop: true } });
+      }
+      expect(events.findLast(event => event.kind === 'runtime-activity-snapshot')).toMatchObject({ state: 'active', activeCount: 2 });
+    } else {
+      const run = conversation.readRun();
+      expect(run).toMatchObject({ turnInFlight: false });
+      if (!run) throw new Error('The kept Run was missing');
+      await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(run.runId))?.state.nativeRuntimeActivity).toBe('active'));
+      expect(helper.receivedInterrupt()).toBe(false);
+    }
+    if (shell) await vi.waitFor(async () => expect(await readBackgroundShellCards(conversation, shell)).toMatchObject([
+      { result: { metadata: { status: 'running' } } },
+    ]));
+    await conversation.send('Message after the first answer');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    expect(vendor.prompts[1]?.conversation).toBe(vendor.prompts[0]?.conversation);
+    sibling.finish('succeeded');
+    refused.finish('failed');
+    if ('readRun' in conversation) helper.finish('succeeded');
+    await vendor.say('Answer after the helper launch');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+    expect(conversation.shown()).toContain('Answer after the helper launch');
+    if ('readRun' in conversation) {
+      const run = conversation.readRun();
+      if (!run) throw new Error('The kept Run was missing');
+      await vi.waitFor(async () => {
+        const retained = await readRetainedExecutionRunRecord(run.runId);
+        expect(retained?.state.status).toBe('running');
+        expect(retained?.state.nativeRuntimeActivity).toBeUndefined();
+      });
+    } else {
+      await vi.waitFor(() => expect(events.findLast(event => event.kind === 'runtime-activity-snapshot'))
+        .toMatchObject({ state: 'idle', activeCount: 0 }));
+    }
+  } finally { await conversation.dispose(); }
+}));
+
+it('clears retained OpenCode V2 helper activity when the person stops the kept Run', () => withOpenCodeV2Engine(async engine => {
+  const run = await startRun(engine, 'Ask a helper', { attached: createRunParentSession(engine) });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const helper = engine.vendor.openV2ChildModelRequest('ses_helper');
+    await acknowledgeBackgroundHelper(engine.vendor, 'toolu_helper', 'ses_helper');
+    await engine.vendor.say('The helper is still working.');
+    await engine.vendor.finishTurn();
+    expect(await run.outcome()).toEqual(COMPLETED);
+    expect(helper.signal.aborted).toBe(false);
+    const runId = run.readRun()?.runId;
+    if (!runId) throw new Error('The kept Run was missing');
+    const readRetained = () => readRetainedExecutionRunRecord(runId);
+    await vi.waitFor(async () => expect((await readRetained())?.state.nativeRuntimeActivity).toBe('active'));
+    expect(await run.stopAppRun()).toMatchObject({ ok: true, status: 'cancelled' });
+    await run.waitForRunTerminal();
+    await vi.waitFor(async () => {
+      const retained = await readRetained();
+      expect(retained?.state.status).toBe('cancelled');
+      expect(retained?.state.nativeRuntimeActivity).toBeUndefined();
+    });
+  } finally { await run.dispose(); }
+}));
+
+it.each(['missed terminal event', 'process exit', 'Session Stop', 'native child removed while disconnected'] as const)('reports OpenCode V2 helpers idle after %s', ending =>
+  withOpenCodeEngine(async engine => {
+    const events: AgentSessionRuntimeEvent[] = [];
+    const hostEvents: AgentSessionRuntimeEvent[] = [];
+    let activityOnRewatch: AgentSessionRuntimeEvent | undefined;
+    const observed = withRuntimeObserver(engine, (event, watch) => {
+      events.push(event);
+      if (ending !== 'native child removed while disconnected'
+        || event.kind !== 'runtime-activity-snapshot' || event.state !== 'unknown') return;
+      watch(next => {
+        if (next.kind === 'runtime-activity-snapshot') activityOnRewatch = next;
+      }).dispose();
+    });
+    const session = await openSession({ ...observed, onHostRuntimeEvent: event => { hostEvents.push(event); } }, 'Ask a helper');
+    const activity = () => events.findLast(event => event.kind === 'runtime-activity-snapshot');
+    const hostActivity = () => hostEvents.findLast(event => event.kind === 'runtime-activity-snapshot');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const helper = engine.vendor.openV2ChildModelRequest('ses_helper');
+      await acknowledgeBackgroundHelper(engine.vendor, 'toolu_helper', 'ses_helper');
+      await vi.waitFor(() => expect(activity()).toMatchObject({ state: 'active', activeCount: 1 }));
+      await vi.waitFor(() => expect(hostActivity()).toMatchObject({ state: 'active', activeCount: 1 }));
+      // A failing parent execution does not end a separately running child.
+      engine.vendor.failV2Execution({ type: 'provider.transport', message: 'Connection lost while reading the response', status: 200 });
+      expect(await session.outcome()).toMatchObject({ status: 'failed' });
+      expect(helper.signal.aborted).toBe(false);
+      expect(activity()).toMatchObject({ state: 'active', activeCount: 1 });
+      if (ending === 'native child removed while disconnected') helper.finish('failed', 'after-removal');
+      else if (ending === 'missed terminal event') helper.finish('failed', 'after-disconnect');
+      else if (ending === 'process exit') await helper.exitProcess('process first');
+      else expect(await session.stopSession()).toEqual({ status: 'requested' });
+      await vi.waitFor(() => expect(activity()).toMatchObject({ state: 'idle', activeCount: 0 }));
+      await vi.waitFor(() => expect(hostActivity()).toMatchObject({ state: 'idle', activeCount: 0 }));
+      if (ending === 'process exit') {
+        await vi.waitFor(() => expect(hostEvents.findIndex(event => event.kind === 'runtime-ended'))
+          .toBeGreaterThan(hostEvents.indexOf(hostActivity()!)));
+      }
+      if (ending === 'native child removed while disconnected') {
+        expect(activityOnRewatch).toMatchObject({ state: 'unknown', activeCount: 0 });
+      }
+    } finally { await session.dispose(); }
+  }, 'managed-v2', { executable: 'opencode2', shape: 'release' }));
+
 it.each(['Session', 'kept Run', 'attached kept Run'] as const)('stops OpenCode V2 helpers in a %s and accepts the next message', surface => withOpenCodeV2Engine(async engine => {
   const events: AgentSessionRuntimeEvent[] = [];
   const observed = withRuntimeObserver(engine, event => { events.push(event); });
@@ -1449,6 +1623,10 @@ it.each(['Session', 'kept Run', 'attached kept Run'] as const)('stops OpenCode V
       }));
     });
     await vi.waitFor(() => expect(conversation.working).toBe(false));
+    if ('stopNativeSubagent' in conversation) {
+      await vi.waitFor(() => expect(events.findLast(event => event.kind === 'runtime-activity-snapshot'))
+        .toMatchObject({ state: 'active', activeCount: 1 }));
+    }
     if (surface !== 'kept Run') await vi.waitFor(() => {
       const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
       const state = createReducer();
@@ -1471,6 +1649,9 @@ it.each(['Session', 'kept Run', 'attached kept Run'] as const)('stops OpenCode V
       expect(resolveToolStatusIndicatorKind(helper)).toBe('stopped');
       expect(resolveToolStatusIndicatorKind(readCard(parentCards, 'toolu_refused', sidechainId))).toBe('running');
     });
+    refused.finish('succeeded');
+    if ('stopNativeSubagent' in conversation) await vi.waitFor(() => expect(events.findLast(event => event.kind === 'runtime-activity-snapshot'))
+      .toMatchObject({ state: 'idle', activeCount: 0 }));
     await conversation.send('Message after Stop');
     await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
     expect(vendor.prompts[2]?.conversation).toBe(vendor.prompts[0]?.conversation);

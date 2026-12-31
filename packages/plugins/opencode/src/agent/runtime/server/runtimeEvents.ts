@@ -37,7 +37,11 @@ type EventBase = Readonly<{ emittedAtMs: number }> & (
 
 type TurnEventBase = EventBase & Readonly<{ turnId: string }>;
 
+export type OpenCodeRuntimeActivitySnapshot = Pick<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-activity-snapshot' }>,
+  'kind' | 'state' | 'activeCount'>;
+
 export type OpenCodeRuntimeEvent =
+  | (EventBase & OpenCodeRuntimeActivitySnapshot)
   | (EventBase & Omit<Extract<AgentSessionRuntimeEvent, { kind: 'usage-observed' }>, 'sequence' | 'sessionId' | 'emittedAtMs'>)
   | (EventBase & Readonly<{ kind: 'model-catalog-observed' }>)
   | (EventBase & Readonly<{ kind: 'mode-catalog-observed' }>)

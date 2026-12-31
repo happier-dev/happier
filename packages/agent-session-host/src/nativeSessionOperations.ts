@@ -1254,8 +1254,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         ) {
             observeInputEvidence(event);
         }
-        if (disposeStarted && event.kind === 'turn-cancelled') {
-            // The runner drains this terminal event before handing over its transcript.
+        if (event.kind === 'runtime-activity-snapshot' || (disposeStarted && event.kind === 'turn-cancelled')) {
+            // Activity is independent of foreground interaction cleanup. During
+            // disposal, publish the admitted settlement before the watch closes.
             publishCanonicalEvent?.(canonicalEvent);
         } else if (pendingEventPublication || terminalLifecycleSettlement) {
             // Native admission stays synchronous, but no later accepted event may
@@ -1356,6 +1357,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         let current = true;
         const watch = session.watch((event) => {
             if (current && (!disposeStarted
+                || (event.kind === 'runtime-activity-snapshot' && event.state !== 'active')
                 || (event.kind === 'turn-cancelled' && event.turnId === invariant.read().activeTurnId))) {
                 observeNativeEvent(event);
             }

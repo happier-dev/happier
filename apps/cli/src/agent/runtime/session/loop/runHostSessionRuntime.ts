@@ -1478,10 +1478,10 @@ async function runHostedSessionRuntime(
   const bindAgentRuntimeActivityProducer = (sourceSessionId: string): void => {
     agentRuntimeActivityBinding = null;
     runtimeActivitySourceSessionId = null;
-    if (runtimeActivityApplicability !== 'supported') return;
+    if (runtimeActivityApplicability === 'unavailable') return;
     const projection = runtimeActivityProjection;
     if (!projection) throw new Error('Runtime Activity producer binding requires an active projection');
-    agentRuntimeActivityBinding = projection.bindAgentRuntime({ applicability: 'supported' });
+    agentRuntimeActivityBinding = projection.bindAgentRuntime({ applicability: runtimeActivityApplicability });
     runtimeActivitySourceSessionId = sourceSessionId;
   };
 
@@ -4845,9 +4845,7 @@ async function runHostedSessionRuntime(
       try {
         await agentRuntimeActivityBinding?.revoke();
       } catch (error) {
-        if (runtimeActivityApplicability === 'supported') {
-          bindAgentRuntimeActivityProducer(session.sessionId);
-        }
+        bindAgentRuntimeActivityProducer(session.sessionId);
         await clearRuntimeReplacementAdmission(epochId).catch(() => {
           logger.debug(
             `${config.uiLogPrefix} Runtime replacement admission restore failed after Activity publication rejection`,

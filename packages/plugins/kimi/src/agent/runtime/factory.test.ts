@@ -15,7 +15,7 @@ it('projects only the foreground Agent result for its native child', async () =>
     expect(resolve?.({ toolName: 'other', toolCallId, input: { _acp: { title: 'Agent description', kind: 'other' } },
       context: { toolCallCountSincePrompt: 1 },
     })).toBeNull();
-    const tool = { name: String(name), input: undefined };
+    const tool = { name: String(name), input: { description: 'Read the entry point' } };
     expect(project?.({ sessionUpdate: 'tool_call', title: 'Agent', kind: 'other', toolCallId }, tool)).toEqual([]);
     const summary = '[summary]\nKIMI_CHILD_RESULT';
     const header = 'agent_id: fixture-child\nactual_subagent_type: explore';

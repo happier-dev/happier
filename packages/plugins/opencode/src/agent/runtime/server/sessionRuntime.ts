@@ -265,6 +265,10 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
     }
     const mapped = mapOpenCodeRuntimeEvent(event);
     if (!mapped) return;
+    if (mapped.kind === 'runtime-activity-snapshot') {
+      publish(mapped, event.emittedAtMs);
+      return;
+    }
     // The incumbent turn already owns its output. Hold only its terminal
     // event until the steer receipt so the original input waiter settles last.
     if (deferUntilCustody?.custody === 'pending'
@@ -561,6 +565,8 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       listeners.add(listener);
       publishProviderIdentity();
       if (availableCommands) publish({ kind: 'available-commands', commands: availableCommands });
+      const activity = params.operations.readNativeChildActivity?.();
+      if (activity) listener({ ...activity, sessionId: params.request.sessionId, sequence: ++sequence, emittedAtMs: Date.now() });
       for (const result of params.operations.readRecoveredBackgroundShellResults?.() ?? []) {
         listener({ ...result, sessionId: params.request.sessionId, sequence: ++sequence, emittedAtMs: Date.now() });
       }
@@ -570,6 +576,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         },
       };
     },
+    ...(params.operations.controlNativeSubagent ? { controlNativeSubagent: params.operations.controlNativeSubagent } : {}),
     isTurnInFlight: () => active,
     waitForTurnCompletion: () => waitForCompletion(),
     async dispose() {

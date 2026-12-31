@@ -405,6 +405,14 @@ describe('Action failure presentation', () => {
         expect(reason).toBe(t('errors.sessionNotSelected'));
     });
 
+    it.each(['native_subagent_unavailable', 'native_subagent_rejected'])(
+        'says a helper may still be working when its row Stop returns %s', (code) => {
+            const result = { ok: false, errorCode: code, error: code };
+            expect(resolveActionExecutionErrorMessage(result, t('runs.stop.failedToStopRun')))
+                .toBe(t('toolView.outcome.nativeHelperStopUnconfirmed'));
+        },
+    );
+
     it('explains why a reset credit was left unused when Codex has no reset time', () => {
         const code = 'codex_reset_credit_window_unavailable';
         const expected = t('session.usageLimitRecovery.resetCreditWindowUnavailable');

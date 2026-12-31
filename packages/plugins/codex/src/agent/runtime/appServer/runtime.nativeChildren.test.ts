@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent, AgentSessionSubagentObservation, AgentSessionSubagentObservationPublisher } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { DisposableCodexAppServerClient } from './client.js';
 import { createCodexNativeEventFixture } from './client.test-support.js';
 import type { CodexAppServerEvent } from './core.js';
@@ -14,6 +15,9 @@ function fixture(
   codeModePreference?: CodexCodeModePreference,
   ui?: AgentSessionRuntimeContext['services']['interactions'],
   observationPending?: Promise<void>,
+  appServerEndpoint?: string,
+  ownedAppServerExit?: Promise<PluginProcessResult['termination']>,
+  disposeOwnedAppServer?: () => Promise<void>,
 ) {
   const handlers = new Map<string, (params: unknown) => void | Promise<void>>();
   const requestHandlers = new Map<string, (params: unknown, message: Readonly<{ id?: unknown }>) => unknown>();
@@ -22,6 +26,9 @@ function fixture(
   const nativeEvents: AgentSessionRuntimeEvent[] = [];
   const nativeReceipts = createCodexNativeEventFixture();
   const requests: Array<{ method: string; params: unknown }> = [];
+  const disposeClient = vi.fn(async (): Promise<void> => {});
+  type ExitListener = Parameters<DisposableCodexAppServerClient['onExit']>[0];
+  const exitListeners = new Set<ExitListener>();
   const client: DisposableCodexAppServerClient = {
     onNativeEvent: nativeReceipts.onNativeEvent,
     launchFeatures: { realtimeConversationAdvertised: false },
@@ -33,7 +40,9 @@ function fixture(
     },
     notify: async () => {},
     registerNotificationHandler(method, handler) { handlers.set(method, handler); return () => handlers.delete(method); },
-    registerRequestHandler(method, handler) { requestHandlers.set(method, handler); return () => requestHandlers.delete(method); }, onExit: () => () => {}, dispose: async () => {},
+    registerRequestHandler(method, handler) { requestHandlers.set(method, handler); return () => requestHandlers.delete(method); },
+    onExit(listener) { exitListeners.add(listener); return () => { exitListeners.delete(listener); }; },
+    dispose: disposeClient,
   };
   const subagents = { observe: vi.fn(async (input: AgentSessionSubagentObservation) => {
     observations.push(input);
@@ -43,12 +52,16 @@ function fixture(
   const runtime = createCodexAppServerRuntime({
     happierSessionId: 'session', directory: '/workspace',
     codeModePreference,
-    host: { baseProcessEnv: {}, logger: { debug: vi.fn(), warn: vi.fn() }, createClient: async () => client, subagents, ...(ui ? { ui } : {}) },
+    appServerEndpoint,
+    host: { baseProcessEnv: {}, logger: { debug: vi.fn(), warn: vi.fn() }, createClient: async () => client, subagents,
+      ...(ownedAppServerExit ? { waitForOwnedAppServerExit: () => ownedAppServerExit,
+        dispose: disposeOwnedAppServer ?? (async () => { await ownedAppServerExit; }) } : {}), ...(ui ? { ui } : {}) },
   });
   runtime.events.subscribe((event) => events.push(event));
   const session = createCodexNativeAppServerSessionRuntime(runtime, 'session');
   session.watch((event) => nativeEvents.push(AgentSessionRuntimeEventSchema.parse(event)));
-  return { runtime, session, events, nativeEvents, observations, requests,
+  return { runtime, session, events, nativeEvents, observations, requests, disposeClient,
+    exit(result: Parameters<ExitListener>[0]) { for (const listener of exitListeners) listener(result); },
     /** The notification has arrived; its queued handler has not run yet. */
     receive: (method: string, params: unknown) => nativeReceipts.publish(method, params),
     async ask(method: string, params: unknown, id: string) {
@@ -122,7 +135,7 @@ describe('managed Codex native children', () => {
     } finally { await f.runtime.dispose(); }
   });
 
-  it('stops the selected live child without interrupting its sibling or parent', async () => {
+  it('stops the selected live child after the answer while its sibling keeps working', async () => {
     const f = fixture();
     try {
       await startCodexAppServerRuntime(f.runtime);
@@ -135,6 +148,11 @@ describe('managed Codex native children', () => {
       const child = f.nativeEvents.find(event => event.kind === 'tool-call' && event.toolName === 'SubAgent');
       if (child?.kind !== 'tool-call') throw new Error('Missing child transcript anchor');
       expect(f.nativeEvents).toContainEqual(expect.objectContaining({ kind: 'message-delta', sidechainId: 'child', text: 'Visible progress' }));
+      const activity = () => f.nativeEvents.findLast(event => event.kind === 'runtime-activity-snapshot');
+      expect(activity()).toMatchObject({ state: 'active', activeCount: 2 });
+      await f.notify('turn/completed', { threadId: 'parent', turn: { id: 'parent-turn', status: 'completed' } });
+      await waitForCodexAppServerRuntimeTurnCompletion(f.runtime);
+      expect(activity()).toMatchObject({ state: 'active', activeCount: 2 });
       const stop = f.session.controlNativeSubagent;
       expect(stop).toBeTypeOf('function');
       if (!stop) throw new Error('Missing native child control');
@@ -150,15 +168,116 @@ describe('managed Codex native children', () => {
       await f.notify('turn/completed', { threadId: 'child', turn: { id: 'work', status: 'interrupted' } });
       await expect(stop({ toolId: child.toolCallId, command: { kind: 'stop' } }))
         .resolves.toEqual({ status: 'not_running' });
+      expect(activity()).toMatchObject({ state: 'active', activeCount: 1 });
       await f.notify('turn/completed', { threadId: 'sibling', turn: { id: 'work', status: 'completed' } });
-      await f.notify('turn/completed', { threadId: 'parent', turn: { id: 'parent-turn', status: 'completed' } });
-      await waitForCodexAppServerRuntimeTurnCompletion(f.runtime);
+      expect(activity()).toMatchObject({ state: 'idle', activeCount: 0 });
       expect(f.observations.filter(observation => observation.status !== 'running')).toMatchObject([
         { groupId: 'child', status: 'aborted' },
         { groupId: 'sibling', status: 'completed' },
       ]);
       expect(f.nativeEvents).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'host-turn' }));
     } finally { await f.runtime.dispose(); }
+  });
+
+  it('keeps a helper active through a failed foreground turn and releases it after its own failed turn', async () => {
+    const f = fixture();
+    try {
+      await startCodexAppServerRuntime(f.runtime);
+      await f.runtime.send({ text: 'Delegate' }, { turnId: 'host-turn' });
+      await f.notify('thread/started', { thread: { id: 'child', parentThreadId: 'parent' } });
+      await f.notify('turn/started', { threadId: 'child', turn: { id: 'work' } });
+      const foreground = waitForCodexAppServerRuntimeTurnCompletion(f.runtime);
+      const foregroundFailed = expect(foreground).rejects.toBeInstanceOf(Error);
+      await f.notify('turn/completed', {
+        threadId: 'parent', turn: { id: 'parent-turn', status: 'failed', error: { message: 'Foreground failed' } },
+      });
+      await foregroundFailed;
+      const activity = () => f.nativeEvents.findLast(event => event.kind === 'runtime-activity-snapshot');
+      expect(activity()).toMatchObject({ state: 'active', activeCount: 1 });
+      await f.notify('error', { threadId: 'child', turnId: 'work', error: { message: 'Helper failed' }, willRetry: false });
+      expect(activity()).toMatchObject({ state: 'active', activeCount: 1 });
+      await f.notify('turn/completed', {
+        threadId: 'child', turn: { id: 'work', status: 'failed', error: { message: 'Helper failed' } },
+      });
+      expect(activity()).toMatchObject({ state: 'idle', activeCount: 0 });
+      expect(f.observations).toContainEqual(expect.objectContaining({ groupId: 'child', status: 'failed' }));
+    } finally { await f.runtime.dispose(); }
+  });
+
+  it.each(['owned process exit', 'owned socket loss followed by process exit', 'ambiguous stdio exit', 'whole Session Stop', 'detached connection loss'] as const)(
+    'publishes only provable helper activity on %s', async end => {
+      const detached = end === 'detached connection loss';
+      const shared = end === 'owned socket loss followed by process exit';
+      const ambiguous = end === 'ambiguous stdio exit';
+      const processExit = Promise.withResolvers<PluginProcessResult['termination']>();
+      const f = fixture(undefined, undefined, undefined,
+        detached || shared ? 'unix:///codex.sock' : undefined, shared ? processExit.promise : undefined);
+      try {
+        await startCodexAppServerRuntime(f.runtime);
+        await f.runtime.send({ text: 'Delegate' }, { turnId: 'host-turn' });
+        await f.notify('thread/started', { thread: { id: 'child', parentThreadId: 'parent' } });
+        await f.notify('turn/started', { threadId: 'child', turn: { id: 'work' } });
+        await f.notify('turn/completed', { threadId: 'parent', turn: { id: 'parent-turn', status: 'completed' } });
+        await waitForCodexAppServerRuntimeTurnCompletion(f.runtime);
+        const activity = () => f.nativeEvents.flatMap(event => event.kind === 'runtime-activity-snapshot'
+          ? [{ state: event.state, activeCount: event.activeCount }] : []);
+        if (end === 'whole Session Stop') {
+          const refused = new Error('App-server process is still running');
+          f.disposeClient.mockRejectedValueOnce(refused);
+          await expect(f.session.dispose('session_closed')).rejects.toBe(refused);
+          expect(activity()).toEqual([{ state: 'active', activeCount: 1 }]);
+          await f.session.dispose('session_closed');
+        } else {
+          if (ambiguous) f.disposeClient.mockImplementationOnce(async () => { await processExit.promise; });
+          f.exit({ exitCode: detached || shared || ambiguous ? null : 23, signal: null });
+          expect(f.nativeEvents).toContainEqual(expect.objectContaining({ kind: 'runtime-ended' }));
+        }
+        if (shared || ambiguous) {
+          expect(activity()).toEqual([{ state: 'active', activeCount: 1 }]);
+          processExit.resolve({ observed: { kind: 'exit', exitCode: 23 }, requestedBy: { kind: 'none' } });
+          await vi.waitFor(() => expect(f.nativeEvents.slice(-2)).toMatchObject([
+            { kind: 'runtime-ended' },
+            { kind: 'runtime-activity-snapshot', state: 'idle', activeCount: 0 },
+          ]));
+        }
+        expect(activity()).toEqual(detached ? [] : [{ state: 'active', activeCount: 1 }, { state: 'idle', activeCount: 0 }]);
+      } finally {
+        processExit.resolve({ observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'dispose' } });
+        await f.runtime.dispose();
+      }
+    },
+  );
+
+  it('ends the Session after losing its owned socket even when release fails and the helper exit is unknown', async () => {
+    const processExit = Promise.withResolvers<PluginProcessResult['termination']>();
+    const release = Promise.withResolvers<void>();
+    const disposeOwnedAppServer = vi.fn()
+      .mockImplementationOnce(() => release.promise)
+      .mockImplementation(async () => { await processExit.promise; });
+    const f = fixture(undefined, undefined, undefined, 'unix:///codex.sock', processExit.promise, disposeOwnedAppServer);
+    try {
+      await startCodexAppServerRuntime(f.runtime);
+      await f.runtime.send({ text: 'Delegate' }, { turnId: 'host-turn' });
+      await f.notify('thread/started', { thread: { id: 'child', parentThreadId: 'parent' } });
+      await f.notify('turn/started', { threadId: 'child', turn: { id: 'work' } });
+      await f.notify('turn/completed', { threadId: 'parent', turn: { id: 'parent-turn', status: 'completed' } });
+      await waitForCodexAppServerRuntimeTurnCompletion(f.runtime);
+
+      f.exit({ exitCode: null, signal: null });
+      await vi.waitFor(() => expect(disposeOwnedAppServer).toHaveBeenCalledTimes(1));
+      expect(f.nativeEvents).toContainEqual(expect.objectContaining({
+        kind: 'runtime-ended', cause: 'providerEnded',
+      }));
+      release.reject(new Error('App-server process is still running'));
+      await release.promise.catch(() => undefined);
+      expect(f.nativeEvents.filter(event => event.kind === 'runtime-ended')).toHaveLength(1);
+      expect(f.nativeEvents.filter(event => event.kind === 'runtime-activity-snapshot')).toMatchObject([
+        { state: 'active', activeCount: 1 },
+      ]);
+    } finally {
+      processExit.resolve({ observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'dispose' } });
+      await f.runtime.dispose().catch(() => undefined);
+    }
   });
 
   it.each(['completed', 'interrupted'] as const)('settles an outstanding child command after a %s turn', async status => {

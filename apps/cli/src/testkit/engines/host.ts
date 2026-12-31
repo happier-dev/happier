@@ -8,6 +8,8 @@ import {
 } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { projectNativePendingPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type ExecutionRunListRequest, type ExecutionRunSendRequest, type SessionTurnMutationV1 } from '@happier-dev/protocol';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { NativeSubagentControlResultV1Schema } from '@happier-dev/protocol/sessions/subagents';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
@@ -57,7 +59,7 @@ import { prepareAcpTranscriptDispatch, type TranscriptDispatchToolMaps } from '@
 import { commitSessionMediaForTranscript } from '@/api/session/client/transcript/sessionMediaBridge';
 import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
-import type { AgentRuntime, AgentSessionRuntime, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntime, AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
 import type { AgentState, Metadata, PermissionMode, UserMessage } from '@/api/types';
@@ -77,6 +79,7 @@ import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/run
 import { runSessionLoopLifecycle, type SessionLoopLifecycleParams } from '@/agent/runtime/session/loop/lifecycle';
 import type { RunnerTerminationEvent } from '@/agent/runtime/lifecycle/runnerTerminationOutcome';
 import { registerKillSessionHandler } from '@/rpc/handlers/killSession';
+import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
 import { createLifecycleParams } from '@/agent/runtime/session/loop/lifecycle.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { snapshotActivatedPluginRuntimeAuthority } from '@/plugins/runtime/lifecycle/activation/runtimeAuthority';
@@ -427,6 +430,8 @@ type EngineSessionConversation = EngineConversation & {
   /** `senderMetadata` is the Session as its sender sees it; the App puts the choices from it into the message. */
   send(text: string, requestedPermission?: PermissionMode, senderMetadata?: Metadata): Promise<void>;
   readMetadata(): Metadata | null;
+  stopSession(): Promise<unknown>;
+  stopNativeSubagent(toolId: string): Promise<ReturnType<typeof NativeSubagentControlResultV1Schema.parse>>;
   readSessionClient(): import('@/mcp/startHappyServer').HappyMcpSessionClient;
   readMetadataWrites(): readonly (Metadata | null)[];
   endRuntime(): Promise<void>;
@@ -464,6 +469,7 @@ export async function openSession(
     nativePendingPresentOwner?: true;
     hasSessionManager?(): boolean;
     fixtureSessionId?: string;
+    onHostRuntimeEvent?: SessionLoopLifecycleParams['config']['publishHostRuntimeEvent'];
     retainedSessionHistory?: boolean;
     mcpServers?: Readonly<Record<string, McpServerConfig>>;
     notifyDaemonTurnLifecycle?: NonNullable<SessionLoopLifecycleParams['deps']['notifyDaemonConnectedServiceTurnLifecycleFn']>;
@@ -707,6 +713,7 @@ export async function openSession(
     else restoreHistoryHome?.mockRestore();
   });
   const operations = opened.operations as typeof opened.operations & HostSessionRuntimeHookRuntime;
+  registerSessionControlHandlers(rpc, { sessionRuntimeControls: { controlNativeSubagent: operations.controlNativeSubagent } });
   const isTurnInFlight = () => operations.isTurnInFlight?.() === true;
   const modes = operations.modes ? createSessionRuntimeModesPublisher({ agentId: agent.id, session, source: operations.modes }) : null;
   const models = operations.models ? createSessionRuntimeModelsPublisher({ agentId: agent.id, session, source: operations.models }) : null;
@@ -814,7 +821,10 @@ export async function openSession(
     readConnectedServiceReplacement: homeSession?.readConnectedServiceReplacement,
     resolveFreshSessionSystemPrompt, runtimeDirectory: engine.cwd, initialResumeId: resume ?? '',
     setAbortRequestedCallback: callback => { stopTurn = callback; },
-    config: { ...base.config, publishHostRuntimeEvent: identity.observeRuntimeEvent,
+    config: { ...base.config, publishHostRuntimeEvent: event => {
+      identity.observeRuntimeEvent(event);
+      engine.onHostRuntimeEvent?.(event);
+    },
       formatPromptErrorMessage: error => error instanceof Error ? error.message : String(error) },
     deps: { ...base.deps,
       ...(engine.notifyDaemonTurnLifecycle ? { notifyDaemonConnectedServiceTurnLifecycleFn: engine.notifyDaemonTurnLifecycle } : {}),
@@ -889,6 +899,15 @@ export async function openSession(
     get pendingAsks() { return readState().requests ?? {}; },
     get asked() { return answered + countOpenAsks(readState()); },
     stop: async () => { await stopTurn!(); },
+    async stopSession() {
+      return await rpc.handlers.get(RPC_METHODS.KILL_SESSION)!({});
+    },
+    async stopNativeSubagent(toolId) {
+      const result = await rpc.handlers.get(SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL)!({
+        toolId, command: { kind: 'stop' },
+      });
+      return NativeSubagentControlResultV1Schema.parse(result);
+    },
     async reopen(message) {
       await close();
       const metadata = session.getMetadataSnapshot() as Metadata;
@@ -1379,10 +1398,13 @@ export async function startRun(
 type NativeCall = (...input: unknown[]) => unknown;
 
 /** Observe publications on the real runtime before a Session or Run host projects them. */
-export const withRuntimeObserver = (engine: SimulatedEngine, observe: Parameters<AgentSessionRuntime['watch']>[0]) =>
+export const withRuntimeObserver = (
+  engine: SimulatedEngine,
+  observe: (event: AgentSessionRuntimeEvent, watch: AgentSessionRuntime['watch']) => void,
+) =>
   withConversationCall(engine, 'watch', watch => listener => watch((event: Parameters<typeof observe>[0]) => {
-    observe(event);
-    (listener as typeof observe)(event);
+    observe(event, watch as AgentSessionRuntime['watch']);
+    (listener as Parameters<AgentSessionRuntime['watch']>[0])(event);
   }));
 
 /** The same engine, whose conversations throw when the host closes them. */

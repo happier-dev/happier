@@ -56,6 +56,10 @@ export type CodexAppServerEvent =
       skills: Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>['skills'];
     }>)
   | (CodexAppServerEventBase & NativeCompactionObservation)
+  | (CodexAppServerEventBase & Omit<
+      Extract<AgentSessionRuntimeEvent, { kind: 'runtime-activity-snapshot' }>,
+      'sequence' | 'sessionId' | 'emittedAtMs'
+    >)
   | (CodexAppServerEventBase & Readonly<{
       kind: 'message-delta';
       turnId?: string;

@@ -31,6 +31,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
   subagents?: AgentSessionRuntimeContext['session']['services']['subagents'];
   logger: Readonly<{ warn(message: string, fields?: Readonly<Record<string, unknown>>): void }>;
   publish(event: NativeChildEvent): void;
+  publishActivity?(activeCount: number): void;
   observeReasoning(method: string, notificationParams: unknown, context: NativeChildProjectionContext): boolean;
   readFailureMessage(notificationParams: unknown): string;
 }>) {
@@ -55,6 +56,9 @@ export function createCodexNativeChildObserver(params: Readonly<{
     tools: ReturnType<typeof createCodexAppServerToolEventProjector>;
   };
   const nativeChildTurns = new Map<string, Map<string, NativeChildTurn>>();
+  const publishActivity = (): void => {
+    params.publishActivity?.(Array.from(readRunningChildren()).length);
+  };
   const childTurnKey = (childThreadId: string, childTurnId: string): string => JSON.stringify([childThreadId, childTurnId]);
   const publishCard = (child: NativeChildTurn): void => {
     const model = childModels.get(child.threadId);
@@ -202,6 +206,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
   const observeOwnedChild = async (method: string, notificationParams: unknown, childThreadId: string, parentThreadId: string): Promise<void> => {
     const childTurnId = readProviderEventTurnId(notificationParams, { allowTopLevelId: true }) ?? readTurnId(notificationParams);
     if (!childTurnId) return;
+    const isTerminal = method === 'turn/completed' || method === 'turn/interrupted';
     let turnsForThread = nativeChildTurns.get(childThreadId);
     let child = turnsForThread?.get(childTurnId);
     if (!child && method === 'error') return;
@@ -236,6 +241,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
       }
       turnsForThread.set(childTurnId, child);
       publishNativeChildStatus(child, 'running');
+      if (!isTerminal) publishActivity();
     }
     const key = child.key;
     if (child.terminal && method !== 'item/completed' && method !== 'rawResponseItem/completed') return;
@@ -257,25 +263,35 @@ export function createCodexNativeChildObserver(params: Readonly<{
       else params.publish({ kind: 'tool-result', sidechainId, toolCallId: event.callId, output: event.output, ...(event.isError === undefined ? {} : { isError: event.isError }) });
     }
     if (child.terminal) return;
-    if (method === 'turn/completed' || method === 'turn/interrupted') {
+    if (isTerminal) {
       const outcome = readCodexTerminalOutcome(method, notificationParams);
       child.terminal = true;
       await child.projector.flush(outcome === 'completed' ? 'turn-end' : 'abort');
       publishNativeChildStatus(child, outcome === 'interrupted' ? 'aborted' : outcome,
         outcome === 'failed' ? params.readFailureMessage(notificationParams) : undefined);
+      publishActivity();
       return;
     }
     params.observeReasoning(method, notificationParams, { sidechainId: childThreadId, streamScopeId: key, projector: child.projector });
     return;
   };
 
-  function* readRunningChildren(): IterableIterator<Readonly<Pick<NativeChildTurn, 'key' | 'threadId' | 'turnId'>>> {
+  function* readRunningChildren(): IterableIterator<NativeChildTurn> {
     for (const turns of nativeChildTurns.values()) {
       for (const child of turns.values()) {
         if (!child.terminal) yield child;
       }
     }
   }
+
+  const endRunningChildren = (): void => {
+    let ended = false;
+    for (const child of readRunningChildren()) {
+      child.terminal = true;
+      ended = true;
+    }
+    if (ended) publishActivity();
+  };
 
   const readRunningChild = (toolId: string): Readonly<{ threadId: string; turnId: string }> | undefined => {
     for (const child of readRunningChildren()) {
@@ -284,5 +300,6 @@ export function createCodexNativeChildObserver(params: Readonly<{
     return undefined;
   };
 
-  return { registerProvenance, observe, readApproval, stopApproval, stopApprovals, readRunningChild, readRunningChildren, isChildThread: (childThreadId: string): boolean => nativeChildren.has(childThreadId) };
+  return { registerProvenance, observe, readApproval, stopApproval, stopApprovals, readRunningChild, readRunningChildren, endRunningChildren,
+    isChildThread: (childThreadId: string): boolean => nativeChildren.has(childThreadId) };
 }

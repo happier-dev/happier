@@ -825,6 +825,9 @@ export class AcpBackend implements CatalogAcpBackend {
             await this.handleSessionUpdate({ sessionId, update } as SessionNotification, 'released');
           }
         },
+        settleRetainedChild: (toolCallId, status) => {
+          this.settleRetainedNativeChild(toolCallId, status, { status });
+        },
         finish: async (outcome, options) => {
           if (outcome.kind === 'failed') this.failPendingResponseWait(createCompletionEvidenceError(outcome, 'Provider continuation failed'));
           else this.finalizeTurnOutcome(outcome.kind === 'cancelled'
@@ -2344,17 +2347,26 @@ export class AcpBackend implements CatalogAcpBackend {
     if (this.disposed || evidence.parentSessionId !== this.acpSessionId
       || evidence.childSessionId === evidence.parentSessionId) return false;
     const toolCallId = evidence.childSessionId;
-    const child = this.toolCalls.readRunningNativeChild(toolCallId);
     if (evidence.status === 'running') {
-      if (child || !this.waitingForResponse || this.isCurrentTurnGenerationClosed()) return false;
+      if (this.isRunningNativeChild(toolCallId) || !this.waitingForResponse || this.isCurrentTurnGenerationClosed()) return false;
       return this.toolCalls.handleRawUpdate({ sessionUpdate: 'tool_call', toolCallId, status: 'in_progress',
         title: evidence.label, kind: 'SubAgent', rawInput: { description: evidence.label },
         toolMetadata: { nativeSubagent: { kind: 'launch' } } });
-    } else if (child) {
-      this.toolCalls.handleRawUpdate({ sessionUpdate: 'tool_call_update', toolCallId, status: evidence.status }, child.turnId);
-      return true;
     }
-    return false;
+    return this.settleRetainedNativeChild(toolCallId, evidence.status);
+  }
+
+  private settleRetainedNativeChild(
+    toolCallId: string,
+    status: 'completed' | 'failed' | 'cancelled',
+    rawOutput?: Readonly<Record<string, unknown>>,
+  ): boolean {
+    const child = this.toolCalls.readRunningNativeChild(toolCallId);
+    if (!child) return false;
+    this.toolCalls.handleRawUpdate({
+      sessionUpdate: 'tool_call_update', toolCallId, status, ...(rawOutput ? { rawOutput } : {}),
+    }, child.turnId);
+    return true;
   }
 
   private readNativeChildUpdateContext(
@@ -2395,7 +2407,12 @@ export class AcpBackend implements CatalogAcpBackend {
     }
     if (source === 'live' && !replayCapture && params.sessionId === this.acpSessionId && this.providerTurns) {
       const update = asRecord(params.update);
-      if (update && await this.providerTurns.claimLiveUpdate(update)) return;
+      if (update) {
+        const tool = update.sessionUpdate === 'tool_call_update' && update.status === 'completed'
+          && typeof update.toolCallId === 'string' ? this.toolCalls.readCall(update.toolCallId) : null;
+        const claimed = this.providerTurns.claimLiveUpdate(update, tool ?? undefined);
+        if (typeof claimed === 'boolean' ? claimed : await claimed) return;
+      }
     }
     if (this.providerTurns?.isActive() && source !== 'provider' && isPromptTurnSessionUpdate(params.update)) return;
     const foreign = this.acpSessionId !== null && params.sessionId !== this.acpSessionId;

@@ -27,6 +27,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionAuthService } from '@happier-dev/plugin-sdk/sessions';
 import { readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
+import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { readJsonRpcApplicationRejection, type JsonRpcApplicationError } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import {
   AgentInputImageUnavailableError,
@@ -445,6 +446,7 @@ export type CodexAppServerRuntimeHost = Readonly<{
     toolRestrictionRequired?: boolean;
     toolRestrictionAllowedMcpServerKeys?: readonly string[];
   }>): Promise<DisposableCodexAppServerClient>;
+  waitForOwnedAppServerExit?: () => Promise<PluginProcessResult['termination']> | undefined;
   fetchRateLimitResetCredits?(params: Readonly<{
     accessToken: string;
     accountId: string | null;
@@ -1231,8 +1233,8 @@ export function createCodexAppServerRuntime(
   let active = false;
   let lastActivityAtMs: number | null = null;
   let disposed = false;
-  let hostDisposed = false;
-  let unexpectedExitPublished = false;
+  let hostReleasePromise: Promise<void> | undefined;
+  let unexpectedExitObserved = false;
   let startedEmptyThreadWithoutExplicitModel = false;
   let startedEmptyThreadPolicyKey: string | null = null;
   let backgroundCompletion: Promise<void> | null = null;
@@ -2068,6 +2070,8 @@ export function createCodexAppServerRuntime(
     }
   };
 
+  const ownsStdioAppServer = !params.appServerTransport && !params.appServerEndpoint;
+  const waitsForSharedAppServerExit = params.host.waitForOwnedAppServerExit;
   const nativeChildren = createCodexNativeChildObserver({
     parentThreadId: () => threadId,
     bindRootApproval: (providerTurnId) => {
@@ -2081,6 +2085,13 @@ export function createCodexAppServerRuntime(
     publish: (event) => publishRuntimeEvent(event.kind === 'message-delta' && params.happierSessionId === undefined && pendingTurn
       ? { ...event, turnId: pendingTurn.sessionTurnId }
       : event),
+    // A disconnected external endpoint can keep running with no terminal receipt.
+    ...(ownsStdioAppServer || waitsForSharedAppServerExit ? {
+      publishActivity(activeCount: number) {
+        if (activeCount > 0 && (disposed || unexpectedExitObserved)) return;
+        publishRuntimeEvent({ kind: 'runtime-activity-snapshot', state: activeCount > 0 ? 'active' : 'idle', activeCount });
+      },
+    } : {}),
     observeReasoning: observeAssistantReasoningNotification,
     readFailureMessage: (notificationParams) => createErrorFromAppServerNotification(notificationParams, null).message,
   });
@@ -2633,6 +2644,16 @@ export function createCodexAppServerRuntime(
     });
   };
 
+  const releaseAppServerHost = (): Promise<void> | undefined => {
+    const release = params.host.dispose;
+    if (!release) return undefined;
+    hostReleasePromise ??= Promise.resolve().then(() => release()).catch((error: unknown) => {
+      hostReleasePromise = undefined;
+      throw error;
+    });
+    return hostReleasePromise;
+  };
+
   const attachClientHandlers = (nextClient: DisposableCodexAppServerClient): void => {
     nextClient.registerNotificationHandler('account/updated', () => {
       currentNativeAuthType = undefined;
@@ -2647,27 +2668,58 @@ export function createCodexAppServerRuntime(
       // A child's request does not wait for the queued notifications before it.
       nativeChildren.registerProvenance(method, notificationParams);
     });
-    nextClient.onExit((result) => {
+    const ownedProcessExit = waitsForSharedAppServerExit?.()?.then(({ observed }) => {
+      if (observed.kind === 'exit') return { exitCode: observed.exitCode, signal: null };
+      if (observed.kind === 'signal') return { exitCode: null, signal: observed.signal };
+      throw new Error('Codex app-server process exit could not be observed.');
+    });
+    const publishUnexpectedAppServerEnd = (processEnded: boolean): void => {
+      if (disposed) return;
+      if (processEnded) nativeChildren.endRunningChildren();
+      publishRuntimeEvent({
+        kind: 'session-ended',
+        reason: 'codex_app_server_unexpected_exit',
+      });
+    };
+    const handleAppServerExit = (result: Readonly<{ exitCode: number | null; signal: string | null }>, processEnded: boolean): void => {
       nativeChildren.stopApprovals();
-      if (disposed || unexpectedExitPublished) return;
-      unexpectedExitPublished = true;
+      if (disposed) return;
+      if (unexpectedExitObserved) {
+        if (processEnded) nativeChildren.endRunningChildren();
+        return;
+      }
+      unexpectedExitObserved = true;
       const exitDescription = result.signal
         ? `signal ${result.signal}`
         : `exit code ${result.exitCode ?? 'unknown'}`;
       const message = `Codex app-server exited unexpectedly (${exitDescription}).`;
       const code = 'codex_app_server_unexpected_exit';
       // A detached endpoint can keep running after its connection closes.
-      if (!params.appServerTransport && !params.appServerEndpoint) {
+      if (ownsStdioAppServer) {
         for (const { scopeId, events } of toolEventProjector.endTransport({ code, message })) {
           publishProjectedToolEvents(scopeId, pendingTurn?.sessionTurnId === scopeId ? pendingTurn : null, events);
         }
       }
       failPendingTurn(Object.assign(new Error(message), { code }));
-      publishRuntimeEvent({
-        kind: 'session-ended',
-        reason: 'codex_app_server_unexpected_exit',
-      });
-    });
+      let stopped: Promise<void> | undefined;
+      if (ownedProcessExit && !processEnded) {
+        stopped = releaseAppServerHost();
+      } else if (ownsStdioAppServer && !processEnded && !nativeChildren.readRunningChildren().next().done) {
+        stopped = nextClient.dispose();
+      }
+      if (stopped) {
+        void stopped.then(() => {
+          if (!disposed) nativeChildren.endRunningChildren();
+        }).catch((error: unknown) => {
+          params.host.logger.warn('Codex app-server shutdown could not be confirmed', buildCodexAppServerSafeErrorIdentity(error));
+        });
+      }
+      // A broken connection ends the runtime immediately. Process disposal can
+      // wait indefinitely for exit, and only its settlement can clear helpers.
+      publishUnexpectedAppServerEnd(processEnded);
+    };
+    nextClient.onExit(result => handleAppServerExit(result, ownsStdioAppServer && (result.exitCode !== null || result.signal !== null)));
+    void ownedProcessExit?.then(result => handleAppServerExit(result, true)).catch(() => undefined);
     if (params.host.refreshRuntimeAuth) {
       nextClient.registerRequestHandler('account/chatgptAuthTokens/refresh', request => refreshChatGptAuthTokens(request, nextClient));
     }
@@ -3633,7 +3685,7 @@ export function createCodexAppServerRuntime(
     onThreadAccepted: publishThreadIdentity,
     providerBindingDeliveryMode: params.providerBindingDeliveryMode,
     isDisposed: () => disposed,
-    isRuntimeExited: () => unexpectedExitPublished,
+    isRuntimeExited: () => unexpectedExitObserved,
     settlementTimeoutMs: readCodexAppServerRealtimeStartTimeoutMs(readRuntimeProcessEnv()),
   });
 
@@ -3658,7 +3710,7 @@ export function createCodexAppServerRuntime(
       await waitForConnectedServiceAuthApply();
       while (pendingTurn?.compaction) await pendingTurn.promise;
       options?.signal?.throwIfAborted();
-      if (disposed || unexpectedExitPublished) throw new Error('Codex app-server runtime has ended.');
+      if (disposed || unexpectedExitObserved) throw new Error('Codex app-server runtime has ended.');
       if (pendingTurn) throw Object.assign(new Error('Codex app-server already has a turn in flight'), { code: 'codex_app_server_turn_in_flight' });
     } catch (error) {
       const execNotStarted = isExecLaunchRefusal(error);
@@ -4155,7 +4207,6 @@ export function createCodexAppServerRuntime(
     settledPromptCache = null;
     pendingHappierTitleToolNamesByCallId.clear();
     publishedGeneratedMediaItemIds.clear();
-    runtimeSubscribers.clear();
     threadId = null;
     nativeGoalStatus = null;
     active = false;
@@ -4171,17 +4222,20 @@ export function createCodexAppServerRuntime(
     publishedThreadId = null;
     nativeReadyThreadId = null;
     startedEmptyThreadPolicyKey = null;
-    const releasesHost = !hostDisposed && params.host.dispose !== undefined;
-    if (releasesHost) hostDisposed = true;
+    const releaseHost = releaseAppServerHost();
     const [clientRelease, hostRelease] = await Promise.allSettled([
       currentClient?.dispose(),
-      releasesHost ? params.host.dispose?.() : undefined,
+      releaseHost,
     ]);
+    if ((ownsStdioAppServer && currentClient && clientRelease.status === 'fulfilled')
+      || (waitsForSharedAppServerExit && releaseHost && hostRelease.status === 'fulfilled')) {
+      nativeChildren.endRunningChildren();
+    }
     // What did not end stays here for the next Stop.
     if (clientRelease.status === 'rejected') client ??= currentClient;
-    if (hostRelease.status === 'rejected') hostDisposed = false;
     if (clientRelease.status === 'rejected') throw clientRelease.reason;
     if (hostRelease.status === 'rejected') throw hostRelease.reason;
+    runtimeSubscribers.clear();
   };
 
   const buildConnectedServiceRuntimeIdentity = (

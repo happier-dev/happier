@@ -10,7 +10,8 @@ type ToolCallContent = Record<string, unknown>;
 export type KimiWireEvent =
   | Readonly<{ kind: 'metadata'; version: string }>
   | Readonly<{ kind: 'turn-start'; turnId: string; originKind: string; taskId?: string }>
-  | Readonly<{ kind: 'task'; taskId: string; parentToolCallId: string }>
+  | Readonly<{ kind: 'task'; taskId: string; parentToolCallId: string; child?: true }>
+  | Readonly<{ kind: 'child-ended'; taskId: string; parentToolCallId: string; status: 'completed' | 'failed' | 'cancelled' }>
   | Readonly<{ kind: 'manual-compaction-start' | 'compaction-end' }>
   | Readonly<{ kind: 'child-spawned'; childId: string; parentToolCallId: string }>
   | Readonly<{
@@ -22,7 +23,13 @@ export type KimiWireEvent =
 const identifier = z.string().refine(value => value.trim().length > 0);
 const turnIdSchema = z.union([z.number().int().nonnegative(), z.string().regex(/^(0|[1-9]\d*)$/)]).transform(String);
 const turnStartSchema = z.object({ turnId: turnIdSchema, origin: z.object({ kind: identifier, taskId: identifier.optional() }) });
-const taskSchema = z.object({ info: z.object({ taskId: identifier, parentToolCallId: identifier, detached: z.literal(true) }) });
+const taskSchema = z.object({ info: z.object({
+  taskId: identifier, parentToolCallId: identifier, detached: z.literal(true), kind: z.string().optional(), status: z.string().optional(),
+}) });
+const endedChildSchema = z.object({ info: z.object({
+  taskId: identifier, parentToolCallId: identifier, kind: z.literal('agent'), detached: z.literal(true),
+  status: z.enum(['completed', 'failed', 'timed_out', 'killed', 'lost']),
+}) });
 const foregroundChildSchema = z.object({
   parentAgentId: z.literal('main'), runInBackground: z.literal(false), parentToolCallId: identifier,
   subagentId: identifier.refine(id => id !== '.' && id !== '..' && !/[\\/:]/u.test(id)),
@@ -153,7 +160,16 @@ export function decodeKimiWireRecord(value: unknown, agentId = 'main'): KimiWire
   }
   if (record.type === 'task.started') {
     const parsed = taskSchema.safeParse(record);
-    return parsed.success ? { kind: 'task', taskId: parsed.data.info.taskId, parentToolCallId: parsed.data.info.parentToolCallId } : null;
+    if (!parsed.success) return null;
+    const { taskId, parentToolCallId, kind, status } = parsed.data.info;
+    return { kind: 'task', taskId, parentToolCallId, ...(kind === 'agent' && status === 'running' ? { child: true as const } : {}) };
+  }
+  if (record.type === 'task.terminated') {
+    const parsed = endedChildSchema.safeParse(record);
+    if (!parsed.success) return null;
+    const { taskId, parentToolCallId, status } = parsed.data.info;
+    return { kind: 'child-ended', taskId, parentToolCallId,
+      status: status === 'completed' ? status : status === 'killed' ? 'cancelled' : 'failed' };
   }
   if (record.type === 'turn.ended') {
     const parsed = turnEndSchema.safeParse(record);

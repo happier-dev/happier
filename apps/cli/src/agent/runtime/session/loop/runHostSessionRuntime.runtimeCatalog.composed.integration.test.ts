@@ -14679,9 +14679,9 @@ describe('runHostSessionRuntime', () => {
     await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).resolves.toBeUndefined();
   });
 
-  it('exposes native activity through the production input consumer and activity RPC independently of child runs', async () => {
+  it.each(['supported', 'not_applicable'] as const)('exposes observed native activity independently of child runs (%s Activity declaration)', async applicability => {
     const harness = createHarness();
-    harness.config.runtimeActivityApplicability = 'supported';
+    harness.config.runtimeActivityApplicability = applicability;
     const handlers = new Set<(event: AgentSessionRuntimeEventV1) => void>();
     harness.runtime.subscribeRuntimeEvents = vi.fn((handler: (event: AgentSessionRuntimeEventV1) => void) => {
       handlers.add(handler);
@@ -14693,10 +14693,14 @@ describe('runHostSessionRuntime', () => {
     };
     harness.deps.runPermissionModePromptLoopFn = async () => {
       const read = async () => await harness.handlers.get(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)!({ action: 'activity_read' });
-      await expect(read()).resolves.toMatchObject({ nativeRuntimeActivity: 'unknown' });
+      await expect(read()).resolves.toMatchObject({ nativeRuntimeActivity: applicability === 'supported' ? 'unknown' : 'settled' });
       for (const handler of handlers) handler({ kind: 'runtime-activity-snapshot',
         sessionId: 'session-1', sequence: 1, emittedAtMs: 1, state: 'active', activeCount: 1 });
       await expect(read()).resolves.toMatchObject({ nativeRuntimeActivity: 'active' });
+      await vi.waitFor(() => expect(harness.session.enqueueRegisteredSessionStateFieldMutation)
+        .toHaveBeenLastCalledWith(expect.objectContaining({
+          op: { kind: 'set', value: { state: 'active', activeCount: 4 } },
+        })));
       for (const handler of handlers) handler({ kind: 'runtime-activity-snapshot',
         sessionId: 'session-1', sequence: 2, emittedAtMs: 2, state: 'idle', activeCount: 0 });
       await expect(read()).resolves.toMatchObject({ nativeRuntimeActivity: 'settled' });

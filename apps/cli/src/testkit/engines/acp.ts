@@ -763,7 +763,9 @@ export const withRecordedCopilotEngine = (recordPrompt: NonNullable<AcpWire['rec
   acpEngine('copilot', createCopilotAgentRuntime, { ...copilotWire, recordPrompt });
 export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata' });
 export const withDroidEngine = acpEngine('droid', createDroidAgentRuntime, { modes: ['auto-medium', 'normal'] });
-export const withKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'] });
+export const withVersionedKimiEngine = (kimiVersion: string) =>
+  acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'], kimiVersion });
+export const withKimiEngine = withVersionedKimiEngine('2.4.1');
 // The caller supplies the recorded prompt frames, including whether the vendor echoes the person.
 export const withKimiCloseEngine = acpEngine('kimi', createKimiAgentRuntime, {
   journal: 'kimi', modes: ['default', 'plan'], kimiVersion: '2.11.1', closeSession: true, recordPrompt: () => [],

@@ -78,6 +78,10 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     }
     const mapped = mapOpenCodeRuntimeEvent(event);
     if (!mapped) return;
+    if (mapped.kind === 'runtime-activity-snapshot') {
+      publish({ ...mapped, emittedAtMs: event.emittedAtMs });
+      return;
+    }
     publishTurnEvent({
       ...mapped,
       ...(event.kind === 'turn-start' && pending?.request.inputIds[0] ? { startingInputId: pending.request.inputIds[0] } : {}),
@@ -191,6 +195,8 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     watch(listener) {
       if (!disposed) {
         if (providerIdentity) listener(providerIdentity);
+        const activity = params.operations.readNativeChildActivity?.();
+        if (activity) listener({ ...activity, emittedAtMs: Date.now() });
         for (const result of params.operations.readRecoveredBackgroundShellResults?.() ?? []) {
           listener({ ...result, emittedAtMs: Date.now() });
         }

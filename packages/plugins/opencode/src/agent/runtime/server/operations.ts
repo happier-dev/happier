@@ -1,4 +1,4 @@
-import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
+import type { OpenCodeRuntimeActivitySnapshot, OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { AgentPermissionIntent, AgentSessionCompactRequest, AgentSessionModelsSnapshot, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { OpenCodePreflightModel } from '../../preflight/models.js';
@@ -64,9 +64,11 @@ export type OpenCodeRuntimeTurnOperations = Readonly<{
   }>>;
   waitForTurnCompletion(): Promise<void>;
   subscribeRuntimeEvents(handler: (message: OpenCodeRuntimeEvent) => void): () => void;
+  controlNativeSubagent?: AgentSessionRuntime['controlNativeSubagent'];
   cancelTurn(reason?: OpenCodeTurnCancelReason): Promise<void>;
   compactContext(request: Readonly<AgentSessionCompactRequest>, signal?: AbortSignal): Promise<void>;
   listSkills(input?: Readonly<{ directory?: string | null }>): Promise<unknown>;
+  readNativeChildActivity?(): OpenCodeRuntimeActivitySnapshot;
   readRecoveredBackgroundShellResults?(): readonly OpenCodeBackgroundShellToolResult[];
   readSessionIdentity(): Readonly<{ sessionId: string | null }>;
   readModelCatalog(): OpenCodeModelCatalogSnapshot;

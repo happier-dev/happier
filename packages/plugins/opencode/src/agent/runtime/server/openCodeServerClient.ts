@@ -189,18 +189,24 @@ export type OpenCodeServerClient = Readonly<{
   sessionAbort(input: Readonly<{
     directory?: string | null;
     sessionId: string;
+    waitForSettlement?: true;
+    signal?: AbortSignal;
     descendants?: Readonly<{
       sessions: readonly Readonly<{ sessionId: string; parentSessionId: string; running: boolean }>[];
       onInterruptFailure(sessionId: string): void;
     }>;
-  }>): Promise<void>;
+  }>): Promise<boolean | undefined>;
   sessionSummarize(input: Readonly<{
     sessionId: string;
     model: OpenCodeServerPromptModel;
     auto: boolean;
   }>): Promise<void>;
   sessionStatus(input: Readonly<{ directory?: string | null; sessionId: string; signal?: AbortSignal }>): Promise<unknown>;
-  sessionChildInventory(input: Readonly<{ parentSessionId: string; childSessionId?: string }>): Promise<
+  sessionChildInventory(input: Readonly<{
+    parentSessionId: string;
+    childSessionId?: string;
+    previouslyRunningChildren?: ReadonlyMap<string, unknown>;
+  }>): Promise<
     readonly Readonly<{ info: unknown; status: OpenCodeNativeChildStatus | null }>[] | null
   >;
   v2BackgroundShells?: Readonly<{
@@ -1360,14 +1366,27 @@ export function createOpenCodeServerClient(input: Readonly<{
     },
     async sessionAbort(input) {
       const deadline = AbortSignal.timeout(httpTimeoutMs);
-      const interrupt = (sessionId: string) => requestJson({
+      const signal = input.signal ? AbortSignal.any([deadline, input.signal]) : deadline;
+      const interrupt = (sessionId: string, readReceipt = false) => requestJson({
         fetch: params.fetch,
         method: 'POST',
         path: isV2 ? `${v2SessionPath(sessionId)}/interrupt` : `/session/${encodeURIComponent(sessionId)}/abort`,
         ...(isV2 ? {} : { query: directoryQuery(input.directory) }),
-        signal: deadline,
-        expectJson: false,
+        signal,
+        expectJson: readReceipt,
       });
+      const interruptAndWait = async (sessionId: string, confirmReceipt = false): Promise<boolean> => {
+        const receipt = await interrupt(sessionId, confirmReceipt);
+        if (confirmReceipt && asRecord(receipt)?.interrupted !== true) return false;
+        await requestJson({
+          fetch: params.fetch,
+          method: 'POST',
+          path: `/api/experimental/session/${encodeURIComponent(sessionId)}/wait`,
+          signal,
+          expectJson: false,
+        });
+        return true;
+      };
       try {
         const descendants = input.descendants;
         if (isV2 && descendants?.sessions.length) {
@@ -1383,14 +1402,7 @@ export function createOpenCodeServerClient(input: Readonly<{
             const stopped = await Promise.all((children.get(child.sessionId) ?? []).map(stopChild));
             if (!child.running && !stopped.some(Boolean)) return false;
             try {
-              await interrupt(child.sessionId);
-              await requestJson({
-                fetch: params.fetch,
-                method: 'POST',
-                path: `/api/experimental/session/${encodeURIComponent(child.sessionId)}/wait`,
-                signal: deadline,
-                expectJson: false,
-              });
+              await interruptAndWait(child.sessionId);
             } catch (error) {
               if (deadline.aborted) throw error;
               descendants.onInterruptFailure(child.sessionId);
@@ -1399,7 +1411,9 @@ export function createOpenCodeServerClient(input: Readonly<{
           };
           await Promise.all((children.get(input.sessionId) ?? []).map(stopChild));
         }
+        if (isV2 && input.waitForSettlement) return await interruptAndWait(input.sessionId, true);
         await interrupt(input.sessionId);
+        return undefined;
       } catch (error) {
         if (deadline.aborted) throw new OpenCodeServerAbortTimeoutError(error);
         throw error;
@@ -1459,14 +1473,21 @@ export function createOpenCodeServerClient(input: Readonly<{
         cursor = page.nextCursor;
       }
       const childrenByParent = new Map<string, Array<{ id: string; info: unknown }>>();
-      for (const info of sessions) {
+      const indexedIds = new Set<string>();
+      const addChild = (info: unknown) => {
         const session = asRecord(info);
         const id = readNonBlankOpaqueIdentifier(session?.id);
+        if (!id) return;
+        indexedIds.add(id);
         const parentId = readNonBlankOpaqueIdentifier(session?.parentID);
-        if (!id || !parentId || (input.childSessionId && id !== input.childSessionId)) continue;
+        if (!parentId || (input.childSessionId && id !== input.childSessionId)) return;
         const siblings = childrenByParent.get(parentId);
         if (siblings) siblings.push({ id, info });
         else childrenByParent.set(parentId, [{ id, info }]);
+      };
+      for (const info of sessions) addChild(info);
+      for (const [id, info] of input.previouslyRunningChildren ?? []) {
+        if (!indexedIds.has(id)) addChild(info);
       }
       const children: Array<{ id: string; info: unknown }> = [];
       const ownedSessionIds = new Set([input.parentSessionId]);
@@ -1490,6 +1511,8 @@ export function createOpenCodeServerClient(input: Readonly<{
           return [{ info, status }];
         } catch (error) {
           if (input.childSessionId) throw error;
+          // The active endpoint has already ruled out work for a tracked helper, even if its history vanished.
+          if (input.previouslyRunningChildren?.has(id)) return [{ info, status: null }];
           // A disappearing descendant's history cannot invalidate its active siblings.
           return [];
         }

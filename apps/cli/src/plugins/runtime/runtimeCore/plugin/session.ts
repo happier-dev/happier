@@ -276,7 +276,9 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         if (runtimeEventHandlers.size === 0) return;
         const bindingEpoch = runtimeBindingEpoch;
         runtimeEventUnsubscribe = currentOperations.subscribeRuntimeEvents((event) => {
-            if (bindingEpoch !== runtimeBindingEpoch || (runtimeClosed && event.kind !== 'turn-cancelled')) return;
+            if (bindingEpoch !== runtimeBindingEpoch) return;
+            if (runtimeClosed && event.kind !== 'turn-cancelled'
+                && !(event.kind === 'runtime-activity-snapshot' && event.state !== 'active')) return;
             for (const handler of Array.from(runtimeEventHandlers)) {
                 handler(event);
             }
@@ -787,7 +789,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                 let detachError: unknown;
                 let detachFailed = false;
                 try {
-                    // A final Stop can confirm a cancellation during native disposal.
+                    // A final Stop can confirm cancellation and the end of background work during native disposal.
                     detachRuntimeSources(!nextSessionOpenIntent);
                 } catch (error) {
                     detachError = error;

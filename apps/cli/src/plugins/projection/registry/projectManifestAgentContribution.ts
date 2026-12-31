@@ -40,13 +40,10 @@ const EMPTY_SYSTEM_TOOLS: readonly PluginSystemToolContributionV1[] = Object.fre
  * Static catalog facts are projected directly from the Agent's declared
  * `catalog` block. They do not pass through a bundled runtime aggregate.
  *
- * Runtime Activity is projected directly from the Agent's declared Session
- * capability. The host binds a Session's agent-runtime Activity slot only when
- * the catalog entry says `supported`, so without this the public
- * `capabilities.sessions.runtimeActivitySnapshots` declaration would have no
- * reader and an Agent emitting `runtime-activity-snapshot` runtime events would
- * never be subscribed to. An Agent that declares nothing keeps the key absent,
- * which the catalog-entry hook owner reads as `not_applicable`.
+ * The Agent's Session Runtime Activity declaration starts its host Activity
+ * slot at unknown until the bound runtime reports a snapshot. When the Agent
+ * omits the declaration, `not_applicable` starts the same slot at idle and
+ * the bound runtime can still report snapshots.
  */
 function projectManifestAgentStaticCatalogEntry(params: Readonly<{
     definition: PluginAgentContributionV2;

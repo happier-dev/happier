@@ -30,7 +30,7 @@ type ExecutionRunsBinding = Readonly<{
 export type HostRuntimeActivityProjection = Readonly<{
   readSnapshot(): HostRuntimeActivitySnapshot;
   readAgentRuntimeSnapshot(): HostRuntimeActivitySnapshot;
-  bindAgentRuntime(options: Readonly<{ applicability: 'supported' }>): AgentRuntimeBinding;
+  bindAgentRuntime(options: Readonly<{ applicability: 'supported' | 'not_applicable' }>): AgentRuntimeBinding;
   bindExecutionRuns(): ExecutionRunsBinding;
   reofferCurrentSnapshot(): Promise<void>;
   notifyRuntimeDetached(): void;
@@ -203,9 +203,10 @@ export function createHostRuntimeActivityProjection(options: Readonly<{
   return Object.freeze({
     readSnapshot: () => disposed ? UNKNOWN : aggregate(agentRuntime, executionRuns),
     readAgentRuntimeSnapshot: () => disposed ? UNKNOWN : agentRuntime,
-    bindAgentRuntime(_bindingOptions) {
+    bindAgentRuntime({ applicability }) {
       const binding = ++runtimeBinding;
-      agentRuntime = UNKNOWN;
+      const unobservedActivity = applicability === 'supported' ? UNKNOWN : IDLE;
+      agentRuntime = unobservedActivity;
       observeFireAndForgetPublication(publishIfChanged());
       return Object.freeze({
         async observeEvent(event: AgentSessionRuntimeEventV1) {
@@ -224,7 +225,7 @@ export function createHostRuntimeActivityProjection(options: Readonly<{
         async revoke() {
           if (disposed || binding !== runtimeBinding) return;
           runtimeBinding += 1;
-          agentRuntime = UNKNOWN;
+          agentRuntime = unobservedActivity;
           await publishIfChanged();
         },
       });

@@ -1051,14 +1051,14 @@ into that Agent's `cli.<agentId>` resume probe. An Agent cannot declare an
 arbitrary callback, prompt hook, checklist id, or host capability list through
 either field.
 
-Runtime Activity is declared the same way, through the Agent's own Session
-capability rather than the `catalog` block: `capabilities.sessions.runtimeActivitySnapshots`
-projects to the catalog entry's `runtimeActivityApplicability`, and the host binds a
-Session's agent-runtime Activity slot only when that resolves to `supported`. Declare
-it only for an Agent whose runtime actually emits `runtime-activity-snapshot` runtime
-events — an Agent that claims the slot and never emits one leaves `runtime.activity`
-pinned at `unknown` for the whole Session instead of settling at `idle`. Claude is
-currently the only bundled Agent that emits them.
+An Agent declares Session Runtime Activity through
+`capabilities.sessions.runtimeActivitySnapshots`. This projects to
+`runtimeActivityApplicability: 'supported'` and starts the Agent's Activity slot
+at `unknown` until the runtime reports a snapshot. Use the declaration when every
+supported runtime mode can report its initial snapshot. Without an Agent-wide
+declaration, the slot starts at `idle` and accepts `runtime-activity-snapshot`
+events from the bound runtime. Both paths use the same slot and publish observed
+changes to `runtime.activity`.
 
 Session token accounting has its own positive declaration,
 `capabilities.sessions.usageReporting: true`. The bundled definition projects

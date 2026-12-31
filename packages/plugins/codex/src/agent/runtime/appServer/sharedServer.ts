@@ -380,6 +380,7 @@ export async function createCodexSharedAppServer(params: Readonly<{
     toolRestrictionRequired?: boolean;
     toolRestrictionAllowedMcpServerKeys?: readonly string[];
   }>) => Promise<DisposableCodexAppServerClient>;
+  waitForProcessExit: () => Promise<PluginProcessResult['termination']> | undefined;
   dispose: () => Promise<void>;
 }> | null> {
   let nativeDirectory: Awaited<ReturnType<ExecService['prepareNativeSocketDirectory']>> | undefined;
@@ -573,6 +574,7 @@ export async function createCodexSharedAppServer(params: Readonly<{
       });
       return bindCodexNativeRuntimeStore(client, runtimeStore);
     },
+    waitForProcessExit: () => serverProcess?.waitForExit(),
     dispose,
   };
 }

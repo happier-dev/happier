@@ -37,10 +37,15 @@ function readNativeHappierActionError(text: string | undefined): string | undefi
   }
 }
 
-export function buildOpenCodeToolResultOutput(part: OpenCodeToolPart): unknown {
+export function buildOpenCodeToolResultOutput(part: OpenCodeToolPart, nativeChildControlToolId?: string): unknown {
   // The shared status by which every reader tells a launch from the child's own result.
   if (isOpenCodeBackgroundLaunchAcknowledgement(part)) {
-    return { output: part.state.output ?? '', metadata: part.state.metadata, status: 'async_launched' };
+    return {
+      output: part.state.output ?? '',
+      metadata: part.state.metadata,
+      status: 'async_launched',
+      ...(nativeChildControlToolId ? { nativeChildControl: { stop: true, toolId: nativeChildControlToolId } } : {}),
+    };
   }
   const title = normalizeString(part.state.title);
   const metadata = asRecord(part.state.metadata);
@@ -86,6 +91,7 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
   state: OpenCodeServerRuntimeState;
   scope: OpenCodeRuntimeScope;
   sidechainId?: string;
+  nativeChildControlToolId?: string;
   publishRuntimeEvent: (event: OpenCodeRuntimeEvent) => void;
   mcpProjection: OpenCodeSessionMcpProjection;
   mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
@@ -144,7 +150,7 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
       if (params.state.publishedLaunchAcknowledgementKeys.has(callKey)) return;
       params.state.publishedLaunchAcknowledgementKeys.add(callKey);
     } else params.state.currentTurnPublishedToolResultKeys.add(callKey);
-    const output = buildOpenCodeToolResultOutput({ ...params.part, tool: toolName });
+    const output = buildOpenCodeToolResultOutput({ ...params.part, tool: toolName }, params.nativeChildControlToolId);
     params.publishRuntimeEvent({
       kind: 'tool-result',
       ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),

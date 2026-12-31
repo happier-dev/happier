@@ -267,6 +267,9 @@ export function mapOpenCodeRuntimeEvent(
     const { sessionId: _sessionId, executionRunId: _executionRunId, emittedAtMs: _emittedAtMs, ...usage } = event;
     return usage;
   }
+  if (event.kind === 'runtime-activity-snapshot') {
+    return { kind: event.kind, state: event.state, activeCount: event.activeCount };
+  }
   if (event.kind === 'available-commands') {
     return { kind: 'available-commands', commands: event.commands };
   }

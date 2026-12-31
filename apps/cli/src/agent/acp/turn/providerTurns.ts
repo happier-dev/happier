@@ -32,6 +32,7 @@ export type AcpProviderTurnDriver = Readonly<{
   begin(): void;
   update(update: Readonly<Record<string, unknown>>): Promise<void>;
   releaseClaimedUpdates: AgentAcpProviderTurnSourceHost['releaseClaimedUpdates'];
+  settleRetainedChild: NonNullable<AgentAcpProviderTurnSourceHost['settleRetainedChild']>;
   finish: AgentAcpProviderTurnSink['finish'];
   fail(error: Error): void;
 }>;
@@ -56,8 +57,11 @@ export class AcpProviderTurns {
     return this.source?.foregroundUpdatesEndAtPromptResponse === true;
   }
 
-  claimLiveUpdate(update: Readonly<Record<string, unknown>>): boolean | Promise<boolean> {
-    return this.source?.claimLiveUpdate?.(update, { foregroundActive: this.driver.foregroundActive() }) ?? false;
+  claimLiveUpdate(update: Readonly<Record<string, unknown>>, tool?: Readonly<{ toolName: string; rawInput?: unknown }>): boolean | Promise<boolean> {
+    return this.source?.claimLiveUpdate?.(update, {
+      foregroundActive: this.driver.foregroundActive(),
+      ...(tool ? { tool: { name: tool.toolName, input: tool.rawInput } } : {}),
+    }) ?? false;
   }
 
   hasUnattributedWork(): boolean { return this.source?.hasUnattributedWork?.() === true; }
@@ -153,6 +157,9 @@ export class AcpProviderTurns {
         releaseToolCalls: ids => { if (current()) this.lifecycle.releaseToolCalls(ids); },
         releaseClaimedUpdates: async updates => {
           if (current() && this.driver.foregroundActive()) await this.driver.releaseClaimedUpdates(updates);
+        },
+        settleRetainedChild: (toolCallId, status) => {
+          if (current()) this.driver.settleRetainedChild(toolCallId, status);
         },
         beginContinuation: input => {
           if (!current() || this.active || !this.driver.canBegin()

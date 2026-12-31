@@ -547,7 +547,8 @@ it.each(['Session', 'Run'] as const)('shows failed Codex tool rows and settled c
 }));
 
 it('keeps a native command open after the answer', async () => withCodexEngine(async engine => {
-  const conversation = await openSession(engine, 'Start the development server');
+  const events: AgentSessionRuntimeEvent[] = [];
+  const conversation = await openSession(withRuntimeObserver(engine, event => { events.push(event); }), 'Start the development server');
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     // Codex 0.177.3 emitted this item and ended the turn while the process served HTTP.
@@ -565,6 +566,7 @@ it('keeps a native command open after the answer', async () => withCodexEngine(a
     await engine.vendor.finishTurn();
     expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
     await vi.waitFor(() => expect(conversation.shown()).toContain('dev-server'));
+    expect(events).not.toContainEqual(expect.objectContaining({ kind: 'runtime-activity-snapshot', state: 'active' }));
     const displayed = (JSON.parse(conversation.shown()) as unknown[]).filter(Array.isArray);
     expect(displayed).not.toContainEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'tool-result', callId: 'dev-server' }),
@@ -884,16 +886,49 @@ it('answers Codex question choices through the Session without treating answer l
   });
 });
 
+it('ends the Session on loss of its owned app-server connection and releases helper activity on process exit', () => withCodexEngine(async engine => {
+  const { vendor } = engine;
+  const events: AgentSessionRuntimeEvent[] = [];
+  const observed = withRuntimeObserver(engine, event => { events.push(event); });
+  const session = await openSession(observed, 'Start a helper');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    vendor.openChildModelRequest('running-child', 'running-turn', false);
+    await vendor.replay!([
+      { method: 'item/started', params: { threadId: '$conversation', turnId: '$turn',
+        item: { id: 'running-child', type: 'subAgentActivity', kind: 'started', agentThreadId: 'running-child', agentPath: '/root/helper' } } },
+      { method: 'turn/started', params: { threadId: 'running-child', turn: { id: 'running-turn', status: 'inProgress' } } },
+    ]);
+    await vendor.say('Answer while helper keeps working');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      kind: 'runtime-activity-snapshot', state: 'active', activeCount: 1,
+    })));
+
+    vendor.endConnection();
+    await vi.waitFor(() => {
+      expect(events.filter(event => event.kind === 'runtime-activity-snapshot' || event.kind === 'runtime-ended')).toMatchObject([
+        { kind: 'runtime-activity-snapshot', state: 'active', activeCount: 1 },
+        { kind: 'runtime-ended' },
+        { kind: 'runtime-activity-snapshot', state: 'idle', activeCount: 0 },
+      ]);
+      expect(vendor.running).toBe(0);
+    });
+  } finally { await session.dispose(); }
+}));
+
 describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => {
   const parent = { threadId: '$conversation', turnId: '$turn' };
 
-  it.each(surface === 'Run' ? [false, true] : [false])('stops running helpers and can answer another message (attached: %s)', attached => withCodexEngine(async engine => {
+  it.each(surface === 'Run' ? [false, true] : [false])('shows working helpers after the answer, then stops a helper and answers again (attached: %s)', attached => withCodexEngine(async engine => {
     const { vendor } = engine;
     const events: AgentSessionRuntimeEvent[] = [];
     const observed = withRuntimeObserver(engine, event => { events.push(event); });
     const conversation = surface === 'Session'
       ? await openSession(observed, 'First message')
       : await startRun(observed, 'First message', attached ? { attached: createRunParentSession(observed) } : {});
+    const latestActivity = () => events.findLast(event => event.kind === 'runtime-activity-snapshot');
     const custody = surface === 'Session' ? installChildCustodyHttpBoundary() : undefined;
     try {
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
@@ -909,14 +944,21 @@ describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => 
       };
       const stopped = await launchChild('running-child', 'running-turn', true);
       await vi.waitFor(() => expect(events.filter(event => event.kind === 'tool-call' && event.toolName === 'SubAgent')).toHaveLength(1));
+      await vendor.say('Answer while helper keeps working');
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+      expect(conversation.shown()).toContain('Answer while helper keeps working');
       expect(stopped.aborted()).toBe(false);
+      await vi.waitFor(() => {
+        expect(conversation.working).toBe(false);
+        expect(latestActivity()).toMatchObject({ state: 'active', activeCount: 1 });
+      });
 
       await conversation.send('Message to stop');
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
       const refused = await launchChild('refused-child', 'refused-turn', false);
       await vi.waitFor(() => expect(events.filter(event => event.kind === 'tool-call' && event.toolName === 'SubAgent')).toHaveLength(2));
+      await vi.waitFor(() => expect(latestActivity()).toMatchObject({ state: 'active', activeCount: 2 }));
       await conversation.stop();
       expect(await conversation.outcome()).toEqual({ status: 'cancelled', reason: '' });
       await vi.waitFor(() => expect(stopped.aborted()).toBe(true));
@@ -946,6 +988,11 @@ describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => 
       });
       if (custody) await vi.waitFor(() => expect(custody.writes).toContainEqual(expect.objectContaining({ status: 'aborted' })));
       await vi.waitFor(() => expect(conversation.working).toBe(false));
+      expect(latestActivity()).toMatchObject({ state: 'active', activeCount: 1 });
+      await vendor.replay!([{ method: 'turn/completed', params: {
+        threadId: 'refused-child', turn: { id: 'refused-turn', status: 'completed' },
+      } }]);
+      await vi.waitFor(() => expect(latestActivity()).toMatchObject({ state: 'idle', activeCount: 0 }));
       await conversation.send('Message after Stop');
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
       expect(vendor.prompts[2]?.conversation).toBe(vendor.prompts[0]?.conversation);

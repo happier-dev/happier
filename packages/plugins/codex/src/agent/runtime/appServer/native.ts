@@ -245,6 +245,7 @@ export function createCodexNativeAppServerRuntimeHost(params: Readonly<{
             : {}),
         }),
     ...(auth ? { refreshRuntimeAuth: createNativeRuntimeAuthRefresh({ auth, signal: context.signal }) } : {}),
+    ...(params.sharedAppServer ? { waitForOwnedAppServerExit: params.sharedAppServer.waitForProcessExit } : {}),
     dispose: async () => { await params.sharedAppServer?.dispose(); },
   };
   if ('executionRun' in context) {
@@ -469,9 +470,10 @@ function readCommittedMessage(
 function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventInput | null {
   switch (event.kind) {
     case 'context-compaction':
+    case 'runtime-activity-snapshot':
       {
-        const { sessionId: _sessionId, executionRunId: _executionRunId, emittedAtMs: _emittedAtMs, ...compaction } = event;
-        return compaction;
+        const { sessionId: _sessionId, executionRunId: _executionRunId, emittedAtMs: _emittedAtMs, ...observation } = event;
+        return observation;
       }
     case 'turn-start':
       return {
@@ -727,7 +729,8 @@ function createCodexNativeAppServerConversationRuntime(
       pendingProviderIdentity = { event: mapped, emittedAtMs: event.emittedAtMs };
       return;
     }
-    if (bufferedEvents) {
+    // A native child can settle while admission of an unrelated input is pending.
+    if (bufferedEvents && mapped.kind !== 'runtime-activity-snapshot') {
       bufferedEvents.admit({ event: mapped, emittedAtMs: event.emittedAtMs });
       return;
     }
@@ -964,10 +967,9 @@ function createCodexNativeAppServerConversationRuntime(
         try {
           await onDispose?.();
         } finally {
-          await appServer.dispose('session_closed').finally(() => {
-            subscription();
-            listeners.clear();
-          });
+          await appServer.dispose('session_closed');
+          subscription();
+          listeners.clear();
         }
       })().catch((error: unknown) => {
         release = null;

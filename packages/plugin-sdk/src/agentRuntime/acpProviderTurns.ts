@@ -31,6 +31,8 @@ export type AgentAcpProviderTurnSourceHost = Readonly<{
   beginContinuation(input: AgentAcpProviderTurnAdmission): AgentAcpProviderTurnSink | null;
   releaseClaimedUpdates(updates: readonly Readonly<Record<string, unknown>>[]): Promise<void>;
   releaseToolCalls(toolCallIds: readonly string[]): void;
+  /** Settle the original ACP launch when the native journal reports the detached helper's outcome. */
+  settleRetainedChild?(toolCallId: string, status: 'completed' | 'failed' | 'cancelled'): void;
   fail(error: Error): void;
 }>;
 
@@ -43,7 +45,11 @@ export type AgentAcpProviderTurnSource = Readonly<{
   /** After the peer answers a foreground prompt, the journal owns subsequent turn output. */
   foregroundUpdatesEndAtPromptResponse?: boolean;
   /** Claim a current session's live ACP update before the normal prompt-turn fence. */
-  claimLiveUpdate?(update: Readonly<Record<string, unknown>>, context: Readonly<{ foregroundActive: boolean }>): boolean | Promise<boolean>;
+  claimLiveUpdate?(update: Readonly<Record<string, unknown>>, context: Readonly<{
+    foregroundActive: boolean;
+    /** Identity and arguments already admitted from the original tool call. */
+    tool?: Readonly<{ name: string; input: unknown }>;
+  }>): boolean | Promise<boolean>;
   /** This peer has produced autonomous work without attributing subsequent requests to inputs. */
   hasUnattributedWork?(): boolean;
   /** Capture the current native hold, if supported. A recognized pre-effect refusal
