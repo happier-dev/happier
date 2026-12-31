@@ -37,16 +37,28 @@ export type HostedDataViewsActionResultById = {
         ok: true;
     };
     readonly "dataViews.hosted.result.read": {
-        ok: false;
-        code: 'data_view_result_not_found' | 'data_view_result_unavailable';
-    } | {
+        automationId: string;
+        triggerId: string;
+        sealedProjection: {
+            permissionId: string;
+            sealedAnswer: string;
+            plannedAt: number;
+        };
         ok: true;
         runId: string;
         viewId: string;
         viewRevision: number;
+    } | {
+        ok: false;
+        code: 'data_view_result_not_found' | 'data_view_result_unavailable';
+    } | {
         sourceKind: 'analytics_view' | 'database_query';
         rowCount: number;
         projection: JsonValue;
+        ok: true;
+        runId: string;
+        viewId: string;
+        viewRevision: number;
         sourceRevision?: number | undefined;
     };
     readonly "dataViews.hosted.invalidate": {

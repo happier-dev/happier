@@ -12243,6 +12243,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.nothingFree'
     | 'plugins.triage.tasks.job.nothingHere'
     | 'plugins.triage.tasks.job.onlyPlace'
+    | 'plugins.triage.tasks.job.openChat'
     | 'plugins.triage.tasks.job.orderStays'
     | 'plugins.triage.tasks.job.outsidePhases'
     | 'plugins.triage.tasks.job.partOf'
@@ -25008,6 +25009,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.nothingFree",
   "plugins.triage.tasks.job.nothingHere",
   "plugins.triage.tasks.job.onlyPlace",
+  "plugins.triage.tasks.job.openChat",
   "plugins.triage.tasks.job.orderStays",
   "plugins.triage.tasks.job.outsidePhases",
   "plugins.triage.tasks.job.partOf",

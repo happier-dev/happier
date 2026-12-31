@@ -12245,6 +12245,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.nothingFree": "Teraz nic nie może ruszyć. Inne zadania są w toku, a po nich ruszą następne.",
   "plugins.triage.tasks.job.nothingHere": "Nic tu nie ma",
   "plugins.triage.tasks.job.onlyPlace": "Tylko miejsce. To, co na co czeka, się nie zmienia.",
+  "plugins.triage.tasks.job.openChat": "Otwórz czat",
   "plugins.triage.tasks.job.orderStays": "To, co na co czeka, się nie zmienia.",
   "plugins.triage.tasks.job.outsidePhases": "Żaden etap",
   "plugins.triage.tasks.job.partOf": "Część {job}",
