@@ -8,6 +8,7 @@ import { basename, isAbsolute, join } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { createPiTerminalBridge, PiTerminalWriterOpenError } from '../terminal/bridge.js';
 import { piTerminalPresentation } from '../terminal/attachDescriptor.js';
+import { disposeFailedPiOpenResource } from '../failedOpenCleanup.js';
 import { isPluginError, PluginError, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { PI_PROVIDER_SECRET_ENV_KEY } from '../../launchEnvironment.js';
 import { createSecureTempDirectorySync, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
@@ -1171,6 +1172,16 @@ function createRuntimeOperations(params: Readonly<{
     }
   }
 
+  function verifyResumeIdentity(requestedId: string | null, observedId: string | null) {
+    if (requestedId && requestedId !== observedId) {
+      throw new PluginError({
+        code: 'agent_startup_invalid_state',
+        message: 'Pi did not confirm the requested native Session.',
+        retryable: false,
+      });
+    }
+  }
+
   const operations: RuntimeOperationsWithRecordHandler = {
     beginTurnLifecycle(turnId) {
       beginTurn(null, turnId);
@@ -1182,9 +1193,7 @@ function createRuntimeOperations(params: Readonly<{
       const requestedResumeSelector = readString(resume?.selector);
       const requestedProviderSessionId = readString(resume?.providerSessionId);
       if (sessionId) {
-        if (requestedProviderSessionId && requestedProviderSessionId !== sessionId) {
-          throw new Error(`Pi session mismatch (expected ${requestedProviderSessionId}, got ${sessionId})`);
-        }
+        verifyResumeIdentity(requestedProviderSessionId, sessionId);
         if (params.initialSessionId) {
           publishResumeIdentity({ isExistingResume: true, hasResumeEvidence: false });
         }
@@ -1200,6 +1209,8 @@ function createRuntimeOperations(params: Readonly<{
         ), 'provider session state');
         let openedState = stateBefore.data;
         let observedIdentity = readSessionIdentityFromState(openedState);
+        // A successful open of a path or prefix is not proof of the selected Session.
+        verifyResumeIdentity(requestedProviderSessionId, observedIdentity.sessionId);
         sessionId = observedIdentity.sessionId;
         const forkSourceId = params.forkSourceProviderSessionId;
         if (forkSourceId) {
@@ -1249,9 +1260,6 @@ function createRuntimeOperations(params: Readonly<{
           openedState = stateAfter.data;
           observedIdentity = readSessionIdentityFromState(openedState);
           sessionId = observedIdentity.sessionId;
-        }
-        if (!sessionId && requestedResumeSelector && requestedProviderSessionId) {
-          sessionId = requestedProviderSessionId;
         }
         if (!sessionId) {
           throw new Error('Pi did not return a session id');
@@ -2565,7 +2573,7 @@ async function createPiConversationRuntimeOperations(
       if (mcpStartupFailure) throw mcpStartupFailure;
     } catch (error) {
       await reportStartupExit(error);
-      await runtime.dispose();
+      await disposeFailedPiOpenResource(params.logger, 'native_process', () => runtime.dispose());
       const missing = readPiMissingResumeDiagnostic(error, params.resumeSessionSelector);
       if (missing) throw new PluginError({ ...missing, retryable: false });
       throw error;
@@ -2613,8 +2621,8 @@ async function createPiConversationRuntimeOperations(
   };
   } finally {
     if (!runtimeOwnsResources) {
-      try { await ownedToolsExtension?.dispose(); }
-      finally { modelDiscoveryDirectory?.cleanup(); }
+      await disposeFailedPiOpenResource(params.logger, 'tool_bridge', () => ownedToolsExtension?.dispose());
+      await disposeFailedPiOpenResource(params.logger, 'model_discovery', () => modelDiscoveryDirectory?.cleanup());
     }
     ownedSessionOpenLifecycle?.dispose();
   }

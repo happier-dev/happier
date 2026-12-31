@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
 import { registerSensitiveDiagnosticValues } from '@happier-dev/protocol/bugs/reports/redaction';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
@@ -31,6 +32,11 @@ import {
   findPiSessionFileForId,
   formatPiSessionDirectoryForCwd,
 } from '../sessionFiles.js';
+
+vi.mock('@happier-dev/plugin-sdk/fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('@happier-dev/plugin-sdk/fs')>();
+  return { ...fs, createSecureTempDirectorySync: vi.fn(fs.createSecureTempDirectorySync) };
+});
 
 const openedSessions: AgentSessionRuntime[] = [];
 
@@ -129,6 +135,54 @@ describe('Pi Agent runtime', () => {
     expect(boundary.write.mock.calls.map(([command]) =>
       command && typeof command === 'object' && !Array.isArray(command) ? command.type : null,
     )).not.toContain('prompt');
+  });
+
+  it('keeps the typed resume refusal when retiring the engine-owned tools directory fails', async () => {
+    const boundary = hostBoundaries(undefined, { sessionId: 'native-parent' });
+    const createDirectory = vi.mocked(createSecureTempDirectorySync);
+    const create = createDirectory.getMockImplementation()!;
+    const privateDetail = '/fixture/private-cleanup-argument';
+    let failedDirectory: string | undefined;
+    createDirectory.mockImplementation(input => {
+      const directory = create(input);
+      if (input.prefix !== 'happier-pi-tools') return directory;
+      return { path: directory.path, cleanup() {
+        // Simulate the filesystem refusing cleanup without leaving temporary files behind.
+        directory.cleanup();
+        failedDirectory = directory.path;
+        throw new Error(`Permission denied: ${privateDetail}`);
+      } };
+    });
+    try {
+      const error = await createPiAgentRuntime().sessions.open({
+        kind: 'resume', sessionId: 'child', providerSessionId: 'native-child', cwd: '/workspace',
+      }, {
+        ...boundary.context,
+        session: {
+          ...boundary.context.session,
+          services: {
+            ...boundary.context.session.services,
+            happierTools: { resolveNativeBridge: async () => ({
+              v: 1, sessionId: 'child', directory: '/workspace', systemPrompt: '', tools: [],
+              launch: { executablePath: '/fixture/bridge', argsPrefix: [] },
+            }) },
+          },
+        },
+      }).then(async session => { await session.dispose(); return null; }, (error: unknown) => error);
+      expect(failedDirectory).toBeDefined();
+      const issue = classifyPrimarySessionRuntimeIssue({
+        cause: 'session_error', startupPhase: 'client_start', error: sanitizeNativeAgentSessionBoundaryError(error, true),
+      });
+      expect(issue).toMatchObject({ code: 'agent_startup_invalid_state' });
+      expect(error).toMatchObject({ code: 'agent_startup_invalid_state', retryable: false });
+      const log = vi.mocked(boundary.context.services.logger.diagnostic);
+      expect(log).toHaveBeenCalledWith(expect.objectContaining({
+        code: 'pi_session_open_cleanup_failed', severity: 'warning', details: { resource: 'tool_bridge' },
+      }));
+      expect(JSON.stringify(log.mock.calls)).not.toContain(privateDetail);
+    } finally {
+      createDirectory.mockImplementation(create);
+    }
   });
 
   it('publishes the observed native checkpoint for the completed host turn', async () => {
@@ -441,7 +495,13 @@ Fatal startup marker: ${launchKey}
   it.each([false, true])('retains a typed native configuration failure through Session opening (cleanup fails=%s)', async cleanupFails => {
     const boundary = hostBoundaries();
     const write = boundary.write.getMockImplementation()!;
-    if (cleanupFails) boundary.disposeProcess.mockRejectedValueOnce(new Error('Native cleanup failed'));
+    if (cleanupFails) {
+      const dispose = boundary.disposeProcess.getMockImplementation()!;
+      boundary.disposeProcess.mockImplementationOnce(async () => {
+        await dispose();
+        throw new Error('Native cleanup failed');
+      });
+    }
     const failureCause = { code: 'provider_endpoint_unavailable', phase: 'client_start', failureReason: 'permission_denied', httpStatus: 503 } as const;
     boundary.write.mockImplementation(async record => {
       if (record && typeof record === 'object' && !Array.isArray(record) && record.type === 'set_model') {
@@ -453,8 +513,11 @@ Fatal startup marker: ${launchKey}
       kind: 'create', sessionId: 'pi-config-cause', cwd: '/workspace',
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: 'github-copilot/fixture-model', updatedAtMs: 0 },
         permissionIntent: { value: null, updatedAtMs: 0 }, options: {} },
-    }, boundary.context)).rejects.toMatchObject(cleanupFails ? { failureCause } : { details: { failureCause } });
+    }, boundary.context)).rejects.toMatchObject({ code: 'agent_startup_failed', details: { failureCause } });
     expect(boundary.disposeProcess).toHaveBeenCalled();
+    if (cleanupFails) expect(boundary.context.services.logger.diagnostic).toHaveBeenCalledWith(expect.objectContaining({
+      code: 'pi_session_open_cleanup_failed', details: { resource: 'runtime' },
+    }));
   });
 
   it('returns a model prerequisite with the native refusal through Session opening', async () => {
@@ -659,7 +722,7 @@ Fatal startup marker: ${launchKey}
     { source: 'managed', version: '1.8.0', hasManagedDefaults: true },
   ])('opens the descriptor session path with $source Pi $version', async ({ source, version, hasManagedDefaults }) => {
     const sessionFile = '/home/lee/.pi/agent/sessions/workspace-a/pi-shared.jsonl';
-    const boundary = hostBoundaries(undefined, {});
+    const boundary = hostBoundaries(undefined, { sessionId: 'pi-shared', sessionFile });
     const resolveTool = vi.mocked(boundary.context.services.exec.systemTools.resolve).getMockImplementation()!;
     vi.mocked(boundary.context.services.exec.systemTools.resolve).mockImplementation(async (request) => ({
       ...await resolveTool(request),
@@ -709,29 +772,25 @@ Fatal startup marker: ${launchKey}
     const childId = 'pi-child';
     const state = { sessionId: result === 'wrong source' ? 'different-session' : sourceId, messageCount: 2 };
     const boundary = hostBoundaries(undefined, state);
+    const retained = new Map([[sourceId, ['older-marker', 'latest-marker']]]);
     const vendorWrite = boundary.write.getMockImplementation()!;
     boundary.write.mockImplementation(async (record) => {
       if (record && typeof record === 'object' && !Array.isArray(record)) {
         if (record.type === 'clone') {
           expect(state.sessionId).toBe(sourceId);
           const cancelled = result === 'cancelled';
-          if (!cancelled) state.sessionId = childId;
+          if (!cancelled) {
+            retained.set(childId, [...retained.get(sourceId)!]);
+            state.sessionId = childId;
+          }
           await boundary.emit({ type: 'response', id: record.id, command: 'clone', success: true, data: { cancelled } });
-          return;
-        }
-        if (record.type === 'prompt') {
-          expect(state.sessionId).toBe(childId);
-          expect(record.message).toBe('What was the retained marker?');
-          await vendorWrite(record);
-          await boundary.emit({ type: 'message_update',
-            assistantMessageEvent: { type: 'text_delta', delta: 'retained-marker' } });
-          await boundary.emit({ type: 'agent_end', willRetry: false });
           return;
         }
       }
       await vendorWrite(record);
     });
-    const open = createPiAgentRuntime().sessions.open({
+    const runtime = createPiAgentRuntime();
+    const open = runtime.sessions.open({
       kind: 'fork', sessionId: 'happier-child', cwd: '/workspace',
       source: { sessionId: 'happier-parent', providerSessionId: sourceId, cwd: '/workspace' },
     }, boundary.context);
@@ -745,15 +804,47 @@ Fatal startup marker: ${launchKey}
       return;
     }
     const session = await open;
-    openedSessions.push(session);
     const args = boundary.spawn.mock.calls[0]?.[0].launch.args ?? [];
-    expect(args.slice(args.indexOf('--session'), args.indexOf('--session') + 2)).toEqual(['--session', sourceId]);
+    let childIdentity: string | undefined;
+    try {
+      expect(args.slice(args.indexOf('--session'), args.indexOf('--session') + 2)).toEqual(['--session', sourceId]);
+      const watch = session.watch(event => {
+        if (event.kind === 'provider-session-id') childIdentity = event.providerSessionId;
+      });
+      watch.dispose();
+      expect(childIdentity).toBe(childId);
+    } finally { await session.dispose(); }
+    if (!childIdentity) throw new Error('Pi did not emit a resumable child identity');
+
+    const reopenedState = { sessionId: '', messageCount: 0 };
+    const cold = hostBoundaries(undefined, reopenedState);
+    const vendorSpawn = cold.spawn.getMockImplementation()!;
+    cold.spawn.mockImplementation(async spec => {
+      const args = spec.launch.args;
+      const selector = args[args.indexOf('--session') + 1]!;
+      if (!retained.has(selector)) throw new Error('Unknown retained session: ' + selector);
+      Object.assign(reopenedState, { sessionId: selector, messageCount: retained.get(selector)!.length });
+      return vendorSpawn(spec);
+    });
+    const coldVendorWrite = cold.write.getMockImplementation()!;
+    cold.write.mockImplementation(async record => {
+      await coldVendorWrite(record);
+      if (record && typeof record === 'object' && !Array.isArray(record) && record.type === 'prompt') {
+        await cold.emit({ type: 'message_update', assistantMessageEvent: {
+          type: 'text_delta', delta: reopenedState.sessionId + ': ' + retained.get(reopenedState.sessionId)!.join(', '),
+        } });
+        await cold.emit({ type: 'agent_end', willRetry: false });
+      }
+    });
+    const reopened = await runtime.sessions.open({ kind: 'resume', sessionId: 'happier-child', cwd: '/workspace',
+      providerSessionId: childIdentity }, cold.context);
+    openedSessions.push(reopened);
     const events: unknown[] = [];
-    session.watch((event) => events.push(event));
-    expect(events).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId: childId }));
-    await expect(session.send({ inputIds: ['fork-first'], input: { text: 'What was the retained marker?' },
+    reopened.watch(event => events.push(event));
+    await expect(reopened.send({ inputIds: ['fork-first'], input: { text: 'What were the retained markers?' },
       delivery: { kind: 'newTurn', turnId: 'fork-first' } })).resolves.toMatchObject({ status: 'admitted' });
-    expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'retained-marker' }));
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'pi-child: older-marker, latest-marker' }));
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'fork-first' }));
   });
 
   it('applies the host-resolved configuration when opening a Session', async () => {
