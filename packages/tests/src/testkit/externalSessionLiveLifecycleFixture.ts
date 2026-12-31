@@ -169,7 +169,7 @@ export async function seedExternalSessionLiveAccount(params: Readonly<{
   account: IsolatedExternalSessionLiveAccount;
   cliHome: string;
   serverUrl: string;
-}>): Promise<Readonly<{ serverId: string; machineId: string }>> {
+}>): Promise<Readonly<{ serverId: string; machineId: string; token: string }>> {
   return await seedCliAuthForTestAccount({
     cliHome: params.cliHome,
     serverUrl: params.serverUrl,
@@ -238,7 +238,6 @@ export async function ensureLinkedPassiveExternalSession(params: Readonly<{
         {
           machineId: params.machineId,
           agentId: params.agentId,
-          providerId: params.agentId,
           remoteSessionId: params.remoteSessionId,
           source: params.source,
           ...(params.titleHint ? { titleHint: params.titleHint } : {}),
@@ -251,7 +250,7 @@ export async function ensureLinkedPassiveExternalSession(params: Readonly<{
   );
   if (linked.ok !== true || typeof linked.sessionId !== 'string' || !linked.sessionId) {
     throw new Error(
-      `External Session link failed (${String(linked.errorCode ?? linked.error ?? 'unknown')})`,
+      `External Session link failed (${String(linked.errorCode ?? 'unknown')}: ${String(linked.error ?? 'no detail')})`,
     );
   }
 
@@ -260,12 +259,7 @@ export async function ensureLinkedPassiveExternalSession(params: Readonly<{
       call: async () => await params.call(
         route(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET),
         {
-          machineId: params.machineId,
           sessionId: linked.sessionId,
-          agentId: params.agentId,
-          providerId: params.agentId,
-          remoteSessionId: params.remoteSessionId,
-          source: params.source,
           enabled: true,
         },
       ),
@@ -275,7 +269,7 @@ export async function ensureLinkedPassiveExternalSession(params: Readonly<{
   );
   if (followed.ok !== true || followed.enabled !== true) {
     throw new Error(
-      `External Session follow policy failed (${String(followed.errorCode ?? followed.error ?? 'unknown')})`,
+      `External Session follow policy failed (${String(followed.errorCode ?? 'unknown')}: ${String(followed.error ?? 'no detail')})`,
     );
   }
 
@@ -697,7 +691,7 @@ export async function writeInstrumentedExternalSessionLivePlugin(
     description: 'Test-only Agent observation and transcript-follow fixture.',
     engines: { happier: '^0.3.0' },
     runtime: { apiVersion: 1 },
-    entrypoints: { daemon: './daemon.mjs' },
+    entrypoints: { daemon: './daemon.mjs', development: './daemon.mjs' },
     activation: { events: [{ kind: 'startup' }] },
     hostAccess: publicExternalSessionsAction
       ? {
@@ -908,7 +902,7 @@ export async function writeInstrumentedExternalSessionLivePlugin(
     '          createdAtMs: 1_700_000_000_000,',
     '          raw: {',
     '            role: "agent",',
-    '            content: { type: "text", text: publicTranscriptText },',
+    '            content: { type: "output", data: { type: "message", message: publicTranscriptText } },',
     '          },',
     '        }] : [],',
     '        nextCursor: null,',
@@ -944,12 +938,13 @@ export async function writeInstrumentedExternalSessionLivePlugin(
     '          id: "fixture-live-message-" + transcriptState.version,',
     '          createdAtMs: 1_700_000_000_000 + transcriptState.version,',
     '          raw: {',
-    '            role: "assistant",',
-    '            content: { type: "text", text: transcriptText },',
+    '            role: "agent",',
+    '            content: { type: "output", data: { type: "message", message: transcriptText } },',
     '          },',
     '        }],',
     '        nextCursor: currentCursor,',
     '        boundary: "fixture-live-boundary-" + transcriptState.version,',
+    '        hasMore: false,',
     '      } };',
     '    },',
     '  });',

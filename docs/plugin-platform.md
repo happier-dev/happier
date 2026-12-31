@@ -12200,6 +12200,9 @@ tail cursor for both the browse source and the exact project, preserving the
 native record, method and contribution occurrence bindings. Linked `readAfter`
 continues to read the persisted project. Existing contributions can omit the
 field, and the host still accepts cursors carrying a single source digest.
+Secure transcript refresh can continue an accepted tail across a daemon restart
+when the host verifies the exact cursor against the current Session, link, source
+and custody binding. The read runs through the current plugin occurrence.
 
 A bundled External Session source that starts from the oldest page declares
 `transcriptPaging: 'forward'`. A continuing initial page supplies a `tailCursor`

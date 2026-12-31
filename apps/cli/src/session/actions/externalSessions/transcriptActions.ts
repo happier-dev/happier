@@ -234,6 +234,7 @@ export async function executeExternalSessionTranscriptReadAfterAction(
                 });
             }
             const res = await providerOps.readAfterTranscript({
+                secureRefreshCursor: true,
                 source: linked.source,
                 remoteSessionId: linked.remoteSessionId,
                 cursor: request.cursor,

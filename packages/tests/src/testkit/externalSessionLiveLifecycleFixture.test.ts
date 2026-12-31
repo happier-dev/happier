@@ -732,6 +732,7 @@ describe('external-session live lifecycle fixture', () => {
       expect(manifest).toMatchObject({
         schemaVersion: 2,
         id: 'acme.external-session-live',
+        entrypoints: { daemon: './daemon.mjs', development: './daemon.mjs' },
         contributes: {
           agents: [{ id: 'fixture-agent' }],
           actions: [{ id: 'pulse' }],

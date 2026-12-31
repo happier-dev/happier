@@ -163,6 +163,8 @@ export type ExternalSessionProviderOps = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<ExternalSessionTranscriptPage>;
   readAfterTranscript: (params: Readonly<{
+    /** Set by the host after verifying the exact secure refresh binding. */
+    secureRefreshCursor?: true;
     projection?: 'terminal';
     source: ExternalSessionsSource;
     remoteSessionId: string;

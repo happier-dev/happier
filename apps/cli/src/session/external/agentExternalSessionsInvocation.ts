@@ -198,7 +198,8 @@ export type BoundedAgentExternalSessionsContribution = Readonly<{
         NonNullable<AgentExternalSessionsContribution[Method]> extends (
             request: infer Request,
         ) => infer Result
-            ? (request: WithoutHostStampedInvocationServices<Request>) => Result
+            ? (request: WithoutHostStampedInvocationServices<Request>
+                & (Method extends 'readAfterTranscript' ? Readonly<{ secureRefreshCursor?: true }> : unknown)) => Result
             : never;
 }> & Readonly<{
     localHistory?: BoundedAgentLocalHistoryContribution;
@@ -731,6 +732,7 @@ function decodeInputCursor(
     value: unknown,
     identity: ContributionIdentity,
     scope: CursorScope,
+    secureRefreshCursor?: true,
 ): string | null {
     const bounds = cursorCodeUnitBounds(scope);
     const cursor = parseBoundedString(value, bounds.qualified);
@@ -748,7 +750,9 @@ function decodeInputCursor(
             || record.v !== 1
             || record.p !== identity.pluginId
             || record.a !== identity.agentId
-            || record.g !== identity.occurrenceId
+            || typeof record.g !== 'string'
+            || record.g.length === 0
+            || (record.g !== identity.occurrenceId && secureRefreshCursor !== true)
             || (record.s !== expectedSource && !(scope.method === 'readAfterTranscript' && record.t === expectedSource))
             || record.m !== scope.method
             || record.r !== (scope.remoteSessionId ?? null)
@@ -1897,7 +1901,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                     maxSerializedBytes,
                 })
                 : null;
-            const cursor = scope ? decodeInputCursor(request.cursor, params.identity, scope) : null;
+            const cursor = scope ? decodeInputCursor(request.cursor, params.identity, scope, request.secureRefreshCursor) : null;
             if (!parsedSource || !remoteSessionId || maxItems === null || maxSerializedBytes === null || cursor === null || !scope) {
                 return invalidRequest();
             }
