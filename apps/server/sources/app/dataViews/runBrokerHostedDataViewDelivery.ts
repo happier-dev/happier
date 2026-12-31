@@ -1,7 +1,7 @@
 import { BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BROKER_DATA_VIEW_READING_QUERY_PARAM_V1, BrokerDataViewDeliveryResultV1Schema, projectBrokerDataViewReadingV1,
-    BrokerDataViewSealedReadingV1Schema, type BrokerDataViewPrivateAlertResultV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+    BrokerDataViewPrivateAlertResultV1Schema, BrokerDataViewSealedReadingV1Schema, type BrokerDataViewPrivateAlertResultV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 
@@ -51,7 +51,14 @@ export async function runBrokerHostedDataViewDelivery(
         const cleanupCode = 'cleanupCode' in details && typeof details.cleanupCode === 'string' ? details.cleanupCode : undefined;
         const reading = 'reading' in details ? WorkflowCheckReadingV1Schema.safeParse(details.reading).data : undefined;
         const sealedReading = 'sealedReading' in details ? BrokerDataViewSealedReadingV1Schema.safeParse(details.sealedReading).data : undefined;
-        return { ...refused(response.errorCode, cleanupCode),
+        const availability = 'alertAvailability' in details
+            ? BrokerDataViewPrivateAlertResultV1Schema.safeParse(details.alertAvailability).data : undefined;
+        const failure = refused(response.errorCode, cleanupCode);
+        return { ...failure,
+            ...(availability?.decision === 'recordAvailability' ? {
+                outcome: { ...failure.outcome, alertObservation: availability.observation },
+                privateAlertMissingUpdatesSince: availability.missingUpdatesSince,
+            } : {}),
             ...(reading === undefined ? {} : { reading: projectBrokerDataViewReadingV1(reading, mode) }),
             ...(sealedReading === undefined ? {} : { sealedReading }) };
     }

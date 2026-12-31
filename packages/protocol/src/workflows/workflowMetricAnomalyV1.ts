@@ -453,9 +453,9 @@ export function projectWorkflowMetricAvailabilityState(
   return missingUpdatesSince === undefined ? numeric : { ...numeric, missingUpdatesSince };
 }
 
-/** Keep source availability alongside the numeric observation without advancing its period or delivery. */
+/** Keep source availability alongside the numeric observation. A refused scheduled read supplies no series. */
 export function observeWorkflowMetricAvailability(input: Readonly<{
-  series: WorkflowMetricSeriesV1;
+  series: WorkflowMetricSeriesV1 | null;
   condition: AlertCondition;
   prior: WorkflowAlertConditionStateV1 | null;
   measured: WorkflowAlertConditionStateV1 | undefined;
@@ -472,23 +472,22 @@ export function observeWorkflowMetricAvailability(input: Readonly<{
   const conditionFingerprint = approvedConditionIdentity ?? measured?.conditionFingerprint ?? fingerprintAlertCondition(condition, viewId);
   const prior = input.prior?.conditionFingerprint === conditionFingerprint ? input.prior : null;
   let missingUpdatesSince = prior?.missingUpdatesSince;
-  let noticeSince: number | undefined;
-  let missedUpdate: true | undefined;
-  if (series.provenance.completeness.complete && !series.truncatedTail) {
+  let missedSince: number | undefined;
+  if (series === null) {
+    missedSince = now;
+  } else if (series.provenance.completeness.complete && !series.truncatedTail) {
     const latest = series.periods.at(-1)?.period.to ?? 0;
     if (missingUpdatesSince !== undefined && latest > missingUpdatesSince && latest <= now) missingUpdatesSince = undefined;
     const lastKnown = Math.max(latest, prior?.lastObservedPeriodTo ?? 0);
     for (const period of series.missingPeriods ?? []) {
       if (period.to <= lastKnown || period.to > now) continue;
-      missedUpdate = true;
-      if (condition.notifyOnMissingUpdates === true && missingUpdatesSince === undefined) {
-        noticeSince = Math.max(period.from, lastKnown);
-        missingUpdatesSince = noticeSince;
-      }
+      missedSince = Math.max(period.from, lastKnown);
       break;
     }
   }
-  const current = missedUpdate ? { missedUpdate } : {};
+  const noticeSince = condition.notifyOnMissingUpdates === true && missingUpdatesSince === undefined ? missedSince : undefined;
+  if (noticeSince !== undefined) missingUpdatesSince = noticeSince;
+  const current = missedSince === undefined ? {} : { missedUpdate: true as const };
   const changed = missingUpdatesSince !== prior?.missingUpdatesSince;
   if (!measured && !changed) return current;
   return {
@@ -647,7 +646,8 @@ type WorkflowMetricNoticeObservation = Readonly<{
 /** Fold one look into a single delivery, while keeping the final observation and each crossing. */
 export function foldWorkflowMetricAlertObservations(
   observations: ReturnType<typeof readWorkflowMetricAlertSeries>,
-  input: Omit<Parameters<typeof observeWorkflowMetricAvailability>[0], 'measured'> & Readonly<{
+  input: Omit<Parameters<typeof observeWorkflowMetricAvailability>[0], 'measured' | 'series'> & Readonly<{
+    series: WorkflowMetricSeriesV1;
     scheduled?: boolean;
     priorComparable?: boolean;
   }>,

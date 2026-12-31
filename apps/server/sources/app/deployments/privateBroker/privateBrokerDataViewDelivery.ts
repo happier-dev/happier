@@ -15,7 +15,7 @@ import {
     type BrokerDataViewDeliveryOperandV1, type BrokerDataViewDeliveryResultV1, type BrokerDataViewPrivateAlertResultV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -95,13 +95,47 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             key.fill(0);
         }
     };
-    const failLook = (code: string, cleanupCode?: string): ActionExecuteFailure => {
+    const failLook = (code: string, cleanupCode?: string, alertAvailability?: BrokerDataViewPrivateAlertResultV1): ActionExecuteFailure => {
         if (delivery.kind !== 'alert') return refuse(code, cleanupCode);
         return { ...brokerFailure(code), details: {
             ...(cleanupCode ? { cleanupCode } : {}),
             ...readingResult({ at: scheduledFor, outcome: 'failed', reason: code }),
+            ...(alertAvailability === undefined ? {} : { alertAvailability }),
         } };
     };
+    function readComparison(condition: Extract<BrokerDataViewDeliveryOperandV1['delivery'], { kind: 'alert' }>['condition']) {
+        // Compare the signed View input and condition inside the Broker. Credential pins and
+        // approval/schedule revisions do not describe the measured series.
+        const comparisonSource = source.kind === 'database_query'
+            ? { kind: source.kind, engine: source.engine, definition: source.definition }
+            : source;
+        const { notifyOnMissingUpdates: _availabilityPreference, ...numericCondition } = condition;
+        const comparison = createCanonicalJsonSigningInput({
+            schedule: input.scheduleScope, requester, viewId: operand.view.id, source: comparisonSource, condition: numericCondition,
+        });
+        const fingerprint = ({ privateKey }: BrokerEntryKeyring['key']) =>
+            encodeBase64(deriveKey(privateKey, 'happier:broker:data-view-comparison:v1', [comparison]), 'base64url');
+        const conditionIdentity = fingerprint(settings.key);
+        const previous = input.previousObservation;
+        // A retained Broker key can continue the comparison through key rotation.
+        const prior = previous && (previous.conditionFingerprint === conditionIdentity
+            || settings.previousKeys?.some(key => fingerprint(key) === previous.conditionFingerprint))
+            ? { ...previous, conditionFingerprint: conditionIdentity } : null;
+        return { prior, approvedConditionIdentity: conditionIdentity };
+    }
+
+    function failSourceLook(code: string, cleanupCode?: string): ActionExecuteFailure {
+        if (input.readingOperation.kind !== 'scheduled' || delivery.kind !== 'alert'
+            || delivery.condition.notifyOnMissingUpdates !== true) return failLook(code, cleanupCode);
+        const { condition } = delivery;
+        const availability = observeWorkflowMetricAvailability({
+            ...readComparison(condition), condition, series: null, now: scheduledFor, measured: undefined,
+        });
+        return failLook(code, cleanupCode, availability.state ? {
+            decision: 'recordAvailability', observation: availability.state, ...(availability.notice && { missingUpdatesSince: availability.notice.since }),
+        } : undefined);
+    }
+
     const destination = telegram && destinationSchema.safeParse(telegram.destination);
     const connection = destination?.success && ConversationProviderConnectionInputV1Schema.safeParse(destination.data.connection);
     const endpoint = destination?.success && ConversationResolvedEndpointV1Schema.safeParse(destination.data.endpoint);
@@ -154,7 +188,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             networkPolicy: readHostedDatabaseNetworkPolicy(settings.databaseEnv ?? {}, source.engine),
         });
         const body = effect.body;
-        if (!body.ok) return failLook(body.code, body.cleanupCode);
+        if (!body.ok) return failSourceLook(body.code, body.cleanupCode);
         queryResult = body;
         if (display?.kind === 'table') {
             const kept = fitHostedTable(body.projection, value => {
@@ -174,7 +208,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             ...(delivery.kind === 'digest' ? { digestScheduledFor: scheduledFor } : {}),
         });
         const body = effect.body;
-        if (!body.ok) return failLook(body.code, body.cleanupCode);
+        if (!body.ok) return failSourceLook(body.code, body.cleanupCode);
         queryResult = body;
         if (delivery.kind === 'digest' || retainAlertProjection) {
             retained = retainProjection(body, body.projection,
@@ -215,28 +249,11 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         const series = WorkflowMetricSeriesV1Schema.safeParse(metricSeries);
         if (!series.success) {
             const unavailable = WorkflowMetricSeriesUnavailableV1Schema.safeParse(metricSeries);
-            return failLook(unavailable.success ? unavailable.data.unavailable : 'series_unavailable', cleanupCode);
+            return failSourceLook(unavailable.success ? unavailable.data.unavailable : 'series_unavailable', cleanupCode);
         }
         const { condition, includeFacts } = delivery;
-        // Compare the signed View input and condition inside the Broker. Credential pins and
-        // approval/schedule revisions do not describe the measured series.
-        const comparisonSource = source.kind === 'database_query'
-            ? { kind: source.kind, engine: source.engine, definition: source.definition }
-            : source;
-        const { notifyOnMissingUpdates: _availabilityPreference, ...numericCondition } = condition;
-        const comparison = createCanonicalJsonSigningInput({
-            schedule: input.scheduleScope, requester, viewId: operand.view.id, source: comparisonSource, condition: numericCondition,
-        });
-        const fingerprint = ({ privateKey }: BrokerEntryKeyring['key']) =>
-            encodeBase64(deriveKey(privateKey, 'happier:broker:data-view-comparison:v1', [comparison]), 'base64url');
-        const conditionIdentity = fingerprint(settings.key);
-        const previous = input.previousObservation;
-        // A retained Broker key can continue the comparison through key rotation.
-        const prior = previous && (previous.conditionFingerprint === conditionIdentity
-            || settings.previousKeys?.some(key => fingerprint(key) === previous.conditionFingerprint))
-            ? { ...previous, conditionFingerprint: conditionIdentity } : null;
-        const observationInput = { series: series.data, condition, prior, now: scheduledFor,
-            approvedConditionIdentity: conditionIdentity };
+        const comparison = readComparison(condition);
+        const observationInput = { ...comparison, series: series.data, condition, now: scheduledFor };
         const observations = readWorkflowMetricAlertSeries({
             ...observationInput, includeLimit: includeFacts === true || !!telegram || operand.answerKey !== undefined,
         });

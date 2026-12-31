@@ -287,6 +287,7 @@ it.each([
         const correctClosedPeriod = inboxOnly && fullInbox === undefined && !timedPause;
         const analyticsCadence = correctClosedPeriod ? hourMs / 3 : inboxOnly ? hourMs / 2 : 4 * hourMs;
         let correctedPreviousPeriod = false;
+        let relapseBucket: number | undefined;
         const severeLimit = observedValue - 2;
         const severeValue = observedValue - 3;
         let healthyBucket = 0;
@@ -304,7 +305,7 @@ it.each([
                     { isTotal: 1, bucket: 0, events: limit * 2, actors: 0 },
                     ...Array.from({ length: 1 + Math.floor((Date.now() - healthyBucket) / hourMs) }, (_, offset) => ({
                         isTotal: 0, bucket: healthyBucket + offset * hourMs,
-                        events: (inboxOnly ? offset === 1 || (correctedPreviousPeriod && offset === 0) : offset === 4 || offset === 9 || offset === 17)
+                        events: (inboxOnly ? offset === 1 || healthyBucket + offset * hourMs === relapseBucket || (correctedPreviousPeriod && offset === 0) : offset === 4 || offset === 9 || offset === 17)
                             ? observedValue : !inboxOnly && (offset === 11 || offset === 20) ? severeValue : limit + 1,
                         actors: 0,
                     })),
@@ -807,7 +808,8 @@ it.each([
             } } as const;
             const analyticsRule = {
                 kind: 'alert', condition: { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: limit, severeThreshold: severeLimit,
-                    cooldownMs: hourMs, series: { kind: 'result', producer: { blockId: 'readSeries', scope: { kind: 'current' } }, path: [] } },
+                    cooldownMs: hourMs, ...(correctClosedPeriod && { notifyOnMissingUpdates: true }),
+                    series: { kind: 'result', producer: { blockId: 'readSeries', scope: { kind: 'current' } }, path: [] } },
                 ...(encryptionMode === 'plain' ? { includeFacts: true } : {}),
             } as const;
             const analyticsAuthority = { ...authority, encryptionMode };
@@ -882,7 +884,7 @@ it.each([
                 }) : undefined;
             const armedAnalytics = await armDelivery(analyticsView, analyticsAutomation, analyticsTrigger, analyticsStartsAt, analyticsCadence, {
                 brokerId, permission: approval.ref, input: analyticsInput,
-            }, encryptionMode === 'plain' ? viewTitle : 'Automation', sharedChart);
+            }, encryptionMode === 'plain' ? viewTitle : 'Automation', sharedChart, encryptionMode === 'plain' && correctClosedPeriod);
             if (sharedChart) {
                 await makeShareEligibleForTest(accountId, installedAccount.id);
                 const grant = await inTx(tx => setArtifactAccessGrantInTx(tx, {
@@ -1390,6 +1392,42 @@ it.each([
                     });
                     expect(sharedNotices).toHaveLength(2);
                     expect(sharedNotices).toEqual(expect.arrayContaining([notice('noticed', fellAt), notice('recovered', recoveredAt)]));
+                }
+                const lapseInvestigation = encryptionMode === 'plain' ? await linkInvestigation({
+                    automationId: analyticsAutomation, triggerId: analyticsTrigger,
+                    viewId: armedAnalytics.viewArtifactId, viewRevision: analyticsView.revision,
+                }) : undefined;
+                const priorNotices = (await inbox()).map(({ id }) => id);
+                const firstRefusal = recoveredAt + 2 * analyticsCadence;
+                const secondRefusal = firstRefusal + analyticsCadence;
+                analyticsUnavailable = true;
+                for (const due of [firstRefusal, secondRefusal]) {
+                    const run = await runDue(analyticsAutomation, due, 'failed');
+                    expect(run.errorCode).toBe('analytics_store_unavailable');
+                    expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: false });
+                    expect(retainedJobs.get(approval.ref.permissionId)).not.toHaveProperty('result.investigationPeriod');
+                    if (lapseInvestigation) expect(await investigationPeriods(lapseInvestigation)).toEqual([]);
+                    expect(await readSettledReading(analyticsTrigger, run.id)).toMatchObject({ at: due, outcome: 'failed' });
+                }
+                analyticsUnavailable = false;
+                const lapse = (await inbox()).filter(({ id }) => !priorNotices.includes(id));
+                expect(lapse).toHaveLength(1);
+                expect((await openNotice(lapse[0]!)).header).toMatchObject({ title: expect.stringContaining('stopped updating') });
+                const resumed = secondRefusal + analyticsCadence;
+                const normal = await runDue(analyticsAutomation, resumed, 'succeeded');
+                expect(await readSettledReading(analyticsTrigger, normal.id)).toMatchObject({ outcome: 'good', told: false });
+                await runDue(analyticsAutomation, resumed + analyticsCadence, 'succeeded');
+                await runDue(analyticsAutomation, resumed + 2 * analyticsCadence, 'succeeded');
+                relapseBucket = resumed + 2 * analyticsCadence;
+                await runDue(analyticsAutomation, resumed + 3 * analyticsCadence, 'succeeded');
+                await runDue(analyticsAutomation, resumed + 4 * analyticsCadence, 'succeeded');
+                const relapse = await runDue(analyticsAutomation, relapseBucket + hourMs, 'succeeded');
+                expect(await readSettledReading(analyticsTrigger, relapse.id)).toMatchObject({ outcome: 'crossed' });
+                expect(await inbox()).toHaveLength(priorNotices.length + 2);
+                if (lapseInvestigation) {
+                    const crossingPeriod = relapseBucket + hourMs;
+                    expect(retainedJobs.get(approval.ref.permissionId)).toHaveProperty('result.investigationPeriod', crossingPeriod);
+                    expect(await investigationPeriods(lapseInvestigation)).toEqual([crossingPeriod]);
                 }
                 return;
             }
