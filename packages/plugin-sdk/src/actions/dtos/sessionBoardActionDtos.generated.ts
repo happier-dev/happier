@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0d4ad5f5f974fb20, ActionDtoShape_2e34dc1a7472a43a, ActionDtoShape_44e883f5e2b13157, ActionDtoShape_6221926a21943aeb, ActionDtoShape_6925c0687352d3bb, ActionDtoShape_6a79cd8032260751, ActionDtoShape_735cd8af148c86ae, ActionDtoShape_9eea3eaaf8b89350, ActionDtoShape_c540597e634acb20, ActionDtoShape_c68b80b3aa8cf855, ActionDtoShape_c7ef2171988037c2, ActionDtoShape_d0a4b1c8097e2a0a, ActionDtoShape_d62b66984af9a439, ActionDtoShape_d8e1690c50b5105a, ActionDtoShape_fa8dd2ced0911401 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0d4ad5f5f974fb20, ActionDtoShape_2e34dc1a7472a43a, ActionDtoShape_3310fa4ba2585326, ActionDtoShape_6925c0687352d3bb, ActionDtoShape_6a79cd8032260751, ActionDtoShape_735cd8af148c86ae, ActionDtoShape_9eea3eaaf8b89350, ActionDtoShape_c540597e634acb20, ActionDtoShape_c68b80b3aa8cf855, ActionDtoShape_c7ef2171988037c2, ActionDtoShape_d0a4b1c8097e2a0a, ActionDtoShape_d62b66984af9a439, ActionDtoShape_d8e1690c50b5105a, ActionDtoShape_eaa95ec59fe27213, ActionDtoShape_fa8dd2ced0911401 } from './pluginActionDtoShapes.generated.js';
 
 export type SessionBoardActionInputById = {
     readonly "session.board.get": {
@@ -24,7 +24,7 @@ export type SessionBoardActionInputById = {
             height: ActionDtoShape_d62b66984af9a439;
             source: ActionDtoShape_fa8dd2ced0911401 | ActionDtoShape_6a79cd8032260751 | ActionDtoShape_2e34dc1a7472a43a | {
                 kind: 'widget';
-                instance: ActionDtoShape_44e883f5e2b13157;
+                instance: ActionDtoShape_3310fa4ba2585326;
             };
             destination?: 'board' | 'both' | 'transcript' | undefined;
             input?: JsonValue | undefined;
@@ -137,7 +137,7 @@ export type SessionBoardActionResultById = {
                 height: ActionDtoShape_d62b66984af9a439;
                 source: ActionDtoShape_d0a4b1c8097e2a0a | ActionDtoShape_6a79cd8032260751 | ActionDtoShape_2e34dc1a7472a43a | {
                     kind: 'widget';
-                    instance: ActionDtoShape_6221926a21943aeb;
+                    instance: ActionDtoShape_eaa95ec59fe27213;
                 };
                 destination?: 'board' | 'both' | 'transcript' | undefined;
                 input?: JsonValue | undefined;
