@@ -29,6 +29,11 @@ async function isSessionOnAnotherPersonsMachine({ credentials, sessionId, signal
 // The Home gives one answer for an outdated computer and for a hold that names no time.
 const RESET_START_COMPUTER_CANNOT_SEND = "This Session's computer can't hold this message until the reset. Updating Happier on that computer or choosing the reset in the app may help.";
 
+const REQUEUE_REFUSALS: Readonly<Record<string, string>> = {
+  'delivery-settlement-conflict': "Can't requeue this message: the Agent may already have received it. Check the Session before you send it again.",
+  'not-found': 'Nothing to requeue: this message is no longer waiting or under Not sent.',
+};
+
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionTerminalComposerClear' | 'sessionPendingInputInterruptAndRun' | 'sessionPendingRequeue' | 'sessionPendingActionSet' | 'sessionPendingWithdraw' | 'sessionPendingMarkHandled' | 'sessionPendingDismiss' | 'sessionPendingSendAsNew' | 'sessionPendingResetStartSet' | 'sessionPendingResetStartCancel'>;
 
 export function createCliPendingActionDeps(
@@ -65,10 +70,16 @@ export function createCliPendingActionDeps(
       if (denied) return denied;
       return withProjectHome(async () => {
         const { restoreDiscardedPendingMessage } = await import("@/api/session/pendingQueueV2Transport");
-        await restoreDiscardedPendingMessage({ token: params.token, sessionId, localId,
-          ...(targetExecutionRunId ? { targetExecutionRunId } : {}), ...(context.signal ? { signal: context.signal } : {}),
-          resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, 'session.pending.requeue', request),
-        });
+        try {
+          await restoreDiscardedPendingMessage({ token: params.token, sessionId, localId,
+            ...(targetExecutionRunId ? { targetExecutionRunId } : {}), ...(context.signal ? { signal: context.signal } : {}),
+            resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, 'session.pending.requeue', request),
+          });
+        } catch (error) {
+          const code = readAxiosResponseErrorCode(error);
+          if (code && Object.hasOwn(REQUEUE_REFUSALS, code)) return executionRunActionFailure(code, REQUEUE_REFUSALS[code]);
+          throw error;
+        }
         return { ok: true };
       });
     },

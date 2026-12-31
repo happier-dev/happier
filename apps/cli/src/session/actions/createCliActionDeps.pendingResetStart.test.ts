@@ -62,6 +62,28 @@ describe('CLI reset start admission', () => {
       expect.objectContaining({ signal: controller.signal, headers: expect.objectContaining({ Authorization: 'Bearer account-token' }) }));
   });
 
+  it.each([
+    [409, 'delivery-settlement-conflict', { errorCode: 'delivery-settlement-conflict', error: expect.stringContaining('may already have received it') }],
+    [404, 'not-found', { errorCode: 'not-found', error: expect.stringContaining('no longer waiting') }],
+    // The status alone says nothing about this message.
+    [409, 'another-conflict', { errorCode: 'action_failed' }],
+  ])('answers a requeue by the reason Home names (%i %s)', async (status, homeReason, failure) => {
+      const { deps } = fixture();
+      const origin = 'http://pending-requeue-refusal.home.test';
+      const app = fastify();
+      app.post('/v2/sessions/*', async (_request, reply) => reply.code(status).send({ error: homeReason }));
+      const restore = installAxiosFastifyAdapter({ app, origin });
+      try {
+        expect(await runWithServerHttpBaseUrl(origin, () => createActionExecutor(deps).execute('session.pending.requeue',
+          { sessionId: 'session', localId: 'one-input' },
+          { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'session.pending.requeue' } })))
+          .toMatchObject({ ok: false, ...failure });
+      } finally {
+        restore();
+        await app.close();
+      }
+    });
+
   it.each([false, undefined])('preserves the explicit inactive-resume choice (%s) through the pending Action', async resumeWhenAvailable => {
     const { deps } = fixture();
     const requestedAction = { v: 1, kind: 'enqueue' } as const;
