@@ -58,7 +58,7 @@ it('batches Approval identity reads while keeping encrypted consent and executio
   try {
     const account = await home.createAccount('workflow-owner');
     await home.claimHomeOwner(account);
-    const machine = await home.enrollDaemon(account, { env: features });
+    const machine = await home.enrollDaemon(account, { env: features, recoverMachineContentRoot: true });
     const proxy = home.requestProxy;
     if (!proxy) throw new Error('Artifact request recording did not start');
     const project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
