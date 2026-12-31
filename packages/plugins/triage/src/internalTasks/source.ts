@@ -871,7 +871,7 @@ export function projectInternalTaskSessionWorkRefs(list: TaskList, sessionIds: R
         if (reached.has(child)) continue;
         reached.add(child);
         pending.push(child);
-        if (!child.group) selected.add(child);
+        if (workLinks !== undefined || !child.group) selected.add(child);
       }
     }
   }

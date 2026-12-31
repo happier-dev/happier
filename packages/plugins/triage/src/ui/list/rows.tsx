@@ -55,6 +55,8 @@ import { readTriageTaskStatusFieldsDropCode, TRIAGE_ENTRY_DRAG_SOURCE_ID_V1, TRI
 import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { indexTriagePersonalTaskOrderV1 } from '../../internalTasks/listProjection.js';
 import { TriageSourceMark } from './sourceMark.js';
+import { readTriageRowBylinePartsV1, readTriageRowPlaceV1 } from './rowBylinePublication.js';
+export { readTriageRowBylinePartsV1, readTriageRowPlaceV1 } from './rowBylinePublication.js';
 import { TriageListPreviewBadge } from './previewBadges.js';
 import type { PersonalTaskOrder } from './usePersonalTaskOrder.js';
 
@@ -519,23 +521,6 @@ const TRIAGE_CELL_KEEP_STYLE_V1 = Object.freeze({ flexShrink: 0 });
  * A shrink weight alone cannot promise that order: shrinking is shared in proportion to each part's width.
  */
 const TRIAGE_CELL_TRAIL_STYLE_V1 = Object.freeze({ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 });
-
-/**
- * Where an entry lives, in words: its scope when the designation is said beside the title, else the source's own
- * address (which carries the designation itself).
- */
-export function readTriageRowPlaceV1(
-  row: Pick<TriageListDisplayRowV1, 'designation' | 'identifierLabel' | 'scopeLabel' | 'scopeDisplayName'>,
-): string {
-  return row.scopeDisplayName ?? (row.designation === null ? row.identifierLabel ?? row.scopeLabel : row.scopeLabel);
-}
-
-/** The list byline's parts: the place, which truncates, and the designation after it ("#2481"), which does not. */
-export function readTriageRowBylinePartsV1(
-  row: Pick<TriageListDisplayRowV1, 'designation' | 'identifierLabel' | 'scopeLabel' | 'scopeDisplayName'>,
-): Readonly<{ place: string; designation: string | null }> {
-  return { place: readTriageRowPlaceV1(row), designation: row.designation };
-}
 
 /** The list byline's place with the designation after it ("payments-api #2481"), else the place alone. */
 export function readTriageRowBylinePlaceV1(

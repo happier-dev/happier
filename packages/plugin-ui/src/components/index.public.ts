@@ -2046,3 +2046,5 @@ export {
   type PieceGroup,
   type PieceGroupInput,
 } from '../presentation/work/pieces/pieceGroup.js';
+
+export { isFinishedTaskFlowState, projectTaskFlow, type TaskFlowNode } from '../presentation/work/projectTaskFlow.js';

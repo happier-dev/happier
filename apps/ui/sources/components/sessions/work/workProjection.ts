@@ -838,6 +838,9 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         pieceCounts: retainedPieces.pieceCounts,
         highestPieceDependencies: retainedPieces.highestPieceDependencies,
         pieceDependencyEdges: retainedPieces.pieceDependencyEdges,
+        ...(retainedPieces.flowPhases === undefined ? {} : {
+            flowPhases: retainedPieces.flowPhases, phaseDependencyEdges: retainedPieces.phaseDependencyEdges,
+        }),
     } : projectedPieces;
     const savedTaskPiecesRead = input.savedTaskPiecesRead === 'loading' && pieces.pieces.length > 0
         ? undefined : input.savedTaskPiecesRead;

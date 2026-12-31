@@ -3,6 +3,8 @@ import { Button, Collection, Icon, Row, Stack, Text, useHappierCollection, type 
 import { HappierFilterChip, PieceMark } from '@happier-dev/plugin-ui/components';
 import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
 import type { TriageJobDoer, TriageJobWords } from './jobWords.js';
+import { TriageSourceMark } from '../../list/sourceMark.js';
+import { usePublishedTriageDesignation } from '../../list/rowBylinePublication.js';
 
 export const TRIAGE_JOB_ROW_MARK_PX = 16;
 /** The mark stands on the page's own edge, in the middle of its row's two lines. */
@@ -26,20 +28,39 @@ export function TriageJobPieceStep(props: Readonly<{ piece: TriageJobPiece; word
 }
 
 const LINE = Object.freeze({ flexShrink: 1, minWidth: 0 });
+const OUTSIDE_MARK = Object.freeze({ flexShrink: 0 });
+
+export type TriageJobPieceRow = TriageJobPiece & Readonly<{ designation?: string }>;
+
+export function useTriageJobPieceRow(piece: TriageJobPieceRow): TriageJobPieceRow {
+  const designation = usePublishedTriageDesignation(piece.outsideRef);
+  return React.useMemo(() => designation === null ? piece : { ...piece, designation }, [designation, piece]);
+}
+
+export function TriageJobOutsideMark({ task, designation, followed }: Readonly<{
+  task: TriageJobTask; designation?: string; followed: boolean;
+}>): React.ReactElement | null {
+  if (task.outsideRef === undefined || designation === undefined) return null;
+  return <Row gap="xsmall" align="center" style={OUTSIDE_MARK}>
+    <TriageSourceMark source={task.outsideRef.source} pixelSize={13} />
+    <Text variant="meta" tone="secondary" value={followed ? `${designation} ·` : designation} />
+  </Row>;
+}
 
 /** A Task of a job in every list of its page and on its Board: its mark and title, and under them who does it and why it stands there. */
-export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, onOpen }: RowsProps & Readonly<{ onOpen: (task: TriageJobTask) => void }>): CollectionAnatomy<TriageJobPiece> {
+export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, onOpen }: RowsProps & Readonly<{ onOpen: (task: TriageJobTask) => void }>): CollectionAnatomy<TriageJobPieceRow> {
   const { text } = words;
   const phases = React.useMemo(() => new Map(model.phases.map(phase => [phase.key, phase.task?.title])), [model]);
   return React.useMemo(() => {
     const line = (piece: TriageJobPiece) => [phases.get(piece.phaseKey), words.pieceLine(piece, doerOf?.(piece))]
       .filter(part => part !== undefined && part !== '').join(' · ');
-    const facts = (piece: TriageJobPiece, lines: number) => {
+    const facts = (piece: TriageJobPieceRow, lines: number) => {
       const who = renderWho(piece);
       const said = line(piece);
-      return who === null && said === '' ? null : (
+      return who === null && said === '' && piece.designation === undefined ? null : (
         <Row gap="small" align="center" style={LINE}>
           {who}
+          <TriageJobOutsideMark task={piece} designation={piece.designation} followed={said !== ''} />
           {said === '' ? null : <Stack style={LINE}><Text variant="meta" tone="secondary" value={said} numberOfLines={lines} /></Stack>}
         </Row>
       );
@@ -54,7 +75,7 @@ export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, onOp
       card: { dense: true, emptyNarrow: true, facts: piece => facts(piece, 2), footer: { heightAtNormalText: 28,
         render: piece => piece.group === 'ready_for_review' || piece.group === 'needs_you' ? <TriageJobPieceStep piece={piece} words={words} onOpen={onOpen} /> : null } },
       needsYou: piece => piece.group === 'needs_you' ? { unopened: true } : null,
-      accessibilityLabel: piece => [piece.title, words.group[piece.group], line(piece)].filter(part => part !== '').join(', '),
+      accessibilityLabel: piece => [piece.title, piece.designation, words.group[piece.group], line(piece)].filter(Boolean).join(', '),
     };
   }, [doerOf, onOpen, phases, renderWho, text, words]);
 }
@@ -70,7 +91,7 @@ export function TriageJobRows(props: RowsProps & Readonly<{
   onSeeAll?: () => void;
 }>): React.ReactElement {
   const { pieces, onOpen, words } = props;
-  const collection = useHappierCollection<TriageJobPiece>({
+  const collection = useHappierCollection<TriageJobPieceRow>({
     items: pieces, keyOf: piece => piece.key, openKey: null, expandable: false,
     onOpenChange: key => {
       const piece = pieces.find(candidate => candidate.key === key);
@@ -84,7 +105,7 @@ export function TriageJobRows(props: RowsProps & Readonly<{
         <Text variant="label" tone="secondary" value={String(props.total)} />
         {props.note === undefined ? null : <Stack grow align="flex-end"><Text variant="meta" tone="secondary" value={props.note} /></Stack>}
       </Row>
-      <Collection model={collection} anatomy={useTriageJobPieceAnatomy(props)} accessibilityLabel={props.title}
+      <Collection model={collection} anatomy={useTriageJobPieceAnatomy(props)} useRowItem={useTriageJobPieceRow} accessibilityLabel={props.title}
         presentation="list" scroll="page" detail="none" withinSection minListWidth={280} minDetailWidth={320} preferredListRatio={1} />
       {props.onSeeAll === undefined ? null
         : <TriageJobQuietRow title={words.text('plugins.triage.tasks.job.seeAll', 'See all {count}', { count: props.total })} onPress={props.onSeeAll} />}

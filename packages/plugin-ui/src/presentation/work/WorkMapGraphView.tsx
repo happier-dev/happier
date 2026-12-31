@@ -122,7 +122,7 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
         framePadding={0}
         scale={1}
         rootSequencePosition={undefined}
-        leading={view.renderLeading?.(node) ?? (group && button
+        leading={view.renderLeading?.(node, narrow) ?? (group && button
           ? <HappierDisclosureChevron expanded={expanded} color={theme.colors.secondaryText} size={12} /> : null)}
         rowDecoration={view.renderRowDecoration?.(node)}
         {...(group ? { labelRole: 'mapGroupHeading' as const, rowStyle: GROUP_ROW_STYLE } : {})}

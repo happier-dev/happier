@@ -334,6 +334,31 @@ describe('pieces and agents in the views of a Session’s work', () => {
         await phone.unmount();
     }, 180_000);
 
+    it('puts a piece with only a finished prerequisite in Now alongside other available work', async () => {
+        const { projectWork } = await import('./workProjection');
+        const { SessionWorkFlow } = await import('./SessionWorkFlow');
+        const open = (id: string, blockedBy: WorkPieceSource['blockedBy'] = []): WorkPieceSource => ({
+            ...task(id, 'unstarted'), classification: { state: 'unstarted', readiness: { ready: true } }, blockedBy,
+        });
+        const projection = projectWork({
+            sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+            agentEntries: [], pieceSources: [
+                open('Next available', [{ ownerAccountId: 'nora', taskId: 'Settled prerequisite' }]),
+                open('Other available'), task('Settled prerequisite', 'completed'),
+            ],
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        const phone = await renderScreen(<SessionWorkFlow projection={projection} onOpenItem={() => {}} />);
+        try {
+            await React.act(async () => phone.findHostByTestId('session-work-flow')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 600 } } }));
+            const text = phone.getTextContent();
+            expect(text).toContain('Next available');
+            expect(text).toContain('Other available');
+            expect(text).toContain('stepIn.flow.now');
+            expect(text).not.toContain('stepIn.flow.afterThat');
+        } finally { await phone.unmount(); }
+    });
+
     it('has the List over the whole width too, where whoever gave no word stands first and Flow leads to them', async () => {
         const { projectWork } = await import('./workProjection');
         const { SessionWorkMapDetailsView } = await import('./SessionWorkMapDetailsView');

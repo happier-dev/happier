@@ -22,6 +22,7 @@ import { useSessionWorkSources } from './sessionWorkSources';
 import { SessionWorkMapView } from './SessionWorkMapView';
 import { SessionWorkBoard } from './SessionWorkBoard';
 import { SessionWorkFlow } from './SessionWorkFlow';
+import { hasWorkFlow } from './workFlow';
 import { SessionWorkList } from './SessionWorkList';
 import { SessionWorkOverview } from './SessionWorkOverview';
 import { SessionWorkTimeline } from './SessionWorkTimeline';
@@ -93,7 +94,7 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     useWorkReportContentDemand(projection?.sessions, props.serverId, presented);
     const lifetime = useSessionViewerSourceAccountLifetime() ?? null;
     const [preferred, setView] = useWorkViewPreference(lifetime?.scope ?? null, props.sessionId, 'board');
-    const hasFlow = (projection?.pieceDependencyEdges.length ?? 0) > 0;
+    const hasFlow = hasWorkFlow(projection);
     const view = preferred === 'list' || preferred === 'map' || preferred === 'timeline' || (preferred === 'flow' && hasFlow) ? preferred : 'board';
     const { show, filter: showFilter } = useWorkShow(projection, lifetime?.scope ?? null, props.sessionId);
     const shownWork = React.useMemo(() => projection && filterWorkProjection(projection, show), [projection, show]);

@@ -144,7 +144,7 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
   /** The status slot, trailing the label (a `HappierWorkStatusWord`, a glyph). */
   renderStatus?: (node: TNode) => ReactNode;
   /** The node's mark (an Agent mark, an avatar, a glyph), leading the card. */
-  renderLeading?: (node: TNode) => ReactNode;
+  renderLeading?: (node: TNode, narrow?: boolean) => ReactNode;
   /** An inset decoration behind the contents of the row. It does not participate in row layout. */
   renderRowDecoration?: (node: TNode) => ReactNode;
   /** One quiet line under the label (engine · machine, "round 1 of up to 3"). */

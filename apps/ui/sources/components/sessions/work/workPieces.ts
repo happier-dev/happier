@@ -42,6 +42,8 @@ export type WorkPieceSource = Readonly<{
     savedFrom?: Exclude<WorkPieceRef, { kind: 'task' }>;
     /** The part of the job it belongs to: the Task above it. */
     phase?: WorkPiecePhase;
+    /** A saved phase is a Flow node without a Work card. */
+    flowGroup?: true;
     picture?: WorkPiecePicture;
     /** The Task or invocation owner’s count of downstream work this piece holds. */
     heldCount?: number;
@@ -75,6 +77,9 @@ export type WorkPieceProjection = Readonly<{
     highestPieceDependencies: readonly WorkPiece[];
     /** Direct Task dependencies between pieces in this projection, from blocker to dependent. */
     pieceDependencyEdges: readonly WorkPieceDependencyEdge[];
+    /** Present when the authorized saved Tasks include phase records. */
+    flowPhases?: readonly WorkPiecePhase[];
+    phaseDependencyEdges?: readonly WorkPieceDependencyEdge[];
 }>;
 
 export const EMPTY_WORK_PIECE_PROJECTION: WorkPieceProjection = Object.freeze({
@@ -151,12 +156,17 @@ export function projectWorkPieces(
             || open.kind === 'workflow_run') && open.runId) runWorkers.set(open.runId, worker.key);
     }
 
+    const phaseByKey = new Map<string, WorkPieceSource>();
     const piecesByKey = new Map<string, Readonly<{ source: WorkPieceSource; group: PieceGroup }>>();
     const keyByOrigin = new Map<string, string>();
     for (const source of sources) {
+        const key = readWorkPieceKey(source.ref);
+        if (source.flowGroup) {
+            phaseByKey.set(key, source);
+            continue;
+        }
         const group = resolvePieceGroup(source.classification);
         if (group === null) continue;
-        const key = readWorkPieceKey(source.ref);
         piecesByKey.set(key, { source, group });
         if (source.ref.kind === 'task' && source.savedFrom) keyByOrigin.set(readWorkPieceKey(source.savedFrom), key);
     }
@@ -190,11 +200,11 @@ export function projectWorkPieces(
             ...(source.pause === undefined ? {} : { pause: source.pause, pauseReason: source.pauseReason, pausedByMe: source.pausedByMe }),
         });
     }
-    if (rows.length === 0) return EMPTY_WORK_PIECE_PROJECTION;
+    if (rows.length === 0 && phaseByKey.size === 0) return EMPTY_WORK_PIECE_PROJECTION;
 
     const rowByKey = new Map(rows.map(row => [row.key, row]));
-    const blockersOf = (key: string) => [...new Set(piecesByKey.get(key)?.source.blockedBy?.map(address => readWorkPieceKey({ ...address, kind: 'task' })))]
-        .flatMap(blocker => rowByKey.get(blocker) ?? []);
+    const blockerKeys = (source: WorkPieceSource | undefined) => new Set(source?.blockedBy?.map(address => readWorkPieceKey({ ...address, kind: 'task' })));
+    const blockersOf = (key: string) => [...blockerKeys(piecesByKey.get(key)?.source)].flatMap(blocker => rowByKey.get(blocker) ?? []);
     const pieces = retainKeyedRows(previous?.pieces, rows.map((row): WorkPiece => {
         const [first, ...more] = row.group === 'waiting' ? blockersOf(row.key).filter(({ group }) => group !== 'done') : [];
         return first === undefined ? row : { ...row, waitsFor: { title: first.title, more: more.length },
@@ -202,6 +212,12 @@ export function projectWorkPieces(
             ...(row.cause === undefined && more.length === 0 ? { cause: readWorkPieceWait(first.key, first.title) } : {}) };
     }), pieceKey);
     const dependencyEdges: WorkPieceDependencyEdge[] = [];
+    const phaseEdges: WorkPieceDependencyEdge[] = [];
+    for (const [to, source] of phaseByKey) {
+        for (const from of blockerKeys(source)) {
+            if (phaseByKey.has(from) || rowByKey.has(from)) phaseEdges.push({ from, to });
+        }
+    }
     const piecesByWorkerKey = new Map<string, WorkPiece[]>();
     const counts: Partial<Record<PieceGroup, number>> = {};
     const dependencies: WorkPiece[] = [];
@@ -212,7 +228,10 @@ export function projectWorkPieces(
             if (workerPieces) workerPieces.push(piece);
             else piecesByWorkerKey.set(workerKey, [piece]);
         }
-        for (const blocker of blockersOf(piece.key)) dependencyEdges.push({ from: blocker.key, to: piece.key });
+        for (const from of blockerKeys(piecesByKey.get(piece.key)?.source)) {
+            if (rowByKey.has(from)) dependencyEdges.push({ from, to: piece.key });
+            else if (phaseByKey.has(from)) phaseEdges.push({ from, to: piece.key });
+        }
         if ((piece.heldCount ?? 0) > 0) dependencies.push(piece);
     }
     const byWorker = new Map<string, readonly WorkPiece[]>();
@@ -225,6 +244,10 @@ export function projectWorkPieces(
         pieceCounts: retainShallow(previous?.pieceCounts, counts),
         highestPieceDependencies: retainShallow(previous?.highestPieceDependencies, dependencies),
         pieceDependencyEdges: retainDeep(previous?.pieceDependencyEdges, dependencyEdges),
+        ...(phaseByKey.size === 0 ? {} : {
+            flowPhases: retainDeep(previous?.flowPhases, [...phaseByKey].map(([key, { title }]) => ({ key, title }))),
+            phaseDependencyEdges: retainDeep(previous?.phaseDependencyEdges, phaseEdges),
+        }),
     };
 }
 

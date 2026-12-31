@@ -250,10 +250,22 @@ export function projectSessionWorkTaskPieces(taskItems: PresentedSessionTaskItem
     return linkedRefs.flatMap((ref): WorkPieceSource[] => {
         if (ref.kind !== 'task') return [];
         const item = items.get(buildWorkBoardItemKeyV1(ref));
-        if (!item?.task || item.task.group) return [];
-        return [projectSessionWorkTaskPiece({
-            ...item.task, title: item.title, state: item.task.state ?? item.category ?? undefined,
+        if (!item?.task) return [];
+        const { parent, group, ...task } = item.task;
+        if (group && parent === undefined) return [];
+        const parentTask = parent && items.get(buildWorkBoardItemKeyV1({
+            ...ref, qualifiedId: { ...ref.qualifiedId, id: parent.itemId },
+        }))?.task;
+        const piece = projectSessionWorkTaskPiece({
+            ...task,
+            ...(parentTask === undefined ? { parent } : {}),
+            title: item.title, state: task.state ?? item.category ?? undefined,
             href: item.page === undefined ? undefined : readWorkItemTaskHref(ref.pluginId, item.page),
-        }, taskItems.sessionId, taskItems.scope.accountId)];
+        }, taskItems.sessionId, taskItems.scope.accountId);
+        if (group) return [{ ...piece, flowGroup: true }];
+        if (parentTask?.group && parentTask.parent && parent) return [{
+            ...piece, phase: { key: readWorkPieceKey({ kind: 'task', ...parentTask.address }), title: parent.title },
+        }];
+        return [piece];
     });
 }

@@ -85,6 +85,7 @@ import { showPutUnderSessionModal } from './PutUnderSessionModal';
 import { SessionCrewRowSheet } from './SessionCrewRowSheet';
 import { SessionWorkBoard, WorkAskingCauses } from './SessionWorkBoard';
 import { SessionWorkFlow } from './SessionWorkFlow';
+import { hasWorkFlow } from './workFlow';
 import { SessionWorkOverview } from './SessionWorkOverview';
 import { SessionWorkProgress } from './SessionWorkProgress';
 import { WORK_MESSAGE_FIELD_SPACE, WorkMessageField } from './WorkMessageField';
@@ -331,7 +332,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const [chosenView, setView] = useWorkViewPreference(lifetime?.scope ?? null, props.sessionId,
         projection && selectWorkPieces(projection, 'everything').defaultView === 'board' ? 'board' : 'list');
     // Flow is there while something waits for something else.
-    const hasFlow = (projection?.pieceDependencyEdges.length ?? 0) > 0;
+    const hasFlow = hasWorkFlow(projection);
     const preferredView = chosenView === 'flow' && !hasFlow ? 'board' : chosenView;
     const { show, filter: showFilter, count: shownCount } = useWorkShow(projection, lifetime?.scope ?? null, props.sessionId);
     const shownWork = React.useMemo(() => projection && filterWorkProjection(projection, show), [projection, show]);

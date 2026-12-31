@@ -219,6 +219,8 @@ export type CollectionField<Item> = Readonly<{
 
 type CollectionBylineLayout = Readonly<{
   fieldColumns: boolean;
+  /** In Flow, whether the graph draws a stacked card with a subtitle. */
+  narrow?: boolean;
   shownColumnKeys?: ReadonlySet<string>;
   /** Column keys the person hid. Only wide rows receive them: a phone's summary keeps every fact. */
   hiddenColumnKeys?: ReadonlySet<string>;

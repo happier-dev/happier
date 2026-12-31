@@ -34,3 +34,5 @@ export {
 export { readTodoReturnAcceptanceV1 } from '@happier-dev/protocol/todos/todoLinkedTaskV1';
 
 export { admitSelectedTaskStartsV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+
+export { validateTodoGraphV1 } from '@happier-dev/protocol/todos/todoReadinessGraphV1';

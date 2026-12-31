@@ -112,7 +112,8 @@ export function CollectionFlow<Item>(props: Readonly<{
   }, [title, useRowItem]);
   const accessibilityLabelForNode = useCallback((node: FlowNode<Item>) => accessibilityLabel(node.item), [accessibilityLabel]);
   const isNodeDisabled = useCallback((node: FlowNode<Item>) => !props.navigationKeyIndexByKey.has(node.nodeId), [props.navigationKeyIndexByKey]);
-  const renderLeading = useCallback((node: FlowNode<Item>) => glyph(node.item), [glyph]);
+  const renderLeading = useCallback((node: FlowNode<Item>, narrow?: boolean) =>
+    glyph(node.item, narrow === undefined ? undefined : { fieldColumns: false, narrow }), [glyph]);
   const renderStatus = useCallback((node: FlowNode<Item>) => titleMeta?.(node.item) ?? signal?.(node.item), [signal, titleMeta]);
   const { emphasisOf, isQuiet, toneOf } = options ?? {};
   const presentNode = useMemo(() => toneOf === undefined && emphasisOf === undefined && isQuiet === undefined ? undefined

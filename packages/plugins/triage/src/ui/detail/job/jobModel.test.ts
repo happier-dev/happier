@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../internalTasks/identity.js';
 import { projectInternalTaskSessionLinks, type TaskList } from '../../../internalTasks/source.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
-import { buildTriageJob, buildTriageJobContext, phaseNeighbours, readTriageTaskPlaceV1 } from './jobModel.js';
+import { buildTriageJob, buildTriageJobContext, phaseNeighbours, previewTriageJobConnection, readTriageTaskPlaceV1 } from './jobModel.js';
 
 export const scope = { serverId: 'home', accountId: 'owner' };
 export const ref = (id: string, owner?: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, owner) });
@@ -14,6 +14,20 @@ export const inventory = (todos: TaskList['todos']): TaskList => ({
 });
 
 describe('Triage job model', () => {
+  it('defers a drag hint to the writer when a blocker is unreadable', () => {
+    const list = inventory([
+      task('job', { group: true }), task('source', { parentId: 'job' }),
+      task('target', { parentId: 'job', state: 'started', blockedBy: ['hidden'] }),
+    ]);
+    const model = buildTriageJob(list, ref('job'))!;
+    const source = triageEntryRowKey(ref('source'));
+    const target = triageEntryRowKey(ref('target'));
+    expect(previewTriageJobConnection(model, source, target)).toBeNull();
+
+    const visible = buildTriageJob(inventory([...list.todos, task('hidden')]), ref('job'))!;
+    expect(previewTriageJobConnection(visible, source, target)).toBe('task_blocker_added_after_start');
+  });
+
   it('links a returned Session from the Task and its job only in its own Account and without a Run or claim', () => {
     const assignee = { kind: 'session', sessionId: 'helper' } as const;
     const returned = { parentId: 'job', assignee, lastReturned: { by: { sessionId: 'helper' }, version: 1 } };

@@ -2,21 +2,24 @@ import * as React from 'react';
 import {
   Collection, Row, Stack, Text, useHappierCollection, type CollectionAnatomy, type CollectionProps,
 } from '@happier-dev/plugin-ui';
-import { PieceMark, PiecePictureMini } from '@happier-dev/plugin-ui/components';
+import { isFinishedTaskFlowState, PieceMark, PiecePictureMini } from '@happier-dev/plugin-ui/components';
 import { taskWriteMessage } from '../../taskWriteMessage.js';
-import type { TriageJobModel, TriageJobPhase, TriageJobPiece, TriageJobTask } from './jobModel.js';
+import { previewTriageJobConnection, readTriageJobFlow, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
-import { TRIAGE_JOB_ROW_MARK_PX } from './JobRows.js';
-import { TriageJobQuietRow } from './JobRows.js';
+import { usePublishedTriageDesignation } from '../../list/rowBylinePublication.js';
+import { TRIAGE_JOB_ROW_MARK_PX, TriageJobOutsideMark, TriageJobQuietRow } from './JobRows.js';
 import { triageJobPhaseMarks, type TriageJobWords } from './jobWords.js';
 
-type FlowItem = Readonly<{ kind: 'phase'; phase: TriageJobPhase; task: TriageJobTask }> | Readonly<{ kind: 'piece'; task: TriageJobPiece }>;
-type Edge = Readonly<{ from: string; to: string }>;
-const FINISHED: ReadonlySet<TriageJobPiece['group']> = new Set(['done', 'canceled']);
+type FlowItem = Readonly<{ designation?: string }> & (Readonly<{ kind: 'phase'; phase: TriageJobPhase; task: TriageJobTask }> | Readonly<{ kind: 'piece'; task: TriageJobPiece }>);
 const NO_GROUPS: ReadonlySet<string> = new Set();
 
 const keyOf = (item: FlowItem) => item.task.key;
 const titleOf = (item: FlowItem) => item.task.title;
+
+function useFlowItem(item: FlowItem): FlowItem {
+  const designation = usePublishedTriageDesignation(item.kind === 'piece' ? item.task.outsideRef : undefined);
+  return React.useMemo(() => designation === null ? item : { ...item, designation }, [designation, item]);
+}
 
 /** What waits for what, phase by phase: a closed phase is one box with its small picture, an open one shows its Tasks. */
 export function TriageJobFlow(props: Readonly<{
@@ -31,14 +34,21 @@ export function TriageJobFlow(props: Readonly<{
   const { model, words, visible, onOpen, renderWho, editing, narrow } = props;
   const { text, count } = words;
   const [showDone, setShowDone] = React.useState(false);
-  const items = React.useMemo(() => model.phases.flatMap((phase): FlowItem[] => {
-    const begun = phase.pieces.some(piece => !FINISHED.has(piece.group));
-    const pieces = phase.pieces.filter(piece => visible(piece) && (showDone || !begun || !FINISHED.has(piece.group)));
-    return [
-      ...(phase.task === null || (pieces.length === 0 && phase.pieces.length > 0) ? [] : [{ kind: 'phase' as const, phase, task: phase.task }]),
-      ...pieces.map(task => ({ kind: 'piece' as const, task })),
-    ];
-  }), [model, showDone, visible]);
+  const projection = readTriageJobFlow(model);
+  const items = React.useMemo(() => {
+    const byId = new Map(model.phases.map(phase => [phase.key, phase]));
+    const byPiece = new Map(model.pieces.map(piece => [piece.key, piece]));
+    return projection.rows.flat().flatMap(({ id, members }): FlowItem[] => {
+      const phase = byId.get(id ?? model.root.key)!;
+      const tasks = members.map(key => byPiece.get(key)!);
+      const begun = tasks.some(piece => !isFinishedTaskFlowState(piece.group));
+      const pieces = tasks.filter(piece => visible(piece) && (showDone || !begun || !isFinishedTaskFlowState(piece.group)));
+      return [
+        ...(phase.task === null || (pieces.length === 0 && phase.pieces.length > 0) ? [] : [{ kind: 'phase' as const, phase, task: phase.task }]),
+        ...pieces.map(task => ({ kind: 'piece' as const, task })),
+      ];
+    });
+  }, [model, projection, showDone, visible]);
   // A column whose Tasks all stepped aside leaves no gap.
   const columns = React.useMemo(() => {
     const byPhase = new Map<string, Set<number>>();
@@ -46,10 +56,7 @@ export function TriageJobFlow(props: Readonly<{
     return new Map([...byPhase].map(([key, used]) => [key, [...used].sort((left, right) => left - right)]));
   }, [items]);
   const tasks = React.useMemo(() => new Map(items.map(item => [keyOf(item), item])), [items]);
-  const edges = React.useMemo(() => items.flatMap((item): Edge[] => {
-    const { after } = item.kind === 'phase' ? item.phase : item.task;
-    return after.filter(key => tasks.has(key)).map(from => ({ from, to: keyOf(item) }));
-  }), [items, tasks]);
+  const edges = React.useMemo(() => projection.edges.filter(({ from, to }) => tasks.has(from) && tasks.has(to)), [projection, tasks]);
 
   const [openGroups, setOpenGroups] = React.useState<ReadonlySet<string>>(NO_GROUPS);
   const collection = useHappierCollection<FlowItem>({
@@ -60,12 +67,19 @@ export function TriageJobFlow(props: Readonly<{
     },
   });
   const anatomy = React.useMemo<CollectionAnatomy<FlowItem>>(() => ({
-    glyph: item => item.kind === 'phase' ? null : <PieceMark state={item.task.group} size={TRIAGE_JOB_ROW_MARK_PX} />,
+    glyph: (item, layout) => {
+      if (item.kind === 'phase') return null;
+      const mark = <PieceMark state={item.task.group} size={TRIAGE_JOB_ROW_MARK_PX} />;
+      return layout?.narrow === true || item.designation === undefined ? mark : <Row gap="small" align="center">
+        {mark}
+        <TriageJobOutsideMark task={item.task} designation={item.designation} followed />
+      </Row>;
+    },
     columnTitles: { title: text('plugins.triage.tasks.job.task', 'Task') },
     title: titleOf,
     titleMeta: item => item.kind !== 'phase' ? renderWho(item.task) : item.phase.pieces.length === 0 ? null : <PhaseMini phase={item.phase} />,
-    accessibilityLabel: item => [item.task.title, item.kind === 'phase' ? words.phaseCount(item.phase) : words.group[item.task.group], noteOf(item, words)]
-      .filter(part => part !== '').join(', '),
+    accessibilityLabel: item => [item.task.title, item.designation, item.kind === 'phase' ? words.phaseCount(item.phase) : words.group[item.task.group], noteOf(item, words)]
+      .filter(Boolean).join(', '),
   }), [renderWho, text, words]);
   const connect = editing?.connect;
   const flow = React.useMemo<NonNullable<CollectionProps<FlowItem>['flow']>>(() => ({
@@ -88,13 +102,17 @@ export function TriageJobFlow(props: Readonly<{
     },
     renderSubtitle: item => {
       const note = item.kind === 'phase' ? words.phaseCount(item.phase) : noteOf(item, words);
-      return note === '' ? null : <Text variant={item.kind === 'phase' ? 'body' : 'meta'} tone="secondary" value={note} numberOfLines={1} />;
+      const line = note === '' ? null : <Text variant={item.kind === 'phase' ? 'body' : 'meta'} tone="secondary" value={note} numberOfLines={1} />;
+      return item.designation === undefined ? line : <Row gap="small" align="center">
+        <TriageJobOutsideMark task={item.task} designation={item.designation} followed={line !== null} />
+        {line}
+      </Row>;
     },
     ...(connect === undefined ? {} : {
       onConnect: (from, to) => connect(tasks.get(to)!.task, tasks.get(from)!.task, true),
       onDisconnect: (from, to) => connect(tasks.get(to)!.task, tasks.get(from)!.task, false),
       refuse: (from, to) => {
-        const reason = refusal(model, from, to);
+        const reason = previewTriageJobConnection(model, from, to);
         return reason === null ? null : taskWriteMessage(text, { kind: 'refused', reason });
       },
       removeLabel: text('plugins.triage.tasks.job.removeLine', 'Remove this line'),
@@ -102,8 +120,8 @@ export function TriageJobFlow(props: Readonly<{
   }), [columns, connect, edges, model, openGroups, tasks, text, words]);
   const closed = openGroups.size === 0 && items.some(item => item.kind === 'phase');
   // Finished Tasks step aside while others are open: they wait for nothing, and what waited for them can go on.
-  const aside = closed ? 0 : model.phases.filter(phase => (phase.task === null || openGroups.has(phase.key)) && phase.pieces.some(piece => !FINISHED.has(piece.group)))
-    .reduce((sum, phase) => sum + phase.pieces.filter(piece => visible(piece) && FINISHED.has(piece.group)).length, 0);
+  const aside = closed ? 0 : model.phases.filter(phase => (phase.task === null || openGroups.has(phase.key)) && phase.pieces.some(piece => !isFinishedTaskFlowState(piece.group)))
+    .reduce((sum, phase) => sum + phase.pieces.filter(piece => visible(piece) && isFinishedTaskFlowState(piece.group)).length, 0);
   return <Stack gap="small">
     {closed ? <Text tone="secondary"
       value={text('plugins.triage.tasks.job.flowHint', 'Press a phase to see its Tasks, and what waits for what.')} />
@@ -112,7 +130,7 @@ export function TriageJobFlow(props: Readonly<{
     {aside === 0 ? null : <TriageJobQuietRow mark={<PieceMark state="done" size={TRIAGE_JOB_ROW_MARK_PX} />} onPress={() => setShowDone(!showDone)} title={showDone
       ? count('tasks.job.doneHide', aside, { one: 'Hide the {count} that is done', other: 'Hide the {count} that are done' })
       : count('tasks.job.doneBefore', aside, { one: '{count} done before this', other: '{count} done before this' })} />}
-    <Collection model={collection} anatomy={anatomy} accessibilityLabel={text('plugins.triage.tasks.job.viewFlow', 'Flow')}
+    <Collection model={collection} anatomy={anatomy} useRowItem={useFlowItem} accessibilityLabel={text('plugins.triage.tasks.job.viewFlow', 'Flow')}
     presentation="flow" flow={flow} scroll="page" detail="none" minListWidth={280} minDetailWidth={320} preferredListRatio={1}
     empty={<Text tone="secondary" value={text('plugins.triage.tasks.job.noneFound', 'No Task fits this.')} />} />
   </Stack>;
@@ -126,27 +144,3 @@ function noteOf(item: FlowItem, words: TriageJobWords): string {
 const PhaseMini = React.memo(function PhaseMini({ phase }: Readonly<{ phase: TriageJobPhase }>) {
   return <PiecePictureMini marks={React.useMemo(() => triageJobPhaseMarks(phase), [phase])} />;
 });
-
-/** What the drop would be told by the Task owner, said while the line is still in the hand. The owner decides. */
-function refusal(model: TriageJobModel, from: string, to: string): 'task_dependency_cycle' | 'task_blocker_added_after_start' | null {
-  const phases = new Map(model.phases.map(phase => [phase.key, phase]));
-  const pieces = new Map(model.pieces.map(piece => [piece.key, piece]));
-  const reached = new Set<string>();
-  const pending = [from];
-  while (pending.length > 0) {
-    const key = pending.pop()!;
-    if (key === to) return 'task_dependency_cycle';
-    if (reached.has(key)) continue;
-    reached.add(key);
-    const phase = phases.get(key);
-    const piece = pieces.get(key);
-    // A phase is finished by its Tasks, and a Task waits for whatever its phase waits for.
-    if (phase !== undefined) pending.push(...phase.after, ...phase.pieces.map(child => child.key));
-    if (piece !== undefined) {
-      if (piece.phaseKey === to) return 'task_dependency_cycle';
-      pending.push(...piece.after, ...(phases.get(piece.phaseKey)?.after ?? []));
-    }
-  }
-  const target = pieces.get(to);
-  return target !== undefined && target.state !== 'unstarted' ? 'task_blocker_added_after_start' : null;
-}

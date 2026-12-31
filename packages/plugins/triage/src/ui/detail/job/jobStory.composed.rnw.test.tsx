@@ -18,6 +18,8 @@ import { INTERNAL_TASK_SOURCE_V1 } from '../../../internalTasks/identity.js';
 import { editInternalTask, getInternalTask, INTERNAL_TASK_DRAFT_V1, internalTaskRef, transitionInternalTask, type TaskList } from '../../../internalTasks/source.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../../composer/openEntryDetails.js';
 import { TriageTaskStory, TriageTaskTopScope } from '../taskStory.js';
+import { TriageRowBylinePublication } from '../../list/rowBylinePublication.js';
+import { triageEntryRowKey } from '../../../projection/listWindow.js';
 import { TriageJobNoticeSeat } from './JobNotice.js';
 import { useTriageJob, type TriageJobRead } from './useTriageJob.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
@@ -65,7 +67,8 @@ function TaskPageYes({ job, prepare, onApplied }: { job: TriageJobRead; prepare:
 
 const waitsForAnother: Task['readiness'] = { ready: false, reason: 'blocker_not_terminal' };
 
-async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>, firstList?: 'fails' | 'never answers', narrow = false) {
+async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>, firstList?: 'fails' | 'never answers', narrow = false,
+  rows: React.ContextType<typeof TriageRowBylinePublication> = null) {
   const scope = { serverId: 'home', accountId: viewer };
   let todos = [...inventory];
   let listener: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
@@ -151,13 +154,13 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     const inventory = useTriageTaskInventory(entryRef.entryId);
     const job = useTriageJob({ entryRef, inventory });
     const prepareOwnAccept: OwnAccept = React.useRef(undefined);
-    return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} prepare={prepareOwnAccept} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TaskStoryPage narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion} prepareOwnAccept={prepareOwnAccept}
+    return <TriageRowBylinePublication.Provider value={rows}><TriageJobNoticeSeat foot={null}><TaskPageYes job={job} prepare={prepareOwnAccept} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TaskStoryPage narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion} prepareOwnAccept={prepareOwnAccept}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: { title: 'Blocked by', empty: (relations?.blockedBy ?? []).length === 0, list: (_placement: unknown, needs?: TriageTaskRelationInJobV1) => <><Text value="Task blockers" />{needs?.create === undefined ? null
           : <RelationList accessibilityLabel="Needs" entries={[]} add={{ label: needs.addLabel, choices: [], create: needs.create, onAdd() {} }} />}</> }, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
           : { title: 'Sub-tasks', list: () => <Text value="Task relations" /> } } }}
-      notes={<Text value="Source notes" />} renderAgentStep={() => null} onApplied={onApplied} /></TriageJobNoticeSeat>;
+      notes={<Text value="Source notes" />} renderAgentStep={() => null} onApplied={onApplied} /></TriageJobNoticeSeat></TriageRowBylinePublication.Provider>;
   });
   const dataClient = { async watchAccountData(selection, next) {
     expect(selection).toEqual({ kind: 'internalTasks' });
@@ -563,6 +566,53 @@ it('says under each finished Task when that was, the latest first, and folds a l
     await pressLabel('3 more');
     expect(tasks()).toContain('Finished 1');
     expect(tasks()).not.toContain('more');
+  } finally { await ui.dispose(); }
+});
+
+it('preserves the published issue number in List, Board and Flow for the Task that names it', async () => {
+  const about = { source: { pluginId: 'happier.linear', localId: 'linear-issues' }, kindId: 'issue',
+    collisionScope: 'linear', entryId: '09b71e77-fa1d-40c5-b1a4-863aaac19b93' };
+  const tracked = task('tracked', 'Repair checkout', { parentId: job.id, about });
+  const plain = task('plain', 'Write the help', { parentId: job.id });
+  const hidden = task('hidden', 'Check the logs', { parentId: job.id, about: { ...about, entryId: 'hidden-outside-address' } });
+  const key = triageEntryRowKey(about);
+  const published = { entryRef: about, key, designation: 'SHOP-31', scopeLabel: 'Shop' };
+  const listeners = new Set<() => void>();
+  let readable = true;
+  const ui = await openStory(job, [job, tracked, plain, hidden], 'owner', undefined, undefined, false, {
+    readRow: ref => ref === key && readable ? published : undefined,
+    subscribeRow: (ref, listener) => {
+      if (ref !== key) return () => {};
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  });
+  const expectMarks = (container: HTMLElement) => {
+    const row = (item: Task) => {
+      const itemRow = container.querySelector(`[aria-label^="${item.title},"]`);
+      expect(itemRow, item.title).not.toBeNull();
+      return itemRow!;
+    };
+    expect(row(tracked).getAttribute('aria-label')).toContain('SHOP-31');
+    expect(row(plain).getAttribute('aria-label')).not.toContain('SHOP-31');
+    expect(row(hidden).getAttribute('aria-label')).not.toContain('SHOP-31');
+    // Board separates the card's visual contents from its press target.
+    expect(container.textContent).toContain('SHOP-31');
+    expect(container.textContent).not.toContain(about.entryId);
+    expect(container.textContent).not.toContain('hidden-outside-address');
+  };
+  try {
+    expectMarks(section('triage-job-sub-tasks'));
+    await pressLabel('Board');
+    expectMarks(section('triage-job-sub-tasks'));
+    await pressLabel('Flow');
+    await measure('collection-flow');
+    expectMarks(section('collection-flow'));
+    await act(async () => {
+      readable = false;
+      listeners.forEach(listener => listener());
+    });
+    expect(section('collection-flow').textContent).not.toContain('SHOP-31');
   } finally { await ui.dispose(); }
 });
 
@@ -1011,6 +1061,31 @@ it.each(['a new name', 'a new Task'])('says that the Home is out of reach and ke
     expect(section('triage-job-sub-tasks').textContent).toContain('Can’t reach this Home');
     expect(section('triage-job-sub-tasks').textContent).not.toMatch(/could not save|couldn’t be saved/i);
     expect(field.isConnected && field.value).toBe('Try it twice');
+  } finally { await ui.dispose(); }
+});
+
+it('does not refuse an existing dependency on a Task that already started', async () => {
+  const outline = task('outline', 'Outline', { parentId: job.id });
+  const draft = task('draft', 'Draft', { parentId: job.id, blockedBy: [outline.id], state: 'started' });
+  const ui = await openStory(job, [job, outline, draft]);
+  const node = (item: Task) => document.querySelector<HTMLElement>(`[data-testid*="-node-"][aria-label^="${item.title},"]`)!;
+  const key = (item: Task, value: string) => act(async () => {
+    node(item).focus();
+    node(item).dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: value }));
+  });
+  try {
+    await pressLabel('Flow');
+    await measure('collection-flow');
+    await key(outline, 'c');
+    await key(outline, 'ArrowRight');
+    expect(document.activeElement).toBe(node(draft));
+    expect(section('collection-flow').textContent).not.toMatch(/work on it has begun/i);
+    await key(draft, 'Escape');
+    await key(draft, 'c');
+    await key(draft, 'ArrowLeft');
+    expect(document.activeElement).toBe(node(outline));
+    expect(section('collection-flow').textContent).toMatch(/wait for each other/i);
+    await key(outline, 'Escape');
   } finally { await ui.dispose(); }
 });
 

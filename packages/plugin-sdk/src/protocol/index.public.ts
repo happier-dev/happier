@@ -381,3 +381,5 @@ export {
     ProtocolSessionDefaultWorktreeValueV1Schema,
     ProtocolSettingsGetOutputV1Schema,
 } from './launchProfilePreferences.js';
+
+export { validateTodoGraphV1 } from './taskClaims.js';

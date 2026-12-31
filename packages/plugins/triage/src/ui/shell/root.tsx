@@ -2,6 +2,7 @@ import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { readTriageListSortFieldsV1, selectTriageListSourcesV1 } from '../../projection/listSort.js';
 import * as React from 'react';
 import { createTriageListPublicationV1 } from '../list/publication.js';
+import { TriageRowBylinePublication } from '../list/rowBylinePublication.js';
 import { triageTaskStatusGroups } from '../list/taskGroupMembership.js';
 import { useTriageTaskGroupDisclosure } from './taskGroupDisclosure.js';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
@@ -2969,6 +2970,13 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     readItem: listPublication.getItem,
     projectPin: (row: TriageListRowV1) => projectTriageWindowRow(row, pinsByEntry, { text }),
   }), [window.readOwner, listPublication, pinsByEntry, text]);
+  const jobBylines = React.useMemo<React.ContextType<typeof TriageRowBylinePublication>>(() => ({
+    readRow(key) {
+      const current = entryPublication.store?.getRow(key);
+      return current == null ? undefined : entryPublication.projectPin(current);
+    },
+    subscribeRow: (key, listener) => entryPublication.store?.subscribeRow(key, listener) ?? NOOP_UNSUBSCRIBE,
+  }), [entryPublication]);
   const detailContent = (headerHosted: boolean, pushed: boolean): React.ReactNode => openEntry === null ? null : (
     detailRow !== null ? (
       <TriagePublishedDetail
@@ -3066,7 +3074,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const renderDetail = (key: string, context: CollectionDetailRenderContext): React.ReactNode => (
     <TriageTaskControlsPlacementContext.Provider value={taskAudience === undefined ? 'story' : 'header'}>
       <TriageTaskDraftCrumbSlotContext.Provider value={draftCrumbSlot}>
-        {renderDetailContent(key, context)}
+        <TriageRowBylinePublication.Provider value={jobBylines}>
+          {renderDetailContent(key, context)}
+        </TriageRowBylinePublication.Provider>
       </TriageTaskDraftCrumbSlotContext.Provider>
     </TriageTaskControlsPlacementContext.Provider>
   );

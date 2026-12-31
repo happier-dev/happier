@@ -385,7 +385,7 @@ describe('internal task Work Items batch', () => {
                 expect(direct).toEqual({ itemIds: kids.slice(0, 2).map(task => itemId(task.id)), complete: true });
                 const discovery = PluginWorkItemsFindLinkedRequestV1Schema.parse({ serverId: scope.serverId, sessionIds, includeNativeTaskFacts: true });
                 const linked = await findLinkedTriageWorkItems(discovery, context);
-                expect(new Set(linked.itemIds)).toEqual(new Set([root, ...kids].map(task => itemId(task.id))));
+                expect(new Set(linked.itemIds)).toEqual(new Set([root, phase, ...kids].map(task => itemId(task.id))));
                 expect(linked.complete).toBe(true);
                 const items = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({
                     serverId: scope.serverId, itemIds: linked.itemIds, includeNativeTaskFacts: true,
@@ -394,6 +394,9 @@ describe('internal task Work Items batch', () => {
                     group: true, ...spending,
                 } });
                 expect(items[itemId(root.id)]).not.toHaveProperty('task.workSpendingAllowedAmount');
+                expect(items[itemId(phase.id)]).toMatchObject({
+                    task: { group: true, parent: { itemId: itemId(root.id), title: root.title } },
+                });
                 expect(items[itemId(kids[2]!.id)]).toMatchObject({
                     task: { state: 'completed', parent: { itemId: itemId(phase.id), title: phase.title } },
                     linkedSessions: [],
@@ -405,7 +408,7 @@ describe('internal task Work Items batch', () => {
                 unavailable = true;
                 const partial = await findLinkedTriageWorkItems({ serverId: scope.serverId, sessionIds, includeNativeTaskFacts: true }, { ...context });
                 expect(partial.complete).toBe(false);
-                expect(partial.itemIds).toHaveLength(size);
+                expect(new Set(partial.itemIds)).toEqual(new Set([root, phase, ...kids.filter((_, index) => index !== 2)].map(task => itemId(task.id))));
                 expect(listReads).toBe(2);
 
                 unavailable = false;
