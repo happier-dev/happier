@@ -106,6 +106,9 @@ export async function classifyTrackedSessionProcessPresence(params: Readonly<{
   readProcessIdentityByPid: typeof readProcessIdentityByPid;
   readProcessInstanceFingerprint?: SessionRunnerProcessInstanceFingerprintReader;
 }>): Promise<SessionRunnerProcessPresence> {
+  // The host PID can stay alive for other Sessions after this command ends.
+  if (params.tracked.hostedSession?.hasReportedCommandEnd()) return 'absent';
+
   const childPid = typeof params.tracked.childProcess?.pid === 'number' ? params.tracked.childProcess.pid : null;
   const exactRunner = params.tracked.runnerProcessIdentity;
   const reportedRunnerPid = params.tracked.sessionRunnerPid;
@@ -127,6 +130,7 @@ export async function classifyTrackedSessionProcessPresence(params: Readonly<{
     readProcessIdentityByPid: params.readProcessIdentityByPid,
     readProcessInstanceFingerprint: params.readProcessInstanceFingerprint ?? ((pid, expectedFingerprint) => readProcessInstanceFingerprintSync(pid, { expectedFingerprint })),
   });
+  if (params.tracked.hostedSession?.hasReportedCommandEnd()) return 'absent';
   // Reports can replace runner evidence while either OS read is awaiting.
   // A result for the previous runner cannot establish the latest one's absence.
   if (params.tracked.sessionRunnerPid !== reportedRunnerPid

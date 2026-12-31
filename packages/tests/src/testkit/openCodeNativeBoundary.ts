@@ -94,7 +94,7 @@ const permissions = new Map();
 const gates = new Map();
 const aborts = new Set();
 const audit = (event, details) => appendFileSync(new URL('./native-opencode-stop.log', import.meta.url),
-  JSON.stringify({ event, port, ...details }) + '\n');
+  JSON.stringify({ event, port, pid: process.pid, ...details }) + '\n');
 const hold = key => new Promise(resolve => gates.set(key, resolve));
 const withdraw = (sessionID, kind, pending) => {
   for (const [requestID, entry] of pending) {
