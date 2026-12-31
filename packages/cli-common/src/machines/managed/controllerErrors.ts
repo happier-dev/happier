@@ -1,3 +1,4 @@
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedMachineFailureDetailsV1Schema, type ManagedMachineFailureDetailsV1, type ManagedNativeFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { MachineProvisionerNativeCauseV1Schema, type MachineProvisionerNativeCauseV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { parseActionExecuteFailure, projectActionFailureCauseV1, readActionFailureCauseV1,
@@ -80,7 +81,7 @@ export class ManagedMachineControllerError extends Error {
             ? { error: message || failure.errorCode,
                 details: new PluginError({ code: authored.code, message, retryable: authored.retryable,
                     ...(remediation.success ? { remediation: remediation.data } : {}),
-                    ...(optionsRefusal || details ? { details: optionsRefusal ?? details } : {}) }).data }
+                    ...(optionsRefusal || details ? { details: projectNativeJsonValueForTransport(optionsRefusal ?? details) } : {}) }).data }
             : failure.error.trim() && failure.error !== failure.errorCode || publicDetails !== details
                 ? { error: failure.error.trim() || failure.errorCode, ...(publicDetails ? { details: publicDetails } : {}) }
                 : undefined;
