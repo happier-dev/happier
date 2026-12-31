@@ -1,20 +1,28 @@
 // Git (/features/git): a whole Git client on every device, for people and their agents, and what it does so that nobody has to be afraid of it. Live scenes
-// (../scenes/git): a tower of wooden blocks, the app's own Git panel, peas, a house of cards, a bridge that doesn't meet, a parcel with the scissors in it,
-// a carved bench and a swing door with a window.
+// (../scenes/git), in the order in which work travels: a tower of wooden blocks, the app's own Git panel from the first change to the merge, flowers sorted into
+// three bunches (proposed commits), peas, a wall and a sheet of paper (main and a branch), a house of cards, a bridge that doesn't meet, a cat with a card (the
+// pull request), a soufflé (its checks); and for afterwards a parcel with the scissors in it, a carved bench and a swing door with a window.
 // Truth: the scm.* Actions (packages/protocol/src/actions/scmGitActionSpecs.ts), the panel's words (sessionGitPaneTranslations.shared.ts,
 // sessionGitPullRequestTranslations.shared.ts, commitProposalTranslations.shared.ts, files.blame), docs code/git and code/pull-requests.
 // What the page may say: writing (stage, commit, push …) is on and can be switched off (featurePreferenceMutations.ts, 'scm.writeOperations': on by default,
 // not experimental). There is no hard reset, no starting a cherry-pick and no dropping of commits. "Undo last commit" keeps the changes staged. A force push
-// always carries a lease. Sapling has no branches, remotes or pull requests. Splitting a pile into commits is told on Files, tidying worktrees on Projects.
+// always carries a lease. Sapling has no branches, remotes or pull requests. Proposed commits: docs code/git
+// ("Propose a sequence of commits"), only for pending changes, each made by the ordinary writer, no push. Watching a pull request is for GitHub
+// (sessionPullRequestWatchPolicy.ts, docs code/pull-requests): Notify is the default, three rounds of repair can be changed or lifted, and "never force-push or
+// merge" is what the agent is told, so the page says it like that. Tidying worktrees is told on Projects, logs and re-runs on CI and releases.
 import { facts } from '../scenes/markup.js';
 import * as bench from '../scenes/git/bench.js';
 import * as bridge from '../scenes/git/bridge.js';
 import * as cards from '../scenes/git/cards.js';
+import * as cat from '../scenes/git/cat.js';
 import * as door from '../scenes/git/door.js';
+import * as flowers from '../scenes/git/flowers.js';
 import * as parcel from '../scenes/git/parcel.js';
 import * as peas from '../scenes/git/peas.js';
+import * as souffle from '../scenes/git/souffle.js';
 import * as timeline from '../scenes/git/timeline.js';
 import * as tower from '../scenes/git/tower.js';
+import * as wall from '../scenes/git/wall.js';
 
 const more = (...links) => `<p class="ed-more">${links.map(([href, label]) => `<a href="${href}">${label} →</a>`).join('')}</p>`;
 /** A scene, what else is true about it, and where to read on. */
@@ -58,14 +66,25 @@ export default {
   sections: [
     {
       id: 'timeline',
-      title: 'From “changed” to “pushed”.<br>On one&nbsp;line.',
-      lede: 'What is only in your folder, what is committed on this computer, and how far origin has come. You see it, and the next step is one&nbsp;press.',
+      title: 'The Git panel always knows<br>the next&nbsp;step.',
+      lede: 'Commit, push, open the pull request, follow its checks. The panel beside your session shows how far your work has come, and one button for what comes&nbsp;next.',
       ...scene(timeline, [
         ['Whose changes are these?', 'Files that changed in this session come first. Everything else in the repository stands below, so you don’t commit it by accident.'],
-        ['One button knows what’s next', 'Pull, push, publish the branch, create the pull request. The others are in the menu beside it.'],
-        ['A message, if you want one', 'Let an agent write the commit message from what you picked. You can change it before anything is committed.'],
+        ['One button, always the right one', 'Resolve, publish the branch, pull, push, create the pull request, open it. The others are in the menu beside it.'],
+        ['All of it on one line', 'What isn’t committed stands on top, below it your commits, and a flag shows how far origin has come.'],
         ['The same on your phone', 'The Git panel is there on a phone, a tablet, in the browser and on the desktop, for a session or a whole project.'],
-      ], ['/features/files#git-ship', 'Turn one messy pile into three commits'], ['/features/mobile', 'Happier on your phone']),
+      ], ['/features/mobile', 'Happier on your phone']),
+    },
+    {
+      id: 'propose',
+      title: 'One big pile of changes.<br>Three tidy&nbsp;commits.',
+      lede: 'An agent sorts everything you haven’t committed into a few commits and writes a message for each. You move things around until it’s right. Then they are&nbsp;made.',
+      ...scene(flowers, [
+        ['Half a file, too', 'If one file holds two things, each part goes into the commit it belongs to.'],
+        ['It’s your proposal now', 'Rewrite a message, change the order, merge two commits, or leave something out. It stays in your folder.'],
+        ['One after the other', 'Each commit builds on the last, with your hooks and your signing. You can stop after any of them.'],
+        ['If a hook says no', 'The commits before it stay. Hand what the hook said to your session and let it repair that.'],
+      ], ['/features/files#git-ship', 'See the changes first, file by file']),
     },
     {
       id: 'choose',
@@ -73,9 +92,20 @@ export default {
       lede: 'Pick whole files, or single lines out of them. What you leave out isn’t gone. It stays in your folder, as it&nbsp;was.',
       ...scene(peas, [
         ['Down to one line', 'Choose a part of a change or a single line in a text file. For pictures and other files it’s the whole file.'],
+        ['A message, if you want one', 'Let an agent write the commit message from what you picked. You can change it before anything is committed.'],
         ['Hooks have their say', 'Your hooks and signing run as always. If a hook adds something, you see it and decide whether it comes along.'],
         ['Throw it away? It asks', 'Discarding a change is the one step here that can’t be taken back, so it tells you what would be lost.'],
       ], ['/features/reviews', 'Have it reviewed before you commit']),
+    },
+    {
+      id: 'on-main',
+      title: 'Oops, you’re on main?<br>Make it a&nbsp;branch.',
+      lede: 'You wanted a pull request, but you’ve been working on main all along. Happier offers you a branch, takes your commits along, and goes on from&nbsp;there.',
+      ...scene(wall, [
+        ['One press for the rest', 'Give the branch a name. Then it is created, pushed, and the pull request is opened, all in one go.'],
+        ['Nobody saw it', 'Commits you haven’t pushed are only on your computer. The main branch on origin never had them.'],
+        ['A place of its own', 'If you’d rather begin like that, start a session in its own worktree. Then main isn’t even in the room.'],
+      ], ['/features/projects#worktrees', 'A folder for each branch']),
     },
     {
       id: 'pull',
@@ -98,6 +128,28 @@ export default {
         ['Put everything back', 'Abort, and the branch is as it was before you started. In a rebase you can also skip a single commit.'],
         ['Merged cleanly', 'The files that fitted by themselves are listed, too, so you know what changed without you.'],
       ], ['/features/issues', 'Get a whole pull request ready to merge']),
+    },
+    {
+      id: 'pull-request',
+      title: 'A pull request that says<br>what’s in&nbsp;it.',
+      lede: 'What changed, why, and what was really tried. An agent writes the description from your changes, and a test nobody ran isn’t called&nbsp;passed.',
+      ...scene(cat, [
+        ['In your project’s own form', 'If your repository has a template for pull requests, that is what gets filled in, headings and all.'],
+        ['Your text is safe', 'Already wrote something? It stays until you choose the new one. Close the form, and the draft is kept.'],
+        ['Its checks beside your work', 'Once it is open, its number, its state and its checks stand in the Git panel: running, passed or failed.'],
+        ['Draft or ready', 'Choose what it merges into, and whether it is a draft where the host knows drafts.'],
+      ], ['/features/reviews', 'Let agents review it first'], ['/features/issues#merge-readiness', 'Why won’t it merge?']),
+    },
+    {
+      id: 'checks',
+      title: 'A check fails.<br>Your agent takes&nbsp;over.',
+      lede: 'The session that opened a pull request on GitHub can watch over it. You choose how far it goes when a check turns red: from a ring on your phone to repairing it and pushing&nbsp;again.',
+      ...scene(souffle, [
+        ['You set how far', 'Notify is where it starts. Choose another for one session, or as the default for all of them.'],
+        ['Three rounds, then you', 'It doesn’t push all night. After three it stops and asks. You can change that number, or lift it.'],
+        ['Hands off the merge', 'It is told to work on this branch only, and never to force-push or merge. Questions of design come to you first.'],
+        ['Review comments, too', 'What colleagues write on the pull request reaches the same session, and its replies are marked as an agent’s.'],
+      ], ['/features/ci-releases', 'Read the log, run a job again'], ['/features/issues#pr-watch', 'Seeing a pull request through']),
     },
     {
       id: 'undo',
@@ -161,6 +213,14 @@ export default {
           cap: 'The same two steps, from a script.',
         },
         {
+          title: 'From open changes to a pull request, in one call',
+          claim: 'Branch, commit, push, open.',
+          body: 'One Action does the whole way, or a part of it: only commit and push, or only push and open. If you are on main and it needs a branch of its own, name one and it is created first. If a step fails, the ones after it don’t run, and it tells you which commit was already made.',
+          specs: [['The whole way', '<code>commitPushAndOpenOrReuse</code>'], ['A part of it', '<code>commitAndPush</code>, <code>pushAndOpenOrReuse</code>'], ['There is one already?', 'It hands you that one instead of opening a second']],
+          code: { title: 'terminal', html: 'happier actions invoke scm.pullRequest.runStacked \\\n  --input-json \'{\n    "cwd": "~/shop",\n    "action": "commitPushAndOpenOrReuse",\n    "featureBranch": "winter-sale",\n    "base": "main",\n    "commitMessage": "Winter sale in the cart",\n    "title": "Winter sale in the cart"\n  }\'' },
+          cap: 'For a script, a Workflow or an agent. An agent asks you first.',
+        },
+        {
           title: 'What the agent is told about a conflict',
           claim: 'Word for word.',
           body: 'There is no magic in “Ask the agent to resolve”. It gets the files and this sentence, in the session you are in. You can write your own instead.',
@@ -202,6 +262,8 @@ export default {
         ['Can I use Git from my phone?', 'Yes, the whole of it: look at diffs, stage files or lines, commit, pull, push, merge, sort out a conflict and open the pull request. The work itself happens on your computer or server, where the repository is. Your phone is the remote control.'],
         ['Does my code go to your servers for that?', 'Your repository stays on your computer. Git runs there, with the sign-in it has there, and what you see on your phone comes from it. See <a href="/security">what our server can and can’t read</a>.'],
         ['What if my agent has made a mess of it?', 'Nothing it changed is in a commit until you or an approval you gave put it there. Pick the good lines, leave or discard the rest. If it has already committed, undo the last commit and keep the work, or revert it.'],
+        ['Can Happier split my changes into several commits?', 'Yes. Open your pending changes and choose Propose commits. An agent groups them, down to parts of a file, and writes a message for each. Nothing is committed until you press Create, and nothing is pushed. See <a href="#propose">how that looks</a>.'],
+        ['Can an agent fix my CI by itself?', 'For a pull request on GitHub, yes, if you choose Auto-fix. It reads the failed check, repairs the cause, pushes to that branch and watches the next run. After three rounds it stops and asks you. With Address it asks before every push, with Analyse it only reports, and with Notify it only tells you.'],
         ['Can an agent push without asking me?', 'Only if you allow it. An agent that uses Happier for it waits for your yes before it commits, pulls, rebases, pushes or discards. If it types <code>git push</code> in its own shell, the permissions of the session count. You can allow both, for one session or in an approval profile. <a href="/features/actions#approvals">How approvals work</a>.'],
         ['Can I rebase?', 'Yes. Put your branch on top of origin or on another branch, resolve conflicts on the way, skip a commit, continue or abort. Editing or reordering old commits one by one stays in your terminal.'],
         ['Why is there no hard reset?', 'Because it throws work away without a trace, and it would be one wrong tap away on a phone. You can discard single changes, undo the last commit, revert and abort. For everything beyond that there is <a href="/features/terminal">a terminal</a> in the app, too.'],

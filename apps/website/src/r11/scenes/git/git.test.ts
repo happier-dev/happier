@@ -20,20 +20,78 @@ const line = (section: HTMLElement) => section.querySelector('.gi-l > span')!.te
 
 it('has every chapter a link on the page points to', () => {
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
-    for (const id of [...jumps, 'timeline', 'choose', 'pull', 'conflicts', 'undo', 'who', 'force-push', 'hosts', 'asks-first', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'timeline', 'propose', 'choose', 'on-main', 'pull', 'conflicts', 'pull-request', 'checks', 'undo', 'who', 'force-push', 'hosts', 'asks-first', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
 
-it('puts a commit on the line, and moves origin up when you push it', () => {
-    expect(document.querySelector('.gt')!.getAttribute('data-at')).toBe('pushed');
-    const section = open('timeline'), row = () => section.querySelector('.gt')!;
-    press(section, 'Start again');
-    expect(section.querySelector<HTMLButtonElement>('.gt__commit')!.disabled).toBe(false);
+it('leads from a change to the merge, and each step has one next one', () => {
+    expect(document.querySelector('.gt')!.getAttribute('data-at')).toBe('merged');
+    const section = open('timeline'), panel = section.querySelector('.gt')!, next = section.querySelector<HTMLButtonElement>('.gt__sync')!;
+    press(section, 'Changed');
+    expect(section.querySelector('.gt__open')!.getAttribute('aria-hidden')).toBe('false');
     section.querySelector<HTMLButtonElement>('.gt__commit')!.click();
-    expect(row().getAttribute('data-at')).toBe('committed');
-    expect(section.querySelector('.gt__sync')!.textContent).toContain('Push 3');
-    section.querySelector<HTMLButtonElement>('.gt__sync')!.click();
-    expect(section.textContent).toContain('Everything is committed and pushed');
+    expect(panel.getAttribute('data-at')).toBe('committed');
+    expect(next.textContent).toContain('Push 3');
+    next.click();
+    expect(next.textContent).toContain('Create PR');
+    next.click();
+    expect(panel.getAttribute('data-at')).toBe('writing');
+    press(section, 'Create pull request');
+    expect(next.textContent).toContain('#412');
+    expect(section.querySelector('.gt__pr')!.textContent).toContain('Checks running');
+    press(section, 'Merged');
+    expect(section.querySelector('.gt__pr')!.textContent).toContain('Checks passed');
+    expect(section.querySelector('.gt__pr')!.textContent).toContain('Merged · into main');
+});
+
+it('lets you move something before the commits are made, and not after', () => {
+    expect(document.querySelector('.gf')!.textContent).toContain('Nothing was pushed');
+    const section = open('propose'), move = [...section.querySelectorAll('button')].find((b) => b.textContent === 'Move the daisy')!;
+    press(section, 'Start again');
+    expect(section.querySelector('.gf')!.getAttribute('data-daisy')).toBe('0');
+    move.click();
+    expect(section.querySelector('.gf')!.getAttribute('data-daisy')).toBe('1');
+    press(section, 'Create 3 commits');
+    expect(move.disabled).toBe(true);
+    expect(line(section)).toContain('One at a time');
+});
+
+it('leaves the daisy on the table when that is where you put it', () => {
+    const section = open('propose');
+    press(section, 'Start again');
+    for (let i = 0; i < 3; i += 1) press(section, 'Move the daisy');
+    expect(line(section)).toContain('stays on the table');
+});
+
+it('keeps the wall clean when the commits go to a branch', () => {
+    const section = open('on-main');
+    press(section, 'Straight onto main');
+    expect(line(section)).toContain('everybody');
+    press(section, 'On a branch');
+    expect(line(section)).toContain('The wall stays clean');
+});
+
+it('says in the description what was tried, and what wasn’t', () => {
+    const section = open('pull-request'), card = () => section.querySelector('.ga__card')!;
+    press(section, 'Just “Fix”');
+    expect(card().getAttribute('data-card')).toBe('empty');
+    press(section, 'Write description');
+    expect(card().getAttribute('data-card')).toBe('written');
+    expect(card().textContent).toContain('Dogs: not tried');
+});
+
+it('goes as far as you let it when a check fails, and asks after three rounds', () => {
+    const section = open('checks');
+    press(section, 'Notify');
+    expect(line(section)).toContain('sleeps on');
+    press(section, 'Analyse');
+    expect(line(section)).toContain('changes nothing');
+    press(section, 'Address');
+    expect(line(section)).toContain('waits for your yes');
+    press(section, 'Auto-fix');
+    expect(line(section)).toContain('pushes');
+    press(section, 'After three');
+    expect(line(section)).toContain('asks you');
 });
 
 it('leaves out what you leave out', () => {
