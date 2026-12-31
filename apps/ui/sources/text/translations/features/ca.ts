@@ -20082,6 +20082,9 @@ const ca: typeof en = {
         all: ({ count }: { count: string }) => `Tots ${count}`,
         allColumns: 'Totes les columnes',
     },
+    waitingTogether: {
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} parts esperen${behind === 0 ? '' : `, i ${behind} més van després`}.`,
+    },
     failedTogether: {
         title: ({ count }: { count: number }) => `${['Dos', 'Tres', 'Quatre', 'Cinc', 'Sis', 'Set', 'Vuit', 'Nou', 'Deu'][count - 2] ?? count} han fallat de la mateixa manera`,
         choose: ({ count }: { count: number }) => `Tria els ${['dos', 'tres', 'quatre', 'cinc', 'sis', 'set', 'vuit', 'nou', 'deu'][count - 2] ?? count}`,

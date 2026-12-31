@@ -20124,6 +20124,9 @@ const ru: typeof en = {
         all: ({ count }: { count: string }) => `Все ${count}`,
         allColumns: 'Все столбцы',
     },
+    waitingTogether: {
+        pieces: ({ count, behind }: { count: number; behind: number }) => `Ждут: ${count}${behind === 0 ? '' : `, после них ещё: ${behind}`}.`,
+    },
     failedTogether: {
         title: ({ count }: { count: number }) => `Одна и та же причина сбоя: ${count}`,
         choose: ({ count }: { count: number }) => `Выбрать все (${count})`,

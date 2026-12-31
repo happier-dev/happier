@@ -22,9 +22,9 @@ import { WorkFailureCards } from './WorkFailureCards';
 import { groupWorkForBoard, indexWorkItems, readPieceWorkers, type WorkBoardEntry } from './workBoardEntries';
 import { isFinishedPiece, readWorkFlow, readWorkFlowDepths, readWorkFlowReach, type WorkFlow, type WorkFlowPart } from './workFlow';
 import { WorkPieceOutcomeTray } from './WorkPieceOutcomeTray';
-import { countHeldByQuiet, describePieceForReaders, readPieceQuietSince, useOpenWorkPiece, WorkPieceAgentMark, WorkPieceRow } from './WorkPieceRow';
+import { countHeldByQuiet, describePieceForReaders, readPieceQuietSince, useOpenWorkPiece, useRepairWorkCause, WorkPieceAgentMark, WorkPieceRow } from './WorkPieceRow';
 import { NoWordFor } from './workTime';
-import { groupPiecesByFailure, type WorkPiece, type WorkPieceFilter } from './workPieces';
+import { groupPiecesByCause, type WorkPiece, type WorkPieceFilter } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
 
 type FlowEntry = Extract<WorkBoardEntry, Readonly<{ item?: undefined }>>;
@@ -95,7 +95,9 @@ export const SessionWorkFlow = React.memo(function SessionWorkFlow(props: Readon
     }, [flow, parts, wide]);
     const isOpen = (key: string) => bare || (folds.get(key) ?? openAtFirst.has(key));
     const toggle = (key: string) => setFolds(current => new Map(current).set(key, !isOpen(key)));
-    const failures = React.useMemo(() => groupPiecesByFailure(projection.pieces), [projection.pieces]);
+    // Which piece waits for which other is what Flow draws already.
+    const causes = React.useMemo(() => groupPiecesByCause(projection).filter(({ cause }) => cause.repair?.kind !== 'piece'), [projection]);
+    const repair = useRepairWorkCause(projection, props.onOpenItem);
     const picture = { bare, chosen, entryByKey, flow, isOpen, lead: bare ? undefined : props.lead, line, show: props.show ?? 'everything', onPress: press, onToggle: toggle, width };
     return (
         <CoreCollectionScope renderPageScroller={passThroughScroller}>
@@ -103,9 +105,9 @@ export const SessionWorkFlow = React.memo(function SessionWorkFlow(props: Readon
                 {width === 0 ? null : <>
                     <FlowHead flow={flow} chosen={chosen} projection={projection} wide={wide} onOpen={open} onOpenItem={props.onOpenItem} onShowAll={() => setPressed(null)} />
                     {wide ? <WideFlow {...picture} /> : <NarrowFlow {...picture} projection={projection} onOpen={open} />}
-                    {failures.length === 0 ? null : <View style={styles.rest}>
+                    {causes.length === 0 ? null : <View style={styles.rest}>
                         <Text variant="label" emphasis="semiBold" accessibilityRole="header">{t('stepIn.flow.rest')}</Text>
-                        <WorkFailureCards groups={failures} />
+                        <WorkFailureCards groups={causes} onRepair={repair} />
                     </View>}
                 </>}
             </View>

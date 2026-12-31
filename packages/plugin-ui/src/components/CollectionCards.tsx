@@ -590,8 +590,8 @@ function BoardColumn<Item>(props: Readonly<{
           <View style={dense ? denseHeaderLineStyle : card.lineStyle}>
             {group.mark ?? null}
             <HappierText variant={dense ? 'body' : 'label'} {...(dense ? { numberOfLines: 1 } : {})}
-              tone={section.items.length > 0 ? HAPPIER_WORK_STATUS_SEMANTIC_TONE[group.tone ?? 'neutral'] : dense ? 'secondary' : HAPPIER_WORK_STATUS_SEMANTIC_TONE.neutral}
-              style={[dense && section.items.length === 0 ? null : titleStyle, { flexShrink: 1 }]}>{group.title}</HappierText>
+              tone={section.items.length > 0 || present(group.lead) ? HAPPIER_WORK_STATUS_SEMANTIC_TONE[group.tone ?? 'neutral'] : dense ? 'secondary' : HAPPIER_WORK_STATUS_SEMANTIC_TONE.neutral}
+              style={[dense && section.items.length === 0 && !present(group.lead) ? null : titleStyle, { flexShrink: 1 }]}>{group.title}</HappierText>
             <HappierText variant={dense ? 'body' : 'meta'} tone={dense ? 'secondary' : 'muted'} tabularNumbers>{String(group.count ?? section.items.length)}</HappierText>
             {!dense || group.description === undefined ? null : <HappierText variant="body" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>{group.description}</HappierText>}
           </View>

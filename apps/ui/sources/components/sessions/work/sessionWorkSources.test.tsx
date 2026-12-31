@@ -356,7 +356,7 @@ describe('the Session Work operation source', () => {
     });
     it('groups failures of the same Team credential and retains a different credential and a superseded issue as separate pieces', async () => {
         const { projectWork } = await import('./workProjection');
-        const { groupPiecesByFailure } = await import('./workPieces');
+        const { groupPiecesByCause } = await import('./workPieces');
         const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
         const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const now = Date.now();
@@ -382,7 +382,7 @@ describe('the Session Work operation source', () => {
         });
         expect(projection.pieces[2]?.cause?.key).toBeTruthy();
         expect(projection.pieces[3]?.cause).toBeUndefined();
-        expect(groupPiecesByFailure(projection.pieces).map(({ pieces }) => pieces)).toEqual([projection.pieces.slice(0, 2)]);
+        expect(groupPiecesByCause(projection).map(({ pieces }) => pieces)).toEqual([projection.pieces.slice(0, 2)]);
     });
 
     it('uses the admitted failed-turn reason once for matching reports and keeps other failures separate', async () => {

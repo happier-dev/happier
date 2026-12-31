@@ -20085,6 +20085,9 @@ const de: typeof en = {
         all: ({ count }: { count: string }) => `Alle ${count}`,
         allColumns: 'Alle Spalten',
     },
+    waitingTogether: {
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} Stücke warten${behind === 0 ? '' : `, danach kommen noch ${behind}`}.`,
+    },
     failedTogether: {
         title: ({ count }: { count: number }) => `${['Zwei', 'Drei', 'Vier', 'Fünf', 'Sechs', 'Sieben', 'Acht', 'Neun', 'Zehn'][count - 2] ?? count} sind auf dieselbe Weise gescheitert`,
         choose: ({ count }: { count: number }) => `Die ${['zwei', 'drei', 'vier', 'fünf', 'sechs', 'sieben', 'acht', 'neun', 'zehn'][count - 2] ?? count} auswählen`,

@@ -11,11 +11,11 @@ import { useWorkTheme } from '@/components/work/workTheme';
 import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
 import { t } from '@/text';
 
-import { canChooseWork, groupWorkForBoard, indexWorkItems, readPieceWorkers, readWorkLeads } from './workBoardEntries';
+import { canChooseWork, groupWorkForBoard, hasWorkOverview, indexWorkItems, readPieceWorkers, readWorkLeads } from './workBoardEntries';
 import { presentWorkItem } from './WorkItemRow';
 import { readPieceQuietSince, useOpenWorkPiece } from './WorkPieceRow';
 import { SessionWorkComputersLine } from './SessionWorkComputersLine';
-import { WORK_OVERVIEW_MIN, type WorkPiece } from './workPieces';
+import type { WorkPiece } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
 import { useWorkSelection } from './workSelection';
 import { readWorkPieceNoun } from './WorkShowFilter';
@@ -32,6 +32,8 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
     size: 'pane' | 'page';
     /** New work of the whole job is held: said where it otherwise says how many work. */
     paused?: boolean;
+    /** On a phone: what needs the person, before the picture. */
+    asking?: React.ReactNode;
     onOpenItem: (item: WorkItem) => void;
 }>) {
     const { onOpenItem, paused, projection } = props;
@@ -93,7 +95,7 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
     }, [markByKey, onOpenItem, openPiece, projection, several, toggle]);
     const working = agents.filter(({ group }) => group === 'working').length;
     const said = paused ? t('stepIn.newPaused', { count: working }) : working > 0 ? t('sessionWork.overview.agentsWorking', { count: working }) : '';
-    if (marks.length < WORK_OVERVIEW_MIN) return paused ? <Text variant="body" style={styles.quiet}>{said}</Text> : null;
+    if (!hasWorkOverview(projection, agents)) return paused ? <Text variant="body" style={styles.quiet}>{said}</Text> : null;
     const done = String(marks.filter(({ group }) => group === 'done').length);
     const total = String(marks.length);
     const sentence = pieces.length === 0 ? t('sessionWork.overview.ofAgents', { total })
@@ -114,6 +116,7 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
                 <LongestPiece projection={projection} onOpen={open} />
             </View>
             {page ? null : computers}
+            {props.asking}
             <View style={page ? styles.pagePicture : null}>
                 <PiecePicture accessibilityLabel={t('sessionWork.overview.label')} groups={groups} describe={describe} chosenKeys={chosenKeys} onOpen={open} narrowGroups="blocks"
                     emptyLabel="" theme={theme} testID="session-work-overview-picture" />

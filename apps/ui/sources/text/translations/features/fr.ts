@@ -20119,6 +20119,9 @@ const fr: typeof en = {
         all: ({ count }: { count: string }) => `Les ${count}`,
         allColumns: 'Toutes les colonnes',
     },
+    waitingTogether: {
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} éléments attendent${behind === 0 ? '' : `, et ${behind} autres viennent après`}.`,
+    },
     failedTogether: {
         title: ({ count }: { count: number }) => `${['Deux', 'Trois', 'Quatre', 'Cinq', 'Six', 'Sept', 'Huit', 'Neuf', 'Dix'][count - 2] ?? count} ont échoué de la même façon`,
         choose: ({ count }: { count: number }) => `Choisir les ${['deux', 'trois', 'quatre', 'cinq', 'six', 'sept', 'huit', 'neuf', 'dix'][count - 2] ?? count}`,

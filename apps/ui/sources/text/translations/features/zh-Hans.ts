@@ -19967,6 +19967,9 @@ const zhHans: typeof en = {
         all: ({ count }: { count: string }) => `全部 ${count}`,
         allColumns: '所有列',
     },
+    waitingTogether: {
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} 项在等待${behind === 0 ? '' : `，之后还有 ${behind} 项`}。`,
+    },
     failedTogether: {
         title: ({ count }: { count: number }) => `${count} 项因同一原因失败`,
         choose: ({ count }: { count: number }) => `选择这 ${count} 项`,

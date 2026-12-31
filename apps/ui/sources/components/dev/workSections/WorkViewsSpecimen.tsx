@@ -5,7 +5,7 @@ import { HAPPIER_WORK_PANE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
-import { SessionWorkBoard } from '@/components/sessions/work/SessionWorkBoard';
+import { SessionWorkBoard, WorkAskingCauses } from '@/components/sessions/work/SessionWorkBoard';
 import { SessionWorkOverview } from '@/components/sessions/work/SessionWorkOverview';
 import { SessionWorkTimelineContent } from '@/components/sessions/work/SessionWorkTimeline';
 import type { SessionWorkTimelineHistory } from '@/sync/domains/session/listing/workTimelineHistory';
@@ -17,9 +17,10 @@ import { projectSessionWorkMap } from '@/components/sessions/work/workMapProduce
 import { WorkSelectionProvider } from '@/components/sessions/work/workSelection';
 import { useWorkShow } from '@/components/sessions/work/WorkShowFilter';
 import { SessionWorkSourcesProvider, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
-import { projectWork, type WorkProjection } from '@/components/sessions/work/workProjection';
+import { projectWork, type WorkManagedRunSource, type WorkProjection } from '@/components/sessions/work/workProjection';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { NO_SESSION_AGENT_ACTIVITY_ATTENTION, type AgentActivityEntry } from '@/sync/domains/session/agentActivity';
 
 /**
@@ -52,23 +53,26 @@ const TURNS: Partial<Record<AgentActivityEntry['status'], 'in_progress' | 'compl
 
 /** A helper that one refused key stopped, with every other one of it. */
 const KEY_REFUSED = 'key-refused';
+/** One helper that asks for everything it has. */
+const PRICES_ASKED = 'Should sale prices be rounded to whole euros?';
 
-export function project(fixtures: readonly Fixture[], pieceSources?: readonly WorkPieceSource[], managerOf: (index: number) => string = () => 'lead'): WorkProjection {
+export function project(fixtures: readonly Fixture[], pieceSources?: readonly WorkPieceSource[], managerOf: (index: number) => string = () => 'lead', managedRuns: readonly WorkManagedRunSource[] = []): WorkProjection {
     const rows = fixtures.map(([title, agentId, status, minutes, detail], index) => ({ id: `work-${index}`, title, agentId, status, at: NOW - minutes * 60_000, detail, managerSessionId: managerOf(index) }));
     return projectWork({
-        sessionId: 'lead', pieceSources, workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+        sessionId: 'lead', serverId: 'specimen-work-home', pieceSources, workflowHeadlineRuns: [], managedRuns, ownTriggerRunIds: new Set(),
         reportSessions: rows.flatMap(({ id, title, agentId, status, at, detail, managerSessionId }) => {
             const refused = detail === KEY_REFUSED;
             const turn = refused ? 'failed' as const : TURNS[status];
             return turn ? [{
                 sessionId: id, createdAt: at, managerSessionId, title, agentId, facts: [], ...(detail && !refused ? { activity: detail } : {}), atMs: at, stalled: false, archived: false,
-                statusFacts: readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
+                statusFacts: { ...readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
                     id, active: true, activeAt: at,
                     ...(turn === 'needs_you'
                         ? { latestTurnStatus: undefined, updatedAt: at, hasPendingPermissionRequests: true, pendingRequestObservedAt: at }
                         : { latestTurnStatus: turn, latestTurnStatusObservedAt: at }),
                     ...(refused ? { viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }) } : {}),
-                }), NOW),
+                }), NOW), ...(detail === PRICES_ASKED ? { currentRequestRef: { kind: 'question' as const, requestId: id }, currentRequest: { id, kind: 'user_action' as const, tool: 'AskUserQuestion', createdAt: at,
+                    arguments: { questions: [{ id: 'rounding', selection: 'single', required: true, question: detail, options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] }] } } } : {}) },
                 ...(refused ? { failureIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential', occurredAt: at, code: 'team_credential',
                     teamCredential: { v: 1, reasonCode: 'source_unavailable', resourceId: 'shop-key' } } } : {}),
             }] : [];
@@ -126,6 +130,19 @@ const screensAnywhere = project([
     ref: { kind: 'task', ownerAccountId: 'nora', taskId: `screen-${index}` }, title, href: '/dev/work-sections', phase: { key: part, title: part },
     classification: { state, readiness: { ready: false, reason: 'blocker_not_terminal' } }, ...(state === 'unstarted' ? { blockedBy: [{ ownerAccountId: 'nora', taskId: 'screen-3' }] } : { workerKeys: [`session:work-${BEGUN.indexOf(screen)}`] }),
 }; }));
+
+/** The same screens where twelve wait for one answer, seven for one full computer and five were refused by one key (lab s=7, `repair`). */
+const ASKED = new Set(SCREEN_WORK.flatMap(({ state }, index) => state === 'unstarted' ? [index] : []).slice(0, 12));
+const NO_ROOM = new Set(SCREEN_WORK.flatMap(({ state }, index) => state === 'unstarted' ? [index] : []).slice(12, 19));
+const waits = project([...BEGUN.map(({ title, state }, index): Fixture => [title, index % 3 ? 'claude' : 'codex',
+    REFUSED.has(index) ? 'failed' : state === 'started' ? 'running' : 'succeeded', 2 + index % 21, REFUSED.has(index) ? KEY_REFUSED : state === 'started' ? DOING[index % DOING.length] : undefined]),
+['Prices', 'claude', 'waiting', 4, PRICES_ASKED]], SCREEN_WORK.map((screen, index): WorkPieceSource => ({
+    ref: { kind: 'task', ownerAccountId: 'nora', taskId: `screen-${index}` }, title: screen.title, href: '/dev/work-sections', phase: { key: screen.part, title: screen.part },
+    classification: { state: ASKED.has(index) || NO_ROOM.has(index) ? 'started' : screen.state, readiness: { ready: false, reason: 'blocker_not_terminal' } },
+    ...(NO_ROOM.has(index) ? { workerRunId: `screen-run-${index}` } : ASKED.has(index) ? { workerKeys: [`session:work-${BEGUN.length}`] }
+        : screen.state === 'unstarted' ? { blockedBy: [{ ownerAccountId: 'nora', taskId: 'screen-3' }] } : { workerKeys: [`session:work-${BEGUN.indexOf(screen)}`] }),
+})), undefined, [...NO_ROOM].map(index => ({ title: SCREEN_WORK[index]!.title, word: 'Waits for Workshop Mini', machineName: 'Workshop Mini',
+    run: createWorkflowRunSummaryFixture({ id: `screen-run-${index}`, state: 'running', startWaitReason: 'machine_start_capacity', machineId: 'specimen-mini', origin: { kind: 'direct', originSessionId: 'lead' } }) })));
 
 /** Where they work (lab: its strip of computers over the Board). */
 const COMPUTERS = { 'specimen-laptop': ['Nora’s laptop', 'darwin'], 'specimen-shop': ['Shop computer', 'linux'], 'specimen-mini': ['Workshop Mini', 'darwin'] } as const;
@@ -190,7 +207,7 @@ function WorkPiecesSpecimen(props: Readonly<{ phone: boolean; job?: WorkProjecti
         <SessionWorkSourcesProvider value={sources}><WorkSelectionProvider checksAtRest rowKeys={new Set(job.pieces.map(({ key }) => key))}>
             <ScrollView style={styles.root} contentContainerStyle={[styles.content, props.phone ? styles.phone : null]}>
                 {props.phone ? null : <View style={[styles.page, styles.pageInset]}><View style={styles.row}>{filter}</View><SessionWorkOverview projection={job} size="page" onOpenItem={noop} /><SessionWorkBoard projection={job} show={show} layout="columns" onOpenItem={noop} /></View>}
-                <View style={styles.pane}>{props.phone ? <View style={styles.row}><Text variant="body" style={styles.count}>{count}</Text>{filter}</View> : null}<SessionWorkOverview projection={job} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={job} show={show} layout={props.phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View>
+                <View style={styles.pane}>{props.phone ? <View style={styles.row}><Text variant="body" style={styles.count}>{count}</Text>{filter}</View> : null}<SessionWorkOverview projection={job} size="pane" onOpenItem={noop} asking={props.phone ? <WorkAskingCauses projection={job} onOpenItem={noop} /> : undefined} /><SessionWorkBoard projection={job} show={show} layout={props.phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View>
                 <View style={styles.pane}><WorkPieceSection projection={job} onOpenItem={noop} /></View>
                 <View style={styles.pane}><SessionWorkMapView map={map} projection={shown} showFacts={false} testIDPrefix="specimen-map" onOpenItem={noop} /></View>
             </ScrollView>
@@ -216,10 +233,11 @@ function WorkMapSpecimen(props: Readonly<{ phone: boolean; job: WorkProjection }
         <SessionWorkMapView map={map} projection={shown} showFacts={!props.phone} agentsOnly={show === 'agents'} testIDPrefix="specimen-grouped-map" onOpenItem={noop} /></View>;
 }
 
-export function WorkViewsSpecimen(props: Readonly<{ timeline?: boolean; pieces?: boolean; job?: boolean; map?: boolean }>) {
+export function WorkViewsSpecimen(props: Readonly<{ timeline?: boolean; pieces?: boolean; job?: boolean; map?: boolean; waits?: boolean }>) {
     const phone = useWindowDimensions().width < 700;
     if (props.map) return <ScrollView style={styles.root} contentContainerStyle={[styles.content, phone ? styles.phone : null]}>{[mapped, crews, screens].map((job, index) => <WorkMapSpecimen key={index} phone={phone} job={job} />)}</ScrollView>;
     if (props.pieces) return <WorkPiecesSpecimen phone={phone} />;
+    if (props.waits) return <WorkPiecesSpecimen phone={phone} job={waits} />;
     if (props.job) return <WorkPiecesSpecimen phone={phone} job={screens} />;
     if (props.timeline) return (
         <ScrollView style={styles.root} contentContainerStyle={[styles.content, phone ? styles.phone : null]}>

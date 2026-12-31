@@ -8,7 +8,7 @@ import { deriveAgentActivityEntries, NO_SESSION_AGENT_ACTIVITY_ATTENTION, toLoca
 import { deriveExecutionRunSubagents } from '@/sync/domains/session/subagents/executionRuns/deriveExecutionRunSubagents';
 import { groupWorkForBoard } from './workBoardEntries';
 import { projectWork, type WorkProjectionInput } from './workProjection';
-import { groupPiecesByFailure, readWorkPieceKey, selectWorkPieces, type WorkPieceRef, type WorkPieceSource } from './workPieces';
+import { groupPiecesByCause, readWorkPieceKey, selectWorkPieces, type WorkPieceRef, type WorkPieceSource } from './workPieces';
 
 const now = 100;
 const working = readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
@@ -58,12 +58,12 @@ describe('failed pieces on the Work board', () => {
         expect(before.pieces[5]?.cause?.key).not.toBe(sharedKey);
         expect(before.pieces[6]?.cause).toBeUndefined();
 
-        expect(groupPiecesByFailure(before.pieces).map(({ pieces }) => pieces)).toEqual([before.pieces.slice(0, 5)]);
+        expect(groupPiecesByCause(before).map(({ pieces }) => pieces)).toEqual([before.pieces.slice(0, 5)]);
 
         const after = projectWork({ ...input, managedRuns: managedRuns.map((source, index) => index === 0
             ? { ...source, run: { ...source.run, state: 'succeeded' } } : source) }, before);
         expect(after.pieces[0]?.cause).toBeUndefined();
-        expect(groupPiecesByFailure(after.pieces).map(({ pieces }) => pieces)).toEqual([after.pieces.slice(1, 5)]);
+        expect(groupPiecesByCause(after).map(({ pieces }) => pieces)).toEqual([after.pieces.slice(1, 5)]);
     });
 
     it('uses the listed Execution Run error code even when its diagnostic message differs', () => {
@@ -82,7 +82,7 @@ describe('failed pieces on the Work board', () => {
             readExecutionRunFailure: id => subagents.find(subagent => subagent.id === id)?.executionRunFailure,
         });
         expect(projection.pieces[2]?.cause).toBeUndefined();
-        expect(groupPiecesByFailure(projection.pieces).map(({ pieces }) => pieces)).toEqual([projection.pieces.slice(0, 2)]);
+        expect(groupPiecesByCause(projection).map(({ pieces }) => pieces)).toEqual([projection.pieces.slice(0, 2)]);
     });
 });
 

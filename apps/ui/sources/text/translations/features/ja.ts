@@ -20027,6 +20027,9 @@ const ja: typeof en = {
         all: ({ count }: { count: string }) => `${count}件すべて`,
         allColumns: 'すべての列',
     },
+    waitingTogether: {
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} 件が待っています${behind === 0 ? '' : `。そのあとに ${behind} 件続きます`}。`,
+    },
     failedTogether: {
         title: ({ count }: { count: number }) => `${count} 件が同じ理由で失敗しました`,
         choose: ({ count }: { count: number }) => `この ${count} 件を選択`,

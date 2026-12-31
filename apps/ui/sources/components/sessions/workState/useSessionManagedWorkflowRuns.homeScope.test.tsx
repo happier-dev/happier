@@ -8,11 +8,13 @@ import {
     materializeWorkflowAcceptedSnapshotV1} from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 
+import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createDeferred, createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
-import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -166,6 +168,43 @@ describe('Session-managed Workflow exact Home reads through the real Account own
         } finally {
             await screen.unmount();
         }
+    });
+
+    it('says for each Run which computer has no room for it, with one read however many wait, and stops saying so by itself', async () => {
+        const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const waiting = Array.from({ length: 40 }, (_, index) => createWorkflowRunSummaryFixture({ ...run, id: `waits-${index}`, attentionRequired: false, invocationAttentionRequired: false,
+            state: 'running', machineId: index === 39 ? 'studio' : 'mini' }));
+        // Whether its computer has a place for it stands in the progress that the computer writes and the App opens.
+        const progress = (runId: string, waits: boolean) => {
+            const id = `${runId}-root`;
+            return { index: createWorkflowInvocationIndexFixture({ id, runId, contentRevision: waits ? '1' : '2' }), contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+                progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: '0', logicalInvocationRecordId: id, blockKind: 'root',
+                    invocationPath: { blockId: '$root', scope: [] }, ...(waits ? { reason: { code: 'machine_start_capacity' } } : {}) }) })) };
+        };
+        const answer = async (runs: typeof waiting, started?: string) => {
+            const parts = await Promise.all(runs.map(createRunStoragePage));
+            home.answer(homeA, route, { body: { runs, acceptedEnvelopesByRunId: Object.assign({}, ...parts.map(part => part.acceptedEnvelopesByRunId)), keyCensusByRunId: Object.assign({}, ...parts.map(part => part.keyCensusByRunId)),
+                rootProgressByRunId: Object.fromEntries(runs.map(({ id }) => [id, progress(id, id !== started)])) } });
+        };
+        await answer(waiting);
+        const machines = [['mini', 'Workshop Mini'], ['studio', 'Studio Mac']].map(([id, displayName]) => createMachineFixture({ id: id!, metadata: createMachineMetadataFixture({ host: id!, displayName: displayName! }) }));
+        getStorage().getState().applyMachines(machines, true, { sourceServerId: homeA });
+        const hook = await renderHook(() => useSessionWorkSourcesOwner({
+            sessionId: 'session-1', serverId: homeA, ownerMetadata: null,
+            agentActivity: useSessionAgentActivity({ sessionId: 'session-1', serverId: homeA }),
+        }));
+        try {
+            const cause = (id: string) => hook.getCurrent().projection.workflows.find(({ key }) => key === `run:${id}`)?.cause;
+            await waitForTestEvent(hook.subscribe, () => expect(cause('waits-0')?.waits).toBe(true));
+            expect(new Set(waiting.slice(0, 39).map(({ id }) => cause(id)?.key)).size).toBe(1);
+            expect(cause('waits-39')?.key).not.toBe(cause('waits-0')?.key);
+            expect(home.requestsFor(route)).toHaveLength(1);
+            await answer(waiting.map((entry, index) => index === 0 ? { ...entry, revision: 2 } : entry), 'waits-0');
+            await act(async () => { hook.getCurrent().managedRuns.retry(); });
+            await waitForTestEvent(hook.subscribe, () => expect(cause('waits-0')).toBeUndefined());
+            expect(cause('waits-1')?.waits).toBe(true);
+        } finally { await hook.unmount(); }
     });
 
     it('retains Work membership and attention after an offline consumer remount, then replaces them on recovery', async () => {

@@ -5,7 +5,9 @@ import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/w
 import { buildTriageEntryRouteSegmentV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { retainDeep, retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralSharing';
-import type { WorkFailureCause } from './workFailureCause';
+import { pieceColumn } from '@/components/work/status/workStatusBuckets';
+import { readWorkPieceWait, type WorkFailureCause } from './workFailureCause';
+import { isFinishedPiece, readWorkFlowReach } from './workFlow';
 import { readWorkItemGroupInput } from './workBoardProjection';
 import type { WorkItem, WorkProjection } from './workProjection';
 import type { WorkViewKind } from './workViewPreference';
@@ -24,8 +26,6 @@ type WorkPiecePicture = Extract<WorkerDeliverableReferenceV1, { kind: 'screensho
 
 export type WorkPiecePhase = Readonly<{ key: string; title: string }>;
 
-type WorkPieceCause = Readonly<{ key: string; repair: WorkItem['open'] }>;
-
 /** Of a Task nobody has begun: whether it may start, and who holds it and why. A hold of its job is not its own. */
 type WorkPiecePause = Readonly<{ pause?: 'open' | 'held'; pauseReason?: string; pausedByMe?: true }>;
 
@@ -43,7 +43,6 @@ export type WorkPieceSource = Readonly<{
     /** The part of the job it belongs to: the Task above it. */
     phase?: WorkPiecePhase;
     picture?: WorkPiecePicture;
-    attention?: WorkPieceCause;
     /** The Task or invocation owner’s count of downstream work this piece holds. */
     heldCount?: number;
 } & WorkPiecePause>;
@@ -59,8 +58,7 @@ export type WorkPiece = Readonly<{
     assignedKey?: string;
     phase: WorkPiecePhase | null;
     picture: WorkPiecePicture | null;
-    attention?: WorkPieceCause;
-    /** Why it failed, where everybody who failed on it reports one known cause. */
+    /** Why it failed or what it waits for, where everybody on it reports one known cause. */
     cause?: WorkFailureCause;
     heldCount?: number;
     /** The first piece it still waits for, and how many more. */
@@ -74,7 +72,6 @@ export type WorkPieceProjection = Readonly<{
     piecesByWorkerKey: ReadonlyMap<string, readonly WorkPiece[]>;
     pieceKeyByOrigin: ReadonlyMap<string, string>;
     pieceCounts: Readonly<Partial<Record<PieceGroup, number>>>;
-    pieceAttention: readonly (WorkPieceCause & Readonly<{ pieceKeys: readonly string[] }>)[];
     highestPieceDependencies: readonly WorkPiece[];
     /** Direct Task dependencies between pieces in this projection, from blocker to dependent. */
     pieceDependencyEdges: readonly WorkPieceDependencyEdge[];
@@ -85,7 +82,6 @@ export const EMPTY_WORK_PIECE_PROJECTION: WorkPieceProjection = Object.freeze({
     piecesByWorkerKey: new Map(),
     pieceKeyByOrigin: new Map(),
     pieceCounts: Object.freeze({}),
-    pieceAttention: Object.freeze([]),
     highestPieceDependencies: Object.freeze([]),
     pieceDependencyEdges: Object.freeze([]),
 });
@@ -112,19 +108,26 @@ function retainIndex<T>(previous: ReadonlyMap<string, T> | undefined, next: Read
     return previous;
 }
 
-function readFailedWorkersCause(workers: readonly WorkItem[]): WorkFailureCause | undefined {
-    const failed = workers.filter(worker => readWorkItemGroupInput(worker).lastAttempt === 'failed');
-    const cause = failed[0]?.cause;
-    return cause && failed.every(worker => worker.cause?.key === cause.key) ? cause : undefined;
+/** The one known cause that everybody who put the piece where it stands reports. */
+function readWorkersCause(group: PieceGroup, workers: readonly WorkItem[], isStep: boolean): WorkFailureCause | undefined {
+    const concerned = group === 'failed'
+        // Why its whole Run failed says nothing about one step of it.
+        ? workers.filter(worker => readWorkItemGroupInput(worker).lastAttempt === 'failed' && !(isStep && worker.kind === 'workflow_run'))
+        : group === 'needs_you' ? workers.filter(worker => readWorkItemGroupInput(worker).questionWaiting === true)
+        : group === 'waiting' ? workers.filter(isHeldWorker) : [];
+    const cause = concerned[0]?.cause;
+    return cause && (cause.waits === true) === (group !== 'failed') && concerned.every(worker => worker.cause?.key === cause.key) ? cause : undefined;
 }
+
+const isHeldWorker = (worker: WorkItem) => worker.stalled === true || worker.cause?.waits === true;
 
 /** What everybody on a piece says about it together: a question first, then work, then what came back or waits. */
 function readWorkersFacts(workers: readonly WorkItem[]): Pick<PieceGroupInput, 'questionWaiting' | 'running' | 'resting' | 'held' | 'lastAttempt'> {
     const inputs = workers.map(readWorkItemGroupInput);
     if (inputs.some(({ questionWaiting }) => questionWaiting)) return { questionWaiting: true };
     // Work words a usage limit that goes on by itself as a wait; for the piece it is the same limit.
-    const facts = workers.map(({ status, usageLimit, settled }) => readPieceAgentFacts({
-        state: usageLimit?.state === 'waiting' ? 'usage_limited' : status.state, bucket: status.bucket, settled }));
+    const facts = workers.map((worker) => isHeldWorker(worker) ? { held: true } : readPieceAgentFacts({
+        state: worker.usageLimit?.state === 'waiting' ? 'usage_limited' : worker.status.state, bucket: worker.status.bucket, settled: worker.settled }));
     if (facts.some(({ running }) => running)) return { running: true };
     const attempts = inputs.flatMap(({ lastAttempt }) => lastAttempt ?? []);
     if (facts.some(({ resting }, index) => resting && inputs[index]!.lastAttempt === undefined)) return { resting: true };
@@ -175,10 +178,7 @@ export function projectWorkPieces(
         // A started piece stands where whoever took it stands; what its own source says of it counts first.
         const currentGroup = source.classification.state !== 'started' && (source.classification.state !== undefined || group !== 'waiting') ? group
             : resolvePieceGroup({ ...readWorkersFacts(workers), ...source.classification }) ?? group;
-        // Why its whole Run failed says nothing about one step of it.
-        const isStep = source.ref.kind === 'workflow_item' || origin?.ref.kind === 'workflow_item';
-        const cause = currentGroup !== 'failed' ? undefined
-            : readFailedWorkersCause(isStep ? workers.filter(worker => worker.kind !== 'workflow_run') : workers);
+        const cause = readWorkersCause(currentGroup, workers, source.ref.kind === 'workflow_item' || origin?.ref.kind === 'workflow_item');
         rows.push({
             kind: 'piece', key, ref: source.ref, title: source.title, group: currentGroup, workerKeys,
             ...(cause ? { cause } : {}),
@@ -186,7 +186,6 @@ export function projectWorkPieces(
                 ? { assignedKey: source.assignedKey } : {}),
             ...(source.href === undefined ? {} : { href: source.href }),
             phase: source.phase ?? origin?.phase ?? null, picture: source.picture ?? origin?.picture ?? null,
-            ...(source.attention === undefined ? {} : { attention: source.attention }),
             ...(source.heldCount === undefined ? {} : { heldCount: source.heldCount }),
             ...(source.pause === undefined ? {} : { pause: source.pause, pauseReason: source.pauseReason, pausedByMe: source.pausedByMe }),
         });
@@ -198,12 +197,13 @@ export function projectWorkPieces(
         .flatMap(blocker => rowByKey.get(blocker) ?? []);
     const pieces = retainKeyedRows(previous?.pieces, rows.map((row): WorkPiece => {
         const [first, ...more] = row.group === 'waiting' ? blockersOf(row.key).filter(({ group }) => group !== 'done') : [];
-        return first === undefined ? row : { ...row, waitsFor: { title: first.title, more: more.length } };
+        return first === undefined ? row : { ...row, waitsFor: { title: first.title, more: more.length },
+            // Done with that one, a piece that waits for others too still can't go on.
+            ...(row.cause === undefined && more.length === 0 ? { cause: readWorkPieceWait(first.key, first.title) } : {}) };
     }), pieceKey);
     const dependencyEdges: WorkPieceDependencyEdge[] = [];
     const piecesByWorkerKey = new Map<string, WorkPiece[]>();
     const counts: Partial<Record<PieceGroup, number>> = {};
-    const attention = new Map<string, WorkPieceCause & { pieceKeys: string[] }>();
     const dependencies: WorkPiece[] = [];
     for (const piece of pieces) {
         counts[piece.group] = (counts[piece.group] ?? 0) + 1;
@@ -211,11 +211,6 @@ export function projectWorkPieces(
             const workerPieces = piecesByWorkerKey.get(workerKey);
             if (workerPieces) workerPieces.push(piece);
             else piecesByWorkerKey.set(workerKey, [piece]);
-        }
-        if (piece.group === 'needs_you' && piece.attention) {
-            const cause = attention.get(piece.attention.key);
-            if (cause) cause.pieceKeys.push(piece.key);
-            else attention.set(piece.attention.key, { ...piece.attention, pieceKeys: [piece.key] });
         }
         for (const blocker of blockersOf(piece.key)) dependencyEdges.push({ from: blocker.key, to: piece.key });
         if ((piece.heldCount ?? 0) > 0) dependencies.push(piece);
@@ -228,7 +223,6 @@ export function projectWorkPieces(
         piecesByWorkerKey: retainIndex(previous?.piecesByWorkerKey, byWorker),
         pieceKeyByOrigin: retainIndex(previous?.pieceKeyByOrigin, keyByOrigin),
         pieceCounts: retainShallow(previous?.pieceCounts, counts),
-        pieceAttention: retainDeep(previous?.pieceAttention, [...attention.values()]),
         highestPieceDependencies: retainShallow(previous?.highestPieceDependencies, dependencies),
         pieceDependencyEdges: retainDeep(previous?.pieceDependencyEdges, dependencyEdges),
     };
@@ -276,16 +270,37 @@ export function filterWorkProjection(projection: WorkProjection, filter: WorkPie
     };
 }
 
-export type WorkFailureGroup = Readonly<{ key: string; cause: WorkFailureCause; pieces: readonly WorkPiece[] }>;
+export type WorkCauseGroup = Readonly<{
+    key: string;
+    /** The column its pieces stand in. */
+    column: PieceGroup;
+    cause: WorkFailureCause;
+    pieces: readonly WorkPiece[];
+    /** How many open pieces can't go on before these, through any depth. */
+    behind: number;
+}>;
 
-/** The pieces that failed for one and the same known cause, from two on. */
-export function groupPiecesByFailure(pieces: readonly WorkPiece[]): readonly WorkFailureGroup[] {
-    const byCause = new Map<string, WorkFailureGroup & { pieces: WorkPiece[] }>();
+/** The pieces one and the same known cause stopped or holds up, from two on. What holds up the most stands first. */
+export function groupPiecesByCause({ pieceDependencyEdges, pieces }: Pick<WorkPieceProjection, 'pieces' | 'pieceDependencyEdges'>, shown?: ReadonlySet<string>): readonly WorkCauseGroup[] {
+    const byCause = new Map<string, Omit<WorkCauseGroup, 'behind' | 'pieces'> & { pieces: WorkPiece[] }>();
     for (const piece of pieces) {
-        if (piece.group !== 'failed' || !piece.cause) continue;
+        if (!piece.cause || shown?.has(piece.key) === false) continue;
         const group = byCause.get(piece.cause.key);
         if (group) group.pieces.push(piece);
-        else byCause.set(piece.cause.key, { key: piece.cause.key, cause: piece.cause, pieces: [piece] });
+        else byCause.set(piece.cause.key, { key: piece.cause.key, column: pieceColumn(piece.group), cause: piece.cause, pieces: [piece] });
     }
-    return [...byCause.values()].filter(group => group.pieces.length > 1);
+    const groups = [...byCause.values()].filter(group => group.pieces.length > 1);
+    if (groups.length === 0) return [];
+    const open = new Set(pieces.flatMap(piece => isFinishedPiece(piece) ? [] : [piece.key]));
+    const next = new Map<string, string[]>();
+    for (const { from, to } of pieceDependencyEdges) {
+        const after = next.get(from);
+        if (after) after.push(to);
+        else next.set(from, [to]);
+    }
+    return groups.map((group): WorkCauseGroup => {
+        const own = new Set(group.pieces.map(({ key }) => key));
+        const reached = new Set([...own].flatMap(key => [...readWorkFlowReach(next, key)]));
+        return { ...group, behind: [...reached].filter(key => open.has(key) && !own.has(key)).length };
+    }).sort((a, b) => b.pieces.length + b.behind - a.pieces.length - a.behind);
 }

@@ -4,7 +4,7 @@ import { pieceColumn } from '@/components/work/status/workStatusBuckets';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 
 import { readWorkItemGroupInput } from './workBoardProjection';
-import { selectWorkPieces, type WorkPiece, type WorkPieceFilter } from './workPieces';
+import { selectWorkPieces, WORK_OVERVIEW_MIN, type WorkPiece, type WorkPieceFilter } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
 
 /** A card is a piece with everybody on it (the one at work first), or work that belongs to no piece. */
@@ -17,6 +17,9 @@ export function indexWorkItems(projection: WorkProjection): ReadonlyMap<string, 
     return new Map([projection.sessions, projection.workflows, projection.backgroundRuns, projection.agents, projection.projectCommands]
         .flatMap(section => section.map(item => [item.key, item] as const)));
 }
+
+/** From a few on, the picture of the whole job stands over its Board. */
+export const hasWorkOverview = ({ pieces }: WorkProjection, agents: readonly WorkBoardEntry[]) => (pieces.length > 0 ? pieces : agents).length >= WORK_OVERVIEW_MIN;
 
 /** What is over isn't chosen; a piece that needs you is answered. */
 export function canChooseWork(entry: Readonly<{ group: PieceGroup; item?: WorkItem }>): boolean {

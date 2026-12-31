@@ -11,12 +11,15 @@ import { describePieceGroup, describePieceState, PIECE_COLUMNS, pieceColumn } fr
 import { WORK_STATUS_WORKING_SPINNER_VARIANT } from '@/components/work/status/workStatusTreatment';
 import { isWorkStatusNeedsYou } from '@/components/work/status/resolveWorkStatusTone';
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { t } from '@/text';
 
 import { canChooseWork, indexWorkItems, readPieceWorkers } from './workBoardEntries';
 import { presentWorkItem, WorkRowShell } from './WorkItemRow';
 import { WorkFailureCards } from './WorkFailureCards';
-import { groupPiecesByFailure, type WorkPiece } from './workPieces';
+import type { WorkCauseRepair } from './workFailureCause';
+import { groupPiecesByCause, type WorkPiece } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
 import { WorkSection } from './WorkSection';
 import { WorkRowChoice } from './WorkRowChoice';
@@ -100,6 +103,24 @@ export function useOpenWorkPiece(onOpenItem: (item: WorkItem) => void) {
     }, [onOpenItem, router]);
 }
 
+/** Opens where the one thing that holds several pieces up is dealt with. */
+export function useRepairWorkCause(projection: WorkProjection, onOpenItem: (item: WorkItem) => void) {
+    const router = useRouter();
+    const openPiece = useOpenWorkPiece(onOpenItem);
+    return useEventCallback((repair: WorkCauseRepair) => {
+        if ('href' in repair) return router.push(repair.href as never);
+        if (repair.kind === 'preset') return router.push(machinePresetCollectionHref(repair) as never);
+        const items = indexWorkItems(projection);
+        if (repair.kind === 'piece') {
+            const piece = projection.pieces.find(({ key }) => key === repair.key);
+            if (piece) openPiece(piece, readPieceWorkers(piece, items));
+            return;
+        }
+        const item = items.get(repair.key);
+        if (item) onOpenItem(item);
+    });
+}
+
 export const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
     piece: WorkPiece; workers: readonly WorkItem[]; onOpen: (piece: WorkPiece, workers: readonly WorkItem[]) => void;
     /** Parted from the row above by a fine line. */
@@ -161,8 +182,10 @@ export const WorkPieceSection = React.memo(function WorkPieceSection(props: Read
     const itemByKey = React.useMemo(() => indexWorkItems(projection), [projection]);
     const pieces = React.useMemo(() => PIECE_GROUP_ORDER.flatMap(group => quietFirst(projection.pieces.filter(piece => piece.group === group),
         piece => readPieceQuietSince(piece, readPieceWorkers(piece, itemByKey)) !== null)), [itemByKey, projection.pieces]);
-    const failures = React.useMemo(() => groupPiecesByFailure(pieces), [pieces]);
-    return <>{PIECE_COLUMNS.map(column => <WorkPieceGroup key={column} projection={projection} before={column === 'waiting' && failures.length > 0 ? <WorkFailureCards groups={failures} /> : null} column={column} pieces={pieces} itemByKey={itemByKey} onOpen={open}
+    const causes = React.useMemo(() => groupPiecesByCause(projection), [projection]);
+    const repair = useRepairWorkCause(projection, props.onOpenItem);
+    const causesOf = (column: PieceGroup) => causes.filter(group => group.column === column);
+    return <>{PIECE_COLUMNS.map(column => <WorkPieceGroup key={column} projection={projection} before={causesOf(column).length > 0 ? <WorkFailureCards groups={causesOf(column)} onRepair={repair} /> : null} column={column} pieces={pieces} itemByKey={itemByKey} onOpen={open}
         agentCount={agents?.get(column)?.length ?? 0} action={column === 'working' ? props.workingAction : undefined}>
         {agents?.has(column) ? renderAgents?.(column, agents.get(column)!) : null}
     </WorkPieceGroup>)}</>;

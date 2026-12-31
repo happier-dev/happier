@@ -86,6 +86,9 @@ import { readOwnTriggerRunIds } from './workflowRunTriggerScope';
 import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } from './sessionWorkPresentation';
 import { WorkSelectionProvider } from './workSelection';
 import { useSessionLedReports, type SessionReportsMembership } from './useSessionArchivedReports';
+import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { addSessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
+import { readSessionAwarenessPresentationV1, SESSION_STATUS_LABEL_KEYS_V1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 import { useWorkReportFailureDiagnostics } from './useWorkReportFailureDiagnostics';
 import { WorkStopsProvider } from './workStops';
@@ -259,9 +262,9 @@ export function toWorkReportSessionSource(
     const agentId = readSessionPresentationAgentId(display);
     // The mark already says the engine, and every report runs where its lead does: a machine is said
     // only when this report runs somewhere else.
-    const location = getSessionWorkContextParts(display, display.serverId).locationLabel;
+    const { locationLabel: location, machinePhrase } = getSessionWorkContextParts(display, display.serverId);
     const machineId = resolveSessionMachineId(display.metadata);
-    const statusFacts = readSessionWorkStatusFacts(session, nowMs, presentationSource);
+    const statusFacts = withReadFailure(readSessionWorkStatusFacts(session, nowMs, presentationSource));
     const runtime = presentationSource ? readSessionListPresentationRuntime(presentationSource) : session;
     const title = sessionDisplayTitle(display);
     const update = context.workerUpdate;
@@ -292,12 +295,14 @@ export function toWorkReportSessionSource(
         agentId,
         facts: location && location !== context.leadLocation ? [location] : [],
         machineId,
+        machineName: machinePhrase,
         // The row says the state itself. A report without words of its own leaves the place to what the helper said.
         activity: readSessionWorkActivity(statusFacts, (update && !quiet && describeWorkerUpdateHeadline(update, { title, stateWord: '' }))
             || context.lastWord),
         atMs,
         ...(quietSinceMs === undefined ? {} : { quietSinceMs }),
         ...readReportFailure(runtime, statusFacts, true),
+        ...(statusFacts.usageLimit && runtime.lastRuntimeIssue ? { limitIssue: runtime.lastRuntimeIssue } : {}),
         statusFacts: update?.workerKind === 'session' ? { ...statusFacts, latestWorkerUpdate: update } : statusFacts,
         stalled: sessionWorkStalledFromStatus(presentationSource?.lifecycle ?? session, statusFacts),
         archived: typeof session.archivedAt === 'number',
@@ -315,7 +320,7 @@ function toGuestWorkReportSessionSource(
     // Status comes from this viewer's row, independently of other Work and Inbox sources.
     const row = { ...viewerRow, managedSessions: null, workDisplay: null, workflowHeadline: null, openApprovalObservedAt: null };
     const source = createSessionListPresentationSource(row, { serverId });
-    const statusFacts = readSessionWorkStatusFacts(row, nowMs, source);
+    const statusFacts = withReadFailure(readSessionWorkStatusFacts(row, nowMs, source));
     const display = readSessionListPresentationDisplay(source);
     return {
         sessionId: row.id,
@@ -331,6 +336,15 @@ function toGuestWorkReportSessionSource(
         stalled: sessionWorkStalledFromStatus(source.lifecycle, statusFacts),
         archived: typeof row.archivedAt === 'number',
     };
+}
+
+/** That somebody opened its chat doesn't change how a helper ended: in Work it stays failed until it goes on. */
+function withReadFailure(facts: SessionWorkStatusFacts): SessionWorkStatusFacts {
+    const { awareness, viewer } = facts;
+    if (awareness.operational.primary !== 'failed' || !viewer || viewer.attention.reasons.includes('failed')) return facts;
+    const unread = { ...viewer, attention: addSessionPersonalAttentionReasonV1(viewer.attention, 'failed') };
+    return readSessionAwarenessPresentationV1({ ...awareness, archiving: facts.archiving, viewer: unread }) !== 'failed' ? facts
+        : { ...facts, viewer: unread, word: t(SESSION_STATUS_LABEL_KEYS_V1.failed), statusLabelKey: SESSION_STATUS_LABEL_KEYS_V1.failed };
 }
 
 /** A lead that had finished its turn when a person stopped it stands still like its helpers; it isn't done. */
@@ -356,14 +370,26 @@ function withPersonStop(input: SessionRelationRecord, facts: SessionWorkStatusFa
 const NO_WORK_TRIGGER_RUNS: ReadonlySet<string> = new Set();
 const describeAgentStatus: Parameters<typeof projectWork>[0]['describeAgentStatus'] = entry => resolveAgentActivityEntryStatus(entry).label;
 
-function toManagedRunSources(state: SessionManagedWorkflowRunsState): readonly WorkManagedRunSource[] {
-    return state.runs.map((run) => ({
-        run,
-        canEdit: !state.refreshFailed && state.callerAccessByRunId?.[run.id]?.canEdit === true,
-        title: formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(state.metadataByRunId?.[run.id])),
-        word: readWorkflowRunWorkStatusFacts(run).word,
-        time: formatAsOfTime(Date.parse(run.finishedAt ?? run.updatedAt)),
-    }));
+/** The computer a Run that has not begun waits for. */
+const readWaitingRunMachineId = ({ machineId, startWaitReason, state, where }: SessionManagedWorkflowRunsState['runs'][number]): string | null =>
+    state === 'queued' || state === 'claimed' || (state === 'running' && startWaitReason) ? machineId ?? where?.machineId ?? null : null;
+
+const haveSameWaitFacts = (left: readonly MachinePresenceSummary[], right: readonly MachinePresenceSummary[]) => left.length === right.length
+    && left.every(({ name, reachability }, index) => name === right[index]!.name && reachability === right[index]!.reachability);
+
+function toManagedRunSources(state: SessionManagedWorkflowRunsState, machines: ReadonlyMap<string, MachinePresenceSummary>): readonly WorkManagedRunSource[] {
+    return state.runs.map((run) => {
+        const machine = machines.get(readWaitingRunMachineId(run) ?? '');
+        const machineReachable = machine === undefined || machine.reachability === 'unknown' ? undefined : machine.reachability === 'reachable';
+        return {
+            run,
+            canEdit: !state.refreshFailed && state.callerAccessByRunId?.[run.id]?.canEdit === true,
+            title: formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(state.metadataByRunId?.[run.id])),
+            word: readWorkflowRunWorkStatusFacts(run, { machineReachable, machineName: machine?.name }).word,
+            ...(machine ? { machineName: machine.name, machineReachable } : {}),
+            time: formatAsOfTime(Date.parse(run.finishedAt ?? run.updatedAt)),
+        };
+    });
 }
 
 function describeProgress(progress: Readonly<{ completed: number; total: number }>): string {
@@ -628,6 +654,12 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     }, [lastWords, leadLocation, operationBinding, params.serverId, reportContexts, reportSessions, workerUpdates]);
     const readFailureDiagnostic = useWorkReportFailureDiagnostics(reportSources, operationBinding, namedSessionsDemandActive);
 
+    // One read for each computer that some Run waits for, however many wait.
+    const waitingMachineIds = React.useMemo(() => [...new Set(managedRuns.runs.flatMap(run => readWaitingRunMachineId(run) ?? []))], [managedRuns.runs]);
+    const waitingMachines = useMachinePresenceSummaries(effectiveServerId, waitingMachineIds, undefined, haveSameWaitFacts);
+    const managedRunSources = React.useMemo(() => toManagedRunSources(managedRuns, new Map(waitingMachineIds.flatMap((id, index) =>
+        waitingMachines[index] ? [[id, waitingMachines[index]] as const] : []))), [managedRuns, waitingMachineIds, waitingMachines]);
+
     const { entries, readSubagentForEntry, subagents } = params.agentActivity;
     const previousProjection = React.useRef<Readonly<{
         sessionId: string; serverId: string | null; accountId: string | null; projection: WorkProjection;
@@ -660,7 +692,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             savedTaskPiecesRead: savedWorkNotice || previous?.pieces.some(piece => piece.ref.kind === 'task')
                 ? nativeTasksRead : undefined,
             workflowHeadlineRuns: workflowActivity.activeRuns,
-            managedRuns: toManagedRunSources(managedRuns),
+            managedRuns: managedRunSources,
             ownTriggerRunIds,
             describeAgentStatus,
             describeProgress,
@@ -668,7 +700,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         }, previous);
         previousProjection.current = { sessionId: params.sessionId, serverId: operationServerId, accountId: operationAccountId, projection: next };
         return next;
-    }, [actionOperations, entries, leadCanWrite, managedRuns, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, readFailureDiagnostic, readSubagentForEntry, reportSources, savedWorkNotice, subagents, nativeTasksRead, workCapacity, workflowActivity.activeRuns]);
+    }, [actionOperations, entries, leadCanWrite, managedRunSources, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, readFailureDiagnostic, readSubagentForEntry, reportSources, savedWorkNotice, subagents, nativeTasksRead, workCapacity, workflowActivity.activeRuns]);
 
     const lifetime = useActiveServerAccountScopeLifetime(enabled);
     const readWork = useEventCallback(() => ({

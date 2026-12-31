@@ -58,12 +58,13 @@ export function readWorkflowRunWorkStatusFacts(
         failureUnseen: summary.failureUnseen,
         invocationAttentionRequired: summary.invocationAttentionRequired,
         heldStep: summary.heldStep,
+        startWaitReason: summary.startWaitReason,
         inAttentionWindow,
         outcome,
         word: context.word ?? (outcome === 'completed_with_failures' ? t('workflows.runState.completed_with_failures') : undefined) ?? testWord ?? attentionWord
             ?? presentWorkflowRunMachineWait(state, { reachable: context.machineReachable, name: context.machineName,
                 namePending: context.machineNamePending, start: context.computerStart }, summary.startWaitReason)
-            // Parked outside the attention window: a date ends the wait, and nobody is asked.
-            ?? (state === 'waiting_for_review' ? t('workStatus.words.waiting') : t(`workflows.runState.${state}`)),
+            // Parked outside the attention window, a date ends the wait and nobody is asked; a full computer may have a name this person can't read.
+            ?? (state === 'waiting_for_review' || (state === 'running' && summary.startWaitReason) ? t('workStatus.words.waiting') : t(`workflows.runState.${state}`)),
     };
 }

@@ -141,8 +141,8 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
     readAtMs?: (entry: Entry) => number | null | undefined;
     /** "36 agents", for a stack. */
     describeCount?: (count: number, aside: boolean) => string;
-    /** Entries of one column that are shown together at its head. Beside other columns they have no cards of their own. */
-    gathered?: Readonly<{ column: PieceGroup; keys: ReadonlySet<string>; content: React.ReactNode }>;
+    /** Entries that are shown together at the head of their column. Beside other columns they have no cards of their own. */
+    gathered?: readonly Readonly<{ column: PieceGroup; keys: ReadonlySet<string>; content: React.ReactNode; /** What they are in the column's number, where that isn't each of them. */ count?: number }>[];
     /** Choosing several to act on them together. */
     choosing?: PieceGroupBoardChoosing<Entry>;
     accessibilityLabel?: string;
@@ -168,7 +168,7 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
         const byGroup = new Map<PieceGroup, Entry[]>();
         // What went wrong and what could start stand before the others of their column.
         for (const group of PIECE_GROUP_ORDER) for (const entry of entries) {
-            if (entry.group !== group || (only === null && gathered?.keys.has(entry.key))) continue;
+            if (entry.group !== group || (only === null && gathered?.some(({ content, keys }) => content !== null && keys.has(entry.key)))) continue;
             const members = byGroup.get(columnOf(entry));
             if (members) members.push(entry);
             else byGroup.set(columnOf(entry), [entry]);
@@ -176,6 +176,11 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
         const countByPart = new Map(groupByPart(entries.filter(({ aside }) => aside !== true), partOf).map(({ part, entries: all }) => [part?.key ?? '', all.length]));
         return [...byGroup].flatMap(([group, members]) => only !== null && group !== only ? [] : layOutColumn(group, members, partOf, only !== null, key => countByPart.get(key) ?? 0, readAtMs));
     }, [entries, gathered, only, partOf, readAtMs]);
+    const gatheredIn = React.useCallback((group: PieceGroup | null) => gathered?.find(({ column }) => column === group), [gathered]);
+    const countGathered = React.useCallback((group: PieceGroup, all: number) => {
+        const own = gatheredIn(group);
+        return own?.count === undefined ? all : all - own.keys.size + own.count;
+    }, [gatheredIn]);
     const shownGroups = (only !== null ? [only] : keepsEmpty ? lasting : occupied).join(' ');
     const groups = React.useMemo((): HappierCollectionGrouping<Row<Entry>> => ({
         axis: PIECE_COLUMNS.filter((group) => shownGroups.split(' ').includes(group)).map((group): HappierCollectionGroup => {
@@ -187,16 +192,16 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
                 tone: group === 'needs_you' ? 'attention' : 'neutral',
                 mark: group === 'needs_you' && members.length === 0 ? <View style={styles.nobody}><PieceMark state="working" round={round} size={round ? 13 : 18} theme={theme} /></View>
                     : <PieceMark state={group} round={round} size={round ? 13 : 18} theme={theme} />,
-                count: members.length - aside || aside,
+                count: countGathered(group, members.length - aside) || aside,
                 // Beside other columns the head has no room for them; their own rows below say who they are.
                 ...(aside === 0 || aside === members.length || describeCount === undefined || layout === 'columns' ? {} : { description: t('sessionWork.board.andAgents', { agents: describeCount(aside, true) }) }),
-                ...(!wide && gathered?.column === group ? { lead: gathered.content } : {}),
+                ...(!wide && gatheredIn(group) ? { lead: gatheredIn(group)!.content } : {}),
                 ...(group in EMPTY_WORDS ? { emptyStatement: t(EMPTY_WORDS[group as keyof typeof EMPTY_WORDS]) } : {}),
             };
         }),
         groupOf,
-        retainEmpty: only === null && (keepsEmpty || gathered !== undefined),
-    }), [describeCount, entries, gathered, keepsEmpty, layout, only, round, shownGroups, theme, wide]);
+        retainEmpty: only === null && (keepsEmpty || (gathered?.length ?? 0) > 0),
+    }), [countGathered, describeCount, entries, gathered, gatheredIn, keepsEmpty, layout, only, round, shownGroups, theme, wide]);
     const canChooseKey = React.useMemo(() => new Set(choosing === undefined ? [] : entries.filter(choosing.canChoose).map(({ key }) => key)), [choosing, entries]);
     /** All of these together; where they are chosen already, none of them. */
     const choosePart = React.useCallback((keys: readonly string[], group: PieceGroup) => {
@@ -273,7 +278,7 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
                         accessibilityLabel={props.accessibilityLabel ?? t('sessionWork.view.board')}
                         tabs={occupied.map((group) => {
                             const members = entries.filter((entry) => columnOf(entry) === group);
-                            const count = String(members.filter(({ aside }) => aside !== true).length || members.length);
+                            const count = String(countGathered(group, members.filter(({ aside }) => aside !== true).length) || members.length);
                             return group === 'needs_you' ? { id: group, label: describePieceGroup(group), count, countTone: 'warning' as const }
                                 : { id: group, label: `${describePieceGroup(group)} ${count}` };
                         })}
@@ -292,7 +297,7 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
                 </View>
             )}
             <View testID={`${props.testID}-scope`} onPointerLeave={() => pointedPart.setState(null, true)} style={[layout === 'columns' ? styles.columns : tab !== null ? styles.underTabs : null, layout === 'columns' && !wide ? styles.ruled : null, height === undefined ? null : { height }]}>
-                {wide && gathered?.column === only ? <View style={styles.gathered}>{gathered.content}</View> : null}
+                {wide && gatheredIn(only) ? <View style={styles.gathered}>{gatheredIn(only)!.content}</View> : null}
                 <Collection
                     model={model}
                     anatomy={boardAnatomy}

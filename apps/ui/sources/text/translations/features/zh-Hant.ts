@@ -19988,6 +19988,9 @@ const zhHant: typeof en = {
         all: ({ count }: { count: string }) => `全部 ${count}`,
         allColumns: '所有欄',
     },
+    waitingTogether: {
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} 項在等待${behind === 0 ? '' : `，之後還有 ${behind} 項`}。`,
+    },
     failedTogether: {
         title: ({ count }: { count: number }) => `${count} 項因同一原因失敗`,
         choose: ({ count }: { count: number }) => `選擇這 ${count} 項`,

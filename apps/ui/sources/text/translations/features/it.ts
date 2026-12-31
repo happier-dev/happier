@@ -20091,6 +20091,9 @@ const it: typeof en = {
         all: ({ count }: { count: string }) => `Tutti e ${count}`,
         allColumns: 'Tutte le colonne',
     },
+    waitingTogether: {
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} parti aspettano${behind === 0 ? '' : `, e altri ${behind} vengono dopo`}.`,
+    },
     failedTogether: {
         title: ({ count }: { count: number }) => `${['Due', 'Tre', 'Quattro', 'Cinque', 'Sei', 'Sette', 'Otto', 'Nove', 'Dieci'][count - 2] ?? count} si sono fermati allo stesso modo`,
         choose: ({ count }: { count: number }) => `Scegli i ${['due', 'tre', 'quattro', 'cinque', 'sei', 'sette', 'otto', 'nove', 'dieci'][count - 2] ?? count}`,

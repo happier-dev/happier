@@ -20114,6 +20114,9 @@ const pl: typeof en = {
         all: ({ count }: { count: string }) => `Wszystkie ${count}`,
         allColumns: 'Wszystkie kolumny',
     },
+    waitingTogether: {
+        pieces: ({ count, behind }: { count: number; behind: number }) => `Czeka: ${count}${behind === 0 ? '' : `, po nich jeszcze: ${behind}`}.`,
+    },
     failedTogether: {
         title: ({ count }: { count: number }) => `Ta sama przyczyna błędu: ${count}`,
         choose: ({ count }: { count: number }) => `Wybierz wszystkie (${count})`,

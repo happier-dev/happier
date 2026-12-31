@@ -83,7 +83,7 @@ import { useSessionWorkSources } from './sessionWorkSources';
 import { useSessionWorkMap } from './useSessionWorkMap';
 import { showPutUnderSessionModal } from './PutUnderSessionModal';
 import { SessionCrewRowSheet } from './SessionCrewRowSheet';
-import { SessionWorkBoard } from './SessionWorkBoard';
+import { SessionWorkBoard, WorkAskingCauses } from './SessionWorkBoard';
 import { SessionWorkFlow } from './SessionWorkFlow';
 import { SessionWorkOverview } from './SessionWorkOverview';
 import { SessionWorkProgress } from './SessionWorkProgress';
@@ -1026,7 +1026,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         </HappierSurfaceStateFit.Provider>
                         {projection ? <WorkPieceSection projection={projection} onOpenItem={pressItem} /> : null}
                     </>) : showsBoard && projection ? (<>
-                        <SessionWorkOverview projection={projection} size="pane" onOpenItem={pressItem} />
+                        <SessionWorkOverview projection={projection} size="pane" onOpenItem={pressItem} asking={phone ? <WorkAskingCauses projection={projection} onOpenItem={pressItem} /> : undefined} />
                         <SessionWorkBoard projection={projection} show={show} layout={phone ? 'tabs' : 'stacked'} onOpenItem={pressItem} />
                     </>) : showsFlow && projection ? (
                         <View style={styles.flow}><SessionWorkFlow projection={projection} show={show} lead={timelineLead} onOpenItem={pressItem} /></View>

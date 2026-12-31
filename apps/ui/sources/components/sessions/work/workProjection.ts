@@ -26,7 +26,8 @@ import { canRequestActionOperationStop } from '@/components/inbox/actionOperatio
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import { t } from '@/text';
 import { readWorkItemGroupInput } from './workBoardProjection';
-import { readWorkExecutionRunFailure, readWorkSessionFailure, readWorkWorkflowRunFailure, type WorkFailureCause } from './workFailureCause';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { readWorkExecutionRunFailure, readWorkSessionFailure, readWorkSessionWait, readWorkWorkflowRunFailure, readWorkWorkflowRunWait, type WorkFailureCause } from './workFailureCause';
 import { projectWorkPieces, type WorkPieceProjection, type WorkPieceSource } from './workPieces';
 import type { WorkStopAddress, WorkStopResource, WorkStopScope } from './selectedWorkStop';
 import type { WorkChangeAddress } from './selectedWorkChanges';
@@ -221,7 +222,10 @@ export type WorkItem = Readonly<{
     outcomeAtMs?: number | null;
     /** The provider's recovery for this Session's interruption. */
     usageLimit?: SessionWorkStatusFacts['usageLimit'];
+    /** Why it failed, or what it waits for. */
     cause?: WorkFailureCause;
+    /** Its computer went off while it worked. */
+    stalled?: true;
     /** The nearest visible item this belongs under (archived Session intermediates are presented separately). */
     parentKey: string | null;
     /** Visible report depth: 0 under the lead, 1 under another visible report, … */
@@ -323,6 +327,8 @@ export type WorkReportSessionSource = Readonly<{
     /** Where it runs, only when that differs from the lead's machine. */
     facts: readonly string[];
     machineId?: string | null;
+    /** That computer as a sentence names it; absent for whoever may not read it. */
+    machineName?: string | null;
     /** What it is doing now, in the row's own words (the request it waits on, or its latest update headline). */
     activity?: string | null;
     /** The recorded birth of this Session, where available. */
@@ -334,6 +340,8 @@ export type WorkReportSessionSource = Readonly<{
     /** Awareness, state word and "settled", from the one Session facts owner (`readSessionWorkStatusFacts`). */
     statusFacts: SessionWorkStatusFacts;
     failureIssue?: SessionRuntimeIssueV1;
+    /** The usage limit it stands at. */
+    limitIssue?: SessionRuntimeIssueV1;
     failureDiagnosticLocalId?: string;
     /** Offline with a turn in flight (`readSessionWorkStalled`); never inferred from the bucket. */
     stalled: boolean;
@@ -343,12 +351,16 @@ export type WorkReportSessionSource = Readonly<{
 }>;
 
 export type WorkManagedRunSource = Readonly<{
-    run: WorkflowRunWorkStatusSummary & Pick<WorkflowRunSummaryV1, 'id'>
+    run: WorkflowRunWorkStatusSummary & Partial<Pick<WorkflowRunSummaryV1, 'machineId' | 'where'>> & Pick<WorkflowRunSummaryV1, 'id'>
         & Partial<Pick<WorkflowRunSummaryV1, 'revision' | 'availability' | 'origin' | 'startedBy' | 'createdAt' | 'finishedAt'>>;
     canEdit?: boolean;
     title: string;
     /** The run's state word (`describeWorkflowRunState`). */
     word: string;
+    /** Its computer, for whoever may read it: what a waiting Run waits for. */
+    machineName?: string | null;
+    /** Absent means unknown, not offline. */
+    machineReachable?: boolean;
     /** When the run last changed, as the row says it ("10:42"); a Work row never runs a clock of its own. */
     time?: string;
 }>;
@@ -510,7 +522,6 @@ function projectReportSessions(
                 recordWorking(source.workflowRunId ?? null);
             }
             const usageLimit = source.statusFacts.usageLimit;
-            const cause = source.failureIssue && readWorkSessionFailure(source.failureIssue, input.readReportFailureDiagnostic?.(source));
             const { currentWork, taskProgress } = source.statusFacts.awareness;
             const steps = !source.statusFacts.settled && taskProgress && currentWork?.kind
                 && currentWork.status === 'active' && isSessionTaskItemV1({ kind: currentWork.kind })
@@ -519,6 +530,9 @@ function projectReportSessions(
                 state: 'waiting', bucket: 'working', tone: 'neutral', attentionType: null,
                 word: t('session.usageLimitRecovery.status.waitingForQuotaReset'),
             };
+            const cause = source.failureIssue
+                ? readWorkSessionFailure(source.failureIssue, input.readReportFailureDiagnostic?.(source), { machineId: source.machineId, serverId: input.serverId })
+                : readWorkSessionWait(source, key, status, input.serverId);
             // The report goes before its own reports, which the walk above already placed.
             items.splice(slot, 0, {
                 key,
@@ -536,6 +550,7 @@ function projectReportSessions(
                 atMs: source.atMs ?? null,
                 ...(usageLimit ? { usageLimit } : {}),
                 ...(cause ? { cause } : {}),
+                ...(source.stalled ? { stalled: true } : {}),
                 ...(steps ? { steps } : {}),
                 ...(source.quietSinceMs !== undefined && status.bucket === 'working' ? { quietSinceMs: source.quietSinceMs } : {}),
                 parentKey,
@@ -636,7 +651,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         if (starterSessionId && !terminal) {
             runsByStarterSession.set(starterSessionId, (runsByStarterSession.get(starterSessionId) ?? 0) + 1);
         }
-        const cause = readWorkWorkflowRunFailure(source.run);
+        const cause = (terminal ? undefined : readWorkWorkflowRunWait(source, key, input.serverId)) ?? readWorkWorkflowRunFailure(source.run);
         workflows.push({
             key,
             ...(cause ? { cause } : {}),
@@ -812,7 +827,6 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         piecesByWorkerKey: retainedPieces.piecesByWorkerKey,
         pieceKeyByOrigin: retainedPieces.pieceKeyByOrigin,
         pieceCounts: retainedPieces.pieceCounts,
-        pieceAttention: retainedPieces.pieceAttention,
         highestPieceDependencies: retainedPieces.highestPieceDependencies,
         pieceDependencyEdges: retainedPieces.pieceDependencyEdges,
     } : projectedPieces;
@@ -867,7 +881,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
             && item.timelineStartedAtMs === old.timelineStartedAtMs && item.timelineEndedAtMs === old.timelineEndedAtMs
             && (item.atMs ?? null) === (old.atMs ?? null)
             && item.outcomeAtMs === old.outcomeAtMs && item.settled === old.settled
-            && shallow(item.usageLimit, old.usageLimit) && shallow(item.cause, old.cause)
+            && shallow(item.usageLimit, old.usageLimit) && retainDeep(old.cause, item.cause) === old.cause && item.stalled === old.stalled
             && shallow(item.facts, old.facts) && shallow(item.status, old.status) && shallow(item.progress, old.progress)
             && shallow(item.steps, old.steps) && item.takesMessages === old.takesMessages && item.quietSinceMs === old.quietSinceMs
             && shallow(item.workflowPause, old.workflowPause)

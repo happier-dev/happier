@@ -13,11 +13,11 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { presentWorkItem } from './WorkItemRow';
-import { canChooseWork, groupWorkForBoard, readWorkLeads, type WorkBoardEntry } from './workBoardEntries';
-import { describePieceForReaders, describePieceWork, quietFirst, readPieceQuietSince, useOpenWorkPiece, WorkPieceAgentMark, WorkPieceMarks } from './WorkPieceRow';
+import { canChooseWork, groupWorkForBoard, hasWorkOverview, readWorkLeads, type WorkBoardEntry } from './workBoardEntries';
+import { describePieceForReaders, describePieceWork, quietFirst, readPieceQuietSince, useOpenWorkPiece, useRepairWorkCause, WorkPieceAgentMark, WorkPieceMarks } from './WorkPieceRow';
 import { WorkFailureCards } from './WorkFailureCards';
 import { WorkSection } from './WorkSection';
-import { groupPiecesByFailure, type WorkPieceFilter } from './workPieces';
+import { groupPiecesByCause, type WorkPieceFilter } from './workPieces';
 import { useOptionalWorkSelection } from './workSelection';
 import { countWaitingPieces } from './workFlow';
 import { describeExactWorkTime, NoWordFor, renderWorkTime } from './workTime';
@@ -28,6 +28,13 @@ type BoardEntry = WorkBoardEntry & Readonly<{ aside?: boolean }>;
 const readAtMs = (entry: WorkBoardEntry) => { const item = entry.item ?? entry.workers?.[0]; return item?.outcomeAtMs ?? item?.atMs; };
 
 const readEntryQuietSince = (entry: WorkBoardEntry) => entry.item === undefined ? readPieceQuietSince(entry.piece, entry.workers) : entry.item.quietSinceMs ?? null;
+
+/** What needs the person first of all, over the picture of the job on a phone. */
+export function WorkAskingCauses({ onOpenItem, projection }: Readonly<{ projection: WorkProjection; onOpenItem: (item: WorkItem) => void }>) {
+    const groups = React.useMemo(() => groupPiecesByCause(projection).filter(({ column }) => column === 'needs_you'), [projection]);
+    const repair = useRepairWorkCause(projection, onOpenItem);
+    return groups.length === 0 ? null : <WorkFailureCards overPicture groups={groups} onRepair={repair} />;
+}
 
 /** The Session's work as a Board: each piece with the marks of who is on it, and each agent without one, in its group. */
 export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Readonly<{
@@ -95,12 +102,20 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
             },
         },
     }), [leads, projection, show, theme]);
+    const repair = useRepairWorkCause(projection, onOpenItem);
+    // There `WorkAskingCauses` says it over the picture already.
+    const saidAbove = React.useMemo(() => props.layout === 'tabs' && hasWorkOverview(projection, groupWorkForBoard(projection, 'agents')), [projection, props.layout]);
     const gathered = React.useMemo(() => {
         const shown = new Set(entries.map(({ key }) => key));
-        const groups = groupPiecesByFailure(projection.pieces.filter(({ key }) => shown.has(key)));
-        return groups.length === 0 ? undefined
-            : { column: 'waiting' as const, keys: new Set(groups.flatMap(({ pieces }) => pieces.map(({ key }) => key))), content: <WorkFailureCards groups={groups} /> };
-    }, [entries, projection.pieces]);
+        const groups = groupPiecesByCause(projection, shown);
+        return GATHERED_COLUMNS.flatMap(column => {
+            const own = groups.filter(group => group.column === column);
+            return own.length === 0 ? [] : [{ column, keys: new Set(own.flatMap(({ pieces }) => pieces.map(({ key }) => key))),
+                content: saidAbove && column === 'needs_you' ? null : <WorkFailureCards groups={own} onRepair={repair} />,
+                // What needs the person is counted by its causes: one press for all that wait for it.
+                ...(column === 'needs_you' ? { count: own.length } : {}) }];
+        });
+    }, [entries, projection, repair, saidAbove]);
     const selection = useOptionalWorkSelection();
     const phone = useDeviceType() === 'phone';
     const choosing = React.useMemo(() => selection === null ? undefined : { ...selection, canChoose: canChooseWork,
@@ -122,6 +137,7 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
 });
 
 const SHOWN_AGENTS = 3;
+const GATHERED_COLUMNS = ['needs_you', 'waiting'] as const;
 
 const styles = StyleSheet.create((theme) => ({
     quiet: { color: theme.colors.text.secondary },
