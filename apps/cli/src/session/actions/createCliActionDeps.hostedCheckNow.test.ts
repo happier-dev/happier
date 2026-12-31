@@ -70,7 +70,9 @@ it('marks only the exact hosted Check now in a Session approval using the reques
     const deps = createCliActionDeps({ token: installed.credentials.token, credentials: installed.credentials,
       sessionId: caller.sessionId, mode: 'plain', ctx: null, serverId, serverHttpBaseUrl: installed.url });
     const input = { automationId, checkTriggerId };
-    const defaultPreview = { actionId, actionArgs: input, summary: 'Check now' };
+    const defaultPreview = {
+      actionId, actionArgs: input, summary: 'Check now',
+    } satisfies Parameters<NonNullable<typeof deps.buildApprovalPreview>>[0]['defaultPreview'];
     const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', actionCaller: caller,
       runtimeAccountId: 'requester', externalActionExecutionAuthorization: custody!.authorization };
     const preview = (context: ActionExecutorContext, input: { automationId: string; checkTriggerId?: string }) =>
