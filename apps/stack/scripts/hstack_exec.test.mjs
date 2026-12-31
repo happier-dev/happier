@@ -781,6 +781,8 @@ test('of several workers that fit, the one with the most free memory is taken', 
   assert.equal(order(['i', 'j'], [], ['--arch=arm64']), 'i');
   // The first of the two does not let browsers start with their sandbox. On 31 December 2026 a run was lost there after 50 minutes.
   assert.equal(order(['w', 'x'], ['--config', 'playwright.ui.config.mjs']), 'x');
+  assert.equal(order(['ba', 'bb'], ['suites/core-e2e/reviewTryItLedger.slow.e2e.test.ts']), 'bb');
+  assert.equal(order(['bc', 'bd'], ['src/daemon/browser/sidecar/productSource.slow.test.ts']), 'bd');
   assert.match(launch(['y', 'z'], ['suites/ui-e2e/a.spec.ts'], ['--target=y']).stderr, /cannot start with their sandbox/);
   // A run can say itself that it needs Docker. A worker chosen by name refuses what it cannot do.
   assert.equal(order(['k', 'l'], [], ['--required-tools=docker']), 'l');

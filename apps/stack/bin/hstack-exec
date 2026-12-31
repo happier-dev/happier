@@ -788,8 +788,9 @@ run_there() {
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
   [ -z "$large" ] || size=large brief=''
-  # Playwright starts its browsers with their sandbox, which some computers do not allow.
-  browser=''; [[ ! "$*" =~ playwright(\.ui|\.voice|-with|\ test)|ui[-:]e2e|e2e:ui ]] || browser=browser
+  # Playwright starts its browsers with their sandbox, which some computers do not allow. So do the tests of the daemon's own
+  # browser and two journeys: on 31 December 2026 one of them was red there after four minutes, each time.
+  browser=''; [[ ! "$*" =~ playwright(\.ui|\.voice|-with|\ test)|ui[-:]e2e|e2e:ui|browser/sidecar/[A-Za-z]+\.(integration|slow)\.|reviewTryIt|browserAutomationProducer ]] || browser=browser
   needs=${docker:--}$browser${arch:+,$arch}
   # A controller with explicit small places can take isolated, focused tests in its worker checkout.
   allow_self=no
