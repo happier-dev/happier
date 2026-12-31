@@ -645,7 +645,7 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
         const retryCheckout = candidate.state === "failed" && candidate.workflowCustodyState === "settled"
             && candidate.errorCode === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1;
         const waiting = candidate.state === "queued" && candidate.claimedAt === null && candidate.claimedByMachineId === null
-            && (candidate.attempt === 0 || (replay && candidate.workflowCustodyState === "pending"));
+            && (candidate.attempt === 0 || candidate.workflowCustodyState === "pending");
         if ((!waiting && !retryCheckout && !claimedReplay)
             || (!claimedReplay && (candidate.startedAt !== null || candidate.producedSessionId !== null
                 || candidate.workflowAcceptedSnapshotEnvelope !== null || candidate.workflowCheckpointEnvelope !== null))

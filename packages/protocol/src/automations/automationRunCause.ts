@@ -53,6 +53,7 @@ const automationScheduleRunCauseShape = () => ({
   occurredAt: AutomationOccurredAtV1Schema,
   evidence: z.strictObject({
     scheduledFor: AutomationOccurredAtV1Schema,
+    timezone: z.optional(IDENTIFIER_SCHEMA),
   }),
 });
 
@@ -186,7 +187,7 @@ export type AutomationRunAdmissionCause = Readonly<
     triggerKind: 'schedule';
     occurrenceKey: AutomationOccurrenceKeyV1;
     occurredAt: AutomationOccurredAtV1;
-    evidence: Readonly<{ scheduledFor: AutomationOccurredAtV1 }>;
+    evidence: Readonly<{ scheduledFor: AutomationOccurredAtV1; timezone?: string }>;
   }
   | {
     kind: 'trigger';
@@ -282,7 +283,7 @@ export type AutomationRunCauseDeclarationV1 = Readonly<
     triggerKind: 'schedule';
     occurrenceKey: string;
     occurredAt: number;
-    evidence: Readonly<{ scheduledFor: number }>;
+    evidence: Readonly<{ scheduledFor: number; timezone?: string }>;
   }
   | {
     kind: 'trigger';

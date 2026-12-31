@@ -332,11 +332,12 @@ export function decodeAutomationRunCause(row: CauseRow): AutomationRunCause | nu
         occurredAt: required(row.causeOccurredAt, "causeOccurredAt").getTime(),
     };
     if (row.causeTriggerKind === "schedule") {
-        checkStoredScheduleTimezone(row.causeScheduleTimezone);
+        const timezone = checkStoredScheduleTimezone(row.causeScheduleTimezone);
         return parseAutomationRunCause({
             ...common,
             triggerKind: "schedule",
-            evidence: { scheduledFor: required(row.causeScheduledFor, "causeScheduledFor").getTime() },
+            evidence: { scheduledFor: required(row.causeScheduledFor, "causeScheduledFor").getTime(),
+                ...(timezone === null ? {} : { timezone }) },
         });
     }
     if (row.causeTriggerKind === "pluginEvent") {

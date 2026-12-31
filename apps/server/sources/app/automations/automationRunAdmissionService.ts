@@ -183,6 +183,10 @@ function sameOccurrenceCause(left: AutomationRunCause, right: AutomationRunCause
             return { ...occurrence, evidence: sessionEvidence };
         }
         const { triggerRevision: _mutableRevision, ...immutableOccurrence } = cause;
+        if (immutableOccurrence.triggerKind === "schedule") {
+            // The first admission owns the calendar zone; it does not identify a due instant.
+            return { ...immutableOccurrence, evidence: { scheduledFor: immutableOccurrence.evidence.scheduledFor } };
+        }
         return immutableOccurrence;
     };
     return createCanonicalJsonSigningInput(withoutMutableOccurrenceFields(left))

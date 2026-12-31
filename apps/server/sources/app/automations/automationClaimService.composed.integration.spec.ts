@@ -1351,11 +1351,14 @@ describe("automationClaimService (integration)", () => {
     ] as const)("moves and claims a Project occurrence with a recoverable missing checkout ($mode $kind)", async ({ mode, kind }) => {
         const original = randomUUID();
         const destination = randomUUID();
+        const secondDestination = randomUUID();
         const encrypted = mode === "e2ee" ? await createEnrolledE2eeFixtureAccount() : null;
         const accountId = encrypted?.id ?? (await createAccountWithMachine(original, "plain")).accountId;
         if (encrypted) await db.machine.create({ data: { id: original, accountId, metadata: "{}" } });
         await db.machine.create({ data: { id: destination, accountId, metadata: "{}" } });
-        await Promise.all([publishInstalledTestMachine(original), publishInstalledTestMachine(destination)]);
+        if (encrypted) await db.machine.create({ data: { id: secondDestination, accountId, metadata: "{}" } });
+        await Promise.all([publishInstalledTestMachine(original), publishInstalledTestMachine(destination),
+            ...(encrypted ? [publishInstalledTestMachine(secondDestination)] : [])]);
         const homeId = await getOrCreateServerIdentityId(process.env);
         const workflow = 'repo:.happier/workflows/nightly.yaml';
         const rule = await createAutomationWithAssignments({ accountId, machineIds: [original], name: "Project occurrence" });
@@ -1428,12 +1431,20 @@ describe("automationClaimService (integration)", () => {
                 const retry = await move(original, failed!.revision);
                 expect(retry.statusCode, retry.body).toBe(200);
                 expect((await move(original, failed!.revision)).json()).toEqual(retry.json());
+
+                const retryRevision = retry.json().run.revision;
+                const movedAgain = await move(secondDestination, retryRevision);
+                expect(movedAgain.statusCode, movedAgain.body).toBe(200);
+                expect(movedAgain.json()).toMatchObject({ run: { id: runId, dueAt: before.dueAt.getTime(), state: "queued" } });
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } }))
+                    .toMatchObject({ occurrenceKey: before.occurrenceKey, assignments: [{ machineId: secondDestination }] });
                 await expect(claim(destination)).resolves.toMatchObject({ run: null });
-                const recovered = await claim(original);
+                await expect(claim(original)).resolves.toMatchObject({ run: null });
+                const recovered = await claim(secondDestination);
                 expect(recovered).toMatchObject({ run: {
                     id: runId, attempt: claimed.run!.attempt + 1, executionInputEnvelope: before.executionInputEnvelope,
                 } });
-                const claimedReplay = await move(original, failed!.revision);
+                const claimedReplay = await move(secondDestination, retryRevision);
                 expect.soft(claimedReplay.statusCode, claimedReplay.body).toBe(200);
                 expect.soft(claimedReplay.json()).toMatchObject({ run: { id: runId, state: "claimed",
                     revision: recovered.run!.revision } });

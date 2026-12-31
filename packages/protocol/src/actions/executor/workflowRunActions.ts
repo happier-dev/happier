@@ -1960,11 +1960,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     const replaySource = fullReplay
       ? await readAccepted(fullReplay.runId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
-    const testSourceRunId = seedAddress && fromOccurrencePath ? seedAddress.seededFromRunId : eventSourceRunId;
-    const testSource = testSourceRunId
-      ? await readAccepted(testSourceRunId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
-    const seededSource = seedAddress ? testSource : undefined;
-    const recordedTriggerEventValues = eventSourceRunId === undefined ? undefined : testSource?.accepted.triggerEventValues;
+    const seededSource = seedAddress && fromOccurrencePath
+      ? await readAccepted(seedAddress.seededFromRunId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
+    const readRecordedTestEvent = async () => {
+      if (eventSourceRunId === undefined) return undefined;
+      const source = await readAccepted(eventSourceRunId, args.context.signal, undefined, undefined, { readReplaySource: true });
+      assertRunResourceRestriction(args.context, { machineId: source.accepted.machineId,
+        project: source.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+      return source.accepted.triggerEventValues;
+    };
+    let eventRead: ReturnType<typeof readRecordedTestEvent> | undefined;
+    const recordedTestEvent = () => eventRead ??= readRecordedTestEvent();
     if (seededSource && (rawSource.kind !== 'inline' || seededSource.snapshot.run.sourceArtifactId !== rawSource.sourceArtifactId)) {
       throw workflowError('invalid_input');
     }
@@ -1996,9 +2002,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         || (input.executionTarget !== undefined && !sameStrictJsonValue(input.executionTarget, replaySource.accepted.executionTarget))
         || (input.metadata !== undefined && !sameStrictJsonValue(input.metadata, replaySource.accepted.metadata))) throw workflowError('invalid_input');
     }
-    if (testSource) {
-      assertRunResourceRestriction(args.context, { machineId: testSource.accepted.machineId,
-        project: testSource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+    if (seededSource) {
+      assertRunResourceRestriction(args.context, { machineId: seededSource.accepted.machineId,
+        project: seededSource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
     }
     if (replaySource && replayRequest?.reviewerIds
       && !(await import('../../workflows/builtins/reviewAndConverge.js'))
@@ -2284,9 +2290,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         && existingSeed?.source?.seededFromRunId === seedAddress?.seededFromRunId
         && existingSeed?.source?.sourceAttemptId === seedAddress?.sourceAttemptId
         && sameStrictJsonValue(existingSeed?.kind === 'test_step' ? existingSeed.mockOutputs : undefined, testStep?.mockOutputs);
-      const sameTestEvent = executionAdmission?.kind !== 'test_step' || seedAddress !== undefined
-        || sameStrictJsonValue(existing.accepted.triggerEventValues ?? [], projectRecordedWorkflowTriggerEventValuesV1(
-          [existing.accepted.definition, ...Object.values(existing.accepted.frozenChildren)], recordedTriggerEventValues));
       const sameSource = replaySource
         ? replayAccepted !== undefined
           && sameStrictJsonValue(existing.accepted.source, replayAccepted.source)
@@ -2344,7 +2347,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           && value && typeof value === 'object' && 'sessionId' in value
           && value.sessionId === existing.accepted.origin?.originSessionId) expectedInputs[field.name] = value;
       }
-      if (!sameSource || !sameSeed || !sameTestEvent
+      if (!sameSource || !sameSeed
         || existing.accepted.keepPassedTestFilms !== (input.keepPassedTestFilms ?? replayAccepted?.keepPassedTestFilms)
         || existing.snapshot.compareObservation !== (input.observationComparison === 'compare')
         || !sameStrictJsonValue(existing.accepted.testSelection?.request, replayAccepted?.testSelection?.request ?? input.testSelection)
@@ -2378,6 +2381,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!sameStrictJsonValue(witnessed.approvedOperation, existing.accepted.approvedOperation)) throw workflowError('run_access_denied');
       }
       await assertAcceptedAuthorizationCurrent(existing.accepted.authorization, args.context.signal, deps.isAcceptedAuthorizationCurrent);
+      if (executionAdmission?.kind === 'test_step' && seedAddress === undefined
+        && !sameStrictJsonValue(existing.accepted.triggerEventValues ?? [], projectRecordedWorkflowTriggerEventValuesV1(
+          [existing.accepted.definition, ...Object.values(existing.accepted.frozenChildren)], await recordedTestEvent()))) {
+        throw workflowError('currentness_conflict');
+      }
       return preparedExisting(existing);
     }
     function preparedExisting(existing: Awaited<ReturnType<typeof readAccepted>>): PreparedStart {
@@ -2421,6 +2429,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         catch (error) { if (!isNotFound(error)) throw error; }
       }
     }
+    // A Code Test may open the source Event only once its destination has been checked.
+    const recordedTriggerEventValues = await recordedTestEvent();
     let openedSeed: WorkflowRunExecutionSeedV1['source'];
     const editedSeedLeaves = new Map<string, WorkflowRunEditedLeafV1>();
     if (seededSource && seedAddress && fromOccurrencePath) {

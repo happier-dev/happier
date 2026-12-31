@@ -60,7 +60,7 @@ const weekday = (at: number) => new Date(at).toLocaleDateString('en', { weekday:
 
 function queuedDate(at: number, overrides: Parameters<typeof createWorkflowRunSummaryFixture>[0] = {}, automationId = 'report') {
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'schedule',
-        occurrenceKey: 'A'.repeat(43), occurredAt: at, evidence: { scheduledFor: at } });
+        occurrenceKey: 'A'.repeat(43), occurredAt: at, evidence: { scheduledFor: at, timezone: 'UTC' } });
     return createWorkflowRunSummaryFixture({ id: 'date-1', ownerAccountId: 'account-a', state: 'queued', revision: 4, machineId: 'shop',
         origin: { kind: 'automation', automationId, cause }, moveScopeEligible: overrides.automationScopeSessionId == null, ...overrides });
 }

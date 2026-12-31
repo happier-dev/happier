@@ -8377,6 +8377,41 @@ definition:
     });
   });
 
+  it('matches the Code Test destination before opening its recorded Event', async () => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const { workspaceTarget } = acceptedSnapshotResult.snapshot;
+    const draft = { version: 1, defaults: {}, blocks: [{ kind: 'code', id: 'check', code: 'return input;' }] };
+    const source = runSnapshot();
+    const destinationRunId = '88888888-8888-4888-8888-888888888888';
+    let accepted: ReturnType<typeof runSnapshot> | undefined;
+    const reads: string[] = [];
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') {
+          reads.push(operation.runId);
+          if (operation.runId === destinationRunId && accepted) return accepted;
+          if (operation.runId === runId) return source;
+          throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        }
+        if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        const run = { ...source.run, id: destinationRunId };
+        accepted = { ...source, run, acceptedEnvelope: String(operation.acceptedEnvelope),
+          keyCensus: { ...source.keyCensus, runId: destinationRunId } };
+        return { kind: 'created', run };
+      } }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    const execute = () => owner.execute({ actionId: 'workflow.run.start',
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+        externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } },
+      input: WorkflowRunStartRequestV1Schema.parse({ runId: destinationRunId, source: { kind: 'inline', definition: draft,
+        testStep: { fromOccurrencePath: { blockId: 'check', scope: [] }, eventSourceRunId: runId } } }),
+    });
+    await expect(execute()).resolves.toMatchObject({ admission: 'created' });
+    expect(reads).toEqual([destinationRunId, runId]);
+  });
+
   it('refuses a Test step container or failure handler before admitting a Run', async () => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const { workspaceTarget } = acceptedSnapshotResult.snapshot;

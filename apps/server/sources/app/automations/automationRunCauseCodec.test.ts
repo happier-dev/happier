@@ -17,6 +17,20 @@ describe("automationRunCauseCodec", () => {
             .toEqual({ ...conversation, triggerId });
         expect(encodeAutomationRunCause(conversation).triggerId).toBeNull();
     });
+    it("reads a scheduled occurrence in the zone stored at admission", () => {
+        const scheduledFor = Date.parse("2026-03-01T00:15:00Z");
+        const cause = AutomationRunCauseSchema.parse({
+            kind: "trigger", triggerKind: "schedule", triggerId: randomUUID(), triggerRevision: 2,
+            occurredAt: scheduledFor,
+            occurrenceKey: createHash("sha256").update("scheduled-occurrence").digest("base64url"),
+            evidence: { scheduledFor },
+        });
+        const row = encodeAutomationRunCause(cause, "Europe/Amsterdam");
+
+        expect(decodeAutomationRunCause({ ...row, originKind: "automation", createdAt: new Date(scheduledFor) }))
+            .toMatchObject({ evidence: { scheduledFor, timezone: "Europe/Amsterdam" } });
+    });
+
     it("keeps direct Workflow rows out of Automation cause decoding", () => {
         const direct = {
             originKind: "direct",
