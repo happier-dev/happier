@@ -12034,6 +12034,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.assignees.readFailed'
     | 'plugins.triage.tasks.assignees.unlisted'
     | 'plugins.triage.tasks.assignees.unnamed'
+    | 'plugins.triage.tasks.assignment.cannotOpen'
+    | 'plugins.triage.tasks.assignment.granted'
+    | 'plugins.triage.tasks.assignment.grantedNotAssigned'
+    | 'plugins.triage.tasks.assignment.notAssigned'
     | 'plugins.triage.tasks.audience'
     | 'plugins.triage.tasks.backlog'
     | 'plugins.triage.tasks.body'
@@ -24793,6 +24797,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.assignees.readFailed",
   "plugins.triage.tasks.assignees.unlisted",
   "plugins.triage.tasks.assignees.unnamed",
+  "plugins.triage.tasks.assignment.cannotOpen",
+  "plugins.triage.tasks.assignment.granted",
+  "plugins.triage.tasks.assignment.grantedNotAssigned",
+  "plugins.triage.tasks.assignment.notAssigned",
   "plugins.triage.tasks.audience",
   "plugins.triage.tasks.backlog",
   "plugins.triage.tasks.body",
