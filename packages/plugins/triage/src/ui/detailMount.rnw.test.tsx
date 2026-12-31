@@ -5473,12 +5473,14 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     holdDelete?: true | (() => boolean | void);
     openNewSession?: PluginUiTestkitHostHandlers['openNewSession'];
     onNotification?: (notification: Readonly<{ message: string; severity?: string }>) => void;
+    onHarness?: (harness: ReturnType<typeof createHarness>) => void;
+    activeSurface?: boolean;
     renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
     hostedDetail?: boolean;
     parentMenu?: boolean;
     exactPullRequestState?: () => 'open' | 'merged' | 'closed';
 } = {}) {
-    return await mountShell({ taskGraph, taskInventory: options.taskInventory ?? (options.query !== undefined), taskPin: options.taskPin, sharedTask: true, hostedDetail: options.hostedDetail, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, accountData: true, noScannedEntries: options.exactPullRequestState === undefined,
+    return await mountShell({ taskGraph, taskInventory: options.taskInventory ?? (options.query !== undefined), taskPin: options.taskPin, sharedTask: true, hostedDetail: options.hostedDetail, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, activeSurface: options.activeSurface, accountData: true, noScannedEntries: options.exactPullRequestState === undefined,
         exactPullRequestState: options.exactPullRequestState,
         automaticDemandOnly: options.query === undefined && options.exactPullRequestState === undefined,
         watchAccountData: options.watchAccountData,
@@ -5495,6 +5497,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
             selection: options.query === undefined ? options.selection ?? taskGraph.ref(id) : null,
         }),
         onNotification: options.onNotification,
+        onHarness: options.onHarness,
         detailHost: { executeAction: options.executeAction, presentActionFailure: options.presentActionFailure,
             ...(options.openNewSession === undefined ? {} : { openNewSession: options.openNewSession }),
             ...(options.onOpenTaskGraphDestination === undefined ? {} : {
@@ -5755,6 +5758,75 @@ it('marks an open Task as done from its menu, which then no longer offers it', a
         await vi.waitFor(() => expect(document.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0));
         expect(await page.queryByRole('menuitem', { name: 'Mark as done' })).toBeUndefined();
     } finally { await graph.kit.dispose(); }
+});
+
+it.each([
+    { initialState: 'unstarted' as const, initialDone: false, action: 'Mark as done', target: 'Done', finalState: 'completed' as const, finalDone: true },
+    { initialState: 'completed' as const, initialDone: true, action: 'Open again', target: 'To do', finalState: 'unstarted' as const, finalDone: false },
+])('keeps both Task status controls moving until the $action reread settles', async ({ initialState, initialDone, action, target, finalState, finalDone }) => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: initialState, done: initialDone };
+        const page = initialState === 'completed'
+            ? await openGraphPage(graph, 'old')
+            : await openGraphPage(graph, 'old', { query: 'Existing task' });
+        if (initialState !== 'completed') await pressGraphButton(page, 'Existing task');
+        await vi.waitFor(() => expect(document.body.textContent).toContain(initialState === 'completed' ? 'Done' : 'To do'));
+        const release = currentHarness!.blockNextReobservation('old');
+        try {
+            if (action === 'Mark as done') await pressGraphMenu(page, action);
+            else await pressGraphButton(page, action);
+            await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: finalState, done: finalDone }));
+            if (initialState === 'unstarted') {
+                await vi.waitFor(() => expect(document.body.textContent).toContain(`Moving to ${target}…`));
+            }
+        } finally {
+            release();
+        }
+        await vi.waitFor(() => expect(page.queryByText(target)).resolves.toBeDefined());
+    } finally { await graph.kit.dispose(); }
+});
+
+it('does not let a Task read started before a write restore its old status when it arrives last', async () => {
+    const graph = await graphFixture();
+    const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+    let holdNextRead = false;
+    const oldReadHeld = Promise.withResolvers<void>();
+    const heldRead = Promise.withResolvers<void>();
+    try {
+        const kit: typeof graph.kit = { ...graph.kit, invokeAction: async (...call: Parameters<typeof graph.kit.invokeAction>) => {
+            if (holdNextRead && call[0] === 'internal/tasks/get-v1') {
+                holdNextRead = false;
+                const result = await graph.kit.invokeAction(...call);
+                oldReadHeld.resolve();
+                await heldRead.promise;
+                return result;
+            }
+            return graph.kit.invokeAction(...call);
+        } };
+        const page = await openGraphPage({ ...graph, kit }, 'old', { taskInventory: true, watchAccountData: async (selection, listener) => {
+            if (selection.kind === 'internalTasks') listeners.add(listener);
+            return { dispose() { listeners.delete(listener); } };
+        } });
+        await vi.waitFor(() => expect(document.body.textContent).toContain('To do'));
+        holdNextRead = true;
+        const row = graph.rows.get('todo.old')!;
+        row.version++;
+        await act(async () => {
+            for (const listener of listeners) listener({ kind: 'internalTasks', accountId: graph.viewer.accountId,
+                tasks: [{ taskId: 'old', ownerAccountId: graph.viewer.accountId }] });
+        });
+        await oldReadHeld.promise;
+        row.version--;
+        await pressGraphMenu(page, 'Mark as done');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', done: true }));
+        heldRead.resolve();
+        await vi.waitFor(async () => expect(await page.queryByText('Done')).toBeDefined());
+    } finally {
+        heldRead.resolve();
+        await graph.kit.dispose();
+    }
 });
 
 it.each([['open', false], ['finished', true]] as const)('keeps the Task’s own entries in one menu, in order (%s)', async (_kind, finished) => {

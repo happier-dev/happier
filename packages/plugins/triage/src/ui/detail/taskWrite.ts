@@ -183,17 +183,20 @@ function createTaskWriteOperation() {
       active = null;
       const reason = result.kind === 'applied' ? refreshReason() : undefined;
       if (result.kind !== 'uncertain' && !isTaskVersionConflict(result)) intent = null;
-      const hasFollowUp = result.kind === 'applied' && beforeRefresh !== undefined;
+      // A new status stays "Moving to …" until the page has read the Task again, so the old one doesn't come back in between.
+      const moving = result.kind === 'applied' && snapshot.progress !== null;
+      const hasFollowUp = moving || (result.kind === 'applied' && beforeRefresh !== undefined);
       publish({ result, busy: hasFollowUp, checking: false, rebase: null,
-        progress: result.kind === 'uncertain' ? snapshot.progress : null, sessionLink, linkSessionId,
+        progress: moving || result.kind === 'uncertain' ? snapshot.progress : null, sessionLink, linkSessionId,
         sessionLinkFailure, originErrorLink, originErrorLinkFailure, originError, reviewLink, reviewLinkFailure, originReview, createdEntryRef, createdTaskPerson: null, createdTaskShareFailure: null, createdTaskNotAsked: null });
-      // Hold the write through its follow-up, then release it before the aggregate reread.
+      // Hold the write through its follow-up, then release it before the aggregate reread (a new status: after it).
+      const release = () => { if (hasFollowUp && !retired) publish({ ...snapshot, busy: false, ...(moving ? { progress: null } : {}) }); };
       const refresh = async () => {
         try {
           if (result.kind === 'applied' && beforeRefresh) await beforeRefresh(result);
         } finally {
-          if (hasFollowUp && !retired) publish({ ...snapshot, busy: false });
-          await onApplied(reason);
+          if (!moving) release();
+          try { await onApplied(reason); } finally { if (moving) release(); }
         }
       };
       if (result.kind === 'applied' || result.kind === 'uncertain') void refresh().catch(() => {
