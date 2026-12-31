@@ -1319,7 +1319,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
       })({ sessionId, runId, recordId: 'step', directory: '/repo' }));
       expect(await publication.publish({ path: 'report.md' }, {
         eventId: 'stopped-guest-report', outputIndex: 0,
-        returned: { by: { kind: 'workflow_run', id: runId, sessionId } },
+        returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: runId, sessionId } },
       })).toMatchObject({ ok: false, errorCode: 'artifact_return_source_remote' });
       const otherRunId = '22222222-2222-4222-8222-222222222222';
       const otherRun = bindHeldWorkflowRun({ ...f.guest }, { runId: otherRunId,
@@ -1654,7 +1654,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
             const post = vi.mocked(axios.post).getMockImplementation()!;
             vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
               if (new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage'
-                && body?.operation === 'recovery.list') {
+                && z.object({ operation: z.literal('recovery.list') }).safeParse(body).success) {
                 expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
                 return { status: 200, data: { candidates: [{ run: storage.run(), parentAttempt: claim.attempt }] } };
               }
@@ -1680,7 +1680,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
               const step = storage.rows().find(({ index }) => index.parentRecordId !== null);
               if (!step) throw new Error('Expected the interrupted Session step');
               const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId: 'cli-global', mode: 'plain', ctx: null,
-                serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
+                serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', runtimeActionMachineId: machineId,
                 resolveServerFeaturesSnapshot: () => ({ status: 'ready',
                   features: FeaturesResponseSchema.parse({ features: { workflows: { enabled: true } } }) }) });
               const result = await runWithServerHttpBaseUrl('http://home.test', () => deps.workflowAction!({
