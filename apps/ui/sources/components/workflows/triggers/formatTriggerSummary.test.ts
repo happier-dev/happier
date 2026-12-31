@@ -46,7 +46,7 @@ describe('formatTriggerSummary', () => {
     });
 
     it('names a check the Home runs, which no computer watches', () => {
-        const homeViewCheck = { automationId: 'check', triggerId: 'trigger', viewId: 'view', viewRevision: 1 };
+        const homeViewCheck = { automationId: 'check', triggerId: AutomationTriggerIdSchema.parse('trigger'), viewId: 'view', viewRevision: 1 };
         expect(formatTriggerSummary({ kind: 'pluginEvent', eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
             observationTransport: { kind: 'checkpointedPull' }, homeViewCheck })).toContain('Home view check reached');
     });
