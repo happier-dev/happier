@@ -52,7 +52,8 @@ export function mapGitlabMergeRequest(
   const headRepositoryNameWithOwner = isCrossRepository === false ? provider.nameWithOwner?.trim() : undefined;
   const diffRefs = isRecord(raw.diff_refs) ? raw.diff_refs : null;
   const baseSha = diffRefs ? readString(diffRefs.base_sha) : null;
-  const headSha = diffRefs ? readString(diffRefs.head_sha) : null;
+  // GitLab prepares diff_refs after it answers a creation; the head commit is on the merge request itself.
+  const headSha = (diffRefs ? readString(diffRefs.head_sha) : null) ?? readString(raw.sha);
   const state = mapGitlabMergeRequestState(raw);
   const mergeCommitSha = state === 'merged'
     ? readString(raw.merge_commit_sha) ?? readString(raw.squash_commit_sha)
