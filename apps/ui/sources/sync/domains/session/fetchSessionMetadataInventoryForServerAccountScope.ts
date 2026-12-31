@@ -33,17 +33,20 @@ import type { SessionListFetchResult } from '@/sync/engine/sessions/sessionSnaps
  */
 export async function fetchSessionListQueryPageForServerAccountScope(params: Readonly<{
     scope: ServerAccountScope;
-    query: SessionListQueryV1;
-    request: (path: string, init?: RequestInit) => Promise<Response>;
     isCurrent: () => boolean;
     signal?: AbortSignal;
-}>): Promise<SessionListFetchResult> {
+} & (
+    | { query: SessionListQueryV1; request: (path: string, init?: RequestInit) => Promise<Response> }
+    /** The first ordinary page uses this Home's Account transport, not a query invocation's proof. */
+    | { query?: never; request?: never }
+)>): Promise<SessionListFetchResult> {
     const authority = await captureServerRequestAuthorityForServerAccountScope({
-        scope: params.scope, activeRequest: params.request, signal: params.signal,
+        scope: params.scope, activeRequest: params.request ?? ((path, init) => serverFetch(path, init)), signal: params.signal,
     });
     try {
         const credentials = authority.context.credentials;
         if (!credentials) throw new Error('Scoped Session inventory credentials are unavailable');
+        const request = params.request ?? authority.request;
         const shouldContinue = () => !params.signal?.aborted && params.isCurrent();
         const encryption = isTokenOnlyAuthCredentials(credentials) ? null : await createEncryptionFromAuthCredentials(credentials);
         const result = await fetchAndApplySessions({
@@ -51,18 +54,18 @@ export async function fetchSessionListQueryPageForServerAccountScope(params: Rea
                 scope: params.scope, focusedSettings: storage.getState().settings,
             }),
             serverId: params.scope.serverId,
-            source: { kind: 'query', body: params.query, allowV1Fallback: false },
-            sessionListPageSize: params.query.limit,
-            sessionListCursor: params.query.cursor,
+            source: params.query ? { kind: 'query', body: params.query, allowV1Fallback: false } : undefined,
+            sessionListPageSize: params.query?.limit,
+            sessionListCursor: params.query?.cursor,
             sessionListMaxPages: 1,
-            sessionListAttentionMaxPages: params.query.includeAttention ? 1 : 0,
+            sessionListAttentionMaxPages: params.query?.includeAttention ? 1 : 0,
             requiredHydrationSessionIds: 'all', awaitSessionListHydration: true,
             contentDemand: 'list-projection',
             credentials, encryption, signal: params.signal,
             sessionDataKeys: new Map<string, Uint8Array>(), sessionDataKeyEnvelopes: new Map<string, string>(),
             // Keep the invocation's request proof and cancellation; do not replace it with
             // a background runtime's transport merely because that Home is also mounted.
-            request: (path, init) => params.request(path, { ...init, signal: params.signal }),
+            request: (path, init) => request(path, { ...init, signal: params.signal }),
             getCurrentSessionListRenderable: sessionId => readSessionListRowForServerId(
                 storage.getState().sessionListRowsByServerId, params.scope.serverId, sessionId),
             shouldContinue,

@@ -8,22 +8,21 @@ import { type SessionForkPoint } from '@happier-dev/protocol/sessions/fork';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
-import { storage } from '@/sync/domains/state/storage';
+import { fetchSessionListQueryPageForServerAccountScope } from '@/sync/domains/session/fetchSessionMetadataInventoryForServerAccountScope';
+import { isSyncOwnedOrdinarySessionListHome } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { sync } from '@/sync/sync';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { randomUUID } from '@/platform/randomUUID';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
 import { resolveSessionSpawnErrorDetailFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 
 import { completeSessionForkNavigation } from './completeSessionForkNavigation';
+import { readForkCandidates, readForkSiblings } from './sessionForkCandidates';
 import {
     classifySessionForkRpcOutcome,
     findForkChildForRequest,
-    isForkChildOfRequest,
     isNativeForkPointRefusal,
-    type SessionForkChildCandidate,
     type SessionForkOperationRoute,
 } from './sessionForkStrategy';
 
@@ -92,40 +91,6 @@ export type SessionForkStrategyFlow = Readonly<{
     checkForFork: () => Promise<void>;
     retryOpen: () => Promise<void>;
 }>;
-
-function readSessionCandidates(): readonly SessionForkChildCandidate[] {
-    const sessions = storage.getState().sessions as Record<string, {
-        metadata?: unknown;
-        metadataLayoutVersion?: number;
-        ownerMetadataView?: unknown;
-    } | undefined>;
-    const out: SessionForkChildCandidate[] = [];
-    for (const [sessionId, session] of Object.entries(sessions)) {
-        if (!session) continue;
-        out.push({
-            sessionId,
-            metadata: readSessionOwnerMetadataView({
-                metadata: session.metadata ?? null,
-                metadataLayoutVersion: session.metadataLayoutVersion,
-                ownerMetadataView: session.ownerMetadataView,
-            }),
-        });
-    }
-    return out;
-}
-
-function readMatchingChildSessionIds(params: Readonly<{
-    parentSessionId: string;
-    forkPoint: SessionForkPoint;
-    route: SessionForkOperationRoute;
-    requestId: string;
-}>): Set<string> {
-    const known = new Set<string>();
-    for (const candidate of readSessionCandidates()) {
-        if (isForkChildOfRequest(candidate, params)) known.add(candidate.sessionId);
-    }
-    return known;
-}
 
 export function useSessionForkStrategyFlow(params: Readonly<{
     request: SessionForkStrategyRequest;
@@ -218,8 +183,12 @@ export function useSessionForkStrategyFlow(params: Readonly<{
         accountLifetime: ServerAccountScopeLifetime | null,
     ): Promise<void> => {
         if (!mountedRef.current) return;
+        const candidates = await readForkCandidates({
+            parentSessionId: request.parentSessionId, account: accountLifetime, checked,
+            knownChildSessionIds: knownChildrenRef.current,
+        });
         const lookup = findForkChildForRequest({
-            candidates: readSessionCandidates(),
+            candidates: accountLifetime?.isCurrent() ? candidates : [],
             parentSessionId: request.parentSessionId,
             forkPoint: request.forkPoint,
             route,
@@ -253,12 +222,7 @@ export function useSessionForkStrategyFlow(params: Readonly<{
         activeRouteRef.current = route;
         setFailure(null);
         applyPhase({ type: 'submitting', route });
-        knownChildrenRef.current = readMatchingChildSessionIds({
-            parentSessionId: request.parentSessionId,
-            forkPoint: request.forkPoint,
-            route,
-            requestId: requestIdFor(route),
-        });
+        knownChildrenRef.current = new Set(readForkSiblings(request.parentSessionId, accountLifetime).keys());
 
         const releaseUserRequestLease = sync.acquireUserRequestLease();
         try {
@@ -339,7 +303,16 @@ export function useSessionForkStrategyFlow(params: Readonly<{
         applyPhase({ ...phase, checking: true });
         try {
             try {
-                await sync.refreshSessions({ awaitSessionListHydration: true });
+                const account = phase.accountLifetime;
+                if (account?.isCurrent()) {
+                    if (isSyncOwnedOrdinarySessionListHome(account.scope.serverId)) {
+                        await sync.refreshSessions({ awaitSessionListHydration: true });
+                    } else {
+                        // A saved Home may have no mounted list. Read its latest display
+                        // page without replacing membership or refreshing other inventories.
+                        await fetchSessionListQueryPageForServerAccountScope({ scope: account.scope, isCurrent: account.isCurrent });
+                    }
+                }
             } catch {
                 // A failed refresh only means the local view is still stale; the
                 // lookup below simply will not find anything yet.
