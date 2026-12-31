@@ -528,7 +528,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
       ...(message.meta?.sealedGitIdentityV1 ? { sealedGitIdentityV1: message.meta.sealedGitIdentityV1 } : {}),
       text: followDelivery ? '' : text,
-      ...(teamMessage.kind === 'team' ? { displayText: message.content.text } : {}),
+      ...(teamMessage.kind === 'team' ? { displayText: message.content.text }
+        : message.meta?.displayText !== undefined ? { displayText: message.meta.displayText } : {}),
       localId,
       ...(message.pendingSessionMessageCollection ? { pendingSessionMessageCollection: true as const } : {}),
       ...(typeof message.pendingClaimUpdatedAt === 'number' ? { pendingClaimUpdatedAt: message.pendingClaimUpdatedAt } : {}),

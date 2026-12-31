@@ -17362,9 +17362,12 @@ describe('runHostSessionRuntime', () => {
   });
 
   it.each([
-    { stored: undefined, expected: 'Fix the build on Linux' },
-    { stored: 'Release notes', expected: 'Release notes' },
-  ])("names another person's Session after its first message, without an Account (stored: $stored)", async ({ stored, expected }) => {
+    { stored: undefined, first: { text: 'Fix the build on Linux' }, expected: 'Fix the build on Linux' },
+    { stored: 'Release notes', first: { text: 'Fix the build on Linux' }, expected: 'Release notes' },
+    // A Discussion question reaches the Agent inside its context; the person wrote only the question.
+    { stored: undefined, first: { text: '<happier_input_context v="1">\nsource_kind="host"\n</happier_input_context>\n\nIs this plan sound?',
+      displayText: 'Is this plan sound?' }, expected: 'Is this plan sound?' },
+  ])("names another person's Session after its first message, without an Account (stored: $stored, $expected)", async ({ stored, first, expected }) => {
     const harness = createHarness();
     // The requester's App creates the row before this process starts, so the process attaches to it.
     const initialize = harness.deps.initializeBackendRunSessionFn!;
@@ -17377,8 +17380,8 @@ describe('runHostSessionRuntime', () => {
     harness.deps.runPermissionModePromptLoopFn = async params => {
       // The loop prepares the first message's prompt before it accepts the message.
       await params.resolveFreshSessionSystemPrompt?.({ baseOverride: null });
-      for (const text of ['Fix the build on Linux', 'And the tests']) {
-        params.prepareAcceptedTitleInput?.({ text } as Parameters<NonNullable<typeof params.prepareAcceptedTitleInput>>[0])?.();
+      for (const input of [first, { text: 'And the tests' }]) {
+        params.prepareAcceptedTitleInput?.(input as Parameters<NonNullable<typeof params.prepareAcceptedTitleInput>>[0])?.();
       }
       return await originalPromptLoop(params);
     };

@@ -102,6 +102,19 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect((await queue.waitForMessagesAndGetAsString())?.message).not.toHaveProperty('sealedGitIdentityV1');
   });
 
+  it('keeps what the person wrote beside the rendered prompt of a Discussion question', async () => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const harness = createSessionHarness();
+    registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+    const text = renderSessionInputContextPromptV1({ transformedUserText: '@[Reviewer] Is this plan sound?',
+      discussionRequest: { discussionId: 'discussion-1', messageId: 'question-1', throughSeq: 1, sender: { kind: 'person' } } });
+    harness.emit({ role: 'user', localId: 'question', content: { type: 'text', text }, meta: { displayText: 'Is this plan sound?' } });
+    expect((await queue.waitForMessagesAndGetAsString())?.message).toMatchObject({ text, displayText: 'Is this plan sound?' });
+  });
+
   it("keeps the choices of the Session's own person, not those of an Embed's visitor", async () => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
       batcher: combinePermissionModeQueuedPrompts,

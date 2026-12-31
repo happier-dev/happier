@@ -5596,7 +5596,7 @@ async function runHostedSessionRuntime(
           return () => {
             if (firstBackgroundTitleInputAccepted || session !== target) return;
             firstBackgroundTitleInputAccepted = true;
-            void nameSessionAfterFirstMessage({ session: target, userText: input.text, startedAt: Date.now() }).catch(() => {
+            void nameSessionAfterFirstMessage({ session: target, userText: input.displayText ?? input.text, startedAt: Date.now() }).catch(() => {
               logger.debug(`${config.uiLogPrefix} Session title from the first message was not stored`);
             });
           };
@@ -5610,7 +5610,7 @@ async function runHostedSessionRuntime(
           if (firstPromptOnly) firstBackgroundTitleInputAccepted = true;
           void runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl, async () => {
             await generateBackgroundSessionTitle({ credentials, behavior, metadata: target.getMetadataSnapshot(),
-              sessionId: target.sessionId, sessionAgentTargetKey: modelTargetKey, userText: input.text, signal, isCurrent,
+              sessionId: target.sessionId, sessionAgentTargetKey: modelTargetKey, userText: input.text, displayText: input.displayText, signal, isCurrent,
               isTranscriptKeptOutsideHome: () => target.isTranscriptKeptOutsideHome(),
               requester: { machineId,
                 ...(sessionOpenContext.home.serverId ? { home: { serverId: sessionOpenContext.home.serverId,
