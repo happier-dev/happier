@@ -7,7 +7,7 @@ import type {
   VoicePlaybackTarget,
 } from '@/voice/runtime/playback/VoicePlaybackController';
 import { getOrCreateWebAudioContext } from '@/voice/output/webAudioContext';
-import { beginVoiceQaOutputTap, type VoiceQaOutputTapHandle } from '@/voice/qa/voiceQaOutputTap';
+import { beginVoiceQaOutputTap, getVoiceQaOutputTapSnapshot, type VoiceQaOutputTapHandle } from '@/voice/qa/voiceQaOutputTap';
 import {
   voiceRuntimeLevelStore,
   type VoiceRuntimeLevelWriter,
@@ -234,17 +234,16 @@ export async function playAudioBytesWithStopper(opts: {
 
         (async () => {
           try {
-            if (typeof ctx.resume === 'function') {
+            if (ctx.state !== 'running' && typeof ctx.resume === 'function') {
               await ctx.resume();
             }
             if (settled) return;
 
             // WebAudio is allowed to detach the buffer passed to
-            // decodeAudioData(). Observe the stable caller-owned bytes first,
-            // then decode a disposable copy so QA evidence cannot collapse to
-            // an empty detached artifact.
+            // decodeAudioData(). Copy only when the QA output tap needs the
+            // caller-owned bytes to remain attached for its microtask capture.
             qaOutputTap = beginVoiceQaOutputTap({ bytes: opts.bytes, format: opts.format });
-            const decodeBytes = opts.bytes.slice(0);
+            const decodeBytes = getVoiceQaOutputTapSnapshot().enabled ? opts.bytes.slice(0) : opts.bytes;
             const decoded = await ctx.decodeAudioData(decodeBytes);
             if (settled) return;
             decodedBuffer = decoded;
