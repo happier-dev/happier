@@ -216,8 +216,8 @@ export function usePluginSurfaceCurrentUiContextEligibility(): boolean {
  * no layout owner is presented as far as anyone knows, so this reads `true` there. Motion must not
  * freeze app-wide for want of a provider, which is why it does not fail closed like focus does.
  */
-export function useLayoutPresentationActive(): boolean {
-    return React.useContext(PluginSurfaceFocusEligibilityContext)?.presentationEffective ?? true;
+export function useLayoutPresentationActive(enabled = true): boolean {
+    return enabled ? React.use(PluginSurfaceFocusEligibilityContext)?.presentationEffective ?? true : true;
 }
 
 /**

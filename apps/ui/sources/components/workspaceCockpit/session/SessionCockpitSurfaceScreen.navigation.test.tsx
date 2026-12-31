@@ -12,6 +12,11 @@ import { invokeTestInstanceHandler, renderScreen as renderTestScreen, standardCl
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { SessionMobileSurface } from './sessionCockpitState';
+import {
+    SessionSurfacePresenceProvider,
+    useSessionSurfacePresence,
+    type SessionSurfaceSceneActivity,
+} from '@/components/sessions/shell/sessionSurfacePresence';
 import { useSessionRouteBack } from '@/components/sessions/shell/PhoneRetainedSessionViews';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 
@@ -243,12 +248,18 @@ vi.mock('@react-navigation/bottom-tabs', async () => {
 vi.mock('react-native-safe-area-context', async () =>
     (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock());
 
+function ReadSessionScenePresence() {
+    return React.createElement('SessionScenePresence', { active: useSessionSurfacePresence().presented });
+}
+
 vi.mock('@/components/sessions/shell/SessionView', async () => {
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     return {
     SessionView: (props: Record<string, unknown> & {
         contentOverride?: React.ReactNode;
         navigationPublication?: React.ReactNode;
+        surfaceSceneActive?: SessionSurfaceSceneActivity | null;
+        routeAnchorOverride?: boolean | 'surface' | null;
     }) => {
         const [composerDraft, setComposerDraft] = React.useState('');
         const pane = useAppPaneScope(typeof props.scopeId === 'string' ? props.scopeId : 'session:session-1');
@@ -256,6 +267,11 @@ vi.mock('@/components/sessions/shell/SessionView', async () => {
         return React.createElement(
             'SessionView',
             { ...props, composerDraft, setComposerDraft, pane, onBackPress },
+            <SessionSurfacePresenceProvider sessionId={String(props.id)} focusedOverride={null} visibleOverride={null}
+                sceneActive={props.surfaceSceneActive ?? null} routeAnchorOverride={props.routeAnchorOverride ?? null}
+                presentedWhileVisible={props.surfaceSceneActive != null}>
+                <ReadSessionScenePresence />
+            </SessionSurfacePresenceProvider>,
             props.navigationPublication,
             props.contentOverride ?? null,
         );
@@ -820,15 +836,15 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         expect(pane().scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'agents' });
         expect(cockpitNavigatorState.activeSurface).toBe('agents');
         expect(work().props.pointerEvents).toBe('auto');
-        expect(sessionHost(work()).props.surfaceSceneActive).toBe(true);
+        expect(sessionHost(work()).findByType('SessionScenePresence' as never).props.active).toBe(true);
         cockpitDeviceType.value = 'tablet';
         await screen.update(render('classic'));
         expect(pane().scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'agents' });
         expect(cockpitNavigatorState.activeSurface).toBe('chat');
         expect(chat().props).toMatchObject({ pointerEvents: 'auto', inert: undefined, 'aria-hidden': undefined });
         expect(work().props).toMatchObject({ pointerEvents: 'none', inert: true, 'aria-hidden': true });
-        expect(sessionHost(chat()).props.surfaceSceneActive).toBe(true);
-        expect(sessionHost(work()).props.surfaceSceneActive, 'hidden phone Work must relinquish the Session route').toBe(false);
+        expect(sessionHost(chat()).findByType('SessionScenePresence' as never).props.active).toBe(true);
+        expect(sessionHost(work()).findByType('SessionScenePresence' as never).props.active, 'hidden phone Work must relinquish the Session route').toBe(false);
         await screen.unmount();
     });
 

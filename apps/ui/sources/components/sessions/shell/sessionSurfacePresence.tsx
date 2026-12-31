@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { useDestinationFocus, useDestinationPathname, useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { isSessionRootRoutePathActive, isSessionRoutePathActive } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { useSurfaceRouteAnchor } from './surface/sessionSurfaceAnchorPathname';
 
@@ -30,6 +31,8 @@ export type SessionSurfacePresence = Readonly<{
     paneUrlSyncRouteActive: boolean;
     presented: boolean;
 }>;
+
+export type SessionSurfaceSceneActivity = boolean | 'layout';
 
 const SessionSurfaceHostPresenceContext = React.createContext<SessionSurfaceHostPresence | null>(null);
 const SessionSurfaceFocusedContext = React.createContext<boolean | null>(null);
@@ -73,11 +76,14 @@ export function createConstantSessionSurfacePresenceSignal(presence: SessionSurf
     return Object.freeze({ get: () => presence, subscribe: () => () => {} });
 }
 
-export function SessionSurfacePresenceProvider(props: Readonly<SessionSurfaceHostPresence & {
+export function SessionSurfacePresenceProvider(props: Readonly<Omit<SessionSurfaceHostPresence, 'sceneActive'> & {
+    sceneActive: SessionSurfaceSceneActivity | null;
     transcriptAddressKey?: string;
     children: React.ReactNode;
 }>): React.ReactElement {
-    const { sessionId, focusedOverride, visibleOverride, sceneActive, routeAnchorOverride, presentedWhileVisible } = props;
+    const { sessionId, focusedOverride, visibleOverride, routeAnchorOverride, presentedWhileVisible } = props;
+    const layoutActive = useLayoutPresentationActive(props.sceneActive === 'layout');
+    const sceneActive = props.sceneActive === 'layout' ? layoutActive : props.sceneActive;
     const value = React.useMemo<SessionSurfaceHostPresence>(() => ({
         sessionId, focusedOverride, visibleOverride, sceneActive, routeAnchorOverride, presentedWhileVisible,
     }), [focusedOverride, presentedWhileVisible, routeAnchorOverride, sceneActive, sessionId, visibleOverride]);

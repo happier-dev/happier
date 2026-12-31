@@ -5687,8 +5687,10 @@ export function useSessionComposerController({
         && !isEncryptedSessionLocked
         // Register only the input presentation that the render branch actually mounts.
         && (embedded === null || (embedded.composer !== 'none' && (!isReadOnly || embeddedComposerControlsOnly)));
-    const workStartDefaultsDemanded = React.useSyncExternalStore(presence.subscribe, readSurfacePresented, readSurfacePresented)
-        && shouldShowInput && !isReadOnly && !embedded;
+    const readWorkStartDefaultsDemand = () => shouldShowInput && !isReadOnly && !embedded && readSurfacePresented();
+    const workStartDefaultsDemanded = React.useSyncExternalStore(
+        presence.subscribe, readWorkStartDefaultsDemand, readWorkStartDefaultsDemand,
+    );
     const workStartWorkspace = useSessionAcceptedWorkspaceRef(workStartDefaultsDemanded ? sessionId : null, sessionAccountScope);
     const workStartProjectSelection = useProjectSessionDefaultsSelection(workStartWorkspace);
     const { primaryTeamId, sharedTeamIds, teamId: workStartTeamId } = React.useMemo(

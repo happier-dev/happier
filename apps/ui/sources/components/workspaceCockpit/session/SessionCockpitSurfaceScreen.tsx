@@ -86,7 +86,7 @@ import { PaneHeaderActions } from '@/components/appShell/panes/PaneHeaderActions
 import { getRightSidebarTabLabel } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import { DetailNavigationItemsContext } from '@/components/appShell/rightSidebar/useDetailNavigationItems';
 import { AppRightSidebarTabSurface } from '@/components/appShell/rightSidebar/appRightSidebarTabs';
-import { PluginSurfaceFocusEligibilityProvider, useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import {
     selectPluginDestinationSurfacePlacements,
     selectPluginRightSidebarTabPlacements,
@@ -222,8 +222,6 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
     const isPresented = sceneFocused && routePresented;
     const pane = useAppPaneScope(props.scopeId, selectCockpitPaneFacts);
     const surfaceNavigation = useSessionCockpitSurfaceNavigation();
-    // Use the navigator's scene presentation for Session activity, including Phone Ask and docking.
-    const scenePresented = useLayoutPresentationActive();
     const renderPhoneAskComposer = resolveSessionCockpitComposerRenderer(props.surface);
     const enclosingNavigation = usePluginSurfaceDestinationNavigationBinding();
     const openDetailsTabCount = useDetailsTabCount(props.scopeId);
@@ -744,7 +742,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                 jumpToSeqAtOrBefore={props.jumpToSeqAtOrBefore}
                 jumpToMessageId={props.jumpToMessageId}
                 initialAttachmentDrafts={props.initialAttachmentDrafts}
-                surfaceSceneActive={scenePresented}
+                surfaceSceneActive="layout"
                 routeAnchorOverride={cockpit ? Platform.OS === 'web' ? undefined : true : 'surface'}
                 contentOverride={contentOverride}
                 headerAccessory={pageStrip}
@@ -763,7 +761,6 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         renderPhoneAskComposer,
         headerSafeAreaTopMode,
         cockpit,
-        scenePresented,
         props.initialAttachmentDrafts,
         props.jumpToSeq,
         props.jumpToSeqAtOrBefore,

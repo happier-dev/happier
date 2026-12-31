@@ -1073,6 +1073,8 @@ it('renders only its focus readers when its retained Session tab is hidden and s
         // composer corner, route hydration, the presented list and the Inbox summary).
         // Measured 113: the Work list's selection and stop providers below its sources, once each per hide and show;
         // nothing that reads them draws.
+        // 8ecc2f1f873 added WorkTasksPressProvider. It draws twice with SessionWorkSourcesProvider.
+        // SessionSurfacePaneUrlSync (ba4193031e5) also reads presence before its parent draws.
         expect(total, summary).toBeLessThan(118);
     } finally {
         await screen.unmount();

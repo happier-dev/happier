@@ -22,10 +22,10 @@ export const readOwnedBotMetadata = (session: Session | null) =>
  * story 5). What was put off stays as one line; the list of it is on the Bot's page (`BotForLaterSection`).
  */
 export const BotSetupInConversation = React.memo(function BotSetupInConversation({ sessionId, serverId }: Address) {
-    const presented = useLayoutPresentationActive();
     const metadata = useSessionSelector(sessionId, serverId, readOwnedBotMetadata);
     // Only a Bot that began from a template has something to set up.
     const fromTemplate = React.useMemo(() => metadata ? Boolean(readSessionStateFieldFromMetadata(metadata, 'intent.templateInstance')) : false, [metadata]);
+    const presented = useLayoutPresentationActive(fromTemplate && Boolean(serverId));
     const working = useSessionSelector(sessionId, serverId, session => hasProjectedActiveTurnV1(session?.latestTurnStatus));
     // What was asked in this visit: its card stays while the Bot works again, and it folds to a line once it is done.
     const [asked, setAsked] = React.useState<readonly string[]>([]);

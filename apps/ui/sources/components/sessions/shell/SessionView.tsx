@@ -144,7 +144,7 @@ import { useTerminalJumpShortcut } from "@/components/sessions/terminal/jump/use
 import { useSessionAddressForSessionId, useSessionPluginRuntime, type SessionPluginRuntimeState } from "@/components/sessions/plugins/useSessionPluginRuntime";
 import { createSessionPaneScopeId } from "@/components/sessions/panes/sessionPaneScopeId";
 import { SessionBoardControllerProvider, useMountedSessionBoardController } from "@/components/sessions/board/SessionBoardControllerProvider";
-import { SessionSurfacePresenceProvider, useSessionSurfacePresence, useSessionSurfacePresenceSignal, useSessionTranscriptPresentation } from "./sessionSurfacePresence";
+import { type SessionSurfaceSceneActivity, SessionSurfacePresenceProvider, useSessionSurfacePresence, useSessionSurfacePresenceSignal, useSessionTranscriptPresentation } from "./sessionSurfacePresence";
 import { useSessionSurfaceActivation } from "./view/useSessionSurfaceActivation";
 import { ExternalTranscriptLoadIssueBanner } from './view/ExternalTranscriptLoadIssueBanner';
 import { resolveMultiPaneDeviceType } from "@/components/appShell/panes/layout/resolveMultiPaneDeviceType";
@@ -253,7 +253,7 @@ type SessionViewProps = Readonly<{
     surfaceFocusedOverride?: boolean | null;
     surfaceVisibleOverride?: boolean | null;
     /** A cockpit scene's own activity, narrowing the destination's focus and visibility. */
-    surfaceSceneActive?: boolean | null;
+    surfaceSceneActive?: SessionSurfaceSceneActivity | null;
     /** `surface`: anchors the route while focused and visible (a hosted classic cockpit tab). */
     routeAnchorOverride?: boolean | 'surface' | null;
     routeHydrationState?: SessionRouteHydrationState | null;
@@ -969,10 +969,10 @@ export const SessionView = React.memo((props: SessionViewProps) => {
             transcriptAddressKey={props.contentOverride == null ? sessionSurfaceKey : undefined}
             focusedOverride={typeof props.surfaceFocusedOverride === 'boolean' ? props.surfaceFocusedOverride : null}
             visibleOverride={typeof props.surfaceVisibleOverride === 'boolean' ? props.surfaceVisibleOverride : null}
-            sceneActive={typeof props.surfaceSceneActive === 'boolean' ? props.surfaceSceneActive : null}
+            sceneActive={props.surfaceSceneActive ?? null}
             routeAnchorOverride={props.routeAnchorOverride ?? null}
             presentedWhileVisible={embeddedPresentation || typeof props.surfaceVisibleOverride === 'boolean'
-                || typeof props.surfaceSceneActive === 'boolean'}
+                || props.surfaceSceneActive != null}
         >
             {embeddedPresentation
                 // The embedded arm's part claims outlive the per-Session surface, so a Session moving between
