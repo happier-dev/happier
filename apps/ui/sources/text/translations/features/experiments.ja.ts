@@ -237,7 +237,7 @@ export const experiments: ExperimentsCopy = {
       continue: { title: "いちばん良いもの", line: "何も壊さないものだけ" },
       ask_me: { title: "自分で選ぶ", line: "土台にする前に確認します" },
     },
-    askTitle: ({ name, value, times }) => `${name}：${value}${times < 2 ? "" : times === 2 ? "、2回測定" : `、${times}回測定`}`,
+    askTitle: ({ name, value, twice }) => `${name}：${value}${twice ? "、2回測定" : ""}`,
     fromThis: "これを土台にしますか？",
     next: ({ reason }) => `${reason}。次を試しますか？`,
     finish: "終了",

@@ -240,7 +240,7 @@ export const experiments: ExperimentsCopy = {
       continue: { title: "El millor", line: "Només un que no trenqui res" },
       ask_me: { title: "Trio jo", line: "Et pregunta abans de partir d’un intent" },
     },
-    askTitle: ({ name, value, times }) => `${name}: ${value}${times < 2 ? "" : times === 2 ? ", mesurat dues vegades" : `, mesurat ${times} vegades`}`,
+    askTitle: ({ name, value, twice }) => `${name}: ${value}${twice ? ", mesurat dues vegades" : ""}`,
     fromThis: "Partir d’aquest?",
     next: ({ reason }) => `${reason}. Continuar amb l’intent següent?`,
     finish: "Acaba",

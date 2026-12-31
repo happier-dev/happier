@@ -26,7 +26,7 @@ describe('the page of one experiment', () => {
     it('asks whether to build on a better try, and hands over the answer once', async () => {
         const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
         const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="asking" /></AppPaneProvider>);
-        expect(screen.getTextContent()).toContain('Load the reviews later: 2.8 s');
+        expect(screen.getTextContent()).toContain('Load the reviews later: 2.8 s, measured twice');
         expect(screen.findAllByTestId('experiment-finish')).toHaveLength(0);
         await screen.pressByTestIdAsync('experiment-leave-out');
         expect(screen.findByTestId('experiment-continue')?.props.disabled).toBe(true);

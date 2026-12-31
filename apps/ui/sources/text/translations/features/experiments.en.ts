@@ -249,7 +249,7 @@ export const experiments = {
       continue: { title: "The best one", line: "Only one that breaks nothing" },
       ask_me: { title: "I choose", line: "It asks before it builds on one" },
     },
-    askTitle: ({ name, value, times }: Readonly<{ name: string; value: string; times: number }>) => `${name}: ${value}${times < 2 ? "" : times === 2 ? ", measured twice" : `, measured ${times} times`}`,
+    askTitle: ({ name, value, twice }: Readonly<{ name: string; value: string; twice: boolean }>) => `${name}: ${value}${twice ? ", measured twice" : ""}`,
     fromThis: "Build on this one?",
     next: ({ reason }: Readonly<{ reason: string }>) => `${reason}. Go on with the next try?`,
     finish: "Finish",

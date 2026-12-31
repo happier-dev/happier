@@ -16,8 +16,8 @@ import type { ExperimentAnswering } from './useExperimentAnswer';
 export function ExperimentQuestion(props: ExperimentAnswering & Readonly<{ view: ExperimentView; item: ExperimentTry }>) {
     const { view, item, onAnswer, answering } = props;
     const { theme } = useUnistyles();
-    const times = item.readings.find((entry) => entry.label === 'with')?.values.length ?? 1;
-    const title = item.value === null ? item.name : t('experiments.rounds.askTitle', { name: item.name, value: view.measure.format(item.value), times });
+    const twice = item.readings.some((entry) => entry.label === 'again');
+    const title = item.value === null ? item.name : t('experiments.rounds.askTitle', { name: item.name, value: view.measure.format(item.value), twice });
     // Only a better try can be built on; after one that nobody could decide, the person says whether it goes on at all.
     const better = item.outcome === 'kept';
     const refusal = better ? 'leave_out' : 'finish';

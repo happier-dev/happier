@@ -240,7 +240,7 @@ export const experiments: ExperimentsCopy = {
       continue: { title: "Der beste", line: "Nur einer, der nichts kaputt macht" },
       ask_me: { title: "Ich entscheide", line: "Es fragt, bevor es auf einem aufbaut" },
     },
-    askTitle: ({ name, value, times }) => `${name}: ${value}${times < 2 ? "" : times === 2 ? ", zweimal gemessen" : `, ${times}-mal gemessen`}`,
+    askTitle: ({ name, value, twice }) => `${name}: ${value}${twice ? ", zweimal gemessen" : ""}`,
     fromThis: "Darauf aufbauen?",
     next: ({ reason }) => `${reason}. Mit dem nächsten Versuch weitermachen?`,
     finish: "Beenden",

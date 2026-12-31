@@ -242,7 +242,7 @@ export const experiments: ExperimentsCopy = {
       continue: { title: "Лучшая попытка", line: "Только та, что ничего не ломает" },
       ask_me: { title: "Я выбираю", line: "Перед тем как строить на попытке, спросят вас" },
     },
-    askTitle: ({ name, value, times }) => `${name}: ${value}${times < 2 ? "" : times === 2 ? ", измерено дважды" : `, измерено ${times} ${pluralRu(times, "раз", "раза", "раз")}`}`,
+    askTitle: ({ name, value, twice }) => `${name}: ${value}${twice ? ", измерено дважды" : ""}`,
     fromThis: "Строить на этой попытке?",
     next: ({ reason }) => `${reason}. Перейти к следующей попытке?`,
     finish: "Завершить",

@@ -242,7 +242,7 @@ export const experiments: ExperimentsCopy = {
       continue: { title: "Najlepsza", line: "Tylko taka, która niczego nie psuje" },
       ask_me: { title: "Ja wybieram", line: "Pyta, zanim zbuduje na którejś próbie" },
     },
-    askTitle: ({ name, value, times }) => `${name}: ${value}${times < 2 ? "" : times === 2 ? ", zmierzone dwa razy" : `, zmierzone ${times} razy`}`,
+    askTitle: ({ name, value, twice }) => `${name}: ${value}${twice ? ", zmierzone dwa razy" : ""}`,
     fromThis: "Budować na tej próbie?",
     next: ({ reason }) => `${reason}. Przejść do następnej próby?`,
     finish: "Zakończ",

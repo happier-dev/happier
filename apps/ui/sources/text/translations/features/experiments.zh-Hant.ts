@@ -237,7 +237,7 @@ export const experiments: ExperimentsCopy = {
       continue: { title: "最好的一次", line: "只選沒有破壞任何功能的" },
       ask_me: { title: "我來選", line: "以某次嘗試為基礎之前會先問你" },
     },
-    askTitle: ({ name, value, times }) => `${name}：${value}${times < 2 ? "" : times === 2 ? "，測量了兩次" : `，測量了${times}次`}`,
+    askTitle: ({ name, value, twice }) => `${name}：${value}${twice ? "，測量了兩次" : ""}`,
     fromThis: "以這一次為基礎嗎？",
     next: ({ reason }) => `${reason}。繼續下一次嘗試嗎？`,
     finish: "結束",
