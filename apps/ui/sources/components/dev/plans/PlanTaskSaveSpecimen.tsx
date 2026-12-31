@@ -62,7 +62,7 @@ export function PlanTaskSaveSpecimen(props: Readonly<{ scene: string | null }>) 
                                 startHeld: planTasksHoldStart(state),
                                 onStart: noop,
                                 ...(saves ? { onSave: noop } : {}),
-                                onEdit: noop,
+                                onEdit: async () => true,
                                 onDecline: noop,
                             }}
                             tasks={<PlanTaskSave state={state} count={3} titles={['Sale page', 'Email', 'Help article']} onCheck={noop} onOpen={noop} onSaveAsNew={noop} onCompare={noop} testID={`save-${scene}`} />}

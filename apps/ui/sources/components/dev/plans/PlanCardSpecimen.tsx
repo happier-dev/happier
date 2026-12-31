@@ -51,7 +51,7 @@ function modelFor(scene: PlanCardScene, edited: PlanCardContent | null, onEdit: 
         startHeld: scene === 'saveUnsure',
         onStart: noop,
         ...(structured && scene !== 'saveUnsure' ? { onSave: noop } : {}),
-        onEdit,
+        onEdit: async content => { onEdit(content); return true; },
         onDecline: noop,
     };
 }
