@@ -2,7 +2,7 @@ import type { TerminalControlPort } from '@happier-dev/plugin-sdk/agents/runtime
 
 import { captureScreenState } from './tuiControls/controlRuntime.js';
 
-/** Called only inside the input arbiter's serialized injection, before prompt bytes. */
+/** Releases only Claude's freshly observed usage-limit dialog, before prompt bytes. */
 export async function releaseUsageLimitDialogBeforePromptInjection(input: Readonly<{
   port: TerminalControlPort;
   wait: (ms: number) => Promise<void>;

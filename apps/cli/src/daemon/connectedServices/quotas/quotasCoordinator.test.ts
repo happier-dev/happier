@@ -1594,6 +1594,107 @@ it.each([
   expect(result).toMatchObject({ status, activeProfileId: selectedProfileId });
 });
 
+it.each(['usable backup', 'cancelled caller'] as const)('settles a soft-threshold switch after a held Home response (%s)', async (scenario) => {
+  const startedAt = 1_000_000;
+  const fetchTimeoutMs = 50;
+  const service = { pluginId: 'example.slow-pool', localId: 'account' };
+  const serviceId = buildQualifiedPluginContributionKey(service);
+  const groupId = 'team';
+  const profiles: QualifiedConnectedAccountProfileV4[] = ['primary', 'backup', 'disabled'].map(accountId => ({
+    ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+    credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
+    providerIdentity: { accountId: `provider-${accountId}` }, scopes: [],
+  }));
+  const fixture = await createQualifiedQuotaRuntimeFixture(profiles[0]!, startedAt, {
+    profiles, remainingByProfileId: { primary: 5, backup: 74 },
+  });
+  const policy = { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true,
+    preTurnProbeMode: 'always_for_group' as const };
+  let group: QualifiedConnectedAccountGroupV4 = {
+    v: 1, ref: { service, groupId }, incarnation: 'slow-home-pool', displayName: 'Pool',
+    activeConnectedAccountId: 'primary', generation: 7, runtimeStateRevision: 0, policy, state: {},
+    members: profiles.map(({ ref }, priority) => ({ v: 1, connectedAccountId: ref.accountId,
+      enabled: ref.accountId !== 'disabled', priority, state: {}, createdAt: 1, updatedAt: 1 })),
+    createdAt: 1, updatedAt: 1,
+  };
+  const readingHome = Promise.withResolvers<void>();
+  const releaseHome = Promise.withResolvers<void>();
+  const readGroup = vi.fn(async (_input: unknown, signal?: AbortSignal) => {
+    readingHome.resolve();
+    const cancelled = Promise.withResolvers<never>();
+    const onAbort = () => cancelled.reject(signal?.reason);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      signal?.throwIfAborted();
+      await Promise.race([releaseHome.promise, cancelled.promise]);
+      return group;
+    } finally { signal?.removeEventListener('abort', onAbort); }
+  });
+  const inventory = createDaemonConnectedAccountPurposeBindingRuntime({
+    reloadController: fixture.reloadController, establishedRuntimeOwner: fixture.owner,
+    resolveQualifiedConnectedAccountV4Support: () => 'advertised', coordinatorInventoryIsObserved: () => true,
+    qualifiedApi: { readGroup, listAccounts: async () => ({ service, accounts: profiles }),
+      listAccountsForServices: async services => ({ services, accounts: profiles }),
+      listGroups: async () => ({ groups: [group] }) },
+  });
+  const accountUsageStore = createProviderAccountUsageStore();
+  const quotas = createQuotaCoordinatorFixture({
+    api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
+      getConnectedServiceCredentialSealed: async () => null },
+    credentials: fixture.credentials, accountUsageStore, fetchTimeoutMs,
+    now: () => Date.now(), randomBytes: length => new Uint8Array(length),
+    qualifiedConnectedAccountRuntime: { resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
+      listScheduledAccounts: async () => profiles, listGroupQuotaTargets: inventory.listGroupQuotaTargets,
+      readQuota: async () => null, writeProviderAccountUsage: async () => ({ success: true }) },
+  });
+  onTestFinished(() => quotas.disposeInBandQuotaPersistence());
+  const loadState = async (): Promise<ConnectedServiceAuthGroupSwitchState> => {
+    const activeGroup = { serviceId, groupId, activeProfileId: group.activeConnectedAccountId, generation: group.generation,
+      policy, members: profiles.map(({ ref }, priority) => ({ profileId: ref.accountId, priority,
+        enabled: ref.accountId !== 'disabled', state: {}, createdAt: 1 })) };
+    return buildConnectedServiceAuthGroupSwitchStateFromAccountUsage({ accountUsageStore, group: activeGroup })?.state
+      ?? { ...activeGroup, members: activeGroup.members.map(member => ({ ...member, createdAtMs: member.createdAt })),
+        memberStatesByProfileId: new Map() };
+  };
+  const commitSwitch = vi.fn(async ({ toProfileId }: { toProfileId: string }) => {
+    group = { ...group, activeConnectedAccountId: toProfileId, generation: group.generation + 1 };
+    return await loadState();
+  });
+  const switcher = new ConnectedServiceAuthGroupSwitchCoordinator({
+    leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => Date.now(), loadState,
+    probeQuotaSnapshotsForGroup: input => quotas.probeGroupQuotaSnapshots(input),
+    commitSwitch, applyGeneration: async () => ({ ok: true }),
+  });
+  vi.useFakeTimers({ now: startedAt });
+  parkedTimers.active = true;
+  const caller = new AbortController();
+  const choice = switcher.switchBeforeTurn({ serviceId, groupId, observedProfileId: 'primary',
+    reason: 'soft_threshold', allowCurrentProfileRetry: true, signal: caller.signal });
+  try {
+    await readingHome.promise;
+    expect(fixture.readCredential).not.toHaveBeenCalled();
+    if (scenario === 'cancelled caller') {
+      const cancelled = new Error('test caller cancelled');
+      const verdict = expect(choice).rejects.toBe(cancelled);
+      caller.abort(cancelled);
+      await verdict;
+      expect(commitSwitch).not.toHaveBeenCalled();
+      expect(fixture.readCredential).not.toHaveBeenCalled();
+      return;
+    }
+    await vi.advanceTimersByTimeAsync(fetchTimeoutMs + 1);
+    releaseHome.resolve();
+    await expect(choice).resolves.toMatchObject({ status: 'switched', activeProfileId: 'backup', generation: 8 });
+    expect((await readFile(fixture.marker, 'utf8')).trim().split('\n').sort()).toEqual(['backup', 'primary']);
+    expect(commitSwitch).toHaveBeenCalledTimes(1);
+  } finally {
+    releaseHome.resolve();
+    await choice.catch(() => {});
+    parkedTimers.active = false;
+    vi.useRealTimers();
+  }
+});
+
 // The parked scheduler uses Node timers directly. Use the same clock for those timers while driving its wakes.
 const parkedTimers = vi.hoisted(() => ({ active: false }));
 vi.mock('node:timers', async (importOriginal) => {

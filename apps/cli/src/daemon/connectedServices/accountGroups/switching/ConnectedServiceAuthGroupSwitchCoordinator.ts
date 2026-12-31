@@ -243,6 +243,7 @@ type ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity> = Readonly<{
     groupId: string;
     reason: string;
     observedProfileId?: string | null;
+    observedGroupGeneration?: number;
     retryAtMs?: number | null;
     retryAfterMs?: number | null;
     resetsAtMs?: number | null;
@@ -1286,7 +1287,10 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         reason?: string;
     }>): ConnectedServiceAuthGroupGenerationApplyInput<TServiceIdentity> {
         const sessionId = normalizeProfileId(input.sessionId);
-        const { decisionTrace: _decisionTrace, switchedFrom: _switchedFrom, ...completion } = input.completion;
+        const {
+            decisionTrace: _decisionTrace, switchedFrom: _switchedFrom,
+            readRefusalReconciliation: _readRefusalReconciliation, ...completion
+        } = input.completion;
         return {
             ...completion,
             ...(sessionId ? { sessionId } : {}),
@@ -1437,6 +1441,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         >,
         decisionTrace?: ConnectedServiceAuthGroupCandidateDecisionTrace,
         installed?: InstalledRecoveryGeneration | null,
+        readAfterApply?: () => Promise<ConnectedServiceAuthGroupSwitchState<TServiceIdentity>>,
     ): Promise<ObservedGenerationApplyResult> {
         if (isInstalledRecoveryGeneration(input, installed)) {
             return { status: 'observed_generation', activeProfileId: input.activeProfileId,
@@ -1471,10 +1476,10 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     }),
                 };
         }
-        const observedAfterApply = await this.deps.loadState({
+        const observedAfterApply = await (readAfterApply?.() ?? this.deps.loadState({
             serviceId: input.serviceId,
             groupId: input.groupId,
-        });
+        }));
         if (observedAfterApply.generation >= input.generation
             && (observedAfterApply.generation !== input.generation
                 || observedAfterApply.activeProfileId !== input.activeProfileId)) {
@@ -1935,6 +1940,18 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     };
                 }
             }
+            const isQualifiedRefusal = trigger === 'classified_failure'
+                && input.reason === 'usage_limit'
+                && !expected
+                && input.observedGroupGeneration !== undefined;
+            const source = observed.switchedFrom;
+            const matchesSwitchSource = source?.generation === input.observedGroupGeneration
+                && source?.activeProfileId === normalizeProfileId(input.observedProfileId);
+            if (isQualifiedRefusal && source && !matchesSwitchSource) {
+                lease = this.deps.leases.acquire({ ...input, accountScope: this.deps.accountScope });
+                preloaded = undefined;
+                continue;
+            }
             const canUseCredentialProof = input.reason === 'auth_expired'
                 && observed.verifiedCredentialAtMs !== undefined && input.refusalObservedAtMs !== undefined
                 && observed.verifiedCredentialAtMs >= input.refusalObservedAtMs;
@@ -1951,7 +1968,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 completion: observed,
                 sessionId: input.sessionId,
                 reason: input.reason,
-            }), observed.decisionTrace, installedGeneration);
+            }), observed.decisionTrace, installedGeneration,
+                isQualifiedRefusal && matchesSwitchSource ? observed.readRefusalReconciliation : undefined);
             if (observedResult.status === 'generation_apply_failed') {
                 this.emitSwitchResult({
                     request: input,
@@ -2647,10 +2665,18 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     throw error;
                 }
             }
+            let afterApply: Promise<ConnectedServiceAuthGroupSwitchState<TServiceIdentity>> | undefined;
+            const readAfterApply = () => afterApply ??= this.deps.loadState({
+                serviceId: input.serviceId, groupId: input.groupId,
+            }).finally(() => {
+                afterApply = undefined;
+            });
             const completion = {
                 serviceId: input.serviceId,
                 groupId: input.groupId,
                 activeProfileId: committed.activeProfileId,
+                ...(trigger === 'classified_failure' && input.reason === 'usage_limit'
+                    ? { readRefusalReconciliation: readAfterApply } : {}),
                 generation: committed.generation,
                 credentialRevision: committed.credentialRevision,
                 decisionTrace: selectedDecisionTrace,
@@ -2699,7 +2725,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     }
                     : applyOutcome.failure;
             }
-            const observedAfterApply = await this.deps.loadState({ serviceId: input.serviceId, groupId: input.groupId });
+            const observedAfterApply = await readAfterApply();
             if (observedAfterApply.generation >= committed.generation
                 && (observedAfterApply.generation !== committed.generation
                     || observedAfterApply.activeProfileId !== (committed.activeProfileId ?? selectedProfileId))) {

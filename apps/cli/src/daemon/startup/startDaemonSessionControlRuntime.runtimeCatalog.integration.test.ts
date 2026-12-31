@@ -21274,7 +21274,8 @@ describe('startDaemonSessionControlRuntime', () => {
         ] as const).flatMap(agent => (['idle pool edited', 'idle pool key changed'] as const)
             .map(scenario => ({ scenario, ...agent }))),
         ...(['idle', 'active turn', 'Claude sign-in manually moved', 'Home moves Claude sign-in',
-            'Home moves Claude sign-in with a blocked peer', 'Claude sign-in moves after a refusal'] as const).map(scenario => ({
+            'Home moves Claude sign-in with a blocked peer', 'Claude sign-in moves after a refusal',
+            'lost runner clear is recovered', 'lost clear survives renewal', 'old runner clear does not release a newer hold'] as const).map(scenario => ({
             scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude',
             localId: 'claude-subscription', legacyService: 'claude-subscription' as const,
         })),
@@ -21374,7 +21375,11 @@ describe('startDaemonSessionControlRuntime', () => {
         const piRequestTime = !manualAtBoundary && agent === 'pi'
             && (legacyService === 'claude-subscription' || legacyService === 'openai-codex');
         const manualSignInMove = scenario === 'Claude sign-in manually moved';
-        const blockedPeer = scenario === 'Home moves Claude sign-in with a blocked peer';
+        const renewsBeforeClear = scenario === 'lost clear survives renewal';
+        const lostRunnerClear = scenario === 'lost runner clear is recovered' || renewsBeforeClear;
+        const supersededRunnerClear = scenario === 'old runner clear does not release a newer hold';
+        const testingRunnerClear = lostRunnerClear || supersededRunnerClear;
+        const blockedPeer = scenario === 'Home moves Claude sign-in with a blocked peer' || testingRunnerClear;
         const automaticSignInMove = scenario === 'Claude sign-in moves after a refusal';
         const homeSignInMove = scenario === 'Home moves Claude sign-in' || blockedPeer || automaticSignInMove;
         const claudeSignIn = manualSignInMove || homeSignInMove;
@@ -21429,7 +21434,8 @@ describe('startDaemonSessionControlRuntime', () => {
             tokenType: null, providerAccountId: accountId, providerEmail: null,
         });
         let revisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
-        const revisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
+        const initialRevisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
+        let revisionB = initialRevisionB;
         const rotatedRevisionA = 'csr_cccccccccccccccccccccc';
         const signedInCredentials = new Map<string, ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse>>();
         if (homeSignInMove) {
@@ -21548,6 +21554,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const peer: TrackedSession = {
             ...tracked, trackingKey: readsAcrossPages ? legacyPidSessionTrackingKey(7715) : mintSessionTrackingKey(),
             happySessionId: peerSessionId,
+            ...(renewsBeforeClear ? { startedBy: 'happy directly - likely by user from terminal' } : {}),
             spawnOptions: { ...tracked.spawnOptions!, existingSessionId: peerSessionId },
         };
         if (readsAcrossPages) {
@@ -21773,6 +21780,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         const terminalReceipt = Promise.withResolvers<void>();
         let replayHoldAttempts = 0;
+        const peerClearEpochs: string[] = [];
         const runnerWaitingForReceipt = Promise.withResolvers<'waiting for terminal receipt'>();
         const manualHoldReleased = Promise.withResolvers<'runner hold released'>();
         vi.mocked(callSessionRpc).mockImplementation(async ({ method, request, signal }) => {
@@ -21805,7 +21813,17 @@ describe('startDaemonSessionControlRuntime', () => {
                     if (manualAtBoundary) manualHoldReleased.resolve('runner hold released');
                     return { status: 'released' };
                 }
-                const recipient = method.startsWith(`${peerSessionId}:`) ? peerRunner! : runner;
+                const isPeer = method.startsWith(`${peerSessionId}:`);
+                const recipient = isPeer ? peerRunner! : runner;
+                if (testingRunnerClear && isPeer && action === 'clear') {
+                    const epochId = Reflect.get(request as object, 'epochId');
+                    expect(epochId).toBeTypeOf('string');
+                    peerClearEpochs.push(epochId);
+                    if (peerClearEpochs.length === 1) {
+                        if (lostRunnerClear) throw Object.assign(new Error('Runner disconnected'), { code: 'ECONNRESET' });
+                        await recipient.handleAdmission({ action: 'enforce', reason: 'generation_pending', serviceId, groupId, epochId: 'newer-epoch' });
+                    }
+                }
                 return await recipient.handleAdmission(request);
             }
             const codexHandler = [...codexRpc].find(([rpcMethod]) => method.endsWith(rpcMethod))?.[1];
@@ -22233,6 +22251,60 @@ describe('startDaemonSessionControlRuntime', () => {
                 pending.length = 0;
                 await sendNativePrompt('before pool move', 1);
 
+                if (testingRunnerClear) {
+                    const { buildConnectedServiceAuthGroupCommittedGenerationFact } =
+                        await import('../connectedServices/sessionAuthSwitch/connectedServiceAuthSwitchOutcome');
+                    pool = { accountId: accountB, generation: 2 };
+                    const result = await runtime.consumeCommittedAuthGroupGeneration({
+                        committedGeneration: buildConnectedServiceAuthGroupCommittedGenerationFact({
+                            decisionId: 'claude-runner-clear',
+                            provenance: 'hard_limit',
+                            decisionCommittedTarget: { serviceId, groupId, profileId: accountB, generation: 2, credentialRevision: revisionB },
+                        }),
+                        switchReason: 'automatic_runtime_failure',
+                        executionAuthority: 'runtime_recovery',
+                        sessions: [sessionId, peerSessionId].map(sessionId => ({
+                            sessionId, activity: 'live', fromProfileId: accountA, applicationOwnerId: agent,
+                        })),
+                    });
+                    expect(result).toMatchObject({
+                        acknowledgeable: false,
+                        appliedSessionCount: 1,
+                        resultsBySessionId: {
+                            [sessionId]: { reconciliationDisposition: 'converged' },
+                            [peerSessionId]: lostRunnerClear
+                                ? { reconciliationDisposition: 'failed', errorCode: 'provider_adoption_clear_failed', pendingRecorded: true }
+                                : { reconciliationDisposition: 'superseded_after_apply', errorCode: 'provider_adoption_clear_superseded' },
+                        },
+                    });
+                    expect(peerClearEpochs).toHaveLength(1);
+                    const [epochId] = peerClearEpochs;
+                    expect(peerRunner!.consumer.readProviderInputAdmission()).toMatchObject({
+                        reason: 'generation_pending', epochId: lostRunnerClear ? epochId : 'newer-epoch',
+                    });
+                    expect(predecessor.consumer.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
+                    await sendNativePrompt('healthy sibling keeps working', 2);
+                    expect(vendor.mock.calls).toEqual([[accountA, 'before pool move'], [accountB, 'healthy sibling keeps working']]);
+                    if (lostRunnerClear) {
+                        if (renewsBeforeClear) {
+                            expect(registry.getBySessionId(peerSessionId)?.activeBindings).toEqual(expect.arrayContaining([
+                                expect.objectContaining({ serviceId, groupId, profileId: accountB, groupGeneration: 2, credentialRevision: initialRevisionB }),
+                            ]));
+                            const signedInB = signedInCredentials.get(accountB)!;
+                            expect(signedInB.credentialRevision).toBe(initialRevisionB);
+                            revisionB = 'csr_dddddddddddddddddddddd';
+                            signedInCredentials.set(accountB, { ...signedInB, credentialRevision: revisionB });
+                        }
+                        await runtime.reconcileConnectedServicesProjection({
+                            source: 'reconnect', executionAuthority: 'passive_projection', signal: stopInput.signal,
+                            connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
+                        });
+                        expect(peerClearEpochs).toEqual([epochId, epochId]);
+                        expect(peerRunner!.consumer.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
+                    }
+                    expect(spawn).not.toHaveBeenCalled();
+                    return;
+                }
                 if (automaticSignInMove) {
                     const { handleConnectedServiceRuntimeAuthFailureForSession } = await vi.importActual<
                         typeof import('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession')

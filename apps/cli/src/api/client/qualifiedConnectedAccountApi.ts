@@ -24,7 +24,7 @@ import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/proto
 import { ProviderAccountUsageDaySummaryBatchFrameV1Schema, ProviderAccountUsageDaySummaryBatchReadV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1, type ProviderAccountUsageSessionTeamQuotaQueryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { QualifiedConnectedAccountServiceListV4Schema, QualifiedConnectedAccountMultiServiceListResponseV4Schema, QualifiedConnectedAccountRefListV4Schema, QualifiedConnectedAccountSummaryListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
-import type { BuiltInLegacyConnectedAccountOperation, BuiltInLegacyConnectedServiceId, QualifiedConnectedAccountConfigurationTargetV4, QualifiedConnectedAccountGroupRef, QualifiedConnectedAccountRef, QualifiedConnectedAccountServiceRef, QualifiedConnectedServiceUsageSourceV4, ProviderAccountUsageRecordId } from '@happier-dev/protocol';
+import type { BuiltInLegacyConnectedAccountOperation, BuiltInLegacyConnectedServiceId, QualifiedConnectedAccountConfigurationTargetV4, QualifiedConnectedAccountGroupRef, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountRef, QualifiedConnectedAccountServiceRef, QualifiedConnectedServiceUsageSourceV4, ProviderAccountUsageRecordId } from '@happier-dev/protocol';
 
 import { createHttpStatusError, HttpStatusError, readAuthenticationStatus, readHttpStatus } from "@/api/client/httpStatusError";
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from "./homeAuthorizationHttpFailure";
@@ -535,11 +535,14 @@ export async function listQualifiedConnectedAccountGroupsV4(
     );
 }
 
+const inFlightQualifiedGroupReads = new Map<string, Promise<QualifiedConnectedAccountGroupV4 | null>>();
+
 export async function readQualifiedConnectedAccountGroupV4(
     params: Readonly<{
         token: string;
         group: QualifiedConnectedAccountGroupRef;
         signal?: AbortSignal;
+        shareInFlight?: true;
     }>,
 ) {
     const group = QualifiedConnectedAccountGroupRefSchema.parse(
@@ -551,33 +554,45 @@ export async function readQualifiedConnectedAccountGroupV4(
             group,
         ),
     });
-    const response = await axios.get(
-        `${resolveServerHttpBaseUrl()}/v4/connect/qualified/group?${query.toString()}`,
-        {
-            headers: requestHeaders(params.token),
-            timeout: resolveConnectedServicesServerApiTimeoutMs(),
-            validateStatus: (status) => status === 200 || status === 404,
-            ...(params.signal ? { signal: params.signal } : {}),
-        },
-    );
-    if (response.status === 404) {
-        if (z.object({ error: z.literal('connect_group_not_found') }).safeParse(response.data).success) return null;
-        throw new QualifiedConnectedAccountCompatibilityError('connected_account_v4_contract_violation');
-    }
-    if (response.status !== 200) {
-        throw new Error(
-            `Qualified Connected Account group read returned ${response.status}`,
+    const url = `${resolveServerHttpBaseUrl()}/v4/connect/qualified/group?${query.toString()}`;
+    const read = async () => {
+        const response = await axios.get(
+            url,
+            {
+                headers: requestHeaders(params.token),
+                timeout: resolveConnectedServicesServerApiTimeoutMs(),
+                validateStatus: (status) => status === 200 || status === 404,
+                ...(params.signal ? { signal: params.signal } : {}),
+            },
         );
-    }
-    const resolvedGroup = parseQualifiedConnectedAccountReadResponse(QualifiedConnectedAccountGroupResponseV4Schema,
-        response.data,
-    ).group;
-    if (!sameQualifiedConnectedAccountGroupRef(resolvedGroup.ref, group)) {
-        throw new QualifiedConnectedAccountCompatibilityError(
-            "connected_account_v4_contract_violation",
-        );
-    }
-    return resolvedGroup;
+        if (response.status === 404) {
+            if (z.object({ error: z.literal('connect_group_not_found') }).safeParse(response.data).success) return null;
+            throw new QualifiedConnectedAccountCompatibilityError('connected_account_v4_contract_violation');
+        }
+        if (response.status !== 200) {
+            throw new Error(
+                `Qualified Connected Account group read returned ${response.status}`,
+            );
+        }
+        const resolvedGroup = parseQualifiedConnectedAccountReadResponse(QualifiedConnectedAccountGroupResponseV4Schema,
+            response.data,
+        ).group;
+        if (!sameQualifiedConnectedAccountGroupRef(resolvedGroup.ref, group)) {
+            throw new QualifiedConnectedAccountCompatibilityError(
+                "connected_account_v4_contract_violation",
+            );
+        }
+        return resolvedGroup;
+    };
+    if (!params.shareInFlight || params.signal) return await read();
+
+    const key = JSON.stringify([url, params.token]);
+    const inFlight = inFlightQualifiedGroupReads.get(key);
+    if (inFlight) return await inFlight;
+
+    const pending = read().finally(() => { inFlightQualifiedGroupReads.delete(key); });
+    inFlightQualifiedGroupReads.set(key, pending);
+    return await pending;
 }
 
 export async function setQualifiedConnectedAccountGroupActiveAccountV4(

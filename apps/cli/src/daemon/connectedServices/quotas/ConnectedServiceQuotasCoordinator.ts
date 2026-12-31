@@ -2941,6 +2941,7 @@ export class ConnectedServiceQuotasCoordinator {
     serviceId: ConnectedAccountServiceKey;
     groupId: string;
     profileIds: ReadonlyArray<string>;
+    reason?: string;
     reconcileMemberBlockers?: true;
     /** A single-account proof must use the exact sign-in and must never rotate it. */
     verifyCredentialRevision?: string;
@@ -2985,7 +2986,9 @@ export class ConnectedServiceQuotasCoordinator {
     if (!groupId) return incomplete(0, 'probe_unavailable');
     const controller = new AbortController();
     const signal = input.signal ? AbortSignal.any([input.signal, controller.signal]) : controller.signal;
-    const timeoutHandle = this.fetchTimeoutMs === null ? undefined
+    // A predictive switch waits for Home admission before timing provider acquisition.
+    const useProviderFetchTimeout = input.reason === 'soft_threshold';
+    const timeoutHandle = useProviderFetchTimeout || this.fetchTimeoutMs === null ? undefined
       : setTimeout<[]>(() => controller.abort('quota-group-probe-deadline'), this.fetchTimeoutMs);
     timeoutHandle?.unref?.();
     const completedProfileIds = new Set<string>();
@@ -3042,6 +3045,7 @@ export class ConnectedServiceQuotasCoordinator {
               accountStatus,
               signal,
               cancellationSignal: input.signal,
+              ...(useProviderFetchTimeout ? { fetchTimeoutMs: this.fetchTimeoutMs } : {}),
               ...(provingRefusal ? { verifyCredential: true, expectedCredentialRevision: input.verifyCredentialRevision } : {}),
             });
             signal.throwIfAborted();

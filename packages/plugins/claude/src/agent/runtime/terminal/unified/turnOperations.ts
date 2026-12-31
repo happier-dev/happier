@@ -1864,6 +1864,20 @@ export function createClaudeUnifiedTerminalTurnOperations(
     // on this static capability, so it must land before the first steered send.
     inFlightConfigApplySupported: isTuiRuntimeControlFeatureEnabled(),
   });
+  let usageLimitDialogRelease: Promise<boolean> | undefined;
+  function releaseUsageLimitDialog(handle: TerminalHostHandle): Promise<boolean> {
+    // Exact application and prompt injection can overlap while the pane repaints.
+    usageLimitDialogRelease ??= (async () => {
+      const port = await params.ctx.agentRuntime.terminalHost.controlPort(handle);
+      if (!port) return false;
+      await releaseUsageLimitDialogBeforePromptInjection({
+        port, wait: waitMs,
+        settleMs: params.tuiControl?.timings?.commandSettleMs ?? DEFAULT_CLAUDE_TUI_CONTROL_TIMINGS.commandSettleMs,
+      });
+      return true;
+    })().finally(() => { usageLimitDialogRelease = undefined; });
+    return usageLimitDialogRelease;
+  }
   const arbiter = createClaudeUnifiedInputArbiter({
     wake,
     onPromptDeferred: ensureReadinessWake,
@@ -1891,13 +1905,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
         return { status: 'deferred', reason: 'provider_starting', recoverable: true, observedAt: Date.now() };
       }
       try {
-        const port = await params.ctx.agentRuntime.terminalHost.controlPort(handle);
-        if (port) {
-          await releaseUsageLimitDialogBeforePromptInjection({
-            port, wait: waitMs,
-            settleMs: params.tuiControl?.timings?.commandSettleMs ?? DEFAULT_CLAUDE_TUI_CONTROL_TIMINGS.commandSettleMs,
-          });
-        } else if (lastReadinessKind === 'usage_limit_dialog') {
+        const hasControlPort = await releaseUsageLimitDialog(handle);
+        if (!hasControlPort && lastReadinessKind === 'usage_limit_dialog') {
           throw new Error('claude_usage_dialog_control_port_unavailable');
         }
       } catch (error) {
@@ -4482,6 +4491,16 @@ export function createClaudeUnifiedTerminalTurnOperations(
       return result;
     },
     async connectedServiceApplicationSettled(): Promise<void> {
+      if (state.disposed) return;
+      const handle = state.handle;
+      if (handle) {
+        try {
+          if (tuiController) await tuiController.whenControlIdle();
+          await releaseUsageLimitDialog(handle);
+        } catch (error) {
+          params.ctx.logger.warn('[ClaudeUnifiedTerminal] usage-limit dialog release after connected-service application failed', { error });
+        }
+      }
       if (state.disposed) return;
       pendingProviderUnavailableDeliveryBlocker = false;
       resetUserDraftStarvation();

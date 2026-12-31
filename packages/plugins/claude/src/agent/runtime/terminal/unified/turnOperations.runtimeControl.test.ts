@@ -1039,25 +1039,15 @@ describe('Claude Unified terminal composer clear runtime control', () => {
 });
 
 describe('Claude Unified connected-service application settlement', () => {
-  it.each([true, false])('releases a chooser only at prompt injection (exact application: %s)', async (exactApplication) => {
+  it('releases a visible chooser before prompt injection when no exact application settled', async () => {
     const configDir = await makeConfigDir();
-    const { envelope, runtime, fakePort, terminalHost } = buildRuntime({
+    const { runtime, fakePort, terminalHost } = buildRuntime({
       featureEnabled: false,
       controlPortCaptures: [USAGE_LIMIT_DIALOG, IDLE],
       configDir,
     });
     try {
       await runtime.startProviderSession();
-      const nativeRuntime = envelope.nativeRuntime as ConnectedServiceApplicationNativeRuntime;
-
-      if (exactApplication) {
-        const capturesBeforeApplication = fakePort?.captureCount();
-        await Promise.all([
-          nativeRuntime.connectedServiceApplicationSettled?.(),
-          nativeRuntime.connectedServiceApplicationSettled?.(),
-        ]);
-        expect(fakePort?.captureCount()).toBe(capturesBeforeApplication);
-      }
       expect(fakePort?.sentKeys).toEqual([]);
       (terminalHost.service.captureInputState as ReturnType<typeof vi.fn>).mockResolvedValue({
         stable: true, currentInput: USAGE_LIMIT_DIALOG, observedAt: 101,

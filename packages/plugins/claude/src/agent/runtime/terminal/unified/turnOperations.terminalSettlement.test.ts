@@ -490,12 +490,50 @@ describe('Claude terminal native settlement', () => {
     } finally { await f.session.dispose(); }
   });
 
+  it('releases the recognized usage limit before writing the waiting continuation and respects active compaction', async () => {
+    const f = await createFixture();
+    const read = (name: string) => readFileSync(new URL(`./__fixtures__/${name}`, import.meta.url), 'utf8');
+    const idle = read('healthy-92862-idle.ansi');
+    let screen = idle;
+    const port = createFakeControlPort({ captures: [], onSendSpecialKey: key => {
+      if (key === 'Escape') screen = idle;
+    } });
+    vi.mocked(f.terminal.service.controlPort).mockResolvedValue({ ...port,
+      captureScreen: async () => ({ status: 'captured', capture: { text: screen, capturedAtMs: Date.now(), hostKind: 'zellij' } }) });
+    vi.mocked(f.terminal.service.captureInputState).mockImplementation(async () => ({
+      stable: true, currentInput: screen, observedAt: Date.now(),
+    }));
+    const writes = vi.mocked(f.terminal.service.injectUserPrompt);
+    const send = (index: number, text: string) => f.session.send({
+      inputIds: [`input-${index}`], input: { text }, delivery: { kind: 'newTurn', turnId: `turn-${index}` },
+    });
+    try {
+      await f.hook('claude-native', { hook_event_name: 'PreCompact', session_id: 'claude-native', trigger: 'auto' });
+      screen = read('claude-2.1.316-cropped-usage-limit.txt');
+      await send(2, 'Continue');
+      expect(writes).not.toHaveBeenCalled();
+      expect(port.log).toEqual([]);
+      await f.session.connectedServiceApplicationSettled?.();
+      expect(port.log).toEqual([{ type: 'key', key: 'Escape' }]);
+      expect(writes).not.toHaveBeenCalled();
+
+      await f.hook('claude-native', { hook_event_name: 'PostCompact', session_id: 'claude-native', trigger: 'auto' });
+      await vi.waitFor(() => expect(writes.mock.calls.map(([, input]) => input.text)).toEqual(['Continue']));
+      await f.row({ type: 'user', uuid: 'first-continuation', message: { role: 'user', content: 'Continue' } });
+      await f.hook('claude-native', { hook_event_name: 'Stop', session_id: 'claude-native' });
+      await send(3, 'Follow-up');
+      await vi.waitFor(() => expect(writes.mock.calls.map(([, input]) => input.text)).toEqual(['Continue', 'Follow-up']));
+      expect(port.log).toEqual([{ type: 'key', key: 'Escape' }]);
+    } finally { await f.session.dispose(); }
+  });
+
   it.each([
     { message: 'waits before the account changes', sends: 'before' },
     { message: 'continues the Session after the account changed', sends: 'after' },
     { message: 'was refused while Claude was still running', sends: 'steered' },
     { message: 'never comes', sends: 'never' },
-  ] as const)('closes the usage-limit panel of a failed Turn only for a message: it $message', async ({ sends }) => {
+    { message: 'never comes and an unrelated chooser is open', sends: 'unrelated' },
+  ] as const)('releases the usage-limit panel of a failed Turn for an exact account application or before a message: it $message', async ({ sends }) => {
     const f = await createFixture();
     const read = (name: string) => readFileSync(new URL(`./__fixtures__/${name}`, import.meta.url), 'utf8');
     let screen = read('healthy-92862-idle.ansi');
@@ -518,7 +556,9 @@ describe('Claude terminal native settlement', () => {
     try {
       await f.send();
       await f.user();
-      screen = read('claude-2.1.316-cropped-usage-limit.txt');
+      screen = sends === 'unrelated'
+        ? ['What do you want to do?', '❯ 1. Stop and wait for the build to finish', '  2. Cancel the build'].join('\n')
+        : read('claude-2.1.316-cropped-usage-limit.txt');
       if (sends === 'steered') {
         await expect(next('steer', 'host-turn')).resolves.not.toMatchObject({ status: 'admitted' });
       }
@@ -528,10 +568,11 @@ describe('Claude terminal native settlement', () => {
       expect(port.log).toEqual([]);
       if (sends === 'before') await next('newTurn', 'next-turn');
       await f.session.connectedServiceApplicationSettled?.();
+      if (sends !== 'before') expect(port.log).toEqual(sends === 'unrelated' ? [] : [{ type: 'key', key: 'Escape' }]);
       if (sends === 'after' || sends === 'steered') await next('newTurn', 'next-turn');
       const idle = read('healthy-92862-idle.ansi');
-      expect(port.log).toEqual(sends === 'never' ? [] : [{ type: 'key', key: 'Escape' }]);
-      expect(screenAtWrite).toEqual(sends === 'never' ? [idle] : [idle, idle]);
+      expect(port.log).toEqual(sends === 'unrelated' ? [] : [{ type: 'key', key: 'Escape' }]);
+      expect(screenAtWrite).toEqual(sends === 'never' || sends === 'unrelated' ? [idle] : [idle, idle]);
     } finally { await f.session.dispose(); }
   });
 });

@@ -17,6 +17,10 @@ export type ApplyAuthGroupGenerationSessionTarget = Readonly<{
   isCurrent?: () => boolean;
 }>;
 
+export type ProviderAdoptionSettlement =
+  | Readonly<{ status: 'cleared' | 'superseded' }>
+  | Readonly<{ status: 'failed'; errorCode: 'provider_adoption_clear_failed' }>;
+
 export type ApplyAuthGroupGenerationToSessionsResult = Readonly<{
   ok: boolean;
   appliedSessionCount: number;
@@ -28,6 +32,7 @@ export type ApplyAuthGroupGenerationToSessionsResult = Readonly<{
     reconciliationDisposition: ConnectedServiceAuthGenerationReconciliationDisposition;
     errorCode: string | null;
     pendingRecorded: boolean;
+    providerAdoptedTarget?: ConnectedServiceProviderAdoptedGenerationTarget;
     restartRequested?: boolean;
   }>>>;
 }>;
@@ -83,7 +88,7 @@ type ImmutableGenerationApplyInput = Readonly<{
   clearAdoptedGeneration(input: Readonly<{
     sessionId: string;
     providerAdoptedTarget: ConnectedServiceProviderAdoptedGenerationTarget;
-  }>): Promise<void | Readonly<{ status: 'cleared' | 'superseded' }>>;
+  }>): Promise<void | ProviderAdoptionSettlement>;
   verifySharedGenerationApplication?(input: Readonly<{
     sessionId: string;
     committedGeneration: ConnectedServiceAuthGroupCommittedGenerationFact;
@@ -92,6 +97,16 @@ type ImmutableGenerationApplyInput = Readonly<{
 }>;
 
 type GenerationApplyResult = Awaited<ReturnType<ImmutableGenerationApplyInput['applyCommittedGeneration']>>;
+
+function readUnsettledAdoption(settlement: ProviderAdoptionSettlement | void) {
+  if (settlement?.status === 'failed') {
+    return { reconciliationDisposition: 'failed', errorCode: settlement.errorCode, pendingRecorded: true } as const;
+  }
+  if (settlement?.status === 'superseded') {
+    return { reconciliationDisposition: 'superseded_after_apply', errorCode: 'provider_adoption_clear_superseded', pendingRecorded: true } as const;
+  }
+  return undefined;
+}
 
 const sharedApplicationEffectsInFlight = new Map<string, Promise<GenerationApplyResult>>();
 
@@ -226,7 +241,8 @@ export async function applyConnectedServiceAuthGroupGenerationToSessions(
     }
   }
 
-  const adoptedByRepresentative = new Map<string, ConnectedServiceProviderAdoptedGenerationTarget>();
+  type RecipientResult = NonNullable<ApplyAuthGroupGenerationToSessionsResult['resultsBySessionId']>[string];
+  const siblingSettlements = new Map<string, PromiseSettledResult<RecipientResult | undefined>>();
   const reduced = await applyImmutableGenerationToSessions({
     ...input,
     targets: reducedTargets,
@@ -260,62 +276,55 @@ export async function applyConnectedServiceAuthGroupGenerationToSessions(
     },
     clearAdoptedGeneration: async (clearInput) => {
       throwIfFanoutAborted(input.signal);
-      adoptedByRepresentative.set(clearInput.sessionId, clearInput.providerAdoptedTarget);
-      const result = await input.clearAdoptedGeneration(clearInput);
-      throwIfFanoutAborted(input.signal);
-      return result;
+      const representativeSettlement = input.clearAdoptedGeneration(clearInput);
+      const siblings = sharedRepresentativeBySessionId.get(clearInput.sessionId)?.targets.slice(1) ?? [];
+      const settlements = Promise.allSettled(siblings.map(async (sibling): Promise<RecipientResult | undefined> => {
+        throwIfFanoutAborted(input.signal);
+        if (sibling.isCurrent?.() === false) return;
+        try {
+          const clear = await input.clearAdoptedGeneration({
+            sessionId: sibling.sessionId,
+            providerAdoptedTarget: clearInput.providerAdoptedTarget,
+          });
+          if (sibling.isCurrent?.() === false) return;
+          return readUnsettledAdoption(clear) ?? {
+            reconciliationDisposition: 'converged',
+            errorCode: null,
+            pendingRecorded: false,
+            providerAdoptedTarget: clearInput.providerAdoptedTarget,
+          };
+        } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+          return {
+            reconciliationDisposition: 'failed',
+            errorCode: 'provider_adoption_persist_failed',
+            pendingRecorded: false,
+          };
+        }
+      }));
+      try {
+        return await representativeSettlement;
+      } finally {
+        const settled = await settlements;
+        siblings.forEach((sibling, index) => siblingSettlements.set(sibling.sessionId, settled[index]!));
+      }
     },
   });
   throwIfFanoutAborted(input.signal);
   const expandedResults = { ...(reduced.resultsBySessionId ?? {}) };
-  const pendingSiblingClears: Array<Readonly<{
-    sibling: ApplyAuthGroupGenerationSessionTarget;
-    adopted: ConnectedServiceProviderAdoptedGenerationTarget;
-  }>> = [];
-  for (const targets of sharedTargetsByOwner.values()) {
-    const representative = targets[0];
-    if (!representative || targets.length === 1) continue;
-    throwIfFanoutAborted(input.signal);
-    const representativeResult = expandedResults[representative.sessionId];
-    if (!representativeResult) continue;
-    const adopted = adoptedByRepresentative.get(representative.sessionId);
-    for (const sibling of targets.slice(1)) {
-      throwIfFanoutAborted(input.signal);
+  for (const [representativeId, shared] of sharedRepresentativeBySessionId) {
+    const representativeResult = expandedResults[representativeId];
+    for (const sibling of shared.targets.slice(1)) {
       if (sibling.isCurrent?.() === false) continue;
-      if (adopted) {
-        pendingSiblingClears.push({ sibling, adopted });
-      } else {
+      const settlement = siblingSettlements.get(sibling.sessionId);
+      if (settlement?.status === 'rejected') throw settlement.reason;
+      if (settlement?.value) {
+        expandedResults[sibling.sessionId] = settlement.value;
+      } else if (!settlement && representativeResult) {
         expandedResults[sibling.sessionId] = { ...representativeResult, pendingRecorded: false };
       }
     }
   }
-  await Promise.all(pendingSiblingClears.map(async ({ sibling, adopted }) => {
-    throwIfFanoutAborted(input.signal);
-    try {
-      const clear = await input.clearAdoptedGeneration({ sessionId: sibling.sessionId, providerAdoptedTarget: adopted });
-      throwIfFanoutAborted(input.signal);
-      expandedResults[sibling.sessionId] = clear?.status === 'superseded'
-        ? {
-            reconciliationDisposition: 'superseded_after_apply',
-            errorCode: 'provider_adoption_clear_superseded',
-            pendingRecorded: true,
-          }
-        : {
-            reconciliationDisposition: 'converged',
-            errorCode: null,
-            pendingRecorded: false,
-          };
-    } catch (error) {
-      throwIfFanoutAborted(input.signal);
-      if (error instanceof Error && error.name === 'AbortError') throw error;
-      expandedResults[sibling.sessionId] = {
-        reconciliationDisposition: 'failed',
-        errorCode: 'provider_adoption_persist_failed',
-        pendingRecorded: false,
-      };
-    }
-  }));
-  throwIfFanoutAborted(input.signal);
   const entries = Object.entries(expandedResults);
   const failures = entries.flatMap(([sessionId, result]) => (
     result.reconciliationDisposition === 'failed' || result.reconciliationDisposition === 'superseded_after_apply'
@@ -415,14 +424,10 @@ async function applyImmutableGenerationToSessions(
         const clear = await input.clearAdoptedGeneration({ sessionId: target.sessionId, providerAdoptedTarget });
         throwIfFanoutAborted(input.signal);
         if (target.isCurrent?.() === false) return;
-        if (clear?.status === 'superseded') {
-          const errorCode = 'provider_adoption_clear_superseded';
-          resultsBySessionId[target.sessionId] = {
-            reconciliationDisposition: 'superseded_after_apply',
-            errorCode,
-            pendingRecorded: true,
-          };
-          failures.push({ sessionId: target.sessionId, errorCode });
+        const unsettled = readUnsettledAdoption(clear);
+        if (unsettled) {
+          resultsBySessionId[target.sessionId] = unsettled;
+          failures.push({ sessionId: target.sessionId, errorCode: unsettled.errorCode });
           return;
         }
       } catch (error) {

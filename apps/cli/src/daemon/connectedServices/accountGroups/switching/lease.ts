@@ -1,7 +1,10 @@
 import { setTimeout, clearTimeout } from 'node:timers';
 import type { ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
 import type { ConnectedServiceAuthGroupCandidateDecisionTrace } from '../selection/selectConnectedServiceAuthGroupCandidate';
-import type { ConnectedServiceAuthGroupSwitchResult } from './ConnectedServiceAuthGroupSwitchCoordinator';
+import type {
+    ConnectedServiceAuthGroupSwitchResult,
+    ConnectedServiceAuthGroupSwitchState,
+} from './ConnectedServiceAuthGroupSwitchCoordinator';
 
 export type LeaseCompletion<TServiceIdentity = string> = Readonly<{
     serviceId: TServiceIdentity;
@@ -16,6 +19,7 @@ export type LeaseCompletion<TServiceIdentity = string> = Readonly<{
         credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
     }>;
     decisionTrace?: ConnectedServiceAuthGroupCandidateDecisionTrace;
+    readRefusalReconciliation?: () => Promise<ConnectedServiceAuthGroupSwitchState<TServiceIdentity>>;
     quotaRecovery?: Extract<ConnectedServiceAuthGroupSwitchResult, { status: 'observed_generation' }>['quotaRecovery'];
 }>;
 

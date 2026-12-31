@@ -259,6 +259,22 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
     return (await groups).get(groupId);
   };
 
+  const settleAdoptedTarget = async (
+    providerAdoptedTarget: ConnectedServiceProviderAdoptedGenerationTarget,
+    supersededReason: 'adopted_target_settlement_superseded' | 'registered_materialization_settlement_superseded',
+  ) => {
+    const settlement = await params.consumer.settleExactRecipientApplication(
+      { sessionId, providerAdoptedTarget },
+      () => !params.signal?.aborted && params.target.isCurrent?.() !== false,
+    );
+    if (settlement?.status === 'failed') {
+      throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError('retryable_not_acknowledged', settlement.errorCode);
+    }
+    if (settlement?.status === 'superseded') {
+      throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError(supersededReason);
+    }
+  };
+
   let reconciledGroupCount = 0;
   let sessionDispositionCount = 0;
   const failures: PromiseRejectedResult[] = [];
@@ -299,13 +315,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
           ? adopted
           : null;
       if (exactAdoptedTarget) {
-        const settlement = await params.consumer.settleExactRecipientApplication({
-          sessionId,
-          providerAdoptedTarget: exactAdoptedTarget,
-        });
-        if (settlement?.status === 'superseded') {
-          throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError('adopted_target_settlement_superseded');
-        }
+        await settleAdoptedTarget(exactAdoptedTarget, 'adopted_target_settlement_superseded');
         continue;
       }
       const decisionCommittedTarget = {
@@ -319,17 +329,23 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
         ? readRegisteredMaterializationAdoption(params.target, decisionCommittedTarget)
         : null;
       if (materializedAdoption) {
-        const settlement = await params.consumer.settleExactRecipientApplication({
-          sessionId, providerAdoptedTarget: materializedAdoption,
-        });
-        if (settlement?.status === 'superseded') throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError('registered_materialization_settlement_superseded');
+        await settleAdoptedTarget(materializedAdoption, 'registered_materialization_settlement_superseded');
         continue;
       }
       const terminalPoolAccountKnown = params.target.terminalRunner === true && appliedBinding !== null;
       // A terminal runner keeps its account until the user resumes it. A generation
       // or credential revision alone cannot require resuming it or hold its input.
       if ((terminalPoolAccountKnown || params.executionAuthority === 'runtime_recovery')
-        && matchesMaterializedPoolGeneration(group, appliedBinding, terminalPoolAccountKnown ? 'account' : 'generation')) continue;
+        && matchesMaterializedPoolGeneration(group, appliedBinding, terminalPoolAccountKnown ? 'account' : 'generation')) {
+        if (terminalPoolAccountKnown && credentialPresence.status === 'present' && appliedBinding.generation === group.generation) {
+          // A renewal leaves the existing hold tied to the revision this runner adopted.
+          const runningAdoption = readRegisteredMaterializationAdoption(params.target, {
+            ...decisionCommittedTarget, credentialRevision: appliedBinding.credentialRevision ?? null,
+          });
+          if (runningAdoption) await settleAdoptedTarget(runningAdoption, 'registered_materialization_settlement_superseded');
+        }
+        continue;
+      }
       if (await params.holdCommittedGeneration?.(decisionCommittedTarget)) continue;
       const committedGeneration = buildConnectedServiceAuthGroupCommittedGenerationFact({
         decisionId: buildConnectedServiceAuthGroupTargetEpochIdentity(decisionCommittedTarget),

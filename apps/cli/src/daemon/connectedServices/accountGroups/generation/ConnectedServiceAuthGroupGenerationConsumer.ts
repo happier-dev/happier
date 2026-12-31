@@ -3,6 +3,7 @@ import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
 import {
   applyConnectedServiceAuthGroupGenerationToSessions,
   type ApplyAuthGroupGenerationToSessionsResult,
+  type ProviderAdoptionSettlement,
 } from '../../sessionAuthSwitch/applyAuthGroupGenerationToSessions';
 import type {
   ConnectedServiceAuthGenerationReconciliationDisposition,
@@ -114,7 +115,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
     clearAdoptedGeneration(input: Readonly<{
       sessionId: string;
       providerAdoptedTarget: ConnectedServiceProviderAdoptedGenerationTarget;
-    }>): Promise<void | Readonly<{ status: 'cleared' | 'superseded' }>>;
+    }>): Promise<void | ProviderAdoptionSettlement>;
     resolveGenerationApplicationScope(input: Readonly<{
       sessionId: string;
       serviceId: ConnectedAccountServiceKey;
@@ -145,10 +146,13 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
   async settleExactRecipientApplication(input: Readonly<{
     sessionId: string;
     providerAdoptedTarget: ConnectedServiceProviderAdoptedGenerationTarget;
-  }>): Promise<void | Readonly<{ status: 'cleared' | 'superseded' }>> {
+  }>, isCurrent?: () => boolean): Promise<void | ProviderAdoptionSettlement> {
     const settlement = await this.deps.clearAdoptedGeneration(input);
-    if (settlement?.status !== 'superseded') {
-      this.deps.onRecipientApplied?.({ sessionId: input.sessionId, target: input.providerAdoptedTarget });
+    if ((!settlement || settlement.status === 'cleared') && isCurrent?.() !== false) {
+      this.deps.onRecipientApplied?.({
+        sessionId: input.sessionId,
+        target: input.providerAdoptedTarget,
+      });
     }
     return settlement;
   }
@@ -278,6 +282,9 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
           errorCode: null,
           pendingRecorded: false,
         };
+        if (session.isCurrent?.() !== false) {
+          this.deps.onRecipientApplied?.({ sessionId: session.sessionId, target: input.committedGeneration.decisionCommittedTarget });
+        }
         continue;
       }
       liveTargets.push({
@@ -303,7 +310,10 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
       ...(this.deps.applySharedGenerationApplication
         ? { applySharedGenerationApplication: this.deps.applySharedGenerationApplication }
         : {}),
-      clearAdoptedGeneration: this.deps.clearAdoptedGeneration,
+      clearAdoptedGeneration: (application) => this.settleExactRecipientApplication(
+        application,
+        () => !input.signal?.aborted && sessionsById.get(application.sessionId)?.isCurrent?.() !== false,
+      ),
       verifySharedGenerationApplication: this.deps.verifySharedGenerationApplication,
     });
     input.signal?.throwIfAborted();
@@ -321,10 +331,6 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
               ? 'unavailable'
               : 'failed',
       };
-    }
-    for (const [sessionId, result] of Object.entries(resultsBySessionId)) {
-      if (result.reconciliationDisposition !== 'converged') continue;
-      this.deps.onRecipientApplied?.({ sessionId, target: input.committedGeneration.decisionCommittedTarget });
     }
     const currentResults = input.sessions
       .filter((session) => session.isCurrent?.() !== false)

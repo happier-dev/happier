@@ -784,6 +784,7 @@ import {
 } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
 import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from '../connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { resolveSharedGenerationApplicationProof } from '../connectedServices/accountGroups/generation/resolveSharedGenerationApplicationProof';
+import type { ProviderAdoptionSettlement } from '../connectedServices/sessionAuthSwitch/applyAuthGroupGenerationToSessions';
 import {
   buildConnectedServiceAuthGroupCommittedGenerationFact,
   buildConnectedServiceAuthGroupTargetEpochIdentity,
@@ -2584,6 +2585,7 @@ export async function startDaemonSessionControlRuntime(
       /** The person this work is for, when no Session names them. */
       accountContext?: RequesterSessionRuntimeContext | null;
       signal?: AbortSignal;
+      shareInFlight?: true;
     }>,
   ) => {
     if (params.resolveQualifiedConnectedAccountV4Support?.() !== 'advertised') {
@@ -2593,17 +2595,21 @@ export async function startDaemonSessionControlRuntime(
       input.serviceId,
     );
     if (!service) return null;
+    const readOptions = {
+      ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.shareInFlight ? { shareInFlight: input.shareInFlight } : {}),
+    };
     const readGroup = async (accountContext: RequesterSessionRuntimeContext | null) => {
       if (accountContext)
         return await accountContext.qualifiedConnectedAccountApi.readGroup({
           service,
           groupId: input.groupId,
-          ...(input.signal ? { signal: input.signal } : {}),
+          ...readOptions,
         });
       return await readQualifiedConnectedAccountGroupV4({
         token: params.credentials.token,
         group: { service, groupId: input.groupId },
-        ...(input.signal ? { signal: input.signal } : {}),
+        ...readOptions,
       });
     };
     return input.accountContext ? await readGroup(input.accountContext)
@@ -11983,6 +11989,8 @@ export async function startDaemonSessionControlRuntime(
     string,
     EnforcedUnavailableProviderInputAdmission
   >();
+  // Only active application or release attempts belong to this index. The
+  // scoped admission remains available to reconciliation after an unconfirmed clear.
   const pendingProviderInputAdmissionsByEpochId = new Map<
     string,
     EnforcedProviderInputAdmission
@@ -12147,6 +12155,37 @@ export async function startDaemonSessionControlRuntime(
           [HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY]: materializedRoot }
       : null;
   };
+  const releaseGenerationProviderInputAdmission = async (
+    admission: EnforcedProviderInputAdmission,
+    applicationSettled: boolean,
+  ): Promise<ProviderAdoptionSettlement> => {
+    const { sessionId } = admission.targetWitness;
+    const { serviceId, groupId } = admission.desired;
+    const key = providerInputAdmissionScopeKey(sessionId, serviceId, groupId);
+    pendingProviderInputAdmissionsByEpochId.set(admission.epochId, admission);
+    try {
+      // A target revision fences application, but the hold lives on the Session.
+      // Only the runner matches this exact epoch, including after a re-registration.
+      const outcome = await requestProviderInputAdmissionForSession(sessionId, {
+        action: 'clear', serviceId, groupId, epochId: admission.epochId,
+        ...(applicationSettled ? { applicationSettled: true } : {}),
+      });
+      if (outcome.status === 'enforced') throw new Error('provider_input_admission_clear_invalid_response');
+      if (enforcedProviderInputAdmissions.get(key) === admission) {
+        enforcedProviderInputAdmissions.delete(key);
+      }
+      return { status: outcome.status === 'not_matched' ? 'superseded' : 'cleared' };
+    } catch (error) {
+      logger.warn('[ConnectedServices] Generation input admission release failed', {
+        sessionId, error: serializeAxiosErrorForLog(error),
+      });
+      return { status: 'failed', errorCode: 'provider_adoption_clear_failed' };
+    } finally {
+      if (pendingProviderInputAdmissionsByEpochId.get(admission.epochId) === admission) {
+        pendingProviderInputAdmissionsByEpochId.delete(admission.epochId);
+      }
+    }
+  };
   const withGenerationProviderInputAdmissions = async <T>(
     apply: (admissions: Map<EnforcedProviderInputAdmission, boolean>) => Promise<T>,
   ): Promise<T> => {
@@ -12154,31 +12193,8 @@ export async function startDaemonSessionControlRuntime(
     try {
       return await apply(admissions);
     } finally {
-      await Promise.all([...admissions].map(async ([admission, applicationSettled]) => {
-        const { sessionId } = admission.targetWitness;
-        const { serviceId, groupId } = admission.desired;
-        const key = providerInputAdmissionScopeKey(sessionId, serviceId, groupId);
-        try {
-          // A target revision fences application, but the hold lives on the Session.
-          // Only the runner matches this exact epoch, including after a re-registration.
-          const outcome = await requestProviderInputAdmissionForSession(sessionId, {
-            action: 'clear', serviceId, groupId, epochId: admission.epochId,
-            ...(applicationSettled ? { applicationSettled: true } : {}),
-          });
-          if (outcome.status === 'enforced') throw new Error('provider_input_admission_clear_invalid_response');
-        } catch (error) {
-          logger.warn('[ConnectedServices] Generation input admission release failed', {
-            sessionId, error: serializeAxiosErrorForLog(error),
-          });
-        } finally {
-          if (enforcedProviderInputAdmissions.get(key) === admission) {
-            enforcedProviderInputAdmissions.delete(key);
-          }
-          if (pendingProviderInputAdmissionsByEpochId.get(admission.epochId) === admission) {
-            pendingProviderInputAdmissionsByEpochId.delete(admission.epochId);
-          }
-        }
-      }));
+      await Promise.all([...admissions].map(([admission, applicationSettled]) =>
+        releaseGenerationProviderInputAdmission(admission, applicationSettled)));
     }
   };
   const enforceGenerationProviderInputAdmissions = async (
@@ -12520,12 +12536,18 @@ export async function startDaemonSessionControlRuntime(
           }
         }
         if (admission?.kind === 'generation_pending') {
-          providerInputAdmissionRecords.delete({ sessionId: pending.sessionId, adoptedTarget: adopted });
           if (!isCurrentProviderInputAdmissionTarget(admission.targetWitness)) {
             return { status: 'superseded' as const };
           }
-          if (generationAdmissions.has(admission)) generationAdmissions.set(admission, true);
-          return { status: 'cleared' as const };
+          // The exact epoch also survives a previous delivery failure, when it
+          // belongs to neither the active application nor its cleanup anymore.
+          generationAdmissions.delete(admission);
+          const settlement = await releaseGenerationProviderInputAdmission(admission, true);
+          const recordKey = { sessionId: pending.sessionId, adoptedTarget: adopted };
+          if (settlement.status !== 'failed' && providerInputAdmissionRecords.read(recordKey) === admission) {
+            providerInputAdmissionRecords.delete(recordKey);
+          }
+          return settlement;
         }
         const releaseAdmissionRecord = () => {
           if (!admission) return;
@@ -19333,8 +19355,10 @@ export async function startDaemonSessionControlRuntime(
                   (
                     await readQualifiedConnectedServiceAuthGroup({
                       sessionId,
+                      accountContext,
                       serviceId: serviceKey,
                       groupId: classification.groupId!,
+                      shareInFlight: true,
                     })
                   )?.policy ?? null
               : undefined,

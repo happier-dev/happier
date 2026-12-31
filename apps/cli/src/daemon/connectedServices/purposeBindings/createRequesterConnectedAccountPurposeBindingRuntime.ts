@@ -20,6 +20,7 @@ import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedA
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner, type QualifiedConnectedAccountRuntimeQuota } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { createSessionGrantConnectedAccountRuntime } from '../sessionGrants/sessionGrantConnectedAccounts';
 import { createConnectedAccountDaemonConfigurationOwner } from '../ConnectedAccountDaemonRuntime';
+import type { ConnectedServiceQualifiedAuthGroupApi } from '../spawnBindingAccountApi';
 import { createActiveAccountSettingsConnectedAccountPurposeBindingStore } from './ConnectedAccountPurposeBindingOwner';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from './createDaemonConnectedAccountPurposeBindingRuntime';
 
@@ -85,9 +86,13 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
   const scopedAccounts = (accounts: readonly QualifiedConnectedAccountProfileV4[]) =>
     foreignHeldRun ? accounts.filter(({ ref }) => findGrant(ref) !== undefined) : accounts;
   const qualifiedConnectedAccountApi = {
-    readGroup: async ({ service, groupId, signal }: Parameters<typeof readQualifiedConnectedAccountGroupV4>[0]['group'] & { signal?: AbortSignal }) => {
+    readGroup: async ({ service, groupId, signal, shareInFlight }: Parameters<ConnectedServiceQualifiedAuthGroupApi['readGroup']>[0]) => {
       await assertCurrent(signal);
-      return await withHome(() => readQualifiedConnectedAccountGroupV4({ token: credentials.token, group: { service, groupId }, ...(signal ? { signal } : {}) }));
+      return await withHome(() => readQualifiedConnectedAccountGroupV4({
+        token: credentials.token, group: { service, groupId },
+        ...(signal ? { signal } : {}),
+        ...(shareInFlight ? { shareInFlight } : {}),
+      }));
     },
     listAccounts: async ({ service, signal }: Pick<Parameters<typeof listQualifiedConnectedAccountsV4>[0], 'service' | 'signal'>) => {
       await assertCurrent(signal);

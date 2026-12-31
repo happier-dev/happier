@@ -15,6 +15,7 @@ export type ConnectedServiceQualifiedAuthGroupApi = Readonly<{
     service: QualifiedConnectedAccountServiceRef;
     groupId: string;
     signal?: AbortSignal;
+    shareInFlight?: true;
   }>) => Promise<QualifiedConnectedAccountGroupV4 | null>;
   listAccounts: (params: Readonly<{
     service: QualifiedConnectedAccountServiceRef;
@@ -31,10 +32,11 @@ export function createSpawnBindingAccountApi(params: Readonly<{
   api?: ConnectedServiceQualifiedAuthGroupApi;
 }>): ConnectedServiceQualifiedAuthGroupApi {
   const api: ConnectedServiceQualifiedAuthGroupApi = params.api ?? {
-    readGroup: ({ service, groupId, signal }) => readQualifiedConnectedAccountGroupV4({
+    readGroup: ({ service, groupId, signal, shareInFlight }) => readQualifiedConnectedAccountGroupV4({
       token: params.token,
       group: { service, groupId },
       ...(signal ? { signal } : {}),
+      ...(shareInFlight ? { shareInFlight } : {}),
     }),
     listAccounts: ({ service, signal }) => listQualifiedConnectedAccountsV4({
       token: params.token,
