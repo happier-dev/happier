@@ -647,7 +647,7 @@ describe('origin workflow current-state pull', () => {
         if (operation.operation === 'delivery.pull' || operation.operation === 'get') {
           const snapshot = {
             run: stepPending ? { ...run, state: 'running', originDeliveryAckRevision: null }
-              : { ...run, originDeliveryAckRevision: acknowledgedRevision },
+              : { ...run, finishedAt: '2026-09-30T00:01:00.000Z', originDeliveryAckRevision: acknowledgedRevision },
             acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(accepted),
             resultEnvelope: stepPending ? null : serializeWorkflowStoredContentEnvelopeV1(final),
             hasOriginInputCandidates: stepPending,
@@ -715,6 +715,7 @@ describe('origin workflow current-state pull', () => {
       if (!input) throw new Error('expected current encrypted result');
       expect(await input.recheckAdmission(signal)).toBe(true);
       if (keyState === 'protected-host') {
+        expect(input.finishedAtMs).toBe(Date.parse('2026-09-30T00:01:00.000Z'));
         input.acknowledgeAccepted();
         expect(await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
         expect(acknowledgedRevision).toBe(run.revision);

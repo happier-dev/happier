@@ -33,6 +33,7 @@ export const WorkflowOriginDaemonResultSchema = z.discriminatedUnion('kind', [
       workDepth: z.int().check(z.nonnegative()), actionRequestAttributionV1: z.optional(asHostProtocolZod(ActionRequestAttributionV1Schema)),
     })),
     workers: z.array(z.strictObject({ update: workerUpdate, revision, attentionRequired: z.boolean(), wake: z.boolean(),
+      finishedAtMs: z.optional(z.int()),
       actionRequestAttributionV1: z.optional(asHostProtocolZod(ActionRequestAttributionV1Schema)),
       causalPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),
     })),
