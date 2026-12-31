@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react';
-import { act } from 'react-test-renderer';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 import { StyleSheet } from 'react-native';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createReducer } from '@happier-dev/session-core/reducer';
@@ -159,6 +159,9 @@ async function endTurn(status: 'completed' | 'failed' | 'cancelled', words = '**
     });
 }
 
+/** At how many lines the words at the file are cut; undefined shows them whole. */
+const lineLimit = (line: ReactTestInstance | null) => line?.findAll(node => node.props.numberOfLines !== undefined)[0]?.props.numberOfLines;
+
 it('says at the file why nothing changed, opens the conversation at that answer and lets her put it away', async () => {
     const screen = await fixture.render(phone(path));
     try {
@@ -169,6 +172,7 @@ it('says at the file why nothing changed, opens the conversation at that answer 
         expect(screen.findByTestId('office-file-activity-bar')).toBeNull();
         expect(screen.getTextContent()).toContain('This workbook has macros, so I left it as it is.');
 
+        expect(lineLimit(screen.findByTestId('office-file-answer'))).toBe(2);
         await screen.pressByTestIdAsync('office-file-answer-open');
         const href = String(vi.mocked(useRouter().push).mock.lastCall?.[0]);
         expect(href).toContain(`/session/${fixture.session.id}?`);
@@ -191,6 +195,7 @@ it('says what failed, and nothing after her own Stop', async () => {
         await endTurn('failed');
         await vi.waitFor(() => expect(screen.findByTestId('office-file-answer')).not.toBeNull());
         expect(screen.getTextContent()).not.toContain('This workbook has macros');
+        expect(lineLimit(screen.findByTestId('office-file-answer'))).toBeUndefined();
     } finally { await screen.unmount(); }
 });
 
@@ -219,6 +224,8 @@ it('says at the file why the change she approved was not made, until she puts it
         await show(refused, 2);
         await vi.waitFor(() => expect(screen.findByTestId('office-file-refused')).not.toBeNull());
         expect(screen.getTextContent()).toContain(reason);
+        // Its end says what to do.
+        expect(lineLimit(screen.findByTestId('office-file-refused'))).toBeUndefined();
         await screen.pressByTestIdAsync('office-file-refused-close');
         expect(screen.findByTestId('office-file-refused')).toBeNull();
     } finally { await screen.unmount(); }

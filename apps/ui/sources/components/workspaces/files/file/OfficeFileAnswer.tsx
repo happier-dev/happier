@@ -51,6 +51,8 @@ type AnswerFacts = Readonly<{
     question: string | null;
     settled: string | null;
     words: string | null;
+    /** The words say what failed. */
+    failed: boolean;
     seq: number | null;
 }>;
 
@@ -105,10 +107,10 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
         const known: AnswerFacts = {
             agentId: readSessionPresentationAgentId(session), canAnswer: hasSessionAgentInputAccess(session),
             asks, composerShowsAsk: !asks || (listed.length > 0 && !outsideComposer),
-            question: (outsideComposer ?? listed[0])?.id ?? null, settled: null, words: null, seq: null,
+            question: (outsideComposer ?? listed[0])?.id ?? null, settled: null, words: null, failed: false, seq: null,
         };
         if (!answerTurnId) return known;
-        if (session.latestTurnStatus === 'failed') return { ...known, settled: answerTurnId, words: describeSessionLastTurnFailure(session.lastRuntimeIssue) };
+        if (session.latestTurnStatus === 'failed') return { ...known, settled: answerTurnId, failed: true, words: describeSessionLastTurnFailure(session.lastRuntimeIssue) };
         if (session.latestTurnStatus !== 'completed') return known;
         const settled = session.sessionTurns?.turns.find(entry => entry.turnId === answerTurnId) ?? null;
         const message = settled ? readInboxReadySessionMessage(settled, Object.values(state.sessionMessages[sessionId]?.messagesById ?? {})) : null;
@@ -149,19 +151,22 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
     if (failed) {
         const reason = readFailedApprovalReason(isTargetActionRequest(failed) ? { family: 'target_action', request: failed } : { family: 'built_in', request: failed });
         return { waiting: false, line: <OfficeFileLine testID="office-file-refused" mark={<Icon name="warning-circle" size={16} color={theme.colors.state.warning.textForeground} />}
-            words={reason ?? t('approvals.failureNoReason')} onClose={() => followRequest(null)}
+            words={reason ?? t('approvals.failureNoReason')} whole onClose={() => followRequest(null)}
             onOpen={() => router.pushRetainingCurrent(buildScopedSessionRouteHref({ sessionId, serverId }))} /> };
     }
     if (!facts?.words) return NOTHING;
     const seq = facts.seq;
     return { waiting: false, line: <OfficeFileLine testID="office-file-answer" mark={<AgentMarkGlyph agentId={facts.agentId} size={16} />}
-        words={facts.words} onClose={() => follow(null)} onOpen={() => router.pushRetainingCurrent(buildScopedSessionRouteHref({
+        words={facts.words} whole={facts.failed} onClose={() => follow(null)} onOpen={() => router.pushRetainingCurrent(buildScopedSessionRouteHref({
             sessionId, serverId, ...(seq === null ? {} : { query: { jumpSeq: seq } }),
         }))} /> };
 }
 
-function OfficeFileLine({ testID, mark, words, waiting, onOpen, onClose }: Readonly<{
-    testID: string; mark: React.ReactNode; words: string; waiting?: boolean; onOpen: () => void; onClose?: () => void;
+function OfficeFileLine({ testID, mark, words, waiting, whole, onOpen, onClose }: Readonly<{
+    testID: string; mark: React.ReactNode; words: string; waiting?: boolean;
+    /** A refusal ends with what to do, so none of it is cut. */
+    whole?: boolean;
+    onOpen: () => void; onClose?: () => void;
 }>) {
     const { theme } = useUnistyles();
     return <View style={styles.line} testID={testID}>
@@ -169,7 +174,7 @@ function OfficeFileLine({ testID, mark, words, waiting, onOpen, onClose }: Reado
             style={({ focused }) => [styles.open, focusRingStyle({ focused, color: theme.colors.border.focus })]}>
             <View style={styles.mark}>{mark}</View>
             <View style={styles.words} accessibilityLiveRegion="polite">
-                <Text variant="body" numberOfLines={2} style={waiting ? styles.waiting : undefined}>{words}</Text>
+                <Text variant="body" numberOfLines={whole ? undefined : 2} style={waiting ? styles.waiting : undefined}>{words}</Text>
             </View>
         </HappierPressable>
         {onClose ? <IconButton testID={`${testID}-close`} variant="plain" size={28} iconName="x" iconSize={16}
