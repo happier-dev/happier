@@ -907,6 +907,10 @@ const selectedResourceSchema = lazyZodSchema(() => z.strictObject({
 
 const scopedClaimWorkflowDefinitionSchema: z.ZodMiniType<AutomationStoredWorkflowDefinitionV2> =
   AutomationStoredWorkflowDefinitionV2ReadSchema;
+// Named types keep the claim's declaration within the compiler's length limit.
+const scopedClaimSignInsSchema: z.ZodMiniType<WorkflowRunSignInsV1> = WorkflowRunSignInsV1Schema;
+const scopedClaimLaunchFactsSchema: z.ZodMiniType<z.infer<typeof WorkflowMaterializationLaunchFactsSchema>> =
+  WorkflowMaterializationLaunchFactsSchema;
 
 const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -923,11 +927,11 @@ const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   workflowCopy: z.optional(ArmedWorkflowCopyV1Schema),
   roles: z.optional(RequesterRolesV1Schema),
   /** The accounts the steps' Agents sign in with, read by the person's own computer when the Run is due. No saved start holds one. */
-  signIns: z.optional(WorkflowRunSignInsV1Schema),
+  signIns: z.optional(scopedClaimSignInsSchema),
   triggerEvidence: z.nullable(StrictJsonValueSchema),
   triggerDefinition: z.nullable(StrictJsonValueSchema),
   resources: z.array(selectedResourceSchema),
-  launchFacts: WorkflowMaterializationLaunchFactsSchema,
+  launchFacts: scopedClaimLaunchFactsSchema,
   runDataKey: dataKeySchema,
   recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopesV1Schema,
   /** From the person's own arm. The computer seals to this key and to no other the Home may name. */
