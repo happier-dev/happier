@@ -32,6 +32,7 @@ import { useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge
 import { HAPPIER_WIDGET_FRAME_METRICS, HappierWidgetFrame } from '../presentation/layout/WidgetFrame.js';
 import type { HappierFocusable, HappierLayoutChangeEvent, HappierPortableStyle, HappierStyleProp } from '../presentation/portableTypes.js';
 import { HappierText } from '../presentation/text/Text.js';
+import { resolveHappierToneTextColor } from '../presentation/semantics.js';
 import { HAPPIER_WORK_STATUS_SEMANTIC_TONE } from '../presentation/work/workStatus.js';
 import { resolveHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
 import { scaleTextStyleMetrics } from '../presentation/text/textStyleScale.js';
@@ -534,6 +535,8 @@ function BoardColumn<Item>(props: Readonly<{
   style: HappierStyleProp;
   showHeader: boolean;
   pageScroll?: boolean;
+  /** The page goes on right below this Board, so its columns keep no room under their last card. */
+  inPage?: boolean;
   /** Groups under one another: the header names what the group shares beside its title ("Tomorrow  Wed, Dec 3"). */
   stacked?: 'cards' | 'flat';
   /** From a stacked Board's content to the page column's own edge, where its cards stand. */
@@ -619,7 +622,7 @@ function BoardColumn<Item>(props: Readonly<{
             accessibilityLabel={props.label}
             accessibilityPattern="grid"
             density="compact"
-            contentContainerStyle={props.stacked ? undefined : dense ? props.pageScroll ? densePageListContentStyle : denseListContentStyle : card.boardListContentStyle}
+            contentContainerStyle={props.stacked ? undefined : dense ? props.pageScroll || props.inPage ? densePageListContentStyle : denseListContentStyle : card.boardListContentStyle}
             items={section.items}
             keyForItem={keyOf}
             renderItem={renderItem}
@@ -765,6 +768,7 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
         style={style}
         showHeader={showHeader}
         pageScroll={stacked}
+        inPage={props.pageScroll}
         {...(stacked ? { stacked: flat ? 'flat' as const : 'cards' as const, ...(stackedEdge === undefined ? {} : { edge: stackedEdge }) } : {})}
         pageWidth={stacked && props.pageScroll ? availableWidth : undefined}
         {...(props.testID === undefined ? {} : { testID: `${props.testID}:column:${columnKey}` })}
@@ -797,11 +801,14 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
               }))}
               onSelect={(next) => { const key = columnKeys[next]; if (key !== undefined) model.actions.showColumn(key); }}
               colors={{
-                track: palette.segmentTrack,
-                thumb: palette.segmentThumb,
-                thumbLift: palette.segmentThumbLift,
+                // A dense Board's columns are plain pills, as its filters are; a second track under those would read as one more view switch.
+                ...(dense ? { track: 'transparent', thumb: theme.colors.control } : {
+                  track: palette.segmentTrack,
+                  thumb: palette.segmentThumb,
+                  thumbLift: palette.segmentThumbLift,
+                }),
                 label: theme.colors.secondaryText,
-                activeLabel: theme.colors.text,
+                activeLabel: dense ? resolveHappierToneTextColor(theme, HAPPIER_WORK_STATUS_SEMANTIC_TONE[section?.group?.tone ?? 'neutral']) : theme.colors.text,
                 focusRing: theme.colors.focus,
               }}
               {...(props.testID === undefined ? {} : { testID: `${props.testID}:pager` })}
