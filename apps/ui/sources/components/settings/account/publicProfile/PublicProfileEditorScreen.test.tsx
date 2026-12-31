@@ -798,7 +798,7 @@ it.each(['remove', 'add', 'apply', 'reset', 'refused'] as const)('settles an imm
         const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
         const menu = screen.findByTestId(`${card}.menu`)!.findByType(ItemRowActions).props;
         const remove = (menu.openActions?.() ?? menu.actions).find((action: { id: string }) => action.id === 'remove');
-        await act(async () => { remove.onPress(); await entered.promise; });
+        await act(async () => { remove!.onPress!(); await entered.promise; });
       }
     } else {
       store.afterNextCreate(holdSave);
