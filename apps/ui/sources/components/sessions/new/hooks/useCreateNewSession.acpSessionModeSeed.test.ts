@@ -2797,7 +2797,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
     expect(afterCreated).toHaveBeenCalledTimes(1);
     expect(onAfterCreatedSettled).toHaveBeenCalledTimes(1);
-    expect(onAfterCreatedSettled).toHaveBeenCalledWith({ status: 'rejected' });
+    expect(onAfterCreatedSettled).toHaveBeenCalledWith({ status: 'rejected', personTold: true });
     await hook.unmount();
   });
 
