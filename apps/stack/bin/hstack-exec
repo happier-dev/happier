@@ -8,11 +8,12 @@
 #   hstack-exec --base=COMMIT --patch=FILE -- COMMAND [ARG...]                  a commit with patches, on a worker
 #   hstack-exec --script=NAME [ARG...]                                          `pnpm run NAME` in this package
 #
-# A run here, and one on a worker that names its tests or runs a patch, gets 8 GB of memory, any other 16.
-# --large gives it 16 here and 20 on a worker.
+# Worker memory limits are 8 GiB for small runs and 20 GiB for large runs. No memory is set aside per run.
+# Local direct tests default to an 8 GiB limit. --large selects 16 GiB here and 20 GiB on a worker.
 # --arch=x64 or --arch=arm64 leaves out the workers of another type, for what is compiled there and used elsewhere.
 # --required-tools=docker leaves out the workers without Docker. It knows no other tool.
-# Runs wait in the order they came. --queue-first counts as an hour earlier, --queue-last as an hour later.
+# Compatible runs wait in arrival order with a six-minute lead for a single small test file.
+# --queue-first and --queue-last override that order by one hour in either direction.
 # --repo=CHECKOUT runs it in another checkout. 0.2, installed with yarn, runs only here.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
@@ -478,7 +479,7 @@ memory_gb() { awk -v name="$1:" '$1 == name { print int($2 / 1048576) }' /proc/m
 # Sets memory to the GB a run can get now, and what to the words for it. All runs share a slice. Where that has a limit
 # of its own, it can be full while the host has memory left, and the system then kills a process of any run in it.
 free_memory() { # GB-that-stay-free
-  local slice left starting start
+  local slice left
   slice=/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/happier.slice/happier-jobs.slice
   memory=$(memory_gb MemAvailable) what='of memory free'
   if [ "${1:-0}" -gt 0 ]; then memory=$((${memory:-0} - $1)) what="$what beyond the $1 that stay free"; fi
@@ -487,13 +488,6 @@ free_memory() { # GB-that-stay-free
     $1 == "inactive_file" || $1 == "slab_reclaimable" { left += $2 }
     END { if (seen > 1) print int(left / 1073741824) }' "$slice/memory.max" "$slice/memory.current" "$slice/memory.stat" 2>/dev/null)
   if [ -n "$left" ] && [ "$left" -lt "${memory:-0}" ]; then memory=$left what='left for jobs'; fi
-  # Without this, runs that start at the same time all see the same free memory and fill it together. On 29 December 2026
-  # a small run grew by 2 GB in its first minute and by less than 1 after it, a large one by 3 in any three minutes.
-  starting=0
-  for start in $(find "$HOME/.happier-stack/run/places" \( -name 'small-*.start' -mmin -1 -o -name 'large-*.start' -mmin -3 \) 2>/dev/null); do
-    (lock -n 5) 5>"${start%.start}" || case "$start" in */small-*) starting=$((starting + 2)) ;; *) starting=$((starting + 3)) ;; esac
-  done
-  if [ "$starting" -gt 0 ]; then memory=$((${memory:-0} - starting)) what="$what, less what runs that just started will use"; fi
 }
 
 # The most runs of one size a worker takes; before that its free memory and its load decide. A large run may use
@@ -506,9 +500,6 @@ default_places() {
 # What stays free on a worker for emergencies, in GB. A small computer would then hardly ever take a run.
 emergency_memory() { local total; total=$(memory_gb MemTotal); if [ "${total:-0}" -ge 100 ]; then echo 10; else echo 0; fi; }
 
-# What has to be free beyond that, in GB, before a run starts, small or large. A small one cannot use more, and half of 200
-# large ones never had more than 7, the largest kind 13. One number, so that neither kind takes the memory the other waits for.
-needed_memory=8
 # What has to be free on the disk, in GB. Runs write up to 3, and what a worker keeps is trimmed below 60.
 needed_disk=20
 
@@ -519,11 +510,6 @@ free_here() { # size places
     ! (lock -n 5) 5>"$HOME/.happier-stack/run/places/$1-$place" || free=$((free + 1))
   done
   echo "$free"
-}
-
-# Sets how many runs of this size can start here now, by places and memory.
-count_room() { # size places
-  free=$(free_here "$1" "$2"); fit=$((${memory:-0} / needed_memory)); [ "$fit" -ge 1 ] || fit=1; [ "$fit" -le "$free" ] || fit=$free
 }
 
 # Says what this worker lacks of what a run needs: docker, browsers that start with their sandbox, a type of computer.
@@ -547,10 +533,10 @@ probe_worker() { # caller size needs places allow-self
   cpu_room || { echo "load $load, takes runs below $load_limit"; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
   free_memory "$(emergency_memory)"
-  if [ "${memory:-0}" -lt "$needed_memory" ]; then echo "$memory GB $what, needs $needed_memory"; return; fi
-  count_room "$2" "${4:-$(default_places)}"
+  if [ "${memory:-0}" -le 0 ]; then echo "$memory GB $what"; return; fi
+  free=$(free_here "$2" "${4:-$(default_places)}")
   [ "$free" -gt 0 ] || { echo "all ${4:-$(default_places)} places for $2 runs are taken"; return; }
-  echo "${memory:-0} $fit"
+  echo "$memory $free"
 }
 
 # The programs that CLI tests expect to find: the Go process helper, the Rust Session holder and the Iroh addon.
@@ -578,14 +564,12 @@ serve() { # checkout-id folder size places needs command...
   trim_kept
   places=${places:-$(default_places)}
   taken=''; free_memory "$(emergency_memory)"
-  if [ "${memory:-$needed_memory}" -ge "$needed_memory" ] && [ "$(free_disk_mb "$base")" -ge "${needed_disk}000" ]; then
+  if [ "${memory:-1}" -gt 0 ] && [ "$(free_disk_mb "$base")" -ge "${needed_disk}000" ]; then
     for place in $(seq "$places"); do
       place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
-      # Counted at once, so that runs that start together see each other; what is kept for this one doesn't count against it.
-      touch "places/$place.start"
-      [ "$size" = small ] && uses=2 || uses=3
+      # The probe can be stale. Use actual pressure at admission, including other runs already growing.
       free_memory "$(emergency_memory)"
-      [ -n "$(memory_gb MemTotal)" ] && [ $((memory + uses)) -lt "$needed_memory" ] || taken=1
+      [ "${memory:-1}" -gt 0 ] && cpu_room && taken=1
       break
     done
   fi
@@ -825,7 +809,7 @@ run_there() {
   # Launchers that wait share what a worker answered.
   answers=$id/direct-tests/answers-13; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -p needed_memory needed_disk test_files; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources edits kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here count_room lacks cpu_room probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -p needed_disk test_files; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources edits kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here lacks cpu_room probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then
@@ -882,7 +866,7 @@ run_there() {
     esac
     connect "$@" && return "$status"
     [ -n "$target" ] || continue
-    [ -n "${said-}" ] || say "all places for $size runs on $name are taken, or too little memory or disk is free; waiting"
+    [ -n "${said-}" ] || say "all places for $size runs on $name are taken, load is high, or too little memory or disk is free; waiting"
     said=1; sleep 4
   done
 }
@@ -934,7 +918,7 @@ take_place() ( # worker
   file=$(cat "$own/file.$1")
   exec 5>"$file.lock"; lock 5
   [ "$(head -n 1 "$file" 2>/dev/null)" = "$(head -n 1 "$own/answer.$1")" ] || exit 1
-  awk -v takes="$needed_memory" 'FNR == 2 { if (--$2 < 1) exit 1; $1 = ($1 > takes ? $1 - takes : 0) } { print }' "$file" >"$own/taken" \
+  awk 'FNR == 2 && --$2 < 1 { exit 1 } { print }' "$file" >"$own/taken" \
     && cp "$own/taken" "$file.new" && mv "$file.new" "$file" || rm -f "$file"
 )
 

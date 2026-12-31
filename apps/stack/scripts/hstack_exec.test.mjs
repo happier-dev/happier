@@ -4,7 +4,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
-import { freemem, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -12,8 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const launcher = fileURLToPath(new URL('../bin/hstack-exec', import.meta.url));
 const awk = execFileSync('sh', ['-c', 'command -v awk'], { encoding: 'utf8' }).trim();
-const skip = process.platform !== 'linux' ? 'uses flock and /proc'
-  : freemem() < 22 * 2 ** 30 && 'a worker starts a run only with 20 GB of free memory';
+const skip = process.platform !== 'linux' && 'uses flock and /proc';
 
 function checkout(t) {
   const base = mkdtempSync(join(tmpdir(), 'hx-'));
@@ -67,7 +66,7 @@ case "$*" in *loadavg*) echo 1 ;; *) PATH="\${PATH#*:}"; exec cut "$@" ;; esac
   // NODE_OPTIONS: the test runner's own source loader doesn't know the packages of this small repository.
   const { CI, NODE_OPTIONS, GOMEMLIMIT, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, HAPPIER_STACK_TEST_ISOLATED_ROOT, HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR, ...env } = process.env;
   env.PATH = `${join(base, 'bin')}:${env.PATH}`;
-  // In the real home are the marks of the runs that just started on this computer; they count as used memory.
+  // Keep the worker's files separate from the real home.
   env.HOME = join(base, 'home');
   mkdirSync(env.HOME);
   const args = [join(repo, 'apps/stack/bin/hstack-exec')];
@@ -810,7 +809,7 @@ case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${ba
   assert.doesNotMatch(stderr, /waiting/);
 });
 
-test('a worker keeps 10 GB free beyond what a run needs, and takes none while its load is far above its cores', { skip, timeout: 60_000 }, async t => {
+test('a worker resumes just above the emergency floor unless its CPU is overloaded', { skip, timeout: 60_000 }, async t => {
   const { base, repo, env, launcher } = checkout(t);
   const has = (free, cores) => {
     writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
@@ -818,35 +817,33 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${free} ;; *MemTotal*/proc/meminf
 `, { mode: 0o755 });
     writeFileSync(join(base, 'worker-bin/nproc'), `#!/bin/sh\necho ${cores}\n`, { mode: 0o755 });
   };
-  has(17, 1000);
+  has(10, 1000);
   const child = spawn(launcher, ['--worker', '--', 'echo', 'ran', 'a.test.mjs'], { cwd: repo, env });
   t.after(() => child.kill());
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { said += data; });
   const says = async text => { while (!said.includes(text)) { assert.doesNotMatch(said, /^ran/mu); await sleep(50, null, { signal: t.signal }); } };
-  await says('w: 7 GB of memory free beyond the 10 that stay free, needs 8');
-  has(18, 0);
+  await says('w: 0 GB of memory free beyond the 10 that stay free');
+  assert.doesNotMatch(said, /needs 8/);
+  has(11, 0);
   await says('takes runs below 0');
-  has(18, 1000);
+  has(11, 1000);
   assert.deepEqual(await once(child, 'close'), [0, null], said);
 });
 
-for (const size of ['small', 'large']) test(`a ${size} run and one that starts at the same moment do not count the same free memory twice`, { skip, timeout: 60_000 }, async t => {
-  const { base, repo, env, launcher, worker } = checkout(t);
+for (const size of ['small', 'large']) test(`a ${size} run waits if actual free memory falls during dispatch`, { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, launcher } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
-  const places = join(worker, '.happier-stack/run/places');
-  mkdirSync(places, { recursive: true });
-  // Another run takes its place after this one has read the free memory: 9 GB are enough for one of them. The disk is what a
-  // run looks at next.
+  // Between the first reading and admission the host runs out of available memory.
   const df = execFileSync('sh', ['-c', 'command -v df'], { encoding: 'utf8' }).trim();
   writeFileSync(join(base, 'worker-bin/df'), `#!/bin/sh
-[ ! -e ${base}/read ] || [ -e ${base}/other ] || { touch ${base}/other ${places}/small-3.start; flock -F ${places}/small-3 sleep 20 >/dev/null 2>&1 & sleep 0.3; }
+[ ! -e ${base}/read ] || touch ${base}/other
 exec ${df} "$@"
 `, { mode: 0o755 });
   const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
-case "$*" in *MemAvailable*/proc/meminfo) echo ${gb}; touch ${base}/read ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+case "$*" in *MemAvailable*/proc/meminfo) if [ -e ${base}/other ]; then echo ${gb}; else echo 9; fi; touch ${base}/read ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
-  free(9);
+  free(0);
   const child = spawn(launcher, ['--target=w', ...(size === 'large' ? ['--large'] : []), '--', 'echo', 'ran', 'a.test.mjs'], { cwd: repo, env });
   t.after(() => child.kill());
   let said = '';
@@ -897,8 +894,8 @@ case "$*" in *MemAvailable*/proc/meminfo|*MemTotal*/proc/meminfo) echo 64 ;; *) 
   for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {
     execFileSync('git', ['config', `happier.${name}`, value], { cwd: repo });
   }
-  for (const [where, ...said] of [['--worker', 'no worker has room for this run now', 'w: 4 GB left for jobs, needs 8'], ['--local', 'waiting for 13 GB', '(4 GB left for jobs']]) {
-    slice(48 * 2 ** 30, 47);
+  for (const [where, ...said] of [['--worker', 'no worker has room for this run now', 'w: 0 GB left for jobs'], ['--local', 'waiting for 13 GB', '(4 GB left for jobs']]) {
+    slice(48 * 2 ** 30, where === '--worker' ? 51 : 47);
     const waiting = spawn(command, [where, '--large', '--', 'echo', 'ran'], { cwd: repo, env });
     t.after(() => waiting.kill());
     let stderr = '', stdout = '';
@@ -1313,8 +1310,8 @@ test('programs that a run starts from source find on a worker what an earlier ru
   assert.equal(second, `module\n${first}`);
 });
 
-test('a worker keeps memory free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {
-  const { base, start, run, worker } = checkout(t);
+test('a worker uses live memory even while another run is starting', { skip, timeout: 60_000 }, async t => {
+  const { base, start, run } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
   const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
 case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
@@ -1326,19 +1323,16 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo)
   t.after(() => first.kill());
   while (!said.includes('runs')) await sleep(50, null, { signal: t.signal });
   const second = run('--worker', '--', 'echo', 'second');
-  assert.match(second.stderr, /w: 7 GB of memory free, less what runs that just started will use, needs 8/);
-  assert.equal(second.stdout, 'second\n', 'the first run has ended, so nothing is kept for it');
-  // Small runs grow to less, and after one minute they use what they will use.
+  assert.doesNotMatch(second.stderr, /waiting|no worker has room/);
+  assert.equal(second.stdout, 'second\n', second.stderr);
   const small = start('--worker', '--', 'sh', '-c', 'echo small; sleep 30', 'a.test.mjs');
   small.stdout.on('data', data => { said += data; });
   t.after(() => small.kill());
   while (!said.includes('small')) await sleep(50, null, { signal: t.signal });
-  free(16);
-  assert.doesNotMatch(run('--worker', '--', 'echo', 'b.test.mjs').stderr, /waiting/);
   free(9);
-  // The place of the run that has just ended can still be held for a moment.
-  execFileSync('touch', ['-d', '70 seconds ago', ...[1, 2].map(place => join(worker, `.happier-stack/run/places/small-${place}.start`))]);
-  assert.doesNotMatch(run('--worker', '--', 'echo', 'third').stderr, /waiting/);
+  const next = run('--worker', '--', 'echo', 'b.test.mjs');
+  assert.doesNotMatch(next.stderr, /waiting|no worker has room/);
+  assert.equal(next.stdout, 'b.test.mjs\n', next.stderr);
 });
 
 test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {
