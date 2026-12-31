@@ -33,6 +33,8 @@ export function describeScheduledRepositoryRunRefusal(metadata: WorkflowRunPriva
     const message = isPullRequestStartedWorkflowRun(run.origin) && code !== 'invalid_input'
         ? t(code === 'source_unavailable' ? 'workflows.destination.repository.pullRequestBaseUnreadable'
             : 'workflows.destination.repository.pullRequestBaseUnapproved', { file: metadata.file })
+        // The file that wasn't approved may be one this file calls, so this one is not named for it.
+        : code === 'approval_required' ? t('workflows.destination.repository.notApproved')
         : describeRepositoryWorkflowSourceRefusal(code, metadata.file);
     return {
         code,

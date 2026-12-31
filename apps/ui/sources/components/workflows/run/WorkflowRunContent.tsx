@@ -471,9 +471,12 @@ export type WorkflowRunContentProps = Readonly<{
      */
     errorSemantics?: 'alert' | 'status';
     errorDetails?: readonly TechnicalDetailsLine[];
+    /** `errorLabel` says why the Run failed, so the outcome doesn't say it a second time. */
+    errorIsFailureReason?: boolean;
     /** Re-run the screen's one canonical detail/index/attention load. */
     onReload?: () => void;
     reloadLabel?: string;
+    reloadBusy?: boolean;
     selectedContentUnavailable?: boolean;
     /** The selected read has one presentation owner; Review takes placement when present. */
     selectedReadState?: React.ReactNode;
@@ -1235,7 +1238,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         ? [...structureProgressById?.values() ?? []].find((progress) => progress.reason?.code === 'browser_request_unanswered')?.reason?.message
         : undefined;
     const unansweredReason = unansweredRequest ? t('workflowSuites.unanswered', { request: unansweredRequest }) : null;
-    const failureReason = unansweredReason !== null ? unansweredReason
+    const failureReason = props.errorIsFailureReason ? null : unansweredReason !== null ? unansweredReason
         // Each test's row says its own cause.
         : suiteCounts.failed + suiteCounts.not_set_up > 0 ? null
         : testStop !== null ? failureOpen && !phone ? null : testStop.cause
@@ -1244,7 +1247,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             // A cause this device can't open was still recorded.
             || props.mapUnavailable === 'locked'
             ? null : formatWorkflowRunFailureCauseLine(failurePresentation)));
-    const failureReasonPending = failureReason === null
+    const failureReasonPending = failureReason === null && !props.errorIsFailureReason
         && (props.run.state === 'failed' || props.run.state === 'interrupted')
         && props.firstFailedInvocationResolution === 'loading' && (phone || props.selectedInvocationId === null);
     const failureRecovery = failurePresentation?.recovery;
@@ -2037,6 +2040,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                         testID={`${testIDPrefix}-reload`}
                         label={props.reloadLabel ?? t('common.retry')}
                         onPress={props.onReload}
+                        busy={props.reloadBusy}
+                        disabled={props.reloadBusy}
                         size="md"
                     />
                 )}

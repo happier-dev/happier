@@ -1443,16 +1443,28 @@ describe('editor workflow composer', () => {
         const yaml = 'version: 1\n';
         const digest = 'a'.repeat(64);
         let consent: 'trusted' | 'changed_since_approved' = 'trusted';
+        // Another file this one calls, once `calls` is set.
+        const calledPath = '.happier/workflows/called.yaml';
+        const calledDigest = 'c'.repeat(64);
+        let calls = false;
+        let calledConsent: 'trusted' | 'changed_since_approved' = 'trusted';
         const read = await answerExternalActionAccountForHome(home, serverId, {
             machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
-            execute: () => ({ workflow, path, digest, consent, yaml,
-                document: { kind: 'happier.workflow', version: 1, definition: savedAgentDefinition() } }),
+            execute: input => (input as { workflow: string }).workflow === workflow ? { workflow, path, digest, consent, yaml,
+                document: { kind: 'happier.workflow', version: 1, definition: calls ? { ...savedAgentDefinition(),
+                    blocks: [{ kind: 'workflow', id: 'called', workflowRef: `repo:${calledPath}`, input: {} }] } : savedAgentDefinition() } }
+                : { workflow: `repo:${calledPath}`, path: calledPath, digest: calledDigest, consent: calledConsent, yaml: '# called\n',
+                    document: { kind: 'happier.workflow', version: 1, definition: savedAgentDefinition() } },
         });
         const updates: unknown[] = [];
         const write = await answerExternalActionAccountForHome(home, serverId, {
             machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.update',
             execute: input => {
                 updates.push(input);
+                if ((input as { workflow: string }).workflow !== workflow) {
+                    calledConsent = 'trusted';
+                    return { workflow: `repo:${calledPath}`, path: calledPath, digest: calledDigest, consent: calledConsent };
+                }
                 consent = 'trusted';
                 return { workflow, path, digest, consent };
             },
@@ -1554,6 +1566,25 @@ describe('editor workflow composer', () => {
             expect(startRequests()).toEqual([]);
         } finally {
             await changed.unmount();
+        }
+
+        // The open file is still approved, but one it calls changed: the notice names that one and takes the yes for it.
+        calls = true;
+        calledConsent = 'changed_since_approved';
+        updates.splice(0);
+        const called = await open(project);
+        try {
+            await waitForHomeGovernance(() => expect(called.getTextContent())
+                .toContain(t('workflows.destination.repository.waitingChanged', { file: 'called.yaml' })));
+            await called.pressByTestIdAsync(`${prefix}-schedule-consent-review`);
+            await waitForHomeGovernance(() => expect(called.findByTestId('repository-workflow-review-approve')).not.toBeNull());
+            const { RepositoryWorkflowFileReview } = await import('../presentation/RepositoryWorkflowFileReview');
+            expect(called.root.findByType(RepositoryWorkflowFileReview).props.files.map((file: { path: string }) => file.path)).toEqual([calledPath]);
+            await called.pressByTestIdAsync('repository-workflow-review-approve');
+            await waitForHomeGovernance(() => expect(updates).toEqual([{ workflow: `repo:${calledPath}`, expectedHash: calledDigest, yaml: '# called\n' }]));
+            await waitForHomeGovernance(() => expect(called.findByTestId(`${prefix}-schedule-consent`)).toBeNull());
+        } finally {
+            await called.unmount();
         }
     });
 

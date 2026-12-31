@@ -20,7 +20,7 @@ import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
-import { getRepositoryWorkflow, readRefusedRepositoryWorkflowYaml, listRepositoryWorkflows, updateRepositoryWorkflow, withdrawRepositoryApprovals } from '@/sync/domains/workflows/workflowRepositoryActions';
+import { getRepositoryWorkflow, readRefusedRepositoryWorkflowYaml, listRepositoryWorkflows, withdrawRepositoryApprovals } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { createWorkflowSuiteDraft } from '@/sync/domains/workflows/workflowSuiteDraft';
 import { workflowRepositoryFileName } from '@/sync/domains/workflows/workflowRepositoryFileName';
@@ -57,7 +57,8 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { formatWorkflowIssueText } from '../editor/workflowIssueText';
 import { WorkflowManualStartClause } from '../sentence/WorkflowSentenceView';
 import { describeWorkflowTriggerUnavailableSource } from '@/components/workflows/triggers/sessionTriggerGroups';
-import { RepositoryScheduleConsentNotice, showRepositoryWorkflowFileReview } from '../triggers/RepositoryScheduleConsentNotice';
+import { RepositoryScheduleConsentNotice } from '../triggers/RepositoryScheduleConsentNotice';
+import { describeWaitingRepositoryFiles, useRepositoryWorkflowApproval, type RepositoryWorkflowFile } from '../triggers/useRepositoryWorkflowApproval';
 import { useWorkflowTriggerEditing } from '../triggers/useWorkflowTriggerEditing';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { removeWorkflowTriggerRow, type WorkflowTriggerIncomplete } from '../triggers/workflowTriggerStarts';
@@ -85,6 +86,13 @@ type RepositoryTriggerSnapshot = Readonly<{ rows: WorkflowTriggerSnapshot; incom
 type RepositoryDraftSnapshot = Readonly<{ draft: WorkflowEditorDraft; authored: WorkflowDocumentAuthoredDetailsV1;
     triggers?: RepositoryTriggerSnapshot }>;
 const readDraftInputs = (draft: WorkflowEditorDraft) => draft.inputs;
+
+/** The open file is "this file"; one it calls is named. */
+function describeEditorWaitingFiles(files: readonly RepositoryWorkflowFile[], open: string): string {
+    if (files.length !== 1 || files[0]!.workflow !== open) return describeWaitingRepositoryFiles(files);
+    return t(files[0]!.consent === 'changed_since_approved' ? 'workflows.destination.repository.scheduleChanged'
+        : 'workflows.destination.repository.scheduleReview');
+}
 
 type RepositoryEditorRouteProps = Readonly<{ lifetime: ServerAccountScopeLifetime; onOpenCollection: () => void }>;
 const EMPTY_SUITE = { tests: [] };
@@ -328,28 +336,16 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
         // eslint-disable-next-line react-hooks/exhaustive-deps -- once per created file; the router's identity is not a reason to go there again
     }, [createdFile, dirty, pending]);
     const [reviewing, setReviewing] = React.useState(false);
-    /** Shows the file as it is on disk now and takes the person's yes for exactly those contents. */
-    const reviewFile = async () => {
-        if (!isCurrent() || reviewing) return;
-        setReviewing(true);
-        try {
-            const file = await getRepositoryWorkflow({ ...seed, accountLifetime: lifetime });
-            if (!isCurrent()) return;
-            showRepositoryWorkflowFileReview({ file, accountLifetime: lifetime, onApprove: async () => {
-                // Saving a file unchanged writes nothing: it approves these contents, or refuses when they changed since.
-                const approved = await updateRepositoryWorkflow({ ...seed, accountLifetime: lifetime,
-                    expectedHash: file.digest, content: { yaml: file.yaml } });
-                if (!isCurrent()) return;
-                // Another version than the one open here is read again, unless that would drop unsaved steps.
-                if (approved.digest === baseline?.digest) setBaseline(current => current && { ...current, consent: approved.consent });
-                else if (!fileDirty) retry();
-            } });
-        } catch (error) {
-            if (isCurrent()) setFailure(resolveRepositoryWorkflowProblem(error));
-        } finally {
-            if (mounted.current) setReviewing(false);
-        }
-    };
+    const heldFile = React.useMemo(() => baseline?.document && baseline.consent !== undefined && baseline.digest !== null
+        ? { ...baseline, document: baseline.document, consent: baseline.consent, digest: baseline.digest } : undefined, [baseline]);
+    const startApproval = useRepositoryWorkflowApproval({ project: seed.project, workflow: heldFile?.workflow ?? null, held: heldFile,
+        accountLifetime: lifetime, onApproved: approved => {
+            const own = approved.find(file => file.workflow === seed.workflow);
+            if (own === undefined) return;
+            // Another version than the one open here is read again, unless that would drop unsaved steps.
+            if (own.digest === baseline?.digest) setBaseline(current => current && { ...current, consent: own.consent });
+            else if (!fileDirty) retry();
+        } });
     const withdrawApproval = async () => {
         const confirmed = await Modal.confirm(t('workflows.destination.repository.withdrawApprovalTitle'),
             t('workflows.destination.repository.withdrawApprovalMessage'),
@@ -373,10 +369,19 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
             <SurfaceFreshnessLine testID="workflow-repository-editor-schedule-unavailable" tone="warning"
                 reason={describeWorkflowTriggerUnavailableSource(triggers.set, machineName) ?? t('workflows.triggers.row.workflowUnavailable')} />
         </SurfaceFreshnessOnSheetProvider>
-        : baseline?.consent === undefined || baseline.consent === 'trusted' ? null
-        : <RepositoryScheduleConsentNotice testID="workflow-repository-editor-schedule-consent" consent={baseline.consent}
-            set={triggers.set} accountLifetime={lifetime} busy={reviewing} disabled={pending || !lifetime.isCurrent()}
-            onReview={() => { void reviewFile(); }} />;
+        : startApproval.approval?.state === 'waiting'
+        ? <RepositoryScheduleConsentNotice testID="workflow-repository-editor-schedule-consent"
+            reason={describeEditorWaitingFiles(startApproval.approval.files, seed.workflow)}
+            set={triggers.set} accountLifetime={lifetime} busy={reviewing || startApproval.busy} disabled={pending || !lifetime.isCurrent()}
+            onReview={startApproval.review} />
+        // Without a schedule, a file that is already approved has nothing to say about how it would start.
+        : startApproval.approval?.state === 'unreadable' && (triggers.set !== null || baseline?.consent !== 'trusted')
+        ? <SurfaceFreshnessOnSheetProvider>
+            <SurfaceFreshnessLine testID="workflow-repository-editor-schedule-unreadable" tone="warning" busy={startApproval.busy}
+                reason={startApproval.approval.message}
+                {...(startApproval.offline ? {} : { action: { testID: 'workflow-repository-editor-schedule-unreadable-retry',
+                    label: t('common.retry'), disabled: startApproval.busy, onPress: startApproval.retry } })} />
+        </SurfaceFreshnessOnSheetProvider> : null;
     useUnsavedDraftNavigationGuard({ navigation, isDirty: dirty || pending,
         ...(mode === 'yaml' ? { onSave: async () => (await save()).done } : {}), captureDecisionCurrentness: () => isCurrent,
         tag: 'WorkflowRepositoryEditor.beforeRemove' });

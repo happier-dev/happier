@@ -3,6 +3,7 @@ import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/wo
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import type { WorkflowResolvedRepositoryDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 
 /** A called Workflow that is missing, private or broken. A failed connection isn't one: it keeps its own error. */
@@ -18,6 +19,8 @@ export async function readWorkflowFlowChildren(
     options: Omit<NonNullable<Parameters<typeof resolveWorkflowDefinitionRefV1>[1]>, 'readPluginWorkflows' | 'readArtifact'> & Readonly<{
         readArtifact?: (id: string, signal?: AbortSignal) => Promise<Readonly<{ definition: WorkflowDefinitionV1 }> | null>;
         readPluginWorkflows?: (workflow: string) => Promise<readonly WorkflowPluginSourceV1[]>;
+        /** A repository's files are read by a surface that knows their checkout. */
+        readRepository?: (workflow: string) => Promise<WorkflowResolvedRepositoryDefinitionV1 | null>;
         previousChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
         changedDefinitionIds?: ReadonlySet<string>;
         pluginSourcesChanged?: boolean;
@@ -38,6 +41,7 @@ export async function readWorkflowFlowChildren(
                 if (!child || (ref?.kind === 'artifact' && (options.changedDefinitionIds === undefined || options.changedDefinitionIds.has(ref.artifactId)))
                     || (ref?.kind === 'plugin' && options.pluginSourcesChanged !== false)) {
                     const resolved = await resolveWorkflowDefinitionRefV1(workflowRef, { ...options,
+                        readRepository: ref => options.readRepository?.(ref) ?? Promise.resolve(null),
                         readPluginWorkflows: () => options.readPluginWorkflows?.(workflowRef) ?? Promise.resolve([]),
                     });
                     if (resolved === null) throw new WorkflowFlowChildUnreadableError(workflowRef, block.name ?? null);

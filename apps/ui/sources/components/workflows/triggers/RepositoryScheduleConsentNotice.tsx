@@ -17,15 +17,16 @@ import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
 /**
- * Why a schedule doesn't start its repository file, beside that schedule: the file waits for this person's yes.
- * It names the last time that was due and refused for it, and opens the file for the yes.
+ * Why a schedule doesn't start its repository file, beside that schedule: that file or one it calls waits for this
+ * person's yes. It names the last time that was due and refused for it, and opens the files for the yes.
  */
 export function RepositoryScheduleConsentNotice(props: Readonly<{
     testID: string;
-    consent: 'review_required' | 'changed_since_approved';
+    /** Which file waits. */
+    reason: string;
     set: WorkflowTriggerSetV1 | null;
     accountLifetime: ServerAccountScopeLifetime;
-    /** The file is being read again for the review. */
+    /** The files are being read again for the review. */
     busy: boolean;
     disabled: boolean;
     onReview: () => void;
@@ -37,8 +38,7 @@ export function RepositoryScheduleConsentNotice(props: Readonly<{
     const refusedAt = last?.errorCode === 'approval_required' ? Date.parse(last.createdAt) : null;
     return <SurfaceFreshnessOnSheetProvider>
         <SurfaceFreshnessLine testID={props.testID} tone="warning" busy={props.busy}
-            reason={[t(props.consent === 'changed_since_approved' ? 'workflows.destination.repository.scheduleChanged'
-                : 'workflows.destination.repository.scheduleReview'),
+            reason={[props.reason,
             ...(refusedAt === null ? [] : [t('workflows.destination.repository.scheduleDidNotStart', { time: formatMoment(refusedAt, Date.now()) })])].join('\n')}
             action={{ testID: `${props.testID}-review`, label: t('workflows.destination.repository.reviewFile'),
                 disabled: props.busy || props.disabled, onPress: props.onReview }} />
@@ -46,20 +46,23 @@ export function RepositoryScheduleConsentNotice(props: Readonly<{
 }
 
 type ReviewSheetProps = Readonly<{
-    file: Pick<RepositoryWorkflowDefinition, 'workflow' | 'path' | 'consent' | 'yaml'>;
+    files: readonly Pick<RepositoryWorkflowDefinition, 'workflow' | 'path' | 'consent' | 'yaml'>[];
     accountLifetime: ServerAccountScopeLifetime;
-    /** Records the yes for exactly the file shown; throws what refused it. */
+    /** Records the yes for exactly the files shown; throws what refused it. */
     onApprove: () => Promise<void>;
 }>;
 
-/** The file as it is now, and the one yes that lets a schedule start it. */
+const reviewTitle = (files: ReviewSheetProps['files']) => t(files.length === 1 ? 'workflows.destination.repository.reviewFile'
+    : 'workflows.destination.repository.reviewFiles');
+
+/** The files as they are now, and the one yes that lets a schedule start them. */
 export function showRepositoryWorkflowFileReview(props: ReviewSheetProps): void {
     Modal.show({ component: RepositoryWorkflowFileReviewSheet, props,
-        chrome: { kind: 'card', title: t('workflows.destination.repository.reviewFile'), phonePresentation: 'sheet',
+        chrome: { kind: 'card', title: reviewTitle(props.files), phonePresentation: 'sheet',
             scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'lg' }, testID: 'repository-workflow-review' } });
 }
 
-function RepositoryWorkflowFileReviewSheet({ file, accountLifetime, onApprove, onClose, setChrome }: ReviewSheetProps & CustomModalInjectedProps) {
+function RepositoryWorkflowFileReviewSheet({ files, accountLifetime, onApprove, onClose, setChrome }: ReviewSheetProps & CustomModalInjectedProps) {
     const mounted = useMountedRef();
     const [approving, setApproving] = React.useState(false);
     const [problem, setProblem] = React.useState<string | null>(null);
@@ -80,12 +83,13 @@ function RepositoryWorkflowFileReviewSheet({ file, accountLifetime, onApprove, o
             setApproving(false);
         }
     }, [mounted, onApprove, onClose]);
-    useModalCardChrome(setChrome, React.useMemo(() => ({ kind: 'card' as const, title: t('workflows.destination.repository.reviewFile'),
-        subtitle: t('workflows.destination.repository.approveFileNote'),
+    useModalCardChrome(setChrome, React.useMemo(() => ({ kind: 'card' as const, title: reviewTitle(files),
+        subtitle: t(files.length === 1 ? 'workflows.destination.repository.approveFileNote' : 'workflows.destination.repository.approveFilesNote'),
         footer: <ModalCardFooterActions status={problem} statusTestID="repository-workflow-review-problem"
             cancel={{ onPress: onClose, disabled: approving, testID: 'repository-workflow-review-cancel' }}>
-            <RoundButton testID="repository-workflow-review-approve" title={t('workflows.destination.repository.approveFile')}
+            <RoundButton testID="repository-workflow-review-approve" title={t(files.length === 1 ? 'workflows.destination.repository.approveFile'
+                : 'workflows.destination.repository.approveFiles')}
                 loading={approving} disabled={approving} onPress={() => { void approve(); }} />
-        </ModalCardFooterActions> }), [approve, approving, onClose, problem]));
-    return <RepositoryWorkflowFileReview untitled files={[file]} />;
+        </ModalCardFooterActions> }), [approve, approving, files, onClose, problem]));
+    return <RepositoryWorkflowFileReview untitled files={files} />;
 }

@@ -36,6 +36,7 @@ import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workfl
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createServedHomeAccountToken } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
@@ -246,6 +247,8 @@ const socketCancellations: string[] = [];
 const homeRequestPaths: string[] = [];
 /** What the Home answers about a computer it runs. */
 let workflowsEnabled = true;
+/** The checkout's computer and the schedule that starts one of its files. */
+let scheduledRepository: ((url: URL, init?: RequestInit) => Promise<Response | null | undefined>) | undefined;
 let homeComputer: ((path: string, input: unknown) => unknown) | undefined;
 let machinePreparationFailure: Error | undefined;
 let catalogMachineReadUnavailable = false;
@@ -304,7 +307,10 @@ vi.mock('react-native-unistyles', async () => {
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key, params) =>
-        key === 'workflows.start.agentForStep' ? `${key}: ${params?.step}` : key });
+        key === 'workflows.start.agentForStep' ? `${key}: ${params?.step}`
+            // Which file or computer a line names is what these pages are judged by.
+            : key.startsWith('workflows.destination.repository.waiting') ? `${key}: ${params?.file ?? params?.files}`
+            : key === 'workflows.triggers.row.sourceFileMissing' && params?.file === 'child.yaml' ? `${key}: child.yaml` : key });
 });
 // DOM layer/focus SDK adapters stay outside the real Modal custody owner.
 vi.mock('@/utils/web/radixCjs', async () =>
@@ -1197,6 +1203,7 @@ beforeEach(async (context) => {
     nativeRecoveryReads.splice(0);
     nativeRecoveryFailure = null;
     homeComputer = undefined;
+    scheduledRepository = undefined;
     workflowsEnabled = true;
     supplementalRecoveryLookupFailure = null;
     supplementalRecoveryLookupPending = false;
@@ -1293,6 +1300,8 @@ beforeEach(async (context) => {
             }
             const computer = await homeComputer?.(target.pathname, init?.body ? JSON.parse(String(init.body)) : undefined);
             if (computer) return Response.json(computer);
+            const scheduled = await scheduledRepository?.(target, init);
+            if (scheduled) return scheduled;
             for (const boundary of externalActions) {
                 const answer = await boundary.handle(target, init);
                 if (answer) return answer;
@@ -4224,6 +4233,126 @@ describe('WorkflowRunScreen', () => {
             } });
         await vi.waitFor(() => expect(JSON.stringify(readContentProps()?.errorLabel)).toContain(key));
         expect(readContentProps()?.onRunAgain).toBeUndefined();
+        // A yes in the checkout doesn't reach the base branch, and a file that is gone has nothing to approve.
+        expect(readContentProps()?.onReload).toBeUndefined();
+    });
+
+    describe('a schedule refused because a file waits for a yes', () => {
+        const automationId = '66666666-6666-4666-8666-666666666666';
+        const parent = 'repo:.happier/workflows/parent.yaml';
+        const child = 'repo:.happier/workflows/child.yaml';
+        type Consent = 'trusted' | 'review_required' | 'changed_since_approved';
+
+        async function openRefusedRun(consent: Record<string, Consent>, options: Readonly<{ fails?: Readonly<{ workflow: string; code: string }> }> = {}) {
+            const { createWorkflowAutomationHttpBoundary, createWorkflowAutomationDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+            const updates: unknown[] = [];
+            const reads: string[] = [];
+            const state: { fails: Readonly<{ workflow: string; code: string }> | undefined } = { fails: options.fails };
+            const file = (workflow: string) => ({ workflow, path: workflow.slice('repo:'.length), digest: (workflow === parent ? 'a' : 'b').repeat(64),
+                consent: consent[workflow]!, yaml: `# ${workflow}\n`, document: { kind: 'happier.workflow', version: 1, definition: workflow === parent
+                    ? createWorkflowDefinitionFixture({ blocks: [{ kind: 'workflow', id: 'called', workflowRef: child, input: {} }] }) : DEFINITION } });
+            const repository = await Promise.all((['workflow.definition.get', 'workflow.definition.update'] as const).map(actionId =>
+                createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-a', serverIdentityId: 'srv_workflow_run_screen', accountId: 'account-a',
+                    machineId: 'machine-1', actionId, tokenEpoch: 0,
+                    failure: value => {
+                        const failure = ActionExecuteFailureSchema.safeParse(value);
+                        return failure.success ? failure.data : null;
+                    },
+                    execute: input => {
+                        const workflow = String(fixtureRecord(input).workflow);
+                        if (state.fails?.workflow === workflow) return { ok: false, errorCode: state.fails.code, error: state.fails.code };
+                        if (actionId === 'workflow.definition.get') { reads.push(workflow); return file(workflow); }
+                        updates.push(input);
+                        consent[workflow] = 'trusted';
+                        const { document: _document, yaml: _yaml, ...saved } = file(workflow);
+                        return saved;
+                    } })));
+            const automations = createWorkflowAutomationHttpBoundary();
+            const schedule = createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, triggerId: '55555555-5555-4555-8555-555555555555' });
+            automations.rows.set(automationId, AutomationDefinitionDetailSchema.parse({ ...schedule, workflowDefinitionId: parent, executionRecipe: { v: 2, templateVersion: 1,
+                workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+                    workflowTarget: { workflowDefinitionId: parent, owner: null } } }, triggerEvidence: null } }));
+            scheduledRepository = async (url, init) => {
+                for (const boundary of repository) {
+                    const answer = await boundary.handle(url, init);
+                    if (answer) return answer;
+                }
+                return url.pathname.startsWith('/v3/automations') && url.pathname !== '/v3/automations/runs/workflow-storage'
+                    ? await automations.handle(url, init) : undefined;
+            };
+            const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled', errorCode: 'approval_required',
+                origin: { kind: 'automation', automationId } });
+            const metadata = { kind: 'repository_source_refusal' as const, file: 'parent.yaml' };
+            const screen = await renderRunScreen({ run, getRunFailure: new WorkflowActionError({ message: 'approval_required', rawCode: 'approval_required' }),
+                wrap: element => {
+                    detailActions.listRuns.mockResolvedValue({ runs: [run], metadataByRunId: { [run.id]: metadata } });
+                    getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run, metadata)]);
+                    return element;
+                } });
+            return { screen, updates, reads, state,
+                line: () => screen.findByTestId('workflow-run-error')?.props.children ?? null,
+                button: () => screen.findByTestId('workflow-run-reload') === null ? null : readContentProps()?.reloadLabel };
+        }
+
+        it('names the called file that changed, shows and approves only that one, then offers the start', async () => {
+            const page = await openRefusedRun({ [parent]: 'trusted', [child]: 'changed_since_approved' });
+            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.waitingChanged: child.yaml'));
+            // One sentence: neither the unchanged file that starts nor "review it" beside it.
+            expect(page.screen.findByTestId('workflow-run-failure-reason')).toBeNull();
+            expect(page.button()).toBe('workflows.destination.repository.reviewFile');
+            await page.screen.pressByTestIdAsync('workflow-run-reload');
+            await vi.waitFor(() => expect(page.screen.findByTestId('repository-workflow-review-approve')).not.toBeNull());
+            const { RepositoryWorkflowFileReview } = await import('../presentation/RepositoryWorkflowFileReview');
+            expect(page.screen.root.findByType(RepositoryWorkflowFileReview).props.files.map((file: { workflow: string }) => file.workflow)).toEqual([child]);
+            await page.screen.pressByTestIdAsync('repository-workflow-review-approve');
+            await vi.waitFor(() => expect(page.updates).toEqual([{ workflow: child, expectedHash: 'b'.repeat(64), yaml: `# ${child}\n` }]));
+            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.approvedNow'));
+            expect(page.button()).toBe('workflows.editor.runNow');
+            // The yes starts nothing by itself.
+            expect(startResponse).not.toHaveBeenCalled();
+            // Run now opens the start of that file; its steps are read again for it.
+            const before = page.reads.length;
+            await page.screen.pressByTestIdAsync('workflow-run-reload');
+            await vi.waitFor(() => expect(page.reads.slice(before)).toContain(parent));
+        });
+
+        it('takes one yes for every file that waits', async () => {
+            const page = await openRefusedRun({ [parent]: 'review_required', [child]: 'review_required' });
+            await vi.waitFor(() => expect(page.line()).toContain('workflows.destination.repository.waitingSeveral'));
+            expect(page.line()).toMatch(/parent\.yaml.*child\.yaml/);
+            await page.screen.pressByTestIdAsync('workflow-run-reload');
+            await vi.waitFor(() => expect(page.screen.findByTestId('repository-workflow-review-approve')).not.toBeNull());
+            await page.screen.pressByTestIdAsync('repository-workflow-review-approve');
+            await vi.waitFor(() => expect(page.updates).toMatchObject([{ workflow: parent }, { workflow: child }]));
+            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.approvedNow'));
+        });
+
+        it('says that nothing waits any more', async () => {
+            const page = await openRefusedRun({ [parent]: 'trusted', [child]: 'trusted' });
+            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.approvedNow'));
+            expect(page.button()).toBe('workflows.editor.runNow');
+        });
+
+        it('says that the computer is off without a dead button, and reads the files when it is back', async () => {
+            const page = await openRefusedRun({ [parent]: 'trusted', [child]: 'changed_since_approved' });
+            await vi.waitFor(() => expect(page.line()).toContain('child.yaml'));
+            await act(async () => recordMachineRequestFailed({ serverId: servedHomeId, accountId: 'account-a', machineId: 'machine-1' }));
+            await vi.waitFor(() => expect(page.line()).toBe('workflows.triggers.row.sourceComputerOff'));
+            expect(page.button()).toBeNull();
+            const before = page.reads.length;
+            await act(async () => clearMachineRequestReachabilityForMachine({ serverId: servedHomeId, accountId: 'account-a' }, 'machine-1'));
+            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.waitingChanged: child.yaml'));
+            expect(page.reads.length).toBeGreaterThan(before);
+        });
+
+        it('names a called file that is gone and reads again on Retry', async () => {
+            const page = await openRefusedRun({ [parent]: 'trusted', [child]: 'trusted' }, { fails: { workflow: child, code: 'source_unavailable' } });
+            await vi.waitFor(() => expect(page.line()).toBe('workflows.triggers.row.sourceFileMissing: child.yaml'));
+            expect(page.button()).toBe('common.retry');
+            page.state.fails = undefined;
+            await page.screen.pressByTestIdAsync('workflow-run-reload');
+            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.approvedNow'));
+        });
     });
 
     it('starts Another round directly with the accepted inputs only when the definition takes the previous round', async () => {

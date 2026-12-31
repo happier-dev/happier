@@ -150,6 +150,7 @@ import {
 import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { isWorkflowTriggerProject, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { WorkflowRunReuseChoice, WorkflowRunReuseReview } from '../run/WorkflowRunComposer';
+import { useRefusedRepositoryRunReview } from '../run/useRefusedRepositoryRunReview';
 import { describeScheduledRepositoryRunRefusal, isPullRequestStartedWorkflowRun } from '../presentation/repositoryWorkflowPresentation';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -471,7 +472,7 @@ const selectMachineNeedsManagedName = (machine: Machine | null): boolean => read
 const selectMachineRevokedAt = (machine: Machine | null) => machine?.revokedAt;
 const selectMachineHomeDir = (machine: Machine | null): string | null => machine?.metadata?.homeDir ?? null;
 
-function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: WorkflowRunRouteTarget; occurrenceDetails?: (run: WorkflowRunSummaryV1) => React.ReactNode;
+function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: WorkflowRunRouteTarget; occurrenceDetails?: (run: WorkflowRunSummaryV1, failureSaid: boolean) => React.ReactNode;
     originConversationTrigger?: WorkflowRunContentProps['originConversationTrigger']; onCloseInvocation: () => void; embedded?: boolean; acknowledgeFailure: boolean; workflowsEnabled: boolean }>): React.ReactElement {
     const openExecutionRunDetails = useOpenExecutionRunDetails();
     const { theme } = useUnistyles();
@@ -1228,6 +1229,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const isStoredOutcome = readProblem !== null && summary !== null && (cachedRow?.metadata === null || cachedRow?.metadata?.kind === 'repository_source_refusal')
         && isTerminalWorkflowRunState(summary.state) && summary.errorCode === readProblem.code;
     const repositoryRefusal = describeScheduledRepositoryRunRefusal(cachedRow?.metadata, summary);
+    const refusedFileReview = useRefusedRepositoryRunReview(summary, repositoryRefusal, accountLifetime,
+        activelyViewed && !historyOnly && props.workflowsEnabled);
     const loadProblem = repositoryRefusal ?? nameMissingAgentProblem(isStoredOutcome && readProblem.repair === 'retry'
         ? { ...readProblem, repair: 'none' as const, repairLabel: null } : readProblem,
     { name: runMachineName ?? null, canManage: runMachineManaged });
@@ -2770,6 +2773,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             : null);
     // The outcome line states the custody wait and the next pushed Run change reloads its content.
     const visibleProblem = awaitingCustody && reportedProblem?.code === 'custody_pending' ? null : reportedProblem;
+    const failureIsRepositoryRefusal = repositoryRefusal !== null && visibleProblem === repositoryRefusal;
+    const fileReview = failureIsRepositoryRefusal ? refusedFileReview : null;
     const openEncryptionSettings = React.useCallback(() => {
         if (!activelyViewed || !isContentIdentityCurrent(contentIdentity) || !activeAccountScope) return;
         router.push({ pathname: SETTINGS_ROUTES.accountSecurity,
@@ -3011,10 +3016,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         ? <Text testID="workflow-review-settled" accessibilityLiveRegion="polite" style={styles.notice}>{t('workflows.review.acceptedPaused')}</Text> : null;
     const runPage = <WorkflowRunContent
                 originConversationTrigger={props.originConversationTrigger}
-                occurrenceDetails={props.occurrenceDetails?.(summary) ?? (occurrenceTarget
+                occurrenceDetails={props.occurrenceDetails?.(summary, failureIsRepositoryRefusal) ?? (occurrenceTarget
                     ? <WorkflowOccurrenceRunDetails target={occurrenceTarget}
                         serverId={activeAccountScope?.serverId ?? null} active={activelyViewed} managedRunState={summary.state}
-                        managedRunMachineId={summary.machineId}
+                        managedRunMachineId={summary.machineId} failureSaid={failureIsRepositoryRefusal}
                         showsPreset={runNamesItsPreset(summary)} />
                     : null)}
                 runAgainStatus={runAgainStatus}
@@ -3261,11 +3266,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     : undefined)}
                 completionEmphasis={completionEmphasis}
                 cancelRequested={cancelRequested}
-                errorLabel={visibleProblem?.message ?? null}
+                errorLabel={fileReview?.message ?? visibleProblem?.message ?? null}
                 errorDetails={visibleProblem?.technicalDetails}
-                errorSemantics={visibleProblem?.accessibilitySemantics ?? 'alert'}
-                onReload={repairVisibleProblem}
-                reloadLabel={visibleProblem?.repairLabel ?? undefined}
+                errorIsFailureReason={failureIsRepositoryRefusal}
+                errorSemantics={fileReview?.settled ? 'status' : visibleProblem?.accessibilitySemantics ?? 'alert'}
+                onReload={fileReview?.action?.onPress ?? repairVisibleProblem}
+                reloadLabel={fileReview?.action?.label ?? visibleProblem?.repairLabel ?? undefined}
+                reloadBusy={fileReview?.action?.busy}
                 selectedContentUnavailable={selectedContentUnavailable}
                 selectedReadState={selectedReadState}
                 contentContainerStyle={contentStyle}
@@ -3312,7 +3319,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 onPause={canEdit && summary.availability.pause ? () => { void submitControl('pause'); } : undefined}
                 onResume={canEdit && summary.availability.resumeBoundary ? () => { void submitControl('resume'); } : undefined}
                 onStop={canStop && !isTerminalWorkflowRunState(summary.state) ? () => { void submitControl('cancel'); } : undefined}
-            />}</WorkflowAccountLifetimeProvider>
+            />}{fileReview?.startSheet}</WorkflowAccountLifetimeProvider>
             {runAgainComposer}
         </View>
     );

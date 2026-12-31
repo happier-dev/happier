@@ -532,7 +532,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     serverId: string | null;
     active: boolean;
     workflowsEnabled?: boolean;
-    renderManagedRun: (input: Readonly<{ runId: string; occurrenceDetails: (run: WorkflowRunSummaryV1) => React.ReactNode;
+    renderManagedRun: (input: Readonly<{ runId: string; occurrenceDetails: (run: WorkflowRunSummaryV1, failureSaid: boolean) => React.ReactNode;
         conversationTrigger: OccurrenceDetail['conversationTrigger'] }>) => React.ReactElement;
 }>): React.ReactElement | null {
     const { theme } = useUnistyles();
@@ -584,8 +584,9 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     const managedRunId = currentDetail?.detail.workflowRun?.workflowRunId
         ?? (run?.workflowRunState === undefined ? undefined : run.id);
     if (managedRunId !== undefined) return props.renderManagedRun({
-        runId: managedRunId, occurrenceDetails: managed => <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={managed.state}
+        runId: managedRunId, occurrenceDetails: (managed, failureSaid) => <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={managed.state}
             managedRunMachineId={managed.machineId}
+            failureSaid={failureSaid}
             showsPreset={runNamesItsPreset(managed)} />,
         conversationTrigger: detail.conversationTrigger,
     });
@@ -947,7 +948,8 @@ function WorkflowOccurrenceCauseAndHistory({ run, computerEndsAt, managedRunMach
     showsPreset?: boolean;
     managedRunState?: WorkflowRunSummaryV1['state'];
     managedRunMachineId?: string | null;
-    failureMessage?: string;
+    /** `null`: the page above already says it. */
+    failureMessage?: string | null;
     retryHistory?: () => void;
 }>): React.ReactElement {
     const triggerSets = useHeldWorkflowTriggerSets(showsPreset ? [run.automationId] : [], accountLifetime, active);
@@ -1066,7 +1068,7 @@ function WorkflowOccurrenceCauseAndHistory({ run, computerEndsAt, managedRunMach
                                             formatAutomationRunHistoryReasonLabel(event.reason),
                                             event.errorCode === null
                                                 ? null
-                                                : event.type === 'run_failed' && event.errorCode === run.errorCode && failureMessage
+                                                : event.type === 'run_failed' && event.errorCode === run.errorCode && failureMessage !== undefined
                                                     ? failureMessage
                                                     : resolveWorkflowRunProblemPresentation({
                                                         state: event.type === 'run_skipped' ? 'skipped'
@@ -1096,8 +1098,10 @@ function rentalWakeMessage(ownerAccountId: string | undefined, viewerAccountId: 
 }
 
 /** Delivery recovery and immutable provenance supplement the canonical managed Run body. */
-function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, managedRunMachineId, showsPreset }: Readonly<{
+function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, managedRunMachineId, showsPreset, failureSaid }: Readonly<{
     detail: OccurrenceDetail;
+    /** The Run's page says why it failed, so its history doesn't. */
+    failureSaid?: boolean;
     active: boolean;
     managedRunState?: WorkflowRunSummaryV1['state'];
     managedRunMachineId?: string | null;
@@ -1142,7 +1146,7 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, managedRu
             <WorkflowOccurrenceCauseAndHistory run={run} computerEndsAt={currentDetail?.detail.brokerRentalEndsAt} managedRunMachineId={managedRunMachineId}
                 events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active}
                 conversationTrigger={detail.conversationTrigger} showsPreset={showsPreset} managedRunState={managedRunState}
-                failureMessage={detail.runProblem?.message}
+                failureMessage={failureSaid ? null : detail.runProblem?.message}
                 {...(detail.historyLoadFailed ? { retryHistory: detail.refreshHistory } : {})} />
             {detail.privateContent?.event ? (
                 <ItemGroup title={t('automations.detail.runDetail.event')}>
@@ -1161,9 +1165,11 @@ export function WorkflowOccurrenceRunDetails(props: Readonly<{
     managedRunState?: WorkflowRunSummaryV1['state'];
     managedRunMachineId?: string | null;
     showsPreset?: boolean;
+    failureSaid?: boolean;
 }>): React.ReactElement {
     const detail = useWorkflowOccurrenceRunDetail(props);
     return <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={props.managedRunState}
         managedRunMachineId={props.managedRunMachineId}
+        failureSaid={props.failureSaid}
         showsPreset={props.showsPreset} />;
 }
