@@ -1,5 +1,5 @@
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
-import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError, isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { projectDatabaseConnectionResourceReadV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import { readDatabaseProviderReadRecoveryDetailsV1, type DatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
@@ -239,7 +239,7 @@ export type MachinePluginSecretDeleteResult =
 
 export type MachinePluginStructuredMessageActionResult =
     | Readonly<{ supported: true; result: DaemonPluginStructuredMessageActionExecuteResponse }>
-    | Readonly<{ supported: false; reason: 'not-supported' | 'error' | 'outcomeUnknown' }>;
+    | Readonly<{ supported: false; reason: 'not-supported' | 'error' | 'outcomeUnknown'; failureCause?: ActionFailureCauseV1 }>;
 
 export type MachinePluginActionSchemasReadResult =
     | Readonly<{ supported: true; result: DaemonPluginActionSchemasReadResponse }>
@@ -309,12 +309,11 @@ export function mapMachinePluginUiResourceTransportFailure(
 }
 
 /** Home's socket admission refusal (`buildForbiddenRpcResponse`): nothing reached the daemon. */
-function readHomeRpcAdmissionRefusal(response: unknown): DaemonPluginStructuredMessageActionExecuteResponse | null {
-    if (!response || typeof response !== 'object') return null;
-    const value = response as Readonly<{ ok?: unknown; errorCode?: unknown; failureCause?: unknown }>;
-    if (value.ok !== false || value.errorCode !== RPC_ERROR_CODES.FORBIDDEN) return null;
+function readHomeRpcAdmissionRefusal(error: unknown): DaemonPluginStructuredMessageActionExecuteResponse | null {
+    if (readRpcErrorCode(error) !== RPC_ERROR_CODES.FORBIDDEN) return null;
+    const { failureCause } = error as Readonly<{ failureCause?: unknown }>;
     const refusal = PluginActionFailureResponseV1Schema.safeParse({ ok: false, code: RPC_ERROR_CODES.FORBIDDEN,
-        effectAttempted: false, ...(value.failureCause === undefined ? {} : { failureCause: value.failureCause }) });
+        effectAttempted: false, ...(failureCause === undefined ? {} : { failureCause }) });
     return refusal.success ? refusal.data : { ok: false, code: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false };
 }
 
@@ -1279,7 +1278,8 @@ export async function machinePluginStructuredMessageActionExecute(
                 stopObservingCheckoutApproval = undefined;
                 result = await resumeActionExecutionResult({ result, actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput,
                     requestId, scope: account.accountLifetime.scope, signal: opts.signal, onApprovalPending });
-                if (!result.ok && isActionOutcomeUnknownErrorCodeV1(result.errorCode)) return { supported: false, reason: 'outcomeUnknown' };
+                if (!result.ok && isActionOutcomeUnknownErrorCodeV1(result.errorCode)) return { supported: false, reason: 'outcomeUnknown',
+                    ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
                 return { supported: true, result: projectMachinePluginActionExecutionResponse(result) };
             } finally {
                 stopObservingCheckoutApproval?.();
@@ -1297,9 +1297,6 @@ export async function machinePluginStructuredMessageActionExecute(
             onIssued,
         });
         if (isRpcMethodNotFoundResult(response)) return { supported: false, reason: 'not-supported' };
-        // Home's definite admission refusal is a typed cause, never an unknown outcome.
-        const homeRefusal = readHomeRpcAdmissionRefusal(response);
-        if (homeRefusal) return { supported: true, result: homeRefusal };
         const parsed = DaemonPluginStructuredMessageActionExecuteResponseSchema.safeParse(response);
         if (!parsed.success) return { supported: false, reason: issued ? 'outcomeUnknown' : 'error' };
         if (opts.actionFile && opts.accountLifetime && parsed.data.ok) {
@@ -1361,6 +1358,9 @@ export async function machinePluginStructuredMessageActionExecute(
                 requestId: failure?.requestId ?? opts.requestId,
             }) };
         }
+        // Home's definite admission refusal is a typed cause, never an unknown outcome.
+        const homeRefusal = readHomeRpcAdmissionRefusal(error);
+        if (homeRefusal) return { supported: true, result: homeRefusal };
         return { supported: false, reason: issued ? 'outcomeUnknown' : 'error' };
     }
 }

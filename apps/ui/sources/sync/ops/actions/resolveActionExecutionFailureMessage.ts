@@ -478,7 +478,8 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
     const remediation = pluginError ? readPluginActionFailureAuthorPayload(value.data).remediation
         : PluginDiagnosticRemediationV1Schema.safeParse(record.remediation).data;
     // A bare machine token in the message slot ("outcome_unknown") is a code, not the author's words: the typed code says it.
-    const authored = message && message !== code && !MACHINE_CODE_TOKEN.test(message) ? message : null;
+    // The host writes the general sentence of a failed read itself; its cause can say more.
+    const authored = message && message !== code && code !== 'plugin_ui_action_read_failed' && !MACHINE_CODE_TOKEN.test(message) ? message : null;
     // The host refused this one, in English and by the setting's ID; the setting that fixes it is offered beside it.
     const secretMissing = code === 'plugin_secret_missing' && remediation?.kind === 'openSettings' ? t('pluginRuntime.secretMissing') : null;
     const reason = readPluginFailureText(code, authored, options) ?? secretMissing ?? authored ?? readFailureFallbackMessage(record, options);
@@ -600,7 +601,13 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     const installationReplacement = readDeploymentInstallationReplacementRefusalV1(code, record.details);
     if (installationReplacement) return installationReplacement.remedy;
-    if (code === 'plugin_ui_action_read_failed') return t('ui.pluginUi.actionReadFailed');
+    if (code === 'plugin_ui_action_read_failed') {
+        // Nothing changed, so a read says why it failed whenever its cause has words.
+        const cause = record.failureCause === undefined ? null : readActionFailureCauseV1(record.failureCause);
+        const causeMessage = cause && 'errorCode' in cause && cause.errorCode && cause.errorCode !== code && !isActionOutcomeUnknownErrorCodeV1(cause.errorCode)
+            ? readFailureFallbackMessage({ code: cause.errorCode, failureCause: cause, details: record.details }, { ...options, safeToRetry: true }) : null;
+        return causeMessage ?? t('ui.pluginUi.actionReadFailed');
+    }
     if (code === 'telemetry_role_inactive') return t('deploymentTelemetry.sheet.refused.telemetry_role_inactive');
     if (isDeploymentTelemetryNotSetUpV1(code, record.details)) return t('deploymentTelemetry.sheet.refused.collector_required');
     const moveStorage = describeDeploymentMoveStorageFailure(code, record.details);

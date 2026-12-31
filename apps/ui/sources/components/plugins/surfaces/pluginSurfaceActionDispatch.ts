@@ -1865,7 +1865,8 @@ async function prepareContributedActionInvocation(
                 if (outcome.ok) return withActionAutomationNoticesV1({ ok: true, result: outcome.result }, outcome.automationNotices);
                 const errorCode = outcome.reason === 'plugin_ui_action_outcome_unknown'
                     ? PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE : outcome.reason;
-                return withActionAutomationNoticesV1({ ok: false, errorCode, error: errorCode }, outcome.automationNotices);
+                return withActionAutomationNoticesV1({ ok: false, errorCode, error: errorCode,
+                    ...(outcome.failureCause ? { failureCause: outcome.failureCause } : {}) }, outcome.automationNotices);
             },
             signal: input.signal, isCurrent: input.isCurrent, caller: {
             callerPluginId: input.callerPluginId, callerContributionLocalId: input.callerContributionLocalId,
@@ -1891,9 +1892,9 @@ async function prepareContributedActionInvocation(
     const stopped = preflightFailure(input);
     if (stopped) return stopped;
     const result = prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
+    const failed = result.ok ? null : projectPluginActionFailure({ ...result, code: result.errorCode, message: result.error });
     const outcome: PluginSurfaceActionDispatchOutcome = result.ok ? { ok: true, result: result.result as PluginUiJsonValueV1 }
-        : actionOutcomeUnknownFailure(result.errorCode, projectedAction, normalizedInput)
-            ?? projectPluginActionFailure({ ...result, code: result.errorCode, message: result.error });
+        : actionOutcomeUnknownFailure(result.errorCode, projectedAction, normalizedInput, failed!) ?? failed!;
     return result.automationNotices ? { ...outcome, automationNotices: result.automationNotices } : outcome;
 }
 
@@ -3798,7 +3799,8 @@ async function executeContributedAction(
 
             if (!result.supported) {
                 if (result.reason === 'outcomeUnknown') {
-                    return actionOutcomeUnknownFailure(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, projectedAction, actionInput)!;
+                    return actionOutcomeUnknownFailure(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, projectedAction, actionInput, { failureCause: result.failureCause })
+                        ?? actionOutcomeUnknownFailure(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, projectedAction, actionInput)!;
                 }
                 return failure('unavailable', 'plugin_ui_action_host_unavailable');
             }

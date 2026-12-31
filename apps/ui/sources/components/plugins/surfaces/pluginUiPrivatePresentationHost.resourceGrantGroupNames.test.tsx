@@ -115,7 +115,7 @@ it('opens native Project Group audience names through the admitted Account and w
     expect(document.body.textContent).toContain('Design team');
 });
 
-it('shows the secure-access message on the repository Designs read when the computer is locked', async () => {
+it.each(['machine_content_key_unavailable', 'machine_manage_required'] as const)('says why the repository Designs could not be read (%s)', async errorCode => {
     const { defineUiSurface } = await import('@happier-dev/plugin-ui');
     const { ProjectRepositoryDesigns } = await import('../../../../../../packages/plugins/design/src/ui/native/ProjectRepositoryDesigns');
     const { designActions } = await import('../../../../../../packages/plugins/design/src/actions/designActions');
@@ -154,7 +154,7 @@ it('shows the secure-access message on the repository Designs read when the comp
                     data: {
                         details: { machineId: checkout.machineId },
                         failureCause: { phase: 'plugin_action.source_declarations', errorClass: 'Error',
-                            errorCode: 'machine_content_key_unavailable', httpStatus: null },
+                            errorCode, httpStatus: null },
                     },
                 }, designActions[DESIGN_ACTION_IDS.listRepo], request.input));
             },
@@ -175,7 +175,8 @@ it('shows the secure-access message on the repository Designs read when the comp
             });
         });
         await vi.waitFor(() => expect(document.body.textContent).toContain('Repository designs could not be listed'));
-        expect(document.body.textContent).toContain(t('machineRequester.keyPending', { machine: t('machine.thisMachineInSentence') }));
+        expect(document.body.textContent).toContain(errorCode === 'machine_manage_required' ? t('toolView.actionOutcome.cause.machineManageRequired')
+            : t('machineRequester.keyPending', { machine: t('machine.thisMachineInSentence') }));
     } finally {
         if (page) await act(async () => { await page?.dispose(); page = undefined; });
         native.dispose();
