@@ -24,7 +24,10 @@ import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { DidntWorkMark } from '@/components/work/status/DidntWorkMark';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { InboxWorkRow } from '../InboxWorkRow';
+import { InboxProducerMark } from '../InboxProducerMark';
 import { InboxRelativeTime } from '../InboxRelativeTime';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -381,12 +384,22 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
         }
         case 'task_return': {
             const focus = { kind: 'task_return', id: item.key, serverId: item.serverId } as const;
-            const view = item.reviewAt === undefined ? 'updates' : 'needs_you';
-            const href = resolveInboxItemPageRoute(focus, { view });
-            return <InboxWorkRow testID={`inbox.${item.key}`} title={item.returns[0].title}
-                selected={props.focused === true} showDivider={props.showDivider}
-                facts={[t('status.readyForReview')]} mark={glyph('arrow-square-out')}
-                onPress={() => openItem(focus, href)} href={href} />;
+            const [first, ...others] = item.returns;
+            const at = item.reviewAt ?? first.at;
+            const asks = item.returns.filter(row => row.needsReview);
+            // One Task opens itself (lab story 13); several about the same issue open the choice between them.
+            const href = others.length === 0 ? buildPluginAppPageRoutePath(buildTriageEntryPageV1(first.task))
+                : resolveInboxItemPageRoute(focus, { view: item.reviewAt === undefined ? 'updates' : 'needs_you' });
+            return <InboxWorkRow testID={`inbox.${item.key}`} title={t('taskReturned.ready', { title: first.title })}
+                selected={props.focused === true} showDivider={props.showDivider} narrow={!statusColumn}
+                facts={[
+                    others.length === 0 ? null : t('taskReturned.several', { count: item.returns.length }),
+                    asks.length === 0 ? null : t(asks.every(row => row.merges) ? 'taskReturned.merge' : 'taskReturned.accept'),
+                    others.every(row => row.job === first.job) ? first.job : null,
+                ]}
+                time={at === undefined ? undefined : <InboxRelativeTime timestamp={at} />}
+                mark={<InboxProducerMark session={{ serverId: item.serverId, sessionId: first.worker }} />}
+                onPress={() => openItem(others.length === 0 ? null : focus, href)} href={href} />;
         }
         case 'stalled': {
             const session = item.session;

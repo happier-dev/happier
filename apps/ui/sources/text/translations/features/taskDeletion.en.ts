@@ -23,4 +23,9 @@ export const taskDeletion = createTaskDeletionTranslations({
     failed: 'This step couldn’t be made a task. Nothing was saved.',
     saveUnsure: 'Save not confirmed. Press Make it a task again.',
     undoUnsure: 'The task may still be there. Look in Tasks.',
+}, {
+    ready: ({ title }) => `“${title}” is ready for review`,
+    accept: 'Accept it, or say what should change',
+    merge: 'Merge it, or say what should change',
+    several: ({ count }) => `${count} tasks`,
 });

@@ -29,6 +29,15 @@ export type TaskFromStepCopy = Readonly<{
     saveUnsure: string; undoUnsure: string;
 }>;
 
-export function createTaskDeletionTranslations(copy: TaskDeletionCopy, step: TaskFromStepCopy) {
-    return { taskDeletion: copy, taskFromStep: step };
+/** A Task an agent brought back, as one row in the Inbox. */
+export type TaskReturnedCopy = Readonly<{
+    ready: (params: { title: string }) => string;
+    /** What the person can do now: accept it, or merge its pull request. */
+    accept: string; merge: string;
+    /** `count` Tasks about the same issue share the row. */
+    several: (params: { count: number }) => string;
+}>;
+
+export function createTaskDeletionTranslations(copy: TaskDeletionCopy, step: TaskFromStepCopy, returned: TaskReturnedCopy) {
+    return { taskDeletion: copy, taskFromStep: step, taskReturned: returned };
 }

@@ -23,4 +23,9 @@ export const taskDeletion = createTaskDeletionTranslations({
     failed: '无法将此步骤转为任务。未保存任何内容。',
     saveUnsure: '未能确认保存。请再次点击“转为任务”。',
     undoUnsure: '任务可能仍然存在。请在“任务”中查看。',
+}, {
+    ready: ({ title }) => `“${title}”可以审查了`,
+    accept: '接受，或说明需要改什么',
+    merge: '合并，或说明需要改什么',
+    several: ({ count }) => `${count} 个任务`,
 });

@@ -23,4 +23,9 @@ export const taskDeletion = createTaskDeletionTranslations({
     failed: 'このステップをタスクにできませんでした。何も保存されていません。',
     saveUnsure: '保存を確認できませんでした。もう一度「タスクにする」を押してください。',
     undoUnsure: 'タスクがまだ残っている可能性があります。「タスク」を確認してください。',
+}, {
+    ready: ({ title }) => `「${title}」はレビューできます`,
+    accept: '承認するか、何を変えるかを伝えてください',
+    merge: 'マージするか、何を変えるかを伝えてください',
+    several: ({ count }) => `${count}件のタスク`,
 });

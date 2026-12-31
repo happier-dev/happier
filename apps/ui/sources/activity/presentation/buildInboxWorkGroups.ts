@@ -93,8 +93,14 @@ export type InboxTaskReturn = Readonly<{
     title: string;
     /** Present for shared Tasks, even when the owner has no display name. */
     owner?: string | null;
+    /** The Session that brought it back. */
+    worker: string;
+    /** The job it belongs to, when this person can see that job. */
+    job?: string;
     at?: number;
     needsReview: boolean;
+    /** What the review asks for is the merge of its pull request, not an Accept. */
+    merges?: true;
 }>;
 export type InboxTaskReturnsWorkItem = Readonly<{
     kind: 'task_return';

@@ -1360,13 +1360,13 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const issue = { source: { pluginId: 'happier.scm.github', localId: 'issues' },
             kindId: 'issue', collisionScope: 'acme/widgets', entryId: '12' };
         const makeTask = (id: string, title: string, ownerAccountId = lifetime.scope.accountId, {
-            state = 'ready_for_review', issueRef = issue, access = 'owner', deploy = false, merge = false,
-        }: { state?: 'ready_for_review' | 'completed'; issueRef?: typeof issue;
+            state = 'ready_for_review', issueRef = issue, access = 'owner', deploy = false, merge = false, parentId,
+        }: { parentId?: string; state?: 'ready_for_review' | 'completed'; issueRef?: typeof issue;
             access?: 'view' | 'edit' | 'owner'; deploy?: boolean; merge?: boolean } = {}) => TaskResourceV1Schema.parse({
             taskId: id, ownerAccountId, access, version: 3, encryptionMode: 'plain', encryptedDataKey: null,
             ...(ownerAccountId === lifetime.scope.accountId ? {} : { ownerDisplayName: 'Nora' }),
             content: { t: 'plain', v: {
-                id, title, about: issueRef, state, done: state === 'completed', createdAt: 1, updatedAt: 30,
+                id, title, about: issueRef, ...(parentId ? { parentId } : {}), state, done: state === 'completed', createdAt: 1, updatedAt: 30,
                 settledClaim: { attempt, expectedVersion: 2 },
                 ...(deploy || merge ? { handoff: {
                     kind: 'mark_completed_on_merge', taskId: id, attempt, returnVersion: 3,
@@ -1380,8 +1380,10 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const shared = makeTask('shared', 'Returned widgets', 'colleague', { access: 'view' });
         const finished = makeTask('finished', 'Completed return', lifetime.scope.accountId, { state: 'completed' });
         const deploying = makeTask('deploy', 'Waiting for deployment', lifetime.scope.accountId, {
-            issueRef: { ...issue, collisionScope: 'acme/payments' }, deploy: true,
+            issueRef: { ...issue, collisionScope: 'acme/payments' }, deploy: true, parentId: 'phase',
         });
+        const job = makeTask('job', 'Spring release', lifetime.scope.accountId, { state: 'completed' });
+        const phase = makeTask('phase', 'Payments phase', lifetime.scope.accountId, { state: 'completed', parentId: 'job' });
         const merging = makeTask('merge', 'Ready to merge', lifetime.scope.accountId, {
             issueRef: { ...issue, collisionScope: 'acme/shipping' }, merge: true,
         });
@@ -1520,10 +1522,10 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 phase: 'establishing', interactionEnabled: false, machineId: null, serverId, platform: 'web', accountLifetime: lifetime,
                 reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} };
             const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
-            const view = (active: boolean, readInventory = false) => <PluginSurfaceFocusEligibilityProvider active={active}>
+            const view = (active: boolean, readInventory = false, shown: 'needs_you' | 'updates' = 'updates') => <PluginSurfaceFocusEligibilityProvider active={active}>
                 <AppShellPluginUiProjectionValueProvider value={value}>
                     {readInventory && <OtherInventoryReader />}
-                    <InboxModelProvider><Probe /><MountedInboxContent view="updates" /></InboxModelProvider>
+                    <InboxModelProvider><Probe /><MountedInboxContent view={shown} /></InboxModelProvider>
                 </AppShellPluginUiProjectionValueProvider></PluginSurfaceFocusEligibilityProvider>;
             screen = await renderScreen(view(false));
             expect(queries).not.toHaveBeenCalled();
@@ -1631,7 +1633,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await vi.waitFor(() => expect(inventoryStatus).toBe('ready'));
             const initialInventoryReads = [...taskReads];
             const beforeTaskChanges = watchReads.length;
-            returnedTasks = [own, shared, finished, deploying, merging];
+            returnedTasks = [job, phase, own, shared, finished, deploying, merging];
             // Reuse the production change publisher and the same admitted inventory as the second reader.
             for (const task of returnedTasks) await changeTask(task);
             await vi.waitFor(() => expect(taskReads.at(-1)).toEqual([
@@ -1641,7 +1643,17 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect.soft(returnRows().map(({ title, view }) => [title, view]), 'Only live returns appear, once per full issue').toEqual([
                 ['Ready to merge', 'needs_you'], ['Returned widgets', 'needs_you'], ['Waiting for deployment', 'updates'],
             ]);
-            expect.soft(screen.getTextContent()).toContain(t('status.readyForReview'));
+            expect.soft(screen.getTextContent()).toContain(t('taskReturned.ready', { title: 'Waiting for deployment' }));
+            expect.soft(screen.getTextContent(), 'The job, not the phase in between').toContain('Spring release');
+            expect.soft(screen.getTextContent()).not.toContain('Payments phase');
+            await screen.update(view(true, true, 'needs_you'));
+            expect.soft(screen.getTextContent()).toContain(t('taskReturned.ready', { title: 'Returned widgets' }));
+            expect.soft(screen.getTextContent()).toContain(t('taskReturned.several', { count: 2 }));
+            expect.soft(screen.getTextContent()).toContain(t('taskReturned.accept'));
+            expect.soft(screen.getTextContent(), 'A return that only needs its merge does not ask for an Accept').toContain(t('taskReturned.merge'));
+            await screen.update(view(true, true));
+            expect.soft(returnRows().find(row => row.title === 'Ready to merge')?.pageRoute, 'One Task opens itself').toContain('/e%2C');
+            expect.soft(returnRows().find(row => row.title === 'Returned widgets')?.pageRoute, 'Two Tasks open the choice').toMatch(/^\/inbox\?item=/);
             expect.soft(returnRows().find(row => row.title === 'Waiting for deployment')?.view,
                 'A merged PR waiting for deployment is not a review').toBe('updates');
             expect.soft(returnRows().find(row => row.title === 'Returned widgets'), 'Two admitted Tasks keep distinct targets and a shared owner')
@@ -1650,7 +1662,9 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                     expect.objectContaining({ pageRoute: expect.stringContaining('shared'), owner: 'Nora' }),
                 ] });
             expect.soft(initialInventoryReads).toEqual([null]);
-            expect.soft(taskReads.slice(initialInventoryReads.length)).toEqual(returnedTasks.map(({ taskId, ownerAccountId }) =>
+            // One read for the changed Task, then one for each Task above it: a job's pause and access decide its readiness.
+            const readsPerChange = [[job], [phase, job], [own], [shared], [finished], [deploying, phase, job], [merging]];
+            expect.soft(taskReads.slice(initialInventoryReads.length)).toEqual(readsPerChange.flat().map(({ taskId, ownerAccountId }) =>
                 [{ taskId, ownerAccountId }]));
             expect.soft(watchReads).toHaveLength(beforeTaskChanges);
 
@@ -1664,7 +1678,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect.soft(screen.findHostByTestId('inbox.artifacts_stale')).not.toBeNull();
             expect.soft(await readInbox()).toMatchObject({ ok: true, result: { status: 'partial', refreshFailed: true } });
 
-            expect.soft(taskReads.slice(initialInventoryReads.length + returnedTasks.length)).toEqual([
+            expect.soft(taskReads.slice(initialInventoryReads.length + readsPerChange.flat().length)).toEqual([
                 [{ ownerAccountId: own.ownerAccountId, taskId: own.taskId }],
             ]);
             const readsBeforeRetry = taskReads.length;

@@ -405,14 +405,16 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             const type = item.reviewAt === undefined ? 'update' : 'decision';
             const view = inboxItemView(type);
             const { title, at } = item.returns[0];
+            const targets = item.returns.map(row => ({
+                id: triageEntryRowKey(row.task), title: row.title, owner: row.owner,
+                pageRoute: buildPluginAppPageRoutePath(buildTriageEntryPageV1(row.task)),
+            }));
             rows.push({ key: item.key, producer: 'live', type, view, title, context: null,
                 createdAt: item.reviewAt ?? at ?? 0, read: type === 'update',
                 ...(type === 'decision' ? { pending: { kind: 'other', createdAt: item.reviewAt ?? null, requestId: item.key } } : {}),
-                focus, pageRoute: resolveInboxItemPageRoute(focus, { view }),
-                taskReturnTargets: item.returns.map(row => ({
-                    id: triageEntryRowKey(row.task), title: row.title, owner: row.owner,
-                    pageRoute: buildPluginAppPageRoutePath(buildTriageEntryPageV1(row.task)),
-                })),
+                // One Task opens itself; several about the same issue open the choice between them.
+                focus, pageRoute: targets.length === 1 ? targets[0]!.pageRoute : resolveInboxItemPageRoute(focus, { view }),
+                taskReturnTargets: targets,
                 source: { kind: 'task_return', id: item.key, serverId: item.serverId } });
         } else if (item.kind === 'automation_run') {
             const run = item.row.automation;

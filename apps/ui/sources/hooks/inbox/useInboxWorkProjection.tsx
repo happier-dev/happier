@@ -143,16 +143,28 @@ function useInboxTaskReturns(profileScope: ServerAccountScope | null, enabled: b
         if (!inventory) return retained.current = NO_TASK_RETURNS;
         const { serverId, accountId } = inventory.scope;
         const next: InboxTaskReturn[] = [];
+        const byAddress = new Map(inventory.todos.map(todo => [JSON.stringify([todo.ownerAccountId, todo.id]), todo]));
+        const jobOf = (todo: (typeof inventory.todos)[number]) => {
+            const above = (child: typeof todo) => child.parentId === undefined ? undefined
+                : byAddress.get(JSON.stringify([child.ownerAccountId, child.parentId]));
+            let job = above(todo);
+            for (let higher = job; higher; higher = above(higher)) job = higher;
+            return job?.title;
+        };
         for (const todo of inventory.todos) {
             const { state, about, lastReturned, ownerAccountId, ownerDisplayName, title } = todo;
             if (state !== 'ready_for_review' || !about || !lastReturned) continue;
             const sharedOwner = ownerAccountId === accountId ? undefined : ownerAccountId;
+            const accepts = readTodoReturnAcceptanceV1(todo)?.asked === true;
+            const needsReview = hasResourceAccessLevelV1(todo.access ?? null, 'edit')
+                && (accepts || projectTriageTaskReturnMergeV1(todo) !== null);
+            const job = jobOf(todo);
             next.push({
                 serverId, issue: about, task: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(todo.id, sharedOwner) },
                 title, ...(sharedOwner === undefined ? {} : { owner: ownerDisplayName ?? null }),
                 ...(todo.version === lastReturned.version ? { at: todo.updatedAt } : {}),
-                needsReview: hasResourceAccessLevelV1(todo.access ?? null, 'edit')
-                    && (readTodoReturnAcceptanceV1(todo)?.asked === true || projectTriageTaskReturnMergeV1(todo) !== null),
+                worker: lastReturned.by.sessionId, ...(job === undefined ? {} : { job }),
+                needsReview, ...(needsReview && !accepts ? { merges: true as const } : {}),
             });
         }
         return retained.current = retainDeep(retained.current, next);

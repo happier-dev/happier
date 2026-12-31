@@ -47,8 +47,7 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Avatar } from '@/components/ui/avatar/Avatar';
-import { FollowSessionMark } from '@/components/sessions/follow/FollowSessionMark';
-import { useActiveServerAccountScope, useServerScopedMachineName, useSessionListRowSelector } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useServerScopedMachineName } from '@/sync/store/hooks';
 import { SESSION_LIST_ROW_IDENTITY_METRICS } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
@@ -93,6 +92,7 @@ import { InboxEncryptionUpgradeRow } from './InboxEncryptionUpgradeRow';
 import { InboxWorkRow } from './InboxWorkRow';
 import { InboxPluginSessionLines } from './InboxPluginSessionLines';
 import type { InboxPluginSessionRow } from './inboxItemProjection';
+import { InboxProducerMark } from './InboxProducerMark';
 import { InboxRelativeTime } from './InboxRelativeTime';
 import type { InboxWorkItem } from '@/activity/presentation/buildInboxWorkGroups';
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -144,13 +144,6 @@ const BoundReadyRow = React.memo(function BoundReadyRow(props: Readonly<{
         rowMenu={props.setReminder ? <InboxSessionRowMenu session={props.session} presentationSource={props.presentationSource}
             setReminder={props.setReminder} /> : undefined}
         pluginSessionRows={props.pluginSessionRows} invokePluginSessionControl={props.invokePluginSessionControl} showDivider={props.showDivider} />;
-});
-
-const readWholeSessionListRow = <T,>(row: T) => row;
-/** The mark of the Agent that wrote a message, as the Session list knows it. */
-const InboxProducerMark = React.memo(function InboxProducerMark({ session }: Readonly<{ session: SessionAddress }>) {
-    const row = useSessionListRowSelector(session.serverId, session.sessionId, readWholeSessionListRow);
-    return <FollowSessionMark session={row} serverId={session.serverId} rowGlyph />;
 });
 
 /** Who wrote a row. The popover's narrow mark column holds a face as large as its glyphs; a page's holds the whole one. */

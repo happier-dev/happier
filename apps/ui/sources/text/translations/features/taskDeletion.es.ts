@@ -23,4 +23,9 @@ export const taskDeletion = createTaskDeletionTranslations({
     failed: 'No se pudo convertir este paso en tarea. No se guardó nada.',
     saveUnsure: 'No se ha confirmado que se guardara. Pulsa de nuevo «Convertir en tarea».',
     undoUnsure: 'Puede que la tarea siga ahí. Mira en Tareas.',
+}, {
+    ready: ({ title }) => `«${title}» está lista para revisión`,
+    accept: 'Acéptala o di qué debe cambiar',
+    merge: 'Fusiónala o di qué debe cambiar',
+    several: ({ count }) => `${count} tareas`,
 });
