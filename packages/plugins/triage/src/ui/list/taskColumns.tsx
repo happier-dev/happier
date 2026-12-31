@@ -19,7 +19,7 @@ function TaskOwner({ item, text }: Readonly<{ item: TriageListItemV1; text: Plug
   const name = <Text variant="meta" tone={owner === null ? 'muted' : 'secondary'} value={label} numberOfLines={1} />;
   // A person is drawn with their mark from Happier's one avatar owner (lab `tasks-everyone`); nobody has none.
   return item.task?.assignedToViewer === true || typeof owner === 'string'
-    ? <Row gap="xsmall" align="center"><Avatar name={label} size="small" />{name}</Row> : name;
+    ? <Row gap="xsmall" align="center"><Avatar name={label} accountId={item.task?.assigneeAccountId} size="small" />{name}</Row> : name;
 }
 
 /**

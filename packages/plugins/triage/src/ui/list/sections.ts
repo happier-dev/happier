@@ -99,6 +99,8 @@ export type TriageListTaskFactsV1 = Readonly<{
   stoppedWord?: string;
   /** Null is source-confirmed unassigned; omission is unknown. */
   assigneeLabel?: string | null;
+  /** The assignee's Account on this Home, when the source knows it: their own face stands beside the name. */
+  assigneeAccountId?: string;
   /** The source says the reader is an assignee, so the owner reads as You rather than the reader's own handle. */
   assignedToViewer?: true;
   relations: TriageEntryRelationsV1 | null;
@@ -136,6 +138,7 @@ function readTaskFacts(row: TriageListRowV1 | null, declared?: TriageTaskCapabil
     statusLabel: snapshot.state.nativeLabel ?? null,
     ...(selected?.observation.snapshot.version === undefined ? {} : { version: selected.observation.snapshot.version }),
     ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),
+    ...(snapshot.assigneeAccountId === undefined ? {} : { assigneeAccountId: snapshot.assigneeAccountId }),
     ...(row?.content?.outcome.viewer.involvement.includes('assignee') === true ? { assignedToViewer: true as const } : {}),
     relations: snapshot.relations ?? null,
     ...(readiness === undefined ? {} : { readiness }),
@@ -457,6 +460,7 @@ function sameTaskFacts(left: TriageListTaskFactsV1 | null | undefined, right: Tr
     && left.version === right.version
     && left.stoppedWord === right.stoppedWord
     && left.assigneeLabel === right.assigneeLabel
+    && left.assigneeAccountId === right.assigneeAccountId
     && left.assignedToViewer === right.assignedToViewer
     && samePlainValue(left.jobProgress, right.jobProgress)
     && samePlainValue(left.readiness, right.readiness)

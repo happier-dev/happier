@@ -301,6 +301,8 @@ export function createTriageListSourceSchemasV1(fieldBytes: number) {
         authorLabel: TriageTextV1ProtocolSchema.optional(),
         /** Source-owned assignment display only. Null is unassigned; omission is unknown. */
         assigneeLabel: defineProtocolUnion([TriageTextV1ProtocolSchema, defineProtocolLiteral(null)]).optional(),
+        /** The assignee's Account on the reader's own Home, only to draw their face. An outside source has none. */
+        assigneeAccountId: TriageIdentifierV1ProtocolSchema.optional(),
         /** Source label names retain their string-array shape; colours are additive. */
         labels: defineProtocolArray(defineProtocolString()).optional(),
         /** Exact source label names plus theme token names, never resolved colour values. */

@@ -7,6 +7,7 @@ import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestki
 import { Collection, defineUiSurface, Text, usePluginTranslation, type CollectionAnatomy, type ListMultiSelectionStore } from '@happier-dev/plugin-ui';
 import { useHappierCollection } from '@happier-dev/plugin-ui/presentation';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
 
 import { planTriageListItemsV1, type TriageListItemV1 } from './sections.js';
 import { testkitEntryRef, testkitObservation, testkitPresentOutcome, testkitSnapshot } from '../../corpus/testkit/observations.test-support.js';
@@ -357,6 +358,36 @@ describe('PRs & Issues table columns', () => {
     // A person is drawn with their mark (lab `tasks-everyone`); nobody, or an unknown owner, has none.
     await expect(fixture.getByRole('image', { name: 'Mara' })).resolves.toBeDefined();
     await expect(fixture.queryByRole('image', { name: 'Unassigned' })).resolves.toBeUndefined();
+  });
+  it('draws the owner with the face of their Account, and only with their name when a source has no Account', async () => {
+    const base = testkitObservation();
+    const present = testkitPresentOutcome();
+    const observations = [{ assigneeLabel: 'Mara', assigneeAccountId: 'account-mara' }, { assigneeLabel: 'Octavia' }].map((owner, index) => ({
+      ...base, entryRef: testkitEntryRef({ kindId: 'issue', entryId: String(index) }),
+      outcome: { ...present, snapshot: { ...present.snapshot, ...owner } } }));
+    const window = foldTriageListWindow({ observations, lanes: [], configuredSourcesStatus: 'complete',
+      activeSourceInstanceIds: [base.sourceInstanceId], lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: base.observedAtMs });
+    const items = planTriageListItemsV1({ rows: window.rows, pins: [], workflowSubjectOf: () => 'issue',
+      tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false } });
+    function Faces({ children }: React.PropsWithChildren) {
+      const host = useOptionalPluginUiPresentationHost()!;
+      return <PluginUiPresentationHostProviderInternal host={{ ...host,
+        renderAvatar: input => <Text value={`Face: ${input.accountId ?? input.name}`} /> }}>{children}</PluginUiPresentationHostProviderInternal>;
+    }
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({ identity: { instanceId: 'owner-face', mountNonce: 'owner-face' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: defineUiSurface(() => {
+          const anatomy = useTriageListAnatomyV1({ tasks: true, taskAudience: 'everyone' });
+          const owner = anatomy.fields?.find(field => field.key === 'owner');
+          return <Faces>{items.map(item => <React.Fragment key={item.key}>{owner?.render(item)}</React.Fragment>)}</Faces>;
+        }),
+        surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: {},
+      });
+    });
+    mounted.push(fixture);
+    for (const face of ['Face: account-mara', 'Face: Octavia']) await expect(fixture.getByText(face)).resolves.toBeDefined();
   });
   it("gives a task's list row its one loudest fact: an agent asking, then an urgent due date, Blocked, then a working agent", async () => {
     const base = testkitObservation();

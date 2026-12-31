@@ -651,7 +651,7 @@ describe('registered internal Happier task source', () => {
       const scan = TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', {
         v: 1, instance, page: { kind: 'initial', limit: 20 },
       }));
-      expect(scan).toMatchObject({ kind: 'complete', observations: [{ snapshot: { assigneeLabel: 'Mara' } }] });
+      expect(scan).toMatchObject({ kind: 'complete', observations: [{ snapshot: { assigneeLabel: 'Mara', assigneeAccountId: scope.accountId } }] });
     }, { status: 'ok', scope, todos: [{ ...predecessor, state: 'unstarted', owner: scope.accountId, ownerDisplayName: 'Mara' }], undoneOrder: [predecessor.id], completedOrder: [] });
     await withSource(async kit => {
       const scan = TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', {
@@ -659,6 +659,7 @@ describe('registered internal Happier task source', () => {
       }));
       if (scan.kind !== 'complete' || scan.observations[0]?.kind !== 'present') throw new Error('Expected personal task');
       expect(scan.observations[0].snapshot.assigneeLabel).toBeNull();
+      expect(scan.observations[0].snapshot).not.toHaveProperty('assigneeAccountId');
     });
     const friends = { ...predecessor, state: 'unstarted', assignee: { kind: 'person', accountId: 'friend-account' } };
     const port: AccountJsonKvCollectionPort = {

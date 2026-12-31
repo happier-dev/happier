@@ -1406,6 +1406,9 @@ Everyone lens consumes that fact for Owner rather than inferring ownership
 from authorship or source-specific fact ids. Older sources may omit it, and
 older snapshot readers safely drop the optional field under the existing
 additive-open/drop V1 contract. No stored task format changes.
+Beside it, Happier's own tasks name the assignee's Account in the optional
+`assigneeAccountId`, only so the list can draw that person's own face; an
+outside source has no such Account and its people are drawn from their name.
 
 For Happier tasks, an explicit assignment wins; otherwise the source projects
 the recorded creator, falling back to the owning Account for earlier records.

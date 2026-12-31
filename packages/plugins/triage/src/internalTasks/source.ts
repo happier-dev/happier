@@ -388,6 +388,7 @@ function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: TaskC
       ...(task.version === undefined ? {} : { version: task.version }),
       ...(task.readiness === undefined ? {} : { taskReadiness: task.readiness }),
       ...(assigneeLabel === undefined ? {} : { assigneeLabel }),
+      ...(assignee === undefined ? {} : { assigneeAccountId: assignee }),
       ...(dueDate === null ? {} : { dueDate }),
       ...(task.state === 'completed' && task.completedAt !== undefined ? { completedAtMs: task.completedAt } : {}),
       relations: { ...(task.parentId === undefined ? {} : { parent: ref(task.parentId) }),
