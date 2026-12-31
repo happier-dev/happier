@@ -977,7 +977,7 @@ export function createDaemonControlApp({
     sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
     requestedSwitch?: true;
     isCurrent?: () => boolean;
-  }>) => Promise<unknown>;
+  }>, failedTurnId?: string) => Promise<unknown>;
   completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string; turnId?: string;
     classification?: ConnectedServiceRuntimeFailureClassification }>) =>
     ConnectedServiceRuntimeFailureClassification | null | Promise<ConnectedServiceRuntimeFailureClassification | null>;
@@ -2665,6 +2665,8 @@ export function createDaemonControlApp({
     const startedAtMs = Date.now();
     const sessionId = body.sessionId;
     const switchesThisTurn = body.switchesThisTurn ?? 0;
+    const failedTurnId = body.modelSourceFailure?.turnId;
+    const failedTurn: [turnId?: string] = failedTurnId ? [failedTurnId] : [];
     // A replacement daemon reattaches to the admitted input. Only new waits read the guest's choice.
     const reportedInputId = body.classification?.rejectedInput?.localId ?? body.inputLocalId;
     if (reportedInputId && body.reportId && !body.requestedSwitch
@@ -2783,7 +2785,7 @@ export function createDaemonControlApp({
         classification,
         sourceAuthorization,
         ...(classification.rejectedInput && isCurrent ? { isCurrent } : {}),
-      });
+      }, ...failedTurn);
       return {
         ok: true as const,
         result,
@@ -2871,7 +2873,7 @@ export function createDaemonControlApp({
           requestedSwitch: true as const,
           explicitResumePromptMode: body.resumePromptMode,
         } : {}),
-      });
+      }, ...failedTurn);
       if (runtimeAuthRecoveryScheduler?.enqueueApplyFailure) {
         try {
           const recovery = await runtimeAuthRecoveryScheduler.enqueueApplyFailure({
@@ -5533,7 +5535,7 @@ export function startDaemonControlServer({
     sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
     requestedSwitch?: true;
     isCurrent?: () => boolean;
-  }>) => Promise<unknown>;
+  }>, failedTurnId?: string) => Promise<unknown>;
   completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string; turnId?: string;
     classification?: ConnectedServiceRuntimeFailureClassification }>) =>
     ConnectedServiceRuntimeFailureClassification | null | Promise<ConnectedServiceRuntimeFailureClassification | null>;

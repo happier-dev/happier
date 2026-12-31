@@ -66,7 +66,7 @@ import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/se
 import { createStartingMachinePoolWorkers } from '@/daemon/lifecycle/startingMachinePoolWorkers';
 import { isCurrentTrackedSession, trackedSessionAfterExit, trackedSessionOnProcess, trackedSessionsForProcess } from '@/daemon/sessions/sessionTrackingKey';
 export { resolveSessionConnectedServiceSwitchContinuity } from '@/daemon/connectedServices/sessionAuthSwitch/continuity';
-import { resolveContinuationResumePromptMode, resolveConnectedServiceContinuationOriginId, readContinuationCustomResumePrompt, createConnectedServiceContinuationHandler, createSelectionPostSwitchRecoveryHandler, resolveConnectedServiceContinuationInterruptionForSwitch } from '@/daemon/connectedServices/continuation/switchRecovery';
+import { resolveContinuationResumePromptMode, resolveConnectedServiceContinuationOriginId, readContinuationCustomResumePrompt, createConnectedServiceContinuationHandler, releaseInputAfterUsageLimitContinuation, createSelectionPostSwitchRecoveryHandler, resolveConnectedServiceContinuationInterruptionForSwitch } from '@/daemon/connectedServices/continuation/switchRecovery';
 export { resolveContinuationResumePromptMode, resolveConnectedServiceContinuationOriginId, resolveConnectedServiceContinuationInterruptionForSwitch } from '@/daemon/connectedServices/continuation/switchRecovery';
 
 export { isRetainedManagedProviderInvocationCurrent } from '@/providers/broker/invocationCurrentness';
@@ -10041,6 +10041,7 @@ export async function startDaemonSessionControlRuntime(
       requestedSwitch?: true;
       isCurrent?: () => boolean;
     }>,
+    failedTurnId?: string,
   ): Promise<unknown> => {
     const rejectedInput = input.classification.rejectedInput;
     const mayReleaseRefusedInput = rejectedInput
@@ -10355,7 +10356,7 @@ export async function startDaemonSessionControlRuntime(
                 failureDriven: true,
               }),
           });
-        const continueAfterRuntimeAuthSwitch: typeof sendContinuation = async continuation => {
+        const enqueueRuntimeAuthContinuation: typeof sendContinuation = async continuation => {
           if (continuation.attemptId === replacementContinuationAttemptId) return;
           if (!modelSourceRefusal) return await sendContinuation(continuation);
           // The next turn repeats the same message. It can start before this send returns.
@@ -10381,6 +10382,16 @@ export async function startDaemonSessionControlRuntime(
               }
             }
           }
+        };
+        const continueAfterRuntimeAuthSwitch = async (
+          continuation: Parameters<typeof enqueueRuntimeAuthContinuation>[0] & { activeProfileId?: string; normalizedBindings?: ConnectedServiceBindingsV2 },
+        ) => {
+          const outcome = await enqueueRuntimeAuthContinuation(continuation);
+          await releaseInputAfterUsageLimitContinuation({
+            sessionId: input.sessionId, classification: input.classification, continuation, outcome,
+            clear: (sessionId, scope) => requestProviderInputAdmissionForSession(sessionId, { action: 'clear', ...scope }),
+          }, failedTurnId).catch(() => logger.debug('[ConnectedServices] Could not release input after quota continuation'));
+          return outcome;
         };
         let supersedingSourceConverged = false;
         const scopedTemporaryThrottleRecovery = {

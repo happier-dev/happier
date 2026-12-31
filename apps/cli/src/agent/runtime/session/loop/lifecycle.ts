@@ -107,7 +107,7 @@ import { projectConnectedServiceRuntimeAuthRecoveryReport } from '@/daemon/conne
 import { readDirectTeamSignInResourceId } from '@/agent/runtime/sessionConnectedServicesBindingsEnv';
 import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY, HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
-import { createSessionProviderInputConsumer, holdProviderInputForRecovery } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import { createSessionProviderInputConsumer, holdProviderInputForRecovery, usageLimitRecoveryInputScope } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/session/input/_types';
 import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
 import { isConnectedServiceAccountRecoveryApplicable } from '@/daemon/connectedServices/runtimeAuth/ConnectedServiceRecoveryPolicy';
@@ -1016,9 +1016,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const signal = abortController.signal;
       const release = holdForFailureReport && !signal.aborted
         // Report custody and any later generation transition can overlap.
-        ? holdProviderInputForRecovery(inputConsumer, {
-            serviceId: 'host-runtime', groupId: 'usage-limit-recovery', epochId: event.turnId,
-          })
+        ? holdProviderInputForRecovery(inputConsumer, usageLimitRecoveryInputScope(event.turnId))
         : undefined;
       const clear = () => {
         signal.removeEventListener('abort', clear);

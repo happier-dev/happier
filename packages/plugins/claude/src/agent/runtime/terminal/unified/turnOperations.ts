@@ -5134,13 +5134,19 @@ export function createClaudeUnifiedTerminalTurnOperations(
         const allocateFailedTurn = !state.activeTurnId;
         state.dispatchAttemptInFlight = false;
         const failureQuotaWindows = runtimeAuthIdentity.readQuotaWindows();
-        await recordClaudeRuntimeProviderAccountUsageSnapshot({
+        // Quota evidence belongs to this failed request. Resolving its account
+        // source can outlive the native turn and must not hold terminal readiness.
+        void recordClaudeRuntimeProviderAccountUsageSnapshot({
           ctx: params.ctx,
           evidence: failureEvidence,
           runtimeAuthIdentity,
           sessionId: params.happierSessionId,
           launchEnv: params.launchEnv,
           policyDisposition: 'evidence_only',
+        }).catch((error: unknown) => {
+          params.ctx.logger.warn('[ClaudeUnifiedTerminal] failed to qualify terminal failure quota evidence', {
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
         });
         const issue = buildClaudeUnifiedTurnFailureIssue({
           evidence: failureEvidence,

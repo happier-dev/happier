@@ -1,3 +1,5 @@
+import { usageLimitRecoveryInputScope } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import type { ConnectedServiceContinuationOutcome } from './createConnectedServiceContinuationMessageDispatcher';
 import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol/account/settings/sessionPendingQueueDeliveryTiming';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceId, SessionContinuationResumePromptModeV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
@@ -81,6 +83,31 @@ function readTurnEndedBySignIn(
       ? account.groupId === binding.groupId : account.profileId === binding.profileId);
   });
   return interrupted ? session.latestTurnId ?? null : null;
+}
+
+export async function releaseInputAfterUsageLimitContinuation(input: Readonly<{
+  sessionId: string;
+  classification: ConnectedServiceRuntimeFailureClassification;
+  continuation: Readonly<{
+    sessionId: string;
+    action: 'hot_applied' | 'restart_requested';
+    activeProfileId?: string;
+    normalizedBindings?: ConnectedServiceBindingsV2;
+  }>;
+  outcome: ConnectedServiceContinuationOutcome | void;
+  clear: (sessionId: string, scope: ReturnType<typeof usageLimitRecoveryInputScope>) => Promise<unknown>;
+}>, failedTurnId: string | undefined): Promise<void> {
+  const { sessionId, classification, continuation, outcome } = input;
+  if (outcome?.status !== 'enqueued' || continuation.action !== 'hot_applied'
+    || continuation.sessionId !== sessionId || classification.kind !== 'usage_limit'
+    || !classification.groupId || !failedTurnId
+    || !continuation.activeProfileId || continuation.activeProfileId === classification.profileId) return;
+  const binding = continuation.normalizedBindings?.bindingsByServiceId[classification.serviceId];
+  if (binding?.source !== 'connected' || binding.selection !== 'group' || binding.groupId !== classification.groupId) return;
+
+  // Home has accepted the interrupted input with priority. The report can still
+  // be writing its recovery result, which owns neither the account nor Pending.
+  await input.clear(sessionId, usageLimitRecoveryInputScope(failedTurnId));
 }
 
 export function createConnectedServiceContinuationHandler(

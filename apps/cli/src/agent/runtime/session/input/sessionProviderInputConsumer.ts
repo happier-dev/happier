@@ -235,6 +235,10 @@ async function materializeWithRuntimeActivityTail(
   return first;
 }
 
+export function usageLimitRecoveryInputScope(turnId: string) {
+  return { serviceId: 'host-runtime', groupId: 'usage-limit-recovery', epochId: turnId };
+}
+
 export function holdProviderInputForRecovery<Mode, Message>(
   consumer: SessionProviderInputConsumer<Mode, Message>,
   scope: Readonly<{ serviceId: string; groupId: string; epochId: string }>,

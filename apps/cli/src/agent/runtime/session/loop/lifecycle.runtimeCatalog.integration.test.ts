@@ -1,6 +1,12 @@
 /// <reference types="vite/client" />
 import axios from 'axios';
 import { sanitizeSessionRuntimeIssueV1, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import { registerSessionProviderInputAdmissionRpc } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
+import { createConnectedServiceContinuationMessageDispatcher } from '@/daemon/connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
+import { buildRuntimeGroupSwitchContinuation } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import * as switchRecovery from '@/daemon/connectedServices/continuation/switchRecovery';
 import { createConnectedServiceProviderActivityProofRecorder } from '@/daemon/connectedServices/recovery/providerActivityProofRecorder';
 import { verifyProviderActivityOutcome } from '@/daemon/connectedServices/recovery/verifyProviderActivityOutcome';
 import { checkRuntimeAuthUsageLimitRecovery } from '@/daemon/connectedServices/runtimeAuth/checkRuntimeAuthUsageLimitRecovery';
@@ -4605,6 +4611,8 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     { connected: true, acceptsFailure: true, recoveryUnavailable: false, refusalClock: 'recorded' },
     { connected: true, acceptsFailure: true, recoveryUnavailable: false, refusalClock: 'absent' },
     { connected: true, acceptsFailure: true, recoveryUnavailable: false, waiting: true },
+    ...(['stalled reply', 'normal reply', 'pool exhausted'] as const).map(poolRecovery =>
+      ({ connected: true, acceptsFailure: true, recoveryUnavailable: false, waiting: true, poolRecovery })),
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, foreground: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, foreground: true, deferredRestart: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, gateway: true, waiting: true },
@@ -4614,9 +4622,9 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     ...(['claude', 'codex'] as const).map(singleAccount =>
       ({ connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, singleAccount, restoredCredit: true })),
   ] as const)('reports valid quota evidence only after the host accepts its failed turn (%j)', async (scenario) => {
-    const { connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, foreground, deferredRestart, signInRefusal, structuredStatus, directShare, nativeSignIn, singleAccount, encryptionMode, restoredCredit, refusalClock } =
+    const { connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, foreground, deferredRestart, signInRefusal, structuredStatus, directShare, nativeSignIn, singleAccount, encryptionMode, restoredCredit, refusalClock, poolRecovery } =
       { unnamed: false, wrappedBilling: false, gateway: false, waiting: false, foreground: false, deferredRestart: false, signInRefusal: undefined,
-        structuredStatus: undefined, directShare: false, nativeSignIn: undefined, singleAccount: undefined, encryptionMode: 'plain' as const, restoredCredit: false, refusalClock: undefined, ...scenario };
+        structuredStatus: undefined, directShare: false, nativeSignIn: undefined, singleAccount: undefined, encryptionMode: 'plain' as const, restoredCredit: false, refusalClock: undefined, poolRecovery: undefined, ...scenario };
     const nativeAgent = nativeSignIn?.agent ?? singleAccount ?? (refusalClock ? 'claude' : undefined);
     const serviceId = nativeAgent === 'claude' ? restoredCredit ? 'happier.agent.claude/anthropic' : 'happier.agent.claude/claude-subscription'
       : nativeAgent === 'codex' ? restoredCredit ? 'happier.voice.openai/openai' : 'happier.agent.codex/openai-codex'
@@ -4689,6 +4697,10 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         let wakePending: ((changed: boolean) => void) | undefined;
         let pendingChanged = false;
         let committedWaitCount = 0;
+        let activeProfile = 'selected-profile';
+        const providerWrites: string[] = [];
+        const pendingAtHomeForPool: (typeof waitingInputs[number] & { priority?: true })[] = [];
+
         let latestInput = { localId: 'quota-input', text: 'Continue' };
         const refuse = new Set(['quota-input', 'more-questions', 'waiting-next-1']);
         const presentReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'session-guest',
@@ -4701,6 +4713,36 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           if (wakePending) wakePending(true);
           else pendingChanged = true;
         };
+        if (poolRecovery) {
+          // The Pending rows and terminal provider are external boundaries. Use Home's
+          // real selector for the head and the exhausted-pool hold.
+          const [loadHomeClaim] = Object.values(import.meta.glob<{
+            selectPendingProviderInvocation(input: {
+              rows: readonly { localId: string; position: number; messageRole: 'user'; requestedAction: { v: 1; kind: 'enqueue' | 'send_now' } }[];
+              foregroundState: 'ready'; deliveryTiming: 'after_foreground_ready'; readRuntimeActivity: () => 'idle';
+              explicitActionsOnly?: 'waiting_for_quota_reset';
+            }): Readonly<{ localId: string }> | Readonly<{ deferredReason: string }>;
+          }>('../../../../../../../apps/server/sources/app/session/pending/selectPendingProviderInvocation.ts'));
+          const { selectPendingProviderInvocation } = await loadHomeClaim();
+          base.session.materializeNextPendingMessageSafely = async () => {
+            const selection = selectPendingProviderInvocation({
+              rows: pendingAtHomeForPool.map((input, position) => ({ ...input, position, messageRole: 'user',
+                requestedAction: { v: 1, kind: input.priority ? 'send_now' : 'enqueue' },
+              })),
+              foregroundState: 'ready', deliveryTiming: 'after_foreground_ready', readRuntimeActivity: () => 'idle',
+              explicitActionsOnly: activeProfile === 'selected-profile' ? 'waiting_for_quota_reset' : undefined,
+            });
+            if ('deferredReason' in selection) {
+              if (selection.deferredReason === 'no_pending') return { type: 'no_pending' };
+              expect(selection.deferredReason).toBe('waiting_for_quota_reset');
+              waitingDeferredByHome = true;
+              return { type: 'deferred', reason: 'waiting_for_quota_reset' };
+            }
+            const [next] = pendingAtHomeForPool.splice(pendingAtHomeForPool.findIndex(input => input.localId === selection.localId), 1);
+            queue.pushIsolate(next!, { permissionMode: 'default' });
+            return { type: 'materialized', localId: next!.localId, seq: next!.userMessageSeq, content: next!.text };
+          };
+        }
         if (singleAccount) {
           // Resolve Home's source with Vitest so its imports keep Home's alias scope.
           const [loadHomeClaim] = Object.values(import.meta.glob<{
@@ -4868,6 +4910,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         const provider: AgentSessionRuntime = {
           async send(request) {
             const inputId = request.inputIds[0]!;
+            if (poolRecovery) providerWrites.push(...request.inputIds.map(id => activeProfile + ':' + id));
             if (restoredCredit && inputId !== 'quota-input') deliveredWaitingInputs.push(...request.inputIds);
             if (waiting && (restoredCredit ? !refuse.has(inputId) : inputId !== 'quota-input')) {
               if (!restoredCredit) deliveredWaitingInputs.push(...request.inputIds);
@@ -4891,7 +4934,8 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
               pendingAtHome.push(...nextWaitingInputs);
             } else if (inputId === nextWaitingInputs[0]!.localId) {
               latestInput = nextWaitingInputs[0]!;
-            } else if (singleAccount) pendingAtHome.push(...waitingInputs);
+            } else if (poolRecovery) pendingAtHomeForPool.push(...waitingInputs);
+            else if (singleAccount) pendingAtHome.push(...waitingInputs);
             else if (waiting) {
               for (const input of waitingInputs) queue.pushIsolate(input, { permissionMode: 'default' });
             }
@@ -4974,8 +5018,21 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         let terminate: ((event: RunnerTerminationEvent) => void) | undefined;
         const catalogTemplate = readAgentCatalogSnapshot().catalogEntriesById.codex;
         if (structuredStatus && !catalogTemplate) throw new Error('Missing fixture Agent catalog entry');
+        const poolInputConsumer = poolRecovery ? createSessionProviderInputConsumer({
+          messageQueue: queue,
+          session: createSessionProviderInputConsumerSessionAdapter(base.session),
+          reconcileWhenEmpty: 'skip',
+          refreshBeforeQueuedBatch: false,
+        }) : undefined;
+        const poolRpc = new Map<string, (request: unknown) => unknown | Promise<unknown>>();
+        if (poolInputConsumer) {
+          registerSessionProviderInputAdmissionRpc({
+            consumer: poolInputConsumer,
+            rpcHandlerRegistrar: { registerHandler: (method, handler) => { poolRpc.set(method, handler); } },
+          });
+        }
         const runLifecycle = () => runSessionLoopLifecycle({
-          ...base, runtime, hookRuntime: directShare ? Object.assign(runtime, { readAppliedTeamCredentialModel: () => ({
+          ...base, runtime, inputConsumer: poolInputConsumer, hookRuntime: directShare ? Object.assign(runtime, { readAppliedTeamCredentialModel: () => ({
             kind: 'team_credential_provider_model' as const, teamId: 'team-1', resourceId: 'shared-resource', expectedResourceRevision: 1,
             deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.antigravity/antigravity', modelId: 'fixture-model',
           }) }) : runtime,
@@ -5062,8 +5119,52 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
               // transport is still waiting for its recovery decision.
               await new Promise<void>(resolve => setImmediate(resolve));
               expect(deliveredWaitingInputs).toEqual([]);
-              expect(singleAccount ? pendingAtHome : Array.from(queue.readDispatchableMessages()))
+              expect(poolRecovery ? pendingAtHomeForPool : singleAccount ? pendingAtHome : Array.from(queue.readDispatchableMessages()))
                 .toMatchObject(waitingInputs);
+              if (poolRecovery) {
+                expect(providerWrites).toEqual(['selected-profile:quota-input']);
+                nowMs += 60_000;
+                if (poolRecovery === 'pool exhausted') {
+                  finishReport.resolve();
+                  await vi.waitFor(() => expect(waitingDeferredByHome).toBe(true));
+                  expect(pendingAtHomeForPool).toEqual(waitingInputs);
+                  expect(providerWrites).toEqual(['selected-profile:quota-input']);
+                  return;
+                }
+                activeProfile = 'new-profile';
+                const continuation = buildRuntimeGroupSwitchContinuation({
+                  tracked: null, sessionId, serviceId, groupId: 'selected-pool',
+                  activeProfileId: activeProfile, generation: 8, action: 'hot_applied',
+                });
+                const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+                  credentials, sendMessage: async message => {
+                    expect(message.continueBeforeQueuedInput).toBe(true);
+                    priorityAdmissions.push(message.localId);
+                    pendingAtHomeForPool.unshift({ text: 'Continue', localId: message.localId, userMessageSeq: 4, priority: true });
+                    return { ok: true, sessionId, localId: message.localId, waited: false };
+                  },
+                });
+                const outcome = await dispatcher.enqueueInterruptedOriginContinuation({
+                  sessionId, attemptId: continuation.attemptId, interruptedOriginId: 'quota-input',
+                  interruption: 'provider_failed_turn', recoveryKind: 'usage_limit', resumePromptMode: 'generic',
+                });
+                expect(outcome).toMatchObject({ status: 'enqueued' });
+                const { classification, modelSourceFailure } = reports[0] as {
+                  classification: Parameters<typeof switchRecovery.releaseInputAfterUsageLimitContinuation>[0]['classification'];
+                  modelSourceFailure: { turnId: string };
+                };
+                if (poolRecovery === 'normal reply') finishReport.resolve();
+                await switchRecovery.releaseInputAfterUsageLimitContinuation({
+                  sessionId, classification, continuation, outcome,
+                  clear: async (_sessionId, scope) => poolRpc.get(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)!({ action: 'clear', ...scope }),
+                }, modelSourceFailure.turnId);
+                await vi.waitFor(() => expect(providerWrites).toEqual([
+                  'selected-profile:quota-input',
+                  ...[...priorityAdmissions, ...waitingInputs.map(input => input.localId)].map(id => 'new-profile:' + id),
+                ]));
+                expect(pendingAtHomeForPool).toEqual([]);
+                return;
+              }
               if (scheduler) {
                 expect(reports).toEqual([expect.objectContaining({ inputLocalId: 'quota-input' })]);
                 expect(scheduler.readForSession(sessionId)).toEqual([expect.objectContaining({
