@@ -55,7 +55,7 @@ import {
   type SocialNetwork,
 } from './model.js';
 import type { SocialPostIntents } from './posts/PostDetail.js';
-import { socialComposerParts, type SocialComposerDraft } from './posts/SocialComposer.js';
+import { socialComposerParts, type SocialComposerDraft, type SocialComposerIntents } from './posts/SocialComposer.js';
 import {
   SocialPostsPage,
   type SocialPostsTab,
@@ -481,7 +481,7 @@ describe('Social native surfaces', () => {
       },
     });
     await page.press(await buttonNamed(page, 'Release to check'));
-    expect(await page.queryByText('Sign in again to check whether this post went out.')).toBeDefined();
+    expect(byTestId('social.detail.when')?.textContent).toContain('Sign in again to check whether this post went out.');
     await page.press(await page.getByRole('button', { name: 'Reconnect' }));
     expect(connect).toHaveBeenCalledWith(expect.objectContaining({ request: nativeAccount }));
     await page.press(await page.getByRole('button', { name: 'Verify on profile' }));
@@ -574,6 +574,7 @@ describe('Social native surfaces', () => {
     await page.press(await page.getByRole('button', { name: 'Send reply' }));
     expect(calls.at(-1)).toEqual(['post-reply', { account: nativeAccount, postId: 'tweet', parentCommentId: 'comment', part: { text: 'Thanks!' } }]);
 
+    await page.press((await page.getAllByRole('button', { name: 'Back' }))[0]!);
     await page.press(await page.getByRole('tab', { name: 'Calendar' }));
     const chip = byTestId('social.calendar.network.test-social');
     expect.soft(chip?.getAttribute('aria-label')).toBe('Test Social');
@@ -1509,6 +1510,7 @@ describe('Social native surfaces', () => {
     await page.press(postTheRest!);
     expect(await page.queryByRole('button', { name: 'Post the rest' })).toBeUndefined();
     expect(byTestId('social.post.detail.partial')?.textContent).toContain('Remaining post');
+    await page.press((await page.getAllByRole('button', { name: 'Back' }))[0]!);
     await page.press(await page.getByRole('tab', { name: 'Published' }));
     expect(document.body.textContent).toContain('Original opening');
   });
@@ -1534,6 +1536,7 @@ async function postsPage(
     /** The App shows an opened post in its pane beside the page, so the next post opens from the same list. */
     detailsPane?: boolean;
     overlays?: boolean;
+    previewImage?: SocialComposerIntents['previewImage'];
   }> = {},
 ) {
   const calls: Called = [];
@@ -1547,6 +1550,7 @@ async function postsPage(
       ])) };
     },
     designVisual: (draft: SocialComposerDraft) => { calls.push(['designVisual', draft]); },
+    ...(options.previewImage ? { previewImage: options.previewImage } : {}),
   };
   const page = await mount(
     () => (
@@ -1622,6 +1626,28 @@ describe('Growth → Social → Posts', () => {
     // Published and cancelled posts are not in the queue.
     expect(byTestId('social.post.pricing-out')).toBeNull();
     expect(byTestId('social.post.cancelled')).toBeNull();
+  });
+
+  it('names the day a group\u2019s posts go out beside its title, and counts what needs you', async () => {
+    await postsPage();
+    expect(byTestId('social.queue:column:tomorrow')?.textContent).toMatch(/^TomorrowThu, Dec 3/u);
+    expect(byTestId('social.queue:column:needsYou')?.textContent).toMatch(/^Needs you3/u);
+  });
+
+  it('draws a post\u2019s stored pictures on its card and in its detail from one read, and marks the file that is gone', async () => {
+    const picture = { path: 'assets/launch-card.png', altText: 'Launch card', mimeType: 'image/png' as const,
+      artifactId: 'artifact-1', artifactRevision: { bodyVersion: 1, headerVersion: 1 }, sha256: 'a'.repeat(64) };
+    const previewImage = vi.fn(async () => 'data:image/png;base64,AA==');
+    const posts = queue.map((post) => post.id !== 'launch-thread' ? post
+      : { ...post, parts: [{ ...post.parts[0]!, media: [picture] }, ...post.parts.slice(1)] });
+    const { page } = await postsPage({ posts, previewImage, detailsPane: true });
+    const card = () => byTestId('social.post.launch-thread:chrome');
+    await vi.waitFor(() => expect(card()?.querySelector('[aria-label="Launch card"]')).not.toBeNull());
+    expect(card()?.textContent).not.toContain('launch-card.png');
+    expect(byTestId('social.post.video-indexer:chrome')?.querySelector('[aria-label="indexer-bench.mp4, missing"]')).not.toBeNull();
+    await page.press(await page.findByRole('button', { name: queueLabel() }));
+    await vi.waitFor(() => expect(byTestId('social.thread')?.querySelector('[aria-label="Launch card"]')).not.toBeNull());
+    expect(previewImage).toHaveBeenCalledTimes(1);
   });
 
   it('offers each needs-you recovery in its card and routes it to the owner\u2019s verb', async () => {
@@ -1854,18 +1880,29 @@ describe('Growth → Social → Posts on a phone', () => {
   it('lays the queue flat (no card per post), keeps each recovery, and pushes the detail with its verbs pinned', async () => {
     const { page, calls } = await postsPage({ platform: 'ios' });
     // Flat rows: no card frame around any post.
-    expect(byTestId('social.post.missed-dark-mode:chrome')).toBeNull();
-    const row = byTestId('social.post.missed-dark-mode');
-    expect(row).not.toBeNull();
+    expect(getComputedStyle(byTestId('social.post.missed-dark-mode:chrome')!).borderTopWidth).toBe('0px');
     const text = document.body.textContent ?? '';
     expect(text).toContain('Missed');
     expect(text).toContain('dev-box-2 was offline at 9:00 AM');
-    expect(text).toContain('indexer-bench.mp4');
+    expect(text).toContain('indexer-bench.mp4 moved from ~/Design');
     await page.press(await page.getByRole('button', { name: 'Relink file…' }));
     expect(calls.map(([name]) => name)).toEqual(['relinkFile']);
     await page.press(await page.findByRole('button', { name: queueLabel() }));
     expect(byTestId('social.post.detail.launch-thread')).not.toBeNull();
     expect(byTestId('social.detail.footer')?.textContent).toContain('Cancel post');
+  });
+
+  it('opens a post as a page of its own, and brings the page back when it closes', async () => {
+    const { page } = await postsPage({ platform: 'ios' });
+    await page.press(await page.findByRole('button', { name: queueLabel() }));
+    expect(byTestId('social.post.detail.launch-thread')).not.toBeNull();
+    // Nothing of the list's page stands over the open post.
+    expect(await page.queryByRole('button', { name: 'New post' })).toBeUndefined();
+    expect(await page.queryByRole('tab', { name: 'Published' })).toBeUndefined();
+    await page.press((await page.getAllByRole('button', { name: 'Back' }))[0]!);
+    expect(byTestId('social.post.detail.launch-thread')).toBeNull();
+    await page.getByRole('tab', { name: 'Published' });
+    await page.getByRole('button', { name: 'New post' });
   });
 });
 
@@ -4072,13 +4109,14 @@ describe('Growth: Social live published posts', () => {
       'published-metrics': metrics,
       // A page in a column starts on an empty location.
     }, true, { publicationKey }, undefined, undefined, '');
-    await page.getByRole('tab', { name: 'Published', state: { selected: true } });
     await vi.waitFor(() => expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42'));
     expect(history).toHaveBeenCalledOnce();
     expect(metrics).toHaveBeenCalledExactlyOnceWith({ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent' });
     expect(byTestId('social.performance')?.textContent).toMatch(/Conversions\s*0/i);
     expect(byTestId('social.performance')?.textContent).toContain('subscription');
     expect(byTestId('social.performance')?.textContent).toContain('45 site entries observed');
+    await page.press((await page.getAllByRole('button', { name: 'Back' }))[0]!);
+    await page.getByRole('tab', { name: 'Published', state: { selected: true } });
   });
 
   it('shows the site visits when the network\u2019s numbers could not be read, and reads them again on request', async () => {
@@ -4836,6 +4874,7 @@ describe('Social surface: optional plugins', () => {
     await page.press(await buttonNamed(page, 'Shipped release'));
     expect(byTestId('social.metric.siteClicks')?.textContent).toContain('Analytics not connected');
     expect(document.body.textContent).toContain('This network shares no numbers per post.');
+    await page.press((await page.getAllByRole('button', { name: 'Back' }))[0]!);
     await page.press(await page.getByRole('tab', { name: 'Campaigns' }));
     await page.press(await buttonNamed(page, 'launch'));
     expect(byTestId('social.campaign.keywords')?.textContent).toContain('Happier SEO isn\u2019t installed');

@@ -8,12 +8,14 @@ import {
   FactStrip,
   HAPPIER_PAGE_METRICS,
   Heading,
+  Icon,
   Item,
   ItemGroup,
   Row,
   ScrollArea,
   Select,
   Stack,
+  Surface,
   Text,
   TextField,
   usePluginTheme,
@@ -26,7 +28,8 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import { findUnboundMedia } from '../../postDraft.js';
 import { SocialScheduleTime, useSocialScheduleTime, type ReadSocialSlot } from './SocialScheduleTime.js';
-import { canRescheduleSocialPost, formatSocialDateTime } from '../model.js';
+import { mediaFileName, mediaKind, PostImage, usePostImages } from './postImages.js';
+import { canRescheduleSocialPost, formatSocialDate, formatSocialDateTime } from '../model.js';
 import type {
   SocialAccountFacts,
   SocialMediaFacts,
@@ -42,6 +45,7 @@ import type {
 import {
   attentionWords,
   compactNumber,
+  networkName,
   previewNetwork,
   rejectedWords,
   timeWords,
@@ -200,12 +204,6 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
   </ItemGroup>;
 }
 
-export function fileName(path: string): string {
-  return path.slice(
-    Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1,
-  );
-}
-
 /** The parts as the shared thread preview reads them: the preview, not this page, draws the thread. */
 export function previewParts(
   parts: readonly SocialPartFacts[],
@@ -216,12 +214,8 @@ export function previewParts(
     ...(part.media?.length
       ? {
           media: part.media.map((media) => ({
-            name: fileName(media.path),
-            kind:
-              media.kind ??
-              (/\.(mp4|mov|webm)$/iu.test(media.path)
-                ? ('video' as const)
-                : ('image' as const)),
+            name: mediaFileName(media.path),
+            kind: mediaKind(media),
             ...(media.altText === undefined ? {} : { altText: media.altText }),
             ...(renderMedia ? { preview: renderMedia(media) } : {}),
           })),
@@ -229,6 +223,8 @@ export function previewParts(
       : {}),
   }));
 }
+
+const NO_MEDIA: readonly SocialMediaFacts[] = [];
 
 /** A post exactly as its network shows it: the shared thread preview with the account's own limit and anatomy. */
 export function ThreadPreview(
@@ -245,10 +241,15 @@ export function ThreadPreview(
   const { constraints } = props.account;
   const mark = props.mark(props.account.network, props.account.networkLabel);
   const network = previewNetwork(props.account.network);
+  const imageOf = usePostImages(props.renderMedia ? NO_MEDIA : props.parts.flatMap((part) => part.media ?? []));
+  const renderMedia = props.renderMedia ?? ((media: SocialMediaFacts) => {
+    const uri = imageOf(media);
+    return uri ? <PostImage media={media} uri={uri} fit="cover" /> : undefined;
+  });
   return (
     <HappierSocialThreadPreview
       theme={theme}
-      parts={previewParts(props.parts, props.renderMedia)}
+      parts={previewParts(props.parts, renderMedia)}
       narrow={props.narrow}
       {...(network === undefined ? {} : { network })}
       testID="social.thread"
@@ -315,21 +316,23 @@ export function QueuedPostDetail(
     <PublishedPostDetail post={published} clock={clock} intents={intents} mark={props.mark} narrow={props.narrow} />
   ) : (
     <>
-      <ItemGroup>
-        <Item
-          title={attention === null ? when : `${attention.word} · ${when}`}
-          titleNumberOfLines={2}
-          subtitle={
-            attentionReason ??
-            (post.machineName === '' ? undefined : t(
-              'plugins.social.detail.sender',
-              '{machine} sends it; if it is off, the post waits for you.',
-              { machine: post.machineName },
-            ))
-          }
-          subtitleNumberOfLines={3}
-          {...(attention === null ? {} : { tone: attention.tone })}
-          accessory={unconfirmed || (intents.saveScheduled && !reschedulable) ? undefined : (
+      <Surface tone="muted" padding="medium" testID="social.detail.when">
+        <Row gap="medium" align="center">
+          <Icon name="calendar" tone="secondary" />
+          <Stack grow gap="xsmall" style={{ minWidth: 0, flexShrink: 1 }}>
+            <Text variant="label" emphasis="semiBold" tone={attention === null ? 'neutral' : attention.tone}
+              value={attention === null ? when : `${attention.word} \u00B7 ${when}`} />
+            <Text variant="meta" tone="secondary" value={[
+              t('plugins.social.detail.when', '{date}, {timeZone}.', {
+                date: formatSocialDate(post.scheduledAt, clock.locale, clock.timeZone), timeZone: clock.timeZone }),
+              attentionReason ?? (post.machineName === '' ? null : t(
+                'plugins.social.detail.sender',
+                '{machine} sends it; if it is off, the post waits for you.',
+                { machine: post.machineName },
+              )),
+            ].filter(Boolean).join(' ')} />
+          </Stack>
+          {unconfirmed || (intents.saveScheduled && !reschedulable) ? null : (
             <Button
               title={t('plugins.social.action.reschedule', 'Reschedule…')}
               variant="secondary"
@@ -338,8 +341,8 @@ export function QueuedPostDetail(
               testID="social.detail.reschedule"
             />
           )}
-        />
-      </ItemGroup>
+        </Row>
+      </Surface>
       {post.attention?.kind === 'partial' ? (
         <ItemGroup
           title={t('plugins.social.detail.partial', 'Already out')}
@@ -375,9 +378,13 @@ export function QueuedPostDetail(
         </ItemGroup>
       ) : null}
       <Stack gap="small">
-        <Heading level={3}>
-          {post.parts.length > 1 ? t('plugins.social.detail.thread', 'Thread') : t('plugins.social.column.post', 'Post')}
-        </Heading>
+        <Row gap="small" align="baseline" justify="space-between">
+          <Heading level={3}>
+            {post.parts.length > 1 ? t('plugins.social.detail.thread', 'Thread') : t('plugins.social.column.post', 'Post')}
+          </Heading>
+          <Text variant="meta" tone="secondary" value={t('plugins.social.detail.previewOn', 'Preview on {network}', {
+            network: networkName(post.account.network, post.account.networkLabel) })} />
+        </Row>
         <ThreadPreview
           account={post.account}
           parts={post.parts}

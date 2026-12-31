@@ -3,6 +3,7 @@ import { HAPPIER_SOCIAL_NETWORK_NAMES, SocialNetworkMark, Text, usePluginTransla
 import type { HappierSocialNetwork } from '@happier-dev/plugin-ui/components';
 import {
   describeSocialWhen,
+  formatSocialDate,
   formatSocialTime,
   type SocialAccountFacts,
   type SocialNetwork,
@@ -80,6 +81,14 @@ export function timeWords(at: number, clock: SocialClock): string {
   return formatSocialTime(at, clock.locale, clock.timeZone);
 }
 
+/** What a day group's posts share, beside its title: their one day, or the first and last of them. */
+export function groupDays(times: readonly number[], clock: SocialClock): string | undefined {
+  if (times.length === 0) return undefined;
+  const first = formatSocialDate(Math.min(...times), clock.locale, clock.timeZone);
+  const last = formatSocialDate(Math.max(...times), clock.locale, clock.timeZone);
+  return first === last ? first : `${first} \u2013 ${last}`;
+}
+
 export function groupTitle(
   t: SocialTranslate,
   group: SocialQueueGroupKey,
@@ -121,14 +130,10 @@ export function attentionWords(
       return {
         tone: 'warning',
         word: t('plugins.social.state.missed', 'Missed'),
-        reason: t(
-          'plugins.social.state.missed.reason',
-          '{machine} was offline at {time}',
-          {
-            machine: attention.machineName || t('bundledPlugins.shared.machine', 'Machine'),
-            time: timeWords(scheduledAt, clock),
-          },
-        ),
+        reason: attention.machineName === ''
+          ? t('plugins.social.state.missed.reason.unnamed', 'The computer was offline at {time}', { time: timeWords(scheduledAt, clock) })
+          : t('plugins.social.state.missed.reason', '{machine} was offline at {time}',
+            { machine: attention.machineName, time: timeWords(scheduledAt, clock) }),
       };
     case 'mediaMissing':
       return {

@@ -293,6 +293,8 @@ export type CollectionAnatomy<Item> = Readonly<{
       render: (item: Item) => ReactNode;
       /** The control's height at normal text, so the grid's exact geometry reserves its line. */
       heightAtNormalText: number;
+      /** `line`: the controls take a line of their own under the facts (one item's recovery verbs), not the facts' end. */
+      placement?: 'line';
     }>;
   }>;
   /** Shareable qualified page/location for this item, without transferring selection or navigation ownership. */
@@ -680,8 +682,11 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
    * choice (and remembers it); switching keeps the model, the open item and its mounted detail.
    */
   presentation?: HappierCollectionPresentation;
-  /** An explicit domain projection; omitted keeps the responsive column pager. */
-  boardLayout?: 'columns' | 'stacked';
+  /**
+   * An explicit domain projection; omitted keeps the responsive column pager. `stackedFlat` is `stacked` on a phone:
+   * the same items without a card each, under hairlines, on the page's own edge.
+   */
+  boardLayout?: 'columns' | 'stacked' | 'stackedFlat';
   /** Map placement, dependencies and controls for `presentation: 'flow'`. Node ids are the Collection's item keys. */
   flow?: CollectionFlowOptions<Item>;
   detail?: HappierCollectionDetailContainer;

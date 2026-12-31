@@ -97,6 +97,8 @@ const GUTTER = HAPPIER_PAGE_METRICS.sheetInsetPx;
 function useGridGutterPx(): number {
   return useHappierColumnEdgeRemainder(GUTTER);
 }
+/** A stacked Board's group title stands a small step inside its cards' edge (lab `.group-head`). */
+const STACKED_HEADER_INSET = 8;
 /** Cards sit the card gap apart, across a row and between rows (DESIGN.md → one card). */
 const CARD_GAP = HAPPIER_PAGE_METRICS.cardGapPx;
 const RADIUS = HAPPIER_PAGE_METRICS.sheetRadiusPx;
@@ -117,6 +119,7 @@ function useCardLayout() {
       boardRowScrollStyle: { ...boardRowScrollStyle, paddingHorizontal: GUTTER - boardCardInsetX },
       boardListContentStyle: { gap: 0, paddingBottom: padding },
       boardItemStyle: { paddingHorizontal: boardCardInsetX, paddingVertical: boardCardInsetY },
+      stackedHeaderStyle: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.small, paddingTop: spacing.xsmall, paddingBottom: spacing.xsmall } satisfies HappierPortableStyle,
       columnHeaderStyle: { gap: spacing.xsmall / 2, paddingHorizontal: boardCardInsetX, paddingTop: padding, paddingBottom: gap },
       // The phone pager stands on the cards' own edge, so a track wider than the column scrolls out at the edge the
       // whole page shares (lab `.pager`), never at an inset of its own.
@@ -142,7 +145,7 @@ export type CollectionCardsProps<Item> = Readonly<{
   height?: number | null;
   /** Both panes do not fit: the board pages its columns (a phone). */
   narrow: boolean;
-  boardLayout?: 'columns' | 'stacked';
+  boardLayout?: CollectionProps<Item>['boardLayout'];
   /** The item whose detail is on screen, marked selected. */
   selectedKey: HappierCollectionKey | null;
   /** Move focus to this card (a new object is a new request), e.g. after its detail closes. */
@@ -243,6 +246,8 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
    * so a row of cards keeps one geometry.
    */
   board?: boolean;
+  /** A stacked Board on a phone (`boardLayout: 'stackedFlat'`): no card, and a hairline to the next item where there is one. */
+  flat?: 'divided' | 'last';
   /** The grid track's height for this card's edge, so a row's cards share one edge and one facts baseline. */
   minHeight?: number;
   /** A grid card's preview band height: the frame's edge wraps the band, and its header starts below it. */
@@ -284,7 +289,7 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   const actionsAtRest = useContext(HappierCollectionRowActionsAtRestContext);
   // The right slot says one thing: the item's own state when it speaks, else the marks of what it brings together.
   const ownHeaderRight = anatomy.card?.headerRight?.(item);
-  const headerRight = swapsAge ? <ListItemTrailingValue><Slot value={age} tone="muted" /></ListItemTrailingValue>
+  const headerRight = swapsAge ? !present(age) ? null : <ListItemTrailingValue><Slot value={age} tone="muted" /></ListItemTrailingValue>
     : present(ownHeaderRight) ? ownHeaderRight
     : anatomy.card?.marks ? <CollectionCardMarks marks={anatomy.card.marks(item)} testID={testID} />
     : anatomy.card?.headerRight ? ownHeaderRight : (
@@ -299,10 +304,13 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   const boardReason = (board || previewCard) && present(reason) ? <Passive key="reason"><Slot value={reason} tone={previewCard ? 'muted' : undefined} /></Passive> : null;
   const place = anatomy.byline ? anatomy.byline(item) : anatomy.where?.(item);
   const placeUnderTitle = previewCard && !anatomy.card?.description && !hasDescription(description);
+  const footerLine = anatomy.card?.footer?.placement === 'line';
+  const factsFill = present(footer) && !footerLine;
   // Beside a footer control the facts take the line's remaining width and end in an ellipsis, so the control keeps
   // the facts' line instead of wrapping beneath them (lab session-orchestration G1, a phone's single column).
-  const facts = anatomy.card?.facts ? [...(boardReason ? [boardReason] : []), <Passive key="facts" grow fill={present(footer)}>{anatomy.card.facts(item)}</Passive>] : [
-    ...(placeUnderTitle ? [] : [place]).filter(present).map((value) => <Passive key="place" fill={present(footer)}><Slot value={value} tone="muted" /></Passive>),
+  const ownFacts = anatomy.card?.facts?.(item);
+  const facts = anatomy.card?.facts ? [...(boardReason ? [boardReason] : []), ...(present(ownFacts) ? [<Passive key="facts" grow fill={factsFill}>{ownFacts}</Passive>] : [])] : [
+    ...(placeUnderTitle ? [] : [place]).filter(present).map((value) => <Passive key="place" fill={factsFill}><Slot value={value} tone="muted" /></Passive>),
     ...(boardReason ? [boardReason] : []),
     ...[anatomy.signal?.(item), anatomy.agent?.(item), swapsAge ? null : age]
       .filter(present).map((value, index) => <Passive key={index} alignEnd={previewCard && index === 0}><Slot value={value} tone="muted" /></Passive>),
@@ -313,8 +321,14 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   return <HappierWidgetFrame frameStyle="card" placement="board" anatomy={previewCard ? 'previewItem' : 'item'} testID={testID === undefined ? undefined : `${testID}:chrome`}
     titleLines={props.titleLines}
     cardStyle={[boardCardStyle, { backgroundColor: palette.sheet, borderColor: palette.sheetBorder }, props.minHeight === undefined ? null : { minHeight: props.minHeight },
-      props.previewInset ? { paddingTop: props.previewInset } : null, props.fillsCell && Platform.OS === 'web' ? CELL_FILL_STYLE : null]}
-    mark={inlineMark ? undefined : mark} title={titleSuffix || anatomy.titleMeta ? <View pointerEvents="none" style={[card.lineStyle, { flexWrap: 'wrap' }]}>
+      props.flat ? flatCardStyle : null, props.previewInset ? { paddingTop: props.previewInset } : null, props.fillsCell && Platform.OS === 'web' ? CELL_FILL_STYLE : null]}
+    mark={inlineMark ? undefined : mark} title={board && (titleSuffix || anatomy.titleMeta) ? <View pointerEvents="none" style={card.lineStyle}>
+      {/* The meta stands at the title line's end, as in a list row; a long name shortens before it does. */}
+      {boardMark}
+      {pendingTitle ?? <HappierText variant="heading" tone="neutral" numberOfLines={1} accessibilityRole="header" style={shortenStyle}>{anatomy.title(item)}</HappierText>}
+      <Slot value={titleSuffix?.(item)} />
+      <View style={titleLineEndStyle}><Slot value={anatomy.titleMeta?.(item)} /></View>
+    </View> : titleSuffix || anatomy.titleMeta ? <View pointerEvents="none" style={[card.lineStyle, { flexWrap: 'wrap' }]}>
       {boardMark}
       {pendingTitle ?? <HappierText variant="heading" tone="neutral">{anatomy.title(item)}</HappierText>}
       <Slot value={titleSuffix?.(item)} />
@@ -329,13 +343,14 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
     source={anatomy.card?.description ? <Passive>{anatomy.card.description(item)}</Passive>
       : hasDescription(description) ? <Passive><HappierText variant="body" tone="secondary" numberOfLines={2} testID={testID === undefined ? undefined : `${testID}:description`}>{description}</HappierText></Passive>
       : placeUnderTitle && present(place) ? <Passive><Slot value={place} tone="muted" /></Passive> : null}
-    accessory={actionsCorner === null ? headerRight : <View pointerEvents="box-none" style={swapsAge && !actionsAtRest
+    accessory={actionsCorner === null || (!present(headerRight) && actionsCorner.height === 0) ? headerRight : <View pointerEvents="box-none" style={swapsAge && !actionsAtRest
       ? { minWidth: actionsCorner.height, alignItems: 'flex-end' }
       : { paddingEnd: actionsCorner.height, minWidth: 0 }}>{headerRight}</View>}
     facts={Array.isArray(facts) && facts.length === 0 ? null : facts}
-    footer={present(footer) ? <View pointerEvents="auto" style={footerControlStyle}>{footer}</View> : undefined}
+    footer={present(footer) ? <View pointerEvents={footerLine ? 'box-none' : 'auto'} style={footerLine ? footerLineStyle : footerControlStyle}>{footer}</View> : undefined}
     bodyStyle={body?.heightAtNormalText === undefined ? undefined : { minHeight: Math.ceil(body.heightAtNormalText * textScale) }}
-    overlay={props.selected ? <SelectedRing color={palette.selection} /> : null}
+    overlay={props.flat ? props.flat === 'last' ? null : <View pointerEvents="none" style={[flatDividerStyle, { backgroundColor: palette.rowDivider }]} />
+      : props.selected ? <SelectedRing color={palette.selection} /> : null}
   >{body ? <View pointerEvents="none" style={passiveBodyStyle}>{body.render(item)}</View> : null}</HappierWidgetFrame>;
 }
 
@@ -358,6 +373,14 @@ const passiveFillSlotStyle: HappierPortableStyle = { ...passiveGrowSlotStyle, fl
 const boardMarkStyle: HappierPortableStyle = { justifyContent: 'center', flexShrink: 0 };
 /** A card's own footer control ends its facts line, outside the open target beneath the card. */
 const footerControlStyle: HappierPortableStyle = { marginLeft: 'auto', flexShrink: 0 };
+/** A card's footer controls on a line of their own under its facts, from the text's own edge. */
+const footerLineStyle: HappierPortableStyle = { width: '100%', flexDirection: 'row' };
+/** Text at its own width that shortens when its line is full. */
+const shortenStyle: HappierPortableStyle = { minWidth: 0, flexShrink: 1 };
+const titleLineEndStyle: HappierPortableStyle = { marginLeft: 'auto', flexShrink: 0 };
+const flatCardStyle: HappierPortableStyle = { backgroundColor: 'transparent', borderWidth: 0 };
+const flatDividerStyle: HappierPortableStyle = { position: 'absolute', bottom: 0, left: HAPPIER_WIDGET_FRAME_METRICS.cardInsetPx,
+  right: HAPPIER_WIDGET_FRAME_METRICS.cardInsetPx, height: 1 };
 const passiveBodyStyle: HappierPortableStyle = { flexGrow: 1, minWidth: 0 };
 
 /** A title's ink on a row and on a dense card. */
@@ -450,6 +473,9 @@ function BoardCardRow<Item>(props: Readonly<{
   item: Item;
   anatomy: CollectionAnatomy<Item>;
   selected: boolean;
+  flat?: 'divided' | 'last';
+  /** A stacked Board's own card inset, from its content's side to the page column's edge. */
+  edge?: number;
   useRowActions?: CollectionProps<Item>['useRowActions'];
   useRowItem?: CollectionProps<Item>['useRowItem'];
 }>): ReactElement {
@@ -474,9 +500,9 @@ function BoardCardRow<Item>(props: Readonly<{
     {...actions} density="compact" showDivider={false} accessoryOutsidePressable contentBesidePressable
     accessibilityLabel={anatomy.accessibilityLabel(item)}
     accessibilityHint={anatomy.accessibilityHint?.(item)}
-    testID={anatomy.testID?.(item)} style={dense ? denseItemStyle : card.boardItemStyle}
+    testID={anatomy.testID?.(item)} style={dense ? denseItemStyle : props.edge === undefined ? card.boardItemStyle : { ...card.boardItemStyle, paddingHorizontal: props.edge }}
   >{dense ? <DenseBoardCard item={item} anatomy={anatomy} selected={props.selected} />
-    : <BoardCard item={item} anatomy={anatomy} selected={props.selected} board />}</List.Item>;
+    : <BoardCard item={item} anatomy={anatomy} selected={props.selected} board flat={props.flat} />}</List.Item>;
   const composed = <HappierCardActionsCornerContext.Provider value={actionsCorner}>{renderCollectionItemDestination(host, anatomy, item, row)}</HappierCardActionsCornerContext.Provider>;
   const above = dense ? anatomy.card?.above?.(item) : null;
   return <>{present(above) ? <View style={denseAboveStyle}>{above}</View> : null}{composed}</>;
@@ -499,6 +525,10 @@ function BoardColumn<Item>(props: Readonly<{
   style: HappierStyleProp;
   showHeader: boolean;
   pageScroll?: boolean;
+  /** Groups under one another: the header names what the group shares beside its title ("Tomorrow  Wed, Dec 3"). */
+  stacked?: 'cards' | 'flat';
+  /** From a stacked Board's content to the page column's own edge, where its cards stand. */
+  edge?: number;
   /** Present only when this column shares its containing page's physical scroller. */
   pageWidth?: number | null;
   testID?: string;
@@ -528,8 +558,11 @@ function BoardColumn<Item>(props: Readonly<{
   const { viewport, scrollRequest } = useHappierCollectionViewport(model, 'board', props.columnKey);
   const observeFocus = useCallback((key: string) => props.onFocusedKeyChange(key, viewport), [props.onFocusedKeyChange, viewport]);
   const selected = selectedKey !== null && section.items.some((item) => keyOf(item) === selectedKey) ? selectedKey : null;
+  const flat = props.stacked === 'flat';
+  const lastItem = section.items[section.items.length - 1];
+  const lastKey = flat && lastItem !== undefined ? keyOf(lastItem) : null;
   const renderItem = useCallback((item: Item) => <BoardCardRow item={item} anatomy={anatomy}
-    selected={keyOf(item) === selected} useRowActions={props.useRowActions} useRowItem={props.useRowItem} />, [anatomy, keyOf, props.useRowActions, props.useRowItem, selected]);
+    selected={keyOf(item) === selected} {...(flat ? { flat: keyOf(item) === lastKey ? 'last' as const : 'divided' as const } : {})} {...(props.edge === undefined ? {} : { edge: props.edge })} useRowActions={props.useRowActions} useRowItem={props.useRowItem} />, [anatomy, flat, props.edge, keyOf, lastKey, props.useRowActions, props.useRowItem, selected]);
   const control = useMemo<ListCollectionControl>(() => ({
     ownsSelectionRows: true,
     hideChrome: true,
@@ -546,7 +579,14 @@ function BoardColumn<Item>(props: Readonly<{
   const group = section.group;
   const content = <>
       {!props.showHeader || group === null || group.title === '' ? null : (
-        <View style={dense ? denseHeaderStyle : card.columnHeaderStyle}>
+        props.stacked ? <View style={[card.stackedHeaderStyle, { paddingHorizontal: STACKED_HEADER_INSET + (flat ? HAPPIER_WIDGET_FRAME_METRICS.cardInsetPx : props.edge ?? card.boardCardInsetX) }]}>
+          <HappierText variant="label" tone="secondary" numberOfLines={1} style={shortenStyle}>{group.title}</HappierText>
+          {/* What the group shares says more than its tally ("Next week  Thu, Dec 10"); a group without it counts its items. */}
+          {group.description === undefined
+            ? <HappierText variant="label" tone={HAPPIER_WORK_STATUS_SEMANTIC_TONE[group.tone ?? 'neutral'] === 'neutral' ? 'muted' : HAPPIER_WORK_STATUS_SEMANTIC_TONE[group.tone ?? 'neutral']}
+              tabularNumbers>{String(section.items.length)}</HappierText>
+            : <HappierText variant="meta" tone="secondary" numberOfLines={1} style={shortenStyle}>{group.description}</HappierText>}
+        </View> : <View style={dense ? denseHeaderStyle : card.columnHeaderStyle}>
           <View style={dense ? denseHeaderLineStyle : card.lineStyle}>
             {group.mark ?? null}
             <HappierText variant={dense ? 'body' : 'label'} {...(dense ? { numberOfLines: 1 } : {})}
@@ -570,7 +610,7 @@ function BoardColumn<Item>(props: Readonly<{
             accessibilityLabel={props.label}
             accessibilityPattern="grid"
             density="compact"
-            contentContainerStyle={dense ? props.pageScroll ? densePageListContentStyle : denseListContentStyle : card.boardListContentStyle}
+            contentContainerStyle={props.stacked ? undefined : dense ? props.pageScroll ? densePageListContentStyle : denseListContentStyle : card.boardListContentStyle}
             items={section.items}
             keyForItem={keyOf}
             renderItem={renderItem}
@@ -614,8 +654,11 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
   const { textScale, reducedMotion } = useHappierUiAccessibility();
   const sections = model.sections;
   const narrow = props.boardLayout === undefined && props.narrow;
-  const stacked = props.boardLayout === 'stacked';
+  const flat = props.boardLayout === 'stackedFlat';
+  const stacked = flat || props.boardLayout === 'stacked';
   const boardViewport = model.viewport('board');
+  // A Board that scrolls itself stands its cards on the edge its own search and filters stand on; one in a page keeps the page's.
+  const stackedEdge = flat ? 0 : props.pageScroll ? undefined : card.gap - (GUTTER - card.boardCardInsetX) - HAPPIER_PAGE_METRICS.cardFocusEdgePx;
   const stackedScroll = useRef<ScrollView | null>(null);
   const horizontalScroll = useRef<ScrollView | null>(null);
   // A caller's narrowest card sets the track (the card plus its insets); otherwise the compact track.
@@ -713,6 +756,7 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
         style={style}
         showHeader={showHeader}
         pageScroll={stacked}
+        {...(stacked ? { stacked: flat ? 'flat' as const : 'cards' as const, ...(stackedEdge === undefined ? {} : { edge: stackedEdge }) } : {})}
         pageWidth={stacked && props.pageScroll ? availableWidth : undefined}
         {...(props.testID === undefined ? {} : { testID: `${props.testID}:column:${columnKey}` })}
       />
@@ -720,7 +764,7 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
   };
 
   if (stacked) return <ScrollView ref={stackedScroll} scrollEnabled={!props.pageScroll} style={props.pageScroll ? undefined : fillStyle} contentContainerStyle={{ gap: card.gap,
-    paddingVertical: card.padding, paddingHorizontal: GUTTER - card.boardCardInsetX }}
+    paddingVertical: card.padding, paddingHorizontal: flat ? GUTTER - HAPPIER_WIDGET_FRAME_METRICS.cardInsetPx : GUTTER - card.boardCardInsetX }}
     scrollEventThrottle={16} onScroll={props.pageScroll ? undefined : event => { boardViewport.offsetRef.current = event.nativeEvent.contentOffset.y; }}>
     {sections.map((section, index) => columnFor(section, index, {}, true))}
   </ScrollView>;

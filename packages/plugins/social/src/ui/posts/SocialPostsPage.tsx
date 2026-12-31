@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import {
   Badge,
   Button,
@@ -8,6 +8,7 @@ import {
   EmptyState,
   ErrorState,
   HappierStatusDot,
+  Icon,
   LoadingState,
   PageHeader,
   resolveHappierViewportClass,
@@ -58,6 +59,7 @@ import {
   type SocialNetworkMark,
   type SocialPostIntents,
 } from './PostDetail.js';
+import { PagePostImages, PostImagesProvider, PostMediaStrip, usePagePostImages } from './postImages.js';
 import type { SocialDraftEntry } from '../surfaceData.js';
 import { SocialCalendar } from './SocialCalendar.js';
 import { SocialCampaigns, type SocialCampaignIntents } from './SocialCampaigns.js';
@@ -67,6 +69,7 @@ import {
   accountTitle,
   attentionWords,
   compactNumber,
+  groupDays,
   groupTitle,
   whenWords,
   type SocialClock,
@@ -147,6 +150,7 @@ type TabProps = SocialPostsPageProps &
     onConditions: (next: readonly SocialCondition[]) => void;
     /** A phone's width: lists lie flat (no card per item), details push, media sits full width. */
     narrow: boolean;
+    onPlacement: (placement: DetailPlacement) => void;
   }>;
 
 type ScreenLayoutEvent = Parameters<NonNullable<ScreenProps['onLayout']>>[0];
@@ -258,15 +262,36 @@ function accountFields(
   }];
 }
 
-function mediaLine(parts: readonly SocialPartFacts[]): string | null {
-  const names = parts
-    .flatMap((part) => part.media ?? [])
-    .map((media) =>
-      media.path.slice(
-        Math.max(media.path.lastIndexOf('/'), media.path.lastIndexOf('\\')) + 1,
-      ),
-    );
-  return names.length === 0 ? null : names.join(' · ');
+/** A card's few lines of the post, read on without the post's own line breaks. */
+const excerpt = (text: string | undefined): string => (text ?? '').replace(/\s+/gu, ' ').trim();
+
+const hasMedia = (parts: readonly SocialPartFacts[]): boolean => parts.some((part) => (part.media?.length ?? 0) > 0);
+
+/** When a post goes out, at the end of its card's title line. */
+function WhenMark(props: Readonly<{ value: string }>): ReactElement {
+  return (
+    <Row gap="xsmall" align="center">
+      <Icon name="calendar" size="small" tone="secondary" />
+      <Text variant="meta" tone="secondary" numberOfLines={1} value={props.value} />
+    </Row>
+  );
+}
+
+/** Where the open post stands: beside its list, or as a page of its own over it (a phone). */
+type DetailPlacement = 'beside' | 'pushed' | 'closed';
+
+function PlacedDetail(props: Readonly<{
+  pushed: boolean;
+  images: ReturnType<typeof usePagePostImages>;
+  onPlacement: (placement: DetailPlacement) => void;
+  children: ReactNode;
+}>): ReactElement {
+  const { onPlacement, pushed } = props;
+  useLayoutEffect(() => {
+    onPlacement(pushed ? 'pushed' : 'beside');
+    return () => onPlacement('closed');
+  }, [onPlacement, pushed]);
+  return <PagePostImages value={props.images}>{props.children}</PagePostImages>;
 }
 
 /** A card's recovery, in the card: the one or two verbs its state offers (DESIGN "pair every state with its next action"). */
@@ -332,6 +357,7 @@ function recovery(
 }
 
 function QueueTab(props: TabProps): ReactElement {
+  const images = usePagePostImages();
   const t = usePluginTranslation();
   const theme = usePluginTheme();
   const { clock, intents, networkMark } = props;
@@ -374,13 +400,19 @@ function QueueTab(props: TabProps): ReactElement {
   );
   const groups = useMemo(
     () => ({
-      axis: SOCIAL_QUEUE_GROUPS.map((key) => ({
-        key,
-        title: groupTitle(t, key),
-      })),
+      axis: SOCIAL_QUEUE_GROUPS.map((key) => {
+        const days = key === 'needsYou' ? undefined
+          : groupDays(props.queue.filter((post) => post.group === key).map((post) => post.scheduledAt), clock);
+        return {
+          key,
+          title: groupTitle(t, key),
+          ...(days === undefined ? {} : { description: days }),
+          ...(key === 'needsYou' ? { tone: 'attention' as const } : {}),
+        };
+      }),
       groupOf: (post: SocialQueuedPost) => post.group,
     }),
-    [t],
+    [clock, props.queue, t],
   );
   const matches = useCallback(
     (post: SocialQueuedPost) =>
@@ -410,19 +442,18 @@ function QueueTab(props: TabProps): ReactElement {
             })}
           </Badge>
         ) : null,
-      titleMeta: (post) => whenWords(t, post.scheduledAt, clock),
+      titleMeta: (post) => <WhenMark value={whenWords(t, post.scheduledAt, clock)} />,
       description: (post) => post.parts[0]?.text ?? null,
       card: {
         description: (post) => (
           <Text
             variant="body"
-            numberOfLines={3}
-            value={post.parts[0]?.text ?? ''}
+            numberOfLines={2}
+            value={excerpt(post.parts[0]?.text)}
             testID={`social.post.${post.id}.text`}
           />
         ),
         facts: (post) => {
-          const media = mediaLine(post.parts);
           const words =
             post.attention === null
               ? null
@@ -434,16 +465,10 @@ function QueueTab(props: TabProps): ReactElement {
                   post.account,
                   post.parts.length,
                 );
-          return (
-            <Stack gap="xsmall">
-              {media === null ? null : (
-                <Text
-                  variant="meta"
-                  tone="secondary"
-                  numberOfLines={1}
-                  value={media}
-                />
-              )}
+          return words === null && !hasMedia(post.parts) ? null : (
+            <Stack gap="small">
+              <PostMediaStrip parts={post.parts}
+                {...(post.attention?.kind === 'mediaMissing' ? { missingFile: post.attention.fileName } : {})} />
               {words === null ? null : (
                 <Row gap="xsmall" align="center">
                   <HappierStatusDot
@@ -466,8 +491,8 @@ function QueueTab(props: TabProps): ReactElement {
             </Stack>
           );
         },
-        // Every card keeps this height, so a queue with nothing to recover reserves none.
         ...(recovers ? { footer: {
+          placement: 'line' as const,
           render: (post: SocialQueuedPost) => recovery(t, post, intents),
           heightAtNormalText: RECOVERY_HEIGHT,
         } } : {}),
@@ -498,37 +523,16 @@ function QueueTab(props: TabProps): ReactElement {
         title: t('plugins.social.column.post', 'Post'),
         titleMeta: t('plugins.social.column.when', 'Goes out'),
       },
-      // A phone's flat row says the state first on its second line, then why; media follows as a third line.
-      ...(props.narrow
-        ? {
-            bylineLead: (post: SocialQueuedPost) => {
-              const words = post.attention === null ? null
-                : attentionWords(t, post.attention, post.scheduledAt, clock, post.account, post.parts.length);
-              return words === null ? null : <Text variant="meta" emphasis="medium" tone={words.tone} value={words.word} />;
-            },
-            byline: (post: SocialQueuedPost) => post.attention === null ? null
-              : attentionWords(t, post.attention, post.scheduledAt, clock, post.account, post.parts.length).reason,
-            listDetail: (post: SocialQueuedPost) => mediaLine(post.parts),
-          }
-        : {}),
     }),
-    [clock, intents, networkMark, props.narrow, recovers, t, theme],
-  );
-  const rowActions = useCallback(
-    (post: SocialQueuedPost) => {
-      const accessory = recovery(t, post, intents);
-      return accessory === null ? {} : { accessory, accessoryWraps: true };
-    },
-    [intents, t],
+    [clock, intents, networkMark, recovers, t, theme],
   );
   return (
     <Collection
       model={model}
       anatomy={anatomy}
       accessibilityLabel={t('plugins.social.queue', 'Queue')}
-      presentation={props.narrow ? 'list' : 'board'}
-      boardLayout="stacked"
-      {...(props.narrow ? { useRowActions: rowActions } : {})}
+      presentation="board"
+      boardLayout={props.narrow ? 'stackedFlat' : 'stacked'}
       detail="auto"
       minListWidth={MIN_LIST}
       minDetailWidth={MIN_DETAIL}
@@ -548,6 +552,7 @@ function QueueTab(props: TabProps): ReactElement {
         const partCount = (published ?? post)?.parts.length ?? 0;
         return {
           title: post ? accountTitle(post.account) : '',
+          ...(post ? { leading: networkMark(post.account.network, post.account.networkLabel) } : {}),
           subtitle:
             !post
               ? undefined
@@ -560,17 +565,17 @@ function QueueTab(props: TabProps): ReactElement {
                 : t('plugins.social.detail.post.subtitle', 'One post.'),
         };
       }}
-      renderDetail={() => {
+      renderDetail={(_key, { pushed }) => {
         const post = detailPost;
-        return !post ? null : <SocialDetailScroll key={post.id}><QueuedPostDetail
+        return !post ? null : <PlacedDetail pushed={pushed} images={images} onPlacement={props.onPlacement}><SocialDetailScroll key={post.id}><QueuedPostDetail
           post={post}
           published={published}
           clock={clock}
           intents={intents}
           mark={networkMark}
-          narrow={props.narrow}
+          narrow={pushed && props.narrow}
           agentEdit={published ? undefined : props.renderScheduledContext?.(post)}
-        /></SocialDetailScroll>;
+        /></SocialDetailScroll></PlacedDetail>;
       }}
       empty={
         <SurfaceState
@@ -646,6 +651,7 @@ const PUBLISHED_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
 };
 
 function PublishedTab(props: TabProps): ReactElement {
+  const images = usePagePostImages();
   const t = usePluginTranslation();
   const { clock, intents, networkMark } = props;
   const [openKey, setOpenKey] = useState<string | null>();
@@ -724,18 +730,19 @@ function PublishedTab(props: TabProps): ReactElement {
         description: (post) => (
           <Text
             variant="body"
-            numberOfLines={3}
-            value={post.parts[0]?.text ?? ''}
+            numberOfLines={2}
+            value={excerpt(post.parts[0]?.text)}
           />
         ),
-        facts: (post) => (
-          <Text
-            variant="meta"
-            tone="secondary"
-            numberOfLines={1}
-            value={publishedFacts(t, post, clock.locale)}
-          />
-        ),
+        facts: (post) => {
+          const facts = publishedFacts(t, post, clock.locale);
+          return facts === '' && !hasMedia(post.parts) ? null : (
+            <Stack gap="small">
+              <PostMediaStrip parts={post.parts} />
+              {facts === '' ? null : <Text variant="meta" tone="secondary" numberOfLines={1} value={facts} />}
+            </Stack>
+          );
+        },
       },
       accessibilityLabel: (post) =>
         [accountTitle(post.account), post.parts[0]?.text]
@@ -743,11 +750,8 @@ function PublishedTab(props: TabProps): ReactElement {
           .join(', '),
       testID: (post) => `social.published.${post.id}`,
       columnTitles: { title: t('plugins.social.column.post', 'Post') },
-      ...(props.narrow
-        ? { byline: (post: SocialPublishedPost) => publishedFacts(t, post, clock.locale) }
-        : {}),
     }),
-    [clock, networkMark, props.narrow, t],
+    [clock, networkMark, t],
   );
   const byKey = useMemo(
     () => new Map(props.published.map((post) => [post.recordId, post])),
@@ -758,8 +762,8 @@ function PublishedTab(props: TabProps): ReactElement {
       model={model}
       anatomy={anatomy}
       accessibilityLabel={t('plugins.social.published', 'Published')}
-      presentation={props.narrow ? 'list' : 'board'}
-      boardLayout="stacked"
+      presentation="board"
+      boardLayout={props.narrow ? 'stackedFlat' : 'stacked'}
       detail="auto"
       minListWidth={MIN_LIST}
       minDetailWidth={MIN_DETAIL}
@@ -779,14 +783,19 @@ function PublishedTab(props: TabProps): ReactElement {
       }}
       detailHeader={(key) => {
         const post = byKey.get(String(key));
-        return { title: post ? accountTitle(post.account) : '' };
+        return {
+          title: post ? accountTitle(post.account) : '',
+          ...(post ? { leading: networkMark(post.account.network, post.account.networkLabel) } : {}),
+        };
       }}
-      renderDetail={(key) => {
+      renderDetail={(key, { pushed }) => {
         const post = byKey.get(String(key));
         return post === undefined ? null : (
-          <SocialDetailScroll key={post.recordId}>
-            <PublishedPostDetail post={post} clock={clock} intents={intents} mark={networkMark} narrow={props.narrow} />
-          </SocialDetailScroll>
+          <PlacedDetail pushed={pushed} images={images} onPlacement={props.onPlacement}>
+            <SocialDetailScroll key={post.recordId}>
+              <PublishedPostDetail post={post} clock={clock} intents={intents} mark={networkMark} narrow={pushed && props.narrow} />
+            </SocialDetailScroll>
+          </PlacedDetail>
         );
       }}
       empty={
@@ -875,6 +884,7 @@ const replyEntryKey = ({ post, reply }: ReplyEntry) =>
   JSON.stringify([post.recordId, reply.postId, reply.id]);
 
 function RepliesTab(props: TabProps): ReactElement {
+  const images = usePagePostImages();
   const t = usePluginTranslation();
   const { clock, intents, networkMark } = props;
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -998,19 +1008,21 @@ function RepliesTab(props: TabProps): ReactElement {
         detailHeader={(key) => ({
           title: byKey.get(String(key))?.reply.author.name ?? '',
         })}
-        renderDetail={(key) => {
+        renderDetail={(key, { pushed }) => {
           const entry = byKey.get(String(key));
           return entry === undefined ? null : (
-            <SocialDetailScroll key={entry.post.recordId}>
-              <PublishedPostDetail
-                post={entry.post}
-                replyPostId={entry.reply.postId}
-                clock={clock}
-                intents={intents}
-                mark={networkMark}
-                narrow={props.narrow}
-              />
-            </SocialDetailScroll>
+            <PlacedDetail pushed={pushed} images={images} onPlacement={props.onPlacement}>
+              <SocialDetailScroll key={entry.post.recordId}>
+                <PublishedPostDetail
+                  post={entry.post}
+                  replyPostId={entry.reply.postId}
+                  clock={clock}
+                  intents={intents}
+                  mark={networkMark}
+                  narrow={pushed && props.narrow}
+                />
+              </SocialDetailScroll>
+            </PlacedDetail>
           );
         }}
         empty={readFailures.length === 0 ? (
@@ -1055,9 +1067,18 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
   const surface = useSurfaceContext();
   const [size, setSize] = useState<Readonly<{ width: number; height: number }> | null>(null);
   // Measured width decides; before the first measurement a phone platform stands in, so a phone never flashes cards.
-  const narrow = size === null
+  const compact = size === null
     ? surface.platform === 'ios' || surface.platform === 'android'
     : resolveHappierViewportClass(size) === 'compact';
+  // The host's details pane narrows this page to a column: the queue beside an open post keeps its cards, and keeps
+  // them until the closing pane has given the width back. A post over the page (a phone) is the page.
+  const [beside, setBeside] = useState(false);
+  const [pushed, setPushed] = useState(false);
+  const onPlacement = useCallback((placement: DetailPlacement) => {
+    setPushed(placement === 'pushed');
+    if (placement !== 'closed') setBeside(placement === 'beside');
+  }, []);
+  const narrow = compact && !beside;
   const onLayout = useCallback((event: ScreenLayoutEvent) => {
     const { width, height } = event.nativeEvent.layout;
     setSize(previous => previous?.width === width && previous.height === height ? previous : { width, height });
@@ -1099,7 +1120,8 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     if (!controlled) setLocalTab(chosen);
     onTabChange?.(chosen);
   }, [controlled, onTabChange]);
-  const header = (
+  const queueEmpty = tab === 'queue' && props.queue.length === 0;
+  const header = pushed ? null : (
     <PageHeader
       title={t('plugins.social.title', 'Social')}
       description={t(
@@ -1112,7 +1134,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
         : {
             actions: (
               <Row gap="small">
-                {tab === 'queue' && props.queue.length === 0 ? null : (
+                {queueEmpty ? null : (
                   <Button
                     title={t(
                       'plugins.social.action.draftWithAgent',
@@ -1126,6 +1148,8 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
                 {props.composer ? (
                   <Button
                     title={t('plugins.social.action.newPost', 'New post')}
+                    // An empty queue has one filled button: the one in its own state, which says what to do first.
+                    variant={queueEmpty && !props.historyState ? 'secondary' : 'primary'}
                     onPress={() => { setPosted(null); showComposer({}); }}
                     testID="social.newPost"
                   />
@@ -1171,6 +1195,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     conditions,
     onConditions: setConditions,
     narrow,
+    onPlacement,
   };
   if (composing && props.composer) {
     const composer = props.composer;
@@ -1206,9 +1231,9 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
       <RepliesTab {...shared} />
     ) : tab === 'queue' ? (draftStore && props.drafts ? (
       <Stack gap="medium" grow style={{ minHeight: 0 }}>
-        <SocialDrafts drafts={props.drafts} accounts={props.accounts}
+        {pushed ? null : <SocialDrafts drafts={props.drafts} accounts={props.accounts}
           onOpen={draft => { setPosted(null); showComposer({ initialDraft: draft }); }}
-          write={draftStore.write} />
+          write={draftStore.write} />}
         {queuePanel}
       </Stack>
     ) : queuePanel) : props.historyState ?? (tab === 'campaigns' ? (
@@ -1225,12 +1250,13 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
       <PublishedTab {...shared} />
     ));
   return (
+    <PostImagesProvider read={props.composer?.previewImage}>
     <Screen testID="social.posts" onLayout={onLayout}>
       {header}
       {props.feedback}
       {props.composerFailure}
       {connectionNotice}
-      {posted ? (
+      {posted && !pushed ? (
         <ContentInset>
           <Stack gap="small" testID="social.posted">
             <Row gap="small" align="center">
@@ -1271,6 +1297,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
         </ContentInset>
       ) : null}
       <Tabs
+        tabList={pushed ? 'host' : 'shown'}
         value={tab}
         onValueChange={onTab}
         ariaLabel={t('plugins.social.tabs', 'Posts')}
@@ -1307,5 +1334,6 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
         />
       </Tabs>
     </Screen>
+    </PostImagesProvider>
   );
 }

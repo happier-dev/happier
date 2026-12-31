@@ -47,7 +47,8 @@ import type { StoredAttachment } from '../../postRecords.js';
 import { hasPostContent } from '../../providers/partRequirements.js';
 import { readCampaignKeywordLists, useSocialRead, type SocialDraftEntry } from '../surfaceData.js';
 import { useDraftAutosave, type SocialDraftContent, type SocialDraftSlot, type SocialDraftStore } from './draftAutosave.js';
-import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
+import { ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
+import { imageKey, imageReceipt, mediaFileName, PostImage, type ImageReceipt, type ReadPostImage } from './postImages.js';
 import { SocialScheduleTime, useSocialScheduleTime, type ReadSocialSlot } from './SocialScheduleTime.js';
 import {
   accountTitle,
@@ -102,17 +103,6 @@ export type SocialComposerSubmission = Readonly<{
   handoff?: 'session';
 }>;
 
-type ImageReceipt = { artifactId: string; revision: NonNullable<StoredAttachment['artifactRevision']> };
-
-function imageReceipt(media: StoredAttachment): ImageReceipt | undefined {
-  return media.artifactId && media.artifactRevision && (media.mimeType === 'image/png' || media.mimeType === 'image/jpeg')
-    ? { artifactId: media.artifactId, revision: media.artifactRevision } : undefined;
-}
-
-function imageKey({ artifactId, revision }: ImageReceipt): string {
-  return JSON.stringify([artifactId, revision.bodyVersion, revision.headerVersion]);
-}
-
 export type SocialComposerIntents = Readonly<{
   /** Submit through the Social Actions under the person's Approval settings. */
   submit: (draft: SocialComposerDraft, tracked?: PublishComposeInput) => Promise<SocialComposerSubmission>;
@@ -130,7 +120,7 @@ export type SocialComposerIntents = Readonly<{
   draftStore?: SocialDraftStore;
   /** Verify a project file through `media/prepare`; `null` when it was refused (the owner says why). */
   prepareMedia?: (source: SocialMediaSource) => Promise<StoredAttachment | null>;
-  previewImage?: (receipt: ImageReceipt, signal: AbortSignal) => Promise<string | null>;
+  previewImage?: ReadPostImage;
   /** Leave the Composer; `posted` names what a fully settled submission sent. */
   close: (posted?: SocialComposerPosted) => void;
 }>;
@@ -662,7 +652,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   });
   /** A picture that came without a name of its own is called by its place. */
   const visualName = (path: string, index: number) => /^attachment\.\w+$/u.test(path)
-    ? t('plugins.social.compose.image', 'Image {number}', { number: index + 1 }) : fileName(path);
+    ? t('plugins.social.compose.image', 'Image {number}', { number: index + 1 }) : mediaFileName(path);
 
   const columnStyle = props.narrow ? { minWidth: 0 } : { flexBasis: 0, minWidth: 0 };
   const draftColumn = (
@@ -1265,8 +1255,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 renderMedia={media => {
                   const receipt = imageReceipt(media);
                   const uri = receipt && images.get(imageKey(receipt));
-                  return uri ? <Image source={{ uri }} resizeMode="contain" style={{ width: '100%', height: '100%' }}
-                    accessibilityRole="image" accessibilityLabel={media.altText || fileName(media.path)} /> : undefined;
+                  return uri ? <PostImage media={media} uri={uri} fit="contain" /> : undefined;
                 }}
                 parts={trackedPart ?? [
                   {
