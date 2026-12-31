@@ -5,8 +5,32 @@ import { pathToFileURL } from 'node:url';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import { readWorkspacePackages, resolveWorkspaceSource } from '../../../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import type { BundledPluginUiDeclaration } from '../../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.d.mts';
+import type { PluginHostBundledUiDeclaration } from './reader';
+import type { BundledPluginUiArtifactsModule } from './bundledPluginUiArtifactsLoader';
 
-const packaged = vi.hoisted(() => ({ bytes: new Uint8Array(), githubBytes: new Uint8Array(), githubAccountBytes: new Uint8Array(),
+type PackagedTriageAssets = {
+    bytes: Uint8Array<ArrayBufferLike>;
+    githubBytes: Uint8Array<ArrayBufferLike>;
+    githubAccountBytes: Uint8Array<ArrayBufferLike>;
+    channelsAccountBytes: Uint8Array<ArrayBufferLike>;
+    channelsGlanceBytes: Uint8Array<ArrayBufferLike>;
+    channelsGlanceHostModules: string[];
+    detailBytes: Uint8Array<ArrayBufferLike>;
+    pageBytes: Uint8Array<ArrayBufferLike>;
+    sessionEntriesBytes: Uint8Array<ArrayBufferLike>;
+    mountedBytes: Uint8Array<ArrayBufferLike>;
+    machineRpc: ReturnType<typeof vi.fn>;
+    readTriageDeclarationBytes: ReturnType<typeof vi.fn<() => Promise<void>>>;
+    investigationHostModules: string[];
+    nativeTaskSurfaceHostModules: string[];
+    tasksWidgetBytes: Uint8Array<ArrayBufferLike>;
+    latestWidgetBytes: Uint8Array<ArrayBufferLike>;
+    readTriageLatestWidgetBytes: ReturnType<typeof vi.fn<() => Promise<void>>>;
+    latestWidgetHostModules: string[];
+};
+
+const packaged = vi.hoisted((): PackagedTriageAssets => ({ bytes: new Uint8Array(), githubBytes: new Uint8Array(), githubAccountBytes: new Uint8Array(),
     channelsAccountBytes: new Uint8Array(), channelsGlanceBytes: new Uint8Array(), channelsGlanceHostModules: [] as string[], detailBytes: new Uint8Array(), pageBytes: new Uint8Array(), sessionEntriesBytes: new Uint8Array(), mountedBytes: new Uint8Array(),
     machineRpc: vi.fn(), readTriageDeclarationBytes: vi.fn(async () => {}), investigationHostModules: [] as string[],
     nativeTaskSurfaceHostModules: [] as string[], tasksWidgetBytes: new Uint8Array(), latestWidgetBytes: new Uint8Array(), readTriageLatestWidgetBytes: vi.fn(async () => {}), latestWidgetHostModules: [] as string[] }));
@@ -14,7 +38,7 @@ export { packaged };
 
 // Only packaged-asset IO is substituted. Compile the current authored Account
 // entry with its production compiler; admission, activation and dispatch stay real.
-export async function buildPackagedTriageCatalog(readGithubTriageDeclarationBytes?: () => Promise<void>) {
+export async function buildPackagedTriageCatalog(readGithubTriageDeclarationBytes?: () => Promise<void>): Promise<BundledPluginUiArtifactsModule> {
     const { resolve, join } = await import('node:path');
     const { compileUniversalPluginUiCommonJs } = await import('../../../../../../../packages/plugin-sdk/src/ui/build/universalCommonJsCompiler');
     const { readWorkspacePackages, packageNameOfSpecifier, resolveWorkspaceSource } = await import('../../../../../../../packages/cli-common/sourceRuntimeEntries.mjs');
@@ -127,7 +151,7 @@ export async function buildPackagedTriageCatalog(readGithubTriageDeclarationByte
         files: [{ relativePath: tasksPath, digest: computePluginUiArtifactSha256DigestV1(tasksWidget.bytes), byteSize: tasksWidget.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: tasksWidget.esbuildVersion }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
     const artifactGraphs = [artifact, detailArtifact, pageArtifact, mountedArtifact, sessionEntriesArtifact, latestArtifact, tasksArtifact];
-    const uiDeclaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: manifest.displayName,
+    const uiDeclaration: BundledPluginUiDeclaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: typeof manifest.displayName === 'string' ? manifest.displayName : manifest.displayName.fallback,
         packageName: '@happier-dev/plugins-triage', normalizedManifest: manifest, artifactGraphs,
         collectionContracts,
         entriesById: projectPluginPortableUiDeclarationsV1(manifest, artifactGraphs),
@@ -163,9 +187,18 @@ export async function buildPackagedTriageCatalog(readGithubTriageDeclarationByte
         entry: githubAccountPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: githubAccountPath, bytes: githubAccountCompiled.bytes }]),
         files: [{ relativePath: githubAccountPath, digest: computePluginUiArtifactSha256DigestV1(githubAccountCompiled.bytes), byteSize: githubAccountCompiled.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0' });
-    const githubDeclaration = { pluginId: githubManifest.id, pluginVersion: githubManifest.version, displayName: githubManifest.displayName,
+    const githubCollectionContracts = githubManifest.contributes.accountCollections.map(contribution => {
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId: githubManifest.id, contribution });
+        return { pluginId: contract.pluginId, collectionId: contract.collectionId,
+            schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest };
+    });
+    const githubDeclaration: BundledPluginUiDeclaration = { pluginId: githubManifest.id, pluginVersion: githubManifest.version, displayName: typeof githubManifest.displayName === 'string' ? githubManifest.displayName : githubManifest.displayName.fallback,
         packageName: '@happier-dev/plugins-scm-github', normalizedManifest: githubManifest, artifactGraphs: [githubArtifact, githubAccountArtifact],
-        entriesById: projectPluginPortableUiDeclarationsV1(githubManifest, [githubArtifact, githubAccountArtifact]) };
+        entriesById: projectPluginPortableUiDeclarationsV1(githubManifest, [githubArtifact, githubAccountArtifact]),
+        declaredExecution: {
+            daemonActions: githubManifest.contributes.actions?.some(action => !action.execution || action.execution.target === 'daemon') === true,
+            contributionPoints: (githubManifest.contributes.pluginContributionPoints?.length ?? 0) > 0,
+        }, collectionContracts: githubCollectionContracts };
     const channelsManifestSource = '../../../../../../../packages/plugins/channels/src/manifest';
     const channelsModule = await vi.importActual<Readonly<{ PLUGIN_MANIFEST: unknown }>>(channelsManifestSource);
     const channelsManifest = PluginPortableReleaseManifestV1Schema.parse(channelsModule.PLUGIN_MANIFEST);
@@ -196,7 +229,7 @@ export async function buildPackagedTriageCatalog(readGithubTriageDeclarationByte
         files: [{ relativePath: glancePath, digest: computePluginUiArtifactSha256DigestV1(channelsGlance.bytes), byteSize: channelsGlance.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: channelsGlance.esbuildVersion }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
     const channelsArtifacts = [channelsArtifact, glanceArtifact];
-    const channelsDeclaration = { pluginId: channelsManifest.id, pluginVersion: channelsManifest.version, displayName: channelsManifest.displayName,
+    const channelsDeclaration: BundledPluginUiDeclaration = { pluginId: channelsManifest.id, pluginVersion: channelsManifest.version, displayName: typeof channelsManifest.displayName === 'string' ? channelsManifest.displayName : channelsManifest.displayName.fallback,
         packageName: '@happier-dev/plugins-channels', normalizedManifest: channelsManifest, artifactGraphs: channelsArtifacts,
         collectionContracts: channelsManifest.contributes.accountCollections.map(contribution => {
             const contract = normalizePluginAccountCollectionContractV1({ pluginId: channelsManifest.id, contribution });
@@ -205,7 +238,7 @@ export async function buildPackagedTriageCatalog(readGithubTriageDeclarationByte
         }),
         entriesById: projectPluginPortableUiDeclarationsV1(channelsManifest, channelsArtifacts),
         declaredExecution: { daemonActions: true, contributionPoints: true } };
-    const lazyDeclarations: import('./reader').PluginHostBundledUiDeclaration[] = [githubDeclaration, channelsDeclaration].map(declaration => ({
+    const lazyDeclarations: PluginHostBundledUiDeclaration[] = [githubDeclaration, channelsDeclaration].map(declaration => ({
         ...declaration, normalizedManifest: undefined, presentationManifest: declaration.normalizedManifest,
         loadDeclaration: async () => declaration,
     }));
