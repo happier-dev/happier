@@ -1187,14 +1187,14 @@ marker reopens that result. Quoted source and the request controller remain
 memory-only while their pane lives: after a reload, reopen from the source
 answer if the retained request is unavailable.
 
-In unreleased 0.3 source, an encrypted person can ask one reviewer on somebody else's
-computer. Its Session starts without the person's sign-in and brings the key of this one
+In unreleased 0.3 source, an encrypted person can ask reviewers on somebody else's
+computer. Each Session starts without the person's sign-in and brings the key of this one
 Discussion ([Encryption](encryption.md)). The sheet says before Post which computer gets
 the Discussion. The computer's service brings a question into the Session, the Session's
 own process returns the final answer, and the Home admits both only while the Session
 takes part. A repeated return keeps the same message id. If the process ends between the
 end of a turn and the return, that answer stays in the Session and the reviewer shows as
-stopped. If only its connection is down then, the end of its next turn returns it. Several reviewers there are refused in the preview. A Session
+stopped. If only its connection is down then, the end of its next turn returns it. A Session
 that the person invites later in the App gets the key with the invitation. One that an
 Agent invited has no key: the Discussion says so and names the next step. A question from another
 Agent arrives with the Agent and turn that asked, which the Home compares with the
@@ -1814,14 +1814,19 @@ readiness/setup owners. A model choice retains its reviewed launch and participa
 slot through preview, Ask and retry; selecting or previewing it does not create a
 Session. Late setup from a retired Home/Account must not become a reviewer choice.
 
-One reviewer receives the ordinary U2 addressed question after an unaddressed
+A reviewer receives the ordinary U2 addressed question after an unaddressed
 anchored quote. Create, quote and question keep distinct retained retry ids;
 uncertain responses retry those identities and current admission, not a new
-Discussion or model slot. In current development source, multiple reviewers use
+Discussion or model slot. In current development source, several reviewers use
 `builtin:fresh-opinions` through ordinary `workflow.run.start`, with the committed
-Discussion question as the origin. Ask carries the selected Machine/folder in the
-`project` operand; missing placement is refused before any grant or creation.
-Retry retains that placement and the existing question identities. The controller
+Discussion question as the origin, when Ask carries a Machine/folder in the
+`project` operand. Without one the question itself addresses each reviewer and
+no Workflow starts; `readSecondOpinionWorkflowTargetV1` decides which. The sheet
+offers only computers that are not known to be off and that open Sessions which
+already exist. A computer that starts this person's Sessions without their
+sign-in (`access.sessionStart`), also their own Restricted one, opens only those
+its own Run started. When there is none the sheet shows no Where and sends no
+`project`. Retry retains that placement and the existing question identities. The controller
 and optional committed-answer opener are data bindings; rendered L7 composition
 and loaded desktop/phone validation are
 still integration work, not released availability. The separate background

@@ -210,22 +210,25 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
         await expect(publish({ runId: run.id, invocation: accepted })).rejects.toThrow('workflow_discussion_publication_unavailable');
     });
 
-    it('publishes an accepted Workflow Session return through its owning Machine after the receiver exits', async () => {
+    it.each([['the same Machine', 'finished'], ['another Machine', 'finished'], ['the same Machine', 'approved'], ['another Machine', 'approved']] as const)('publishes an accepted Workflow Session return through the Machine its Run is assigned to after the receiver exits (Session on %s, answer %s)', async (host, answer) => {
+        const approved = answer === 'approved';
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
             metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
+        const other = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}', active: false } });
-        await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'opaque' } });
+        await db.accessKey.create({ data: { accountId: owner.id, machineId: host === 'another Machine' ? other.id : machine.id, sessionId: session.id, data: 'opaque' } });
         const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: { creationLocalId: randomUUID(),
             titleContent: { t: 'plain', v: { v: 1, title: 'Retained Workflow return' } }, firstMessage: { localId: randomUUID(),
                 content: content('Question'), mentionedAccountIds: [] } } });
         if (!created.ok) throw new Error(created.error);
         const discussionId = created.value.discussion.id;
         expect(await inviteDiscussionParticipant({ actorAccountId: owner.id, authentication, discussionId,
-            request: { participant: { kind: 'session', sessionId: session.id }, answerPolicy: 'when_addressed' } })).toMatchObject({ ok: true });
+            request: { participant: { kind: 'session', sessionId: session.id }, answerPolicy: approved ? 'drafts_for_approval' : 'when_addressed' } })).toMatchObject({ ok: true });
         const run = await db.automationRun.create({ data: { accountId: owner.id, originKind: 'direct', causeKind: null,
             scheduledAt: new Date(), dueAt: new Date(), state: 'cancelled', workflowCustodyState: 'pending',
-            workflowAcceptedSnapshotEnvelope: 'accepted-by-workflow-owner' } });
+            workflowAcceptedSnapshotEnvelope: 'accepted-by-workflow-owner', assignments: { create: { machineId: machine.id } } } });
         const invocation = await db.workflowRunInvocation.create({ data: { runId: run.id, sequence: 1n, memberOrdinal: 0n,
             lifecycle: 'completed', contentEnvelope: 'accepted-result-owned-by-workflow' } });
         const workflow = { purpose: 'invocation' as const, runId: run.id, invocationRecordId: invocation.id };
@@ -240,22 +243,47 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
                 acceptedTurnId, outcome: { kind: 'answer', result: { sessionId: session.id, messageId: 'accepted-final' } } } } });
         const replyReturn = { serverId: 'home', requestLocalId, acceptedTurnId,
             workflow: { runId: run.id, invocationRecordId: invocation.id, invocationAttempt: '0' } };
+        const artifactId = randomUUID();
+        if (approved) await db.artifact.create({ data: { id: artifactId, accountId: owner.id,
+            kind: deriveArtifactStoredKindV1({ kind: APPROVAL_ARTIFACT_KINDS_V1.builtIn }), approvalSessionId: session.id,
+            header: new Uint8Array([0]), body: new Uint8Array([0]), dataEncryptionKey: new Uint8Array([0]) } });
         const publication = { v: 1 as const, sessionId: session.id, discussionId, terminalReturn: true as const, replyReturn,
+            ...(approved ? { draftReview: { artifactId, decidingAccountId: owner.id } } : {}),
             request: buildDiscussionMutationRequestBodyV1({ kind: 'post',
                 localId: deriveSessionMessageReplyReturnLocalIdV1({ sessionId: session.id, localId: requestLocalId, acceptedTurnId }),
                 content: content('Accepted answer'), authoredContent: { v: 1, parts: [{ t: 'text', text: 'Accepted answer' }] },
                 mentionedAccountIds: [], replyTarget: { kind: 'message', messageId: discussion.messageId } }) };
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
-            authAuthority: 'present_user', [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId } }),
-            { handshake: { auth: { token } } });
-        machineUpdateHandler(owner.id, socket as never, options);
-        const publish = async (body: unknown = publication, machineId = machine.id) => {
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const strangers = await db.machine.create({ data: { id: randomUUID(), accountId: stranger.id, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
+        const strangersToken = await auth.createToken(stranger.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const connect = (as: typeof machine, bearer = token) => {
+            const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: as.id,
+                authAuthority: 'present_user', [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: as.installationId } }),
+                { handshake: { auth: { token: bearer } } });
+            machineUpdateHandler(as.accountId, socket as never, options);
+            return socket;
+        };
+        const socket = connect(machine), otherSocket = connect(other);
+        const publish = async (body: unknown = publication, machineId = machine.id, from = socket) => {
             let result: unknown;
-            await getSocketHandler(socket, DISCUSSION_AGENT_POST_EVENT_V1)({ v: 2, operation: 'terminal_return', machineId, publication: body },
+            await getSocketHandler(from, DISCUSSION_AGENT_POST_EVENT_V1)({ ...(approved ? { v: 1, operation: 'approved_replay' } : { v: 2, operation: 'terminal_return' }), machineId, publication: body },
                 (value: unknown) => { result = value; });
             return DiscussionAgentApprovedReplayResponseV1Schema.parse(result);
         };
+        // Hosting the Session isn't enough: the Run isn't assigned to this Machine.
+        expect(await publish(publication, other.id, otherSocket)).toMatchObject({ ok: false, error: 'discussion_post_denied' });
+        // Nor is an assignment to somebody else's Machine.
+        await db.automationRunAssignment.create({ data: { runId: run.id, machineId: strangers.id } });
+        expect(await publish(publication, strangers.id, connect(strangers, strangersToken))).toMatchObject({ ok: false, error: 'discussion_post_denied' });
+        // The step still works, or a later attempt replaced this one.
+        for (const [now, back] of [[{ lifecycle: 'running' }, { lifecycle: 'completed' }], [{ attempt: 1n }, { attempt: 0n }]] as const) {
+            await db.workflowRunInvocation.update({ where: { id: invocation.id }, data: now });
+            expect(await publish()).toMatchObject({ ok: false, error: 'discussion_post_denied' });
+            await db.workflowRunInvocation.update({ where: { id: invocation.id }, data: back });
+        }
+        expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(1);
         const first = await publish();
         expect(first).toMatchObject({ ok: true, value: { message: { producerV1: { kind: 'agent', sessionId: session.id,
             replyReturn: { workflow: replyReturn.workflow } } } } });
@@ -271,7 +299,7 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
         expect(await publish(publication, randomUUID())).toMatchObject({ ok: false, error: 'discussion_machine_identity_mismatch' });
         expect(await setDiscussionParticipantPolicy({ actorAccountId: owner.id, authentication, discussionId,
             request: { participant: { kind: 'session', sessionId: session.id }, answerPolicy: 'drafts_for_approval' } })).toMatchObject({ ok: true });
-        expect(await publish()).toMatchObject({ ok: false, error: 'discussion_post_denied' });
+        expect(await publish()).toMatchObject(approved ? { ok: true } : { ok: false, error: 'discussion_post_denied' });
         expect(await setDiscussionParticipantPolicy({ actorAccountId: owner.id, authentication, discussionId,
             request: { participant: { kind: 'session', sessionId: session.id }, answerPolicy: 'when_addressed' } })).toMatchObject({ ok: true });
         expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ active: false, publisherGeneration: 0n });

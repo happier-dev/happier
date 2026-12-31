@@ -288,8 +288,8 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
         // A computer that never registered an installation still starts over the older route.
         if (admission.kind === 'admitted' || admission.diagnostic?.reason === 'machine_installation_missing') continue;
         if (admission.code !== PQ_ACCOUNT_FOREIGN_MACHINE) return discussionFailure(admission.code);
-        // One reviewer starts there without this person's sign-in. Several answer through a Workflow, which has no such start.
-        if (input.askedInApp && request.reviewers.length === 1 && (await resolveMachineAdmissionInTx(tx, { actorAccountId: input.actorAccountId,
+        // The person's App starts each reviewer there without their sign-in.
+        if (input.askedInApp && (await resolveMachineAdmissionInTx(tx, { actorAccountId: input.actorAccountId,
             machineId, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requesterStart: { kind: 'session', signIn: 'account', startsWithoutSignIn: true } })).kind === 'admitted') continue;
         foreignMachineIds.add(machineId);
     }

@@ -1,6 +1,6 @@
 import { DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionInviteResultV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema,
   type DiscussionCreateInputV1 } from '../../discussions/actions.js';
-import { DiscussionSecondOpinionStartInputV1Schema, projectConfirmedSecondOpinionParticipantsV1, readDiscussionSecondOpinionReviewerLaunchV1, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
+import { DiscussionSecondOpinionStartInputV1Schema, projectConfirmedSecondOpinionParticipantsV1, readDiscussionSecondOpinionReviewerLaunchV1, type DiscussionSecondOpinionStartInputV1, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
 import { DiscussionSecondOpinionPreviewResponseV1Schema, isDiscussionReviewerOnForeignMachineRefusedV1, resolveDiscussionSecondOpinionSourceGrantsV1, type DiscussionSecondOpinionPreviewInputV1,
   type DiscussionSecondOpinionPreviewV1, type DiscussionSecondOpinionSourceV1 } from '../../discussions/secondOpinion.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
@@ -73,13 +73,21 @@ export function prepareAnchoredDiscussionCreateV1(input: Readonly<{
   });
 }
 
-/** Mentions create the ordinary U2 addressed occurrence for each person and for a single reviewer. The quote is their exact parent. */
+/** Several reviewers answer in one Workflow where the asker names a computer and folder for it. Without one, the question itself asks each of them. */
+export function readSecondOpinionWorkflowTargetV1(request: Pick<DiscussionSecondOpinionStartInputV1, 'reviewers' | 'project'>,
+  target: ActionExecutorContext['externalActionTarget']): ActionExecutorContext['externalActionTarget'] {
+  if (request.reviewers.length < 2) return undefined;
+  if (request.project) return { kind: 'machine', machineId: request.project.machineId, project: request.project };
+  return target?.kind === 'machine' && target.project ? target : undefined;
+}
+
+/** Mentions create the ordinary U2 addressed occurrence for each person and each reviewer. The quote is their exact parent. */
 export function prepareSecondOpinionQuestionV1(input: Readonly<{
-  discussionId: string; sessionId?: string; participants?: DiscussionCreateInputV1['participants'];
+  discussionId: string; sessionIds?: readonly string[]; participants?: DiscussionCreateInputV1['participants'];
   question: string; questionLocalId: string; quoteMessageId: string;
 }>) {
   const addressed = [...(input.participants ?? []),
-    ...(input.sessionId ? [{ kind: 'session' as const, sessionId: input.sessionId }] : [])];
+    ...(input.sessionIds ?? []).map(sessionId => ({ kind: 'session' as const, sessionId }))];
   return DiscussionPostInputV1Schema.parse({ discussionId: input.discussionId, localId: input.questionLocalId,
     content: { v: 1, parts: addressed.length === 0 ? [{ t: 'text', text: input.question }]
       : addressed.flatMap((participant, index) => [{ t: 'mention', participant },
@@ -148,11 +156,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
   if (authored.publisherSessionId !== undefined && authored.publisherSessionId !== actualPublisher) return failure('discussion_post_denied');
   const request = { ...authored, ...(actualPublisher ? { publisherSessionId: actualPublisher } : {}) };
   const draftDigest = request.intent === 'ask' ? computeActionInputApprovalDigestV1('discussion.second_opinion.start', request) : null;
-  const multiple = request.reviewers.length > 1;
-  const workflowContext = request.project ? { ...context, externalActionTarget: { kind: 'machine' as const,
-    machineId: request.project.machineId, project: request.project } } : context;
-  if (multiple && request.intent === 'ask' && (workflowContext.externalActionTarget?.kind !== 'machine'
-    || !workflowContext.externalActionTarget.project)) return failure('target_unavailable');
+  const workflowTarget = readSecondOpinionWorkflowTargetV1(request, context.externalActionTarget);
   const sourceServerId = request.source.kind === 'session' ? request.source.message.session.serverId : request.source.passage.ref.serverId;
   if (!context.serverId || !sourceServerId || !sameHome(sourceServerId, context.serverId) || request.reviewers.some(({ selection }) => !sameHome(
     selection.kind === 'session' ? selection.session.serverId
@@ -258,16 +262,17 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     sessionIds.push(sessionId);
     }
     stage = 'ask';
-    // Several reviewers answer through Fresh opinions; the people asked beside them are addressed here.
+    // Reviewers in Fresh opinions get the question from that Workflow; everybody else asked is addressed here.
     const question = prepareSecondOpinionQuestionV1({ discussionId: discussion.discussionId, participants: request.participants,
-      ...(multiple ? {} : { sessionId: sessionIds[0] }), question: request.question,
+      ...(workflowTarget ? {} : { sessionIds }), question: request.question,
       questionLocalId: request.retry.questionLocalId, quoteMessageId: resource.data.firstMessage.id });
     const asked = await child('discussion.post', question, context);
     if (!asked.ok) return pending(asked);
     const message = DiscussionPostResultV1Schema.safeParse(asked.result);
     if (!message.success || !sameStrictJsonValue(message.data.message.messageRef.discussion, discussion)) return pending('invalid_action_output');
-    if (multiple) {
+    if (workflowTarget) {
       stage = 'workflow';
+      const workflowContext = { ...context, externalActionTarget: workflowTarget };
       const runId = deriveWorkflowReplacementId(['discussion.second_opinion', discussion, request.retry.questionLocalId]);
       const workflowInput = { runId, source: { kind: 'catalog', workflow: 'builtin:fresh-opinions' },
         inputs: { question: request.question, participants: sessionIds.map(sessionId => ({ kind: 'session', session: { serverId: discussion!.serverId, sessionId } })) },

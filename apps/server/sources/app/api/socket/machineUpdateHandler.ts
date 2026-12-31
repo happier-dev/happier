@@ -592,7 +592,8 @@ export function machineUpdateHandler(
                 // The installed owner replays a reviewed body or an accepted
                 // Workflow original; neither impersonates a live Session publisher.
                 const admission = await admitInstalledDiscussionPublisherInTx(tx, { accountId: userId, machineId, installationId,
-                    source: { sessionId: reviewedPublication.sessionId, sourceSession: reviewedPublication.sourceSession },
+                    source: { sessionId: reviewedPublication.sessionId, sourceSession: reviewedPublication.sourceSession,
+                        workflowRunId: reviewedPublication.replyReturn?.workflow?.runId },
                     lockAuthority: true });
                 if (!admission.ok) return null;
                 return postPreparedDiscussionMessageInTx(tx, append);

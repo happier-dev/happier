@@ -364,7 +364,7 @@ it('retries the same Second-opinion ask after the source grant commits without i
     expect(thread.messages.map(row => row.localId)).toEqual([retry.quoteLocalId, retry.questionLocalId]);
 });
 
-it.each([false, true])('carries selected Workflow placement to multi-reviewer admission and refuses its absence before creation (project=%s)', async withProject => {
+it.each([false, true])('makes the Discussion and invites the first of several reviewers, with and without a place for a Workflow (project=%s)', async withProject => {
     const { serverId, source, preview } = await sourceHome();
     const reviewers = ['a', 'b'].map(sessionId => ({
         selection: { kind: 'session' as const, session: { serverId, sessionId } },
@@ -387,15 +387,12 @@ it.each([false, true])('carries selected Workflow placement to multi-reviewer ad
     expect(controller.getSnapshot().preview?.preview).toEqual(selectedPreview);
     await controller.ask({ project: withProject ? { machineId: 'review-machine', directory: '/selected/review' } : null });
     expect(controller.getSnapshot().result).toMatchObject({ operation: 'second_opinion',
-        outcome: withProject ? { kind: 'succeeded', value: { status: 'pending', stage: 'invite', errorCode: 'discussion_access_forbidden' } }
-            : { kind: 'failed', errorCode: 'target_unavailable' } });
-    expect(homes.requestsFor('/v1/discussions').filter(row => row.input !== null)).toHaveLength(withProject ? 1 : 0);
-    if (withProject) {
-        await controller.retry();
-        expect(controller.getSnapshot().result).toMatchObject({ outcome: { kind: 'succeeded', value: {
-            status: 'pending', stage: 'invite', errorCode: 'discussion_access_forbidden',
-        } } });
-    }
+        outcome: { kind: 'succeeded', value: { status: 'pending', stage: 'invite', errorCode: 'discussion_access_forbidden' } } });
+    expect(homes.requestsFor('/v1/discussions').filter(row => row.input !== null)).toHaveLength(1);
+    await controller.retry();
+    expect(controller.getSnapshot().result).toMatchObject({ outcome: { kind: 'succeeded', value: {
+        status: 'pending', stage: 'invite', errorCode: 'discussion_access_forbidden',
+    } } });
 });
 
 it('lets a reviewer who could not join be exchanged, and still makes one Discussion with one question', async () => {

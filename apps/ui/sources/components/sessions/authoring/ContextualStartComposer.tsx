@@ -55,6 +55,8 @@ export type ContextualStartComposerInput = Omit<WhoInput, 'onChoose'> & Readonly
     showWhere: boolean;
     onProject: (project: WorkflowProjectTargetV1 | null) => void;
     initialTarget?: WorkflowProjectTargetV1;
+    /** The only computers Where offers, for a host that takes fewer than all. */
+    whereMachines?: Parameters<typeof useDiscussionWorkflowProject>[3];
 }>;
 
 /** Discovery for the full participant flow. Run supplies its already-owned choices instead. */
@@ -89,7 +91,7 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
         ...(named.directory.kind === 'path' ? { directory: named.directory.path } : {}) };
     const who = useExecutableParticipantSectionsFromDiscovery({ ...input, place, query: input.query ?? query,
         takesPresets: input.startAs?.kinds.includes('preset') }, discovery);
-    const where = useDiscussionWorkflowProject(input.accountLifetime, input.enabled && input.showWhere, input.initialTarget);
+    const where = useDiscussionWorkflowProject(input.accountLifetime, input.enabled && input.showWhere, input.initialTarget, input.whereMachines);
     const { onProject } = input;
     React.useEffect(() => {
         if (input.enabled && input.showWhere) onProject(where.project && isWorkflowProjectTarget(where.project) ? where.project : null);

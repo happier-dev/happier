@@ -256,7 +256,7 @@ it('replays the exact reviewed audience of an approved first Task comment', asyn
   }
 });
 
-it('posts an approved second opinion question only to the reviewer the person approved', async () => {
+it('posts an approved second opinion question only to the reviewers the person approved', async () => {
   const accountId = 'account', serverId = 'local-profile', serverIdentityId = 'srv_discussion_home', machineId = 'machine';
   const sessionId = 'cmv3discussionparticipant', reviewerSessionId = 'cmv3addedreviewer', participantSlotId = 'reviewer-slot', artifactId = 'approval';
   const accountActor = { v: 1 as const, accountId, profile: null };
@@ -264,7 +264,7 @@ it('posts an approved second opinion question only to the reviewer the person ap
   const retry = { creationLocalId: 'opinion-create', quoteLocalId: 'opinion-quote', questionLocalId: 'opinion-question' };
   const selectedQuote = '```\n  alder,\n    birch,\n```';
   const created = prepareAnchoredDiscussionCreateV1({ source, title: 'Second look', quote: selectedQuote, ...retry });
-  const question = prepareSecondOpinionQuestionV1({ discussionId: 'discussion', sessionId: reviewerSessionId, question: 'Check this answer',
+  const askedOf = (sessionIds: readonly string[]) => prepareSecondOpinionQuestionV1({ discussionId: 'discussion', sessionIds, question: 'Check this answer',
     questionLocalId: retry.questionLocalId, quoteMessageId: 'quote' });
   const placement = { executionTarget: { serverId, machineId }, directory: { kind: 'path' as const, path: '/work' } };
   const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'acme.agents', localId: 'reviewer' } };
@@ -305,8 +305,12 @@ it('posts an approved second opinion question only to the reviewer the person ap
   if (!address || typeof address === 'string') throw new Error('Missing fixture Home address');
   const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
   const sessionInputSource = { sourceSessionId: sessionId, sourceTurnId: 'original-turn', sourceInputId: 'original-input', via: 'action' as const };
-  const request = DiscussionAgentPostRequestV1Schema.parse({ v: 1, sessionId, discussionId: 'discussion', request: { localId: question.localId,
-    content: { t: 'plain', v: question.content }, mentionedAccountIds: [], mentionedSessionIds: [reviewerSessionId], replyTarget: question.replyTarget } });
+  const askingRequest = (sessionIds: readonly string[]) => {
+    const question = askedOf(sessionIds);
+    return DiscussionAgentPostRequestV1Schema.parse({ v: 1, sessionId, discussionId: 'discussion', request: { localId: question.localId,
+      content: { t: 'plain', v: question.content }, mentionedAccountIds: [], mentionedSessionIds: sessionIds, replyTarget: question.replyTarget } });
+  };
+  const request = askingRequest([reviewerSessionId]);
   const verify = (launch: Record<string, unknown>, publication: typeof request | ReturnType<typeof DiscussionAgentCreateRequestV1Schema.parse> = request) => {
     stored = launch;
     return readApprovedDiscussionPublication({ artifactId, request: publication, credentials: { token, encryption: null }, sessionId, serverId,
@@ -315,20 +319,23 @@ it('posts an approved second opinion question only to the reviewer the person ap
         semanticRole: 'assistant', kind: 'text', text: 'Source answer', truncated: false }], hasMore: false, nextCursor: null,
         diagnostics: { rawRowsScanned: 1, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 } } }) });
   };
-  for (const [name, selection, launch] of [
+  for (const [name, selection, launch, secondSessionId, project] of [
+    ['two reviewers', { kind: 'model' as const, launch: { ...placement, agentTarget } }, readOnly, 'cmv3secondreviewer'],
+    ['two reviewers in a Workflow', { kind: 'model' as const, launch: { ...placement, agentTarget } }, readOnly, 'cmv3secondreviewer', { machineId, directory: '/work' }],
     ['no permission named', { kind: 'model' as const, launch: { ...placement, agentTarget } }, readOnly],
     ['a Preset', { kind: 'model' as const, launch: { ...placement, agentTarget, profileId: 'reader' } }, { ...readOnly, profileId: 'reader', roleId: 'release-reader' }],
     ['a saved choice', { kind: 'agent' as const, choice: { kind: 'preset' as const, presetId: 'reader', presetName: 'Reader' }, placement }, { ...readOnly, profileId: 'reader' }],
-  ] as const) {
-    const reviewer = { selection, participantSlotId };
+  ] as readonly (readonly [string, object, Record<string, unknown>, string?, object?])[]) {
+    const reviewers = [{ selection, participantSlotId },
+      ...(secondSessionId ? [{ selection: { kind: 'session' as const, session: { serverId, sessionId: secondSessionId } } }] : [])];
     const confirmedPreview = DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [accountId, 'added-reader'], sourceContentReady: true,
       discussionAudienceAccountIds: [accountId, 'added-reader'], additionalDiscussionAccountIds: ['added-reader'],
       missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true }, canGrantSource: true,
-      reviewers: [{ ...reviewer, sourceAccess: 'read', runtimeAccountId: accountId, audienceAccountIds: [accountId], missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } }] });
+      reviewers: reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read', runtimeAccountId: accountId, audienceAccountIds: [accountId], missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } })) });
     approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent', sessionId },
       actionId: 'discussion.second_opinion.start', summary: 'Ask for a second opinion', decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
       actionArgs: { intent: 'ask', source, title: 'Second look', question: 'Check this answer', selectedQuote,
-        reviewers: [reviewer], publisherSessionId: sessionId, retry, confirmedPreview },
+        reviewers, publisherSessionId: sessionId, retry, confirmedPreview, ...(project ? { project } : {}) },
       executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId, serverIdentityId, accountId, sessionId, machineId,
         caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, actionId: 'discussion.second_opinion.start', requestId: 'request', sessionInputSource } });
     const publication = DiscussionAgentCreateRequestV1Schema.parse({ v: 1, operation: 'create', sessionId,
@@ -341,8 +348,11 @@ it('posts an approved second opinion question only to the reviewer the person ap
     } } })).toBeNull();
     expect(await verify(launch, { ...publication, request: { ...publication.request,
       participants: [{ kind: 'account', accountId: 'other-reader' }] } })).toBeNull();
-    expect(await verify(launch), name).toMatchObject({ serverIdentityId, sourceSession: sessionInputSource });
-    expect(await verify({ ...launch, permissionMode: 'yolo' }), `${name}, stored with a wider permission`).toBeNull();
+    // A Workflow asks its reviewers itself, so there the question names none of them.
+    const asked = project ? [] : [reviewerSessionId, ...(secondSessionId ? [secondSessionId] : [])];
+    expect(await verify(launch, askingRequest(asked)), name).toMatchObject({ serverIdentityId, sourceSession: sessionInputSource });
+    if (secondSessionId) expect(await verify(launch, askingRequest([reviewerSessionId])), `${name}, one left out`).toBeNull();
+    if (!project) expect(await verify({ ...launch, permissionMode: 'yolo' }, askingRequest(asked)), `${name}, stored with a wider permission`).toBeNull();
   }
 });
 

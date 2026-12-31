@@ -1129,13 +1129,14 @@ describe('Second opinion canonical Action composition', () => {
     expect(identities[1]).not.toBe(identities[0]);
     expect(identities.slice(2)).toEqual(identities.slice(0, 2));
   });
-  it('requires multi-reviewer Workflow placement before source grants or Discussion mutations', async () => {
+  it('asks each of several reviewers in the one question where no computer runs a Workflow for them', async () => {
     const reviewers = [request.reviewers[0], { selection: { kind: 'session' as const, session: { serverId: 'home', sessionId: 'other-reviewer' } } }];
     const f = fixture({ reviewers });
     expect(await f.executor.execute('discussion.second_opinion.start', { ...request, intent: 'ask', reviewers, confirmedPreview: f.preview() }, f.context))
-      .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
-    expect(f.events).toEqual([]);
-    expect(f.creates).toHaveLength(0);
+      .toMatchObject({ ok: true, result: { status: 'asked', mode: 'ask' } });
+    expect(f.posts).toEqual([expect.objectContaining({ content: { v: 1, parts: [
+      { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }, { t: 'text', text: ' ' },
+      { t: 'mention', participant: { kind: 'session', sessionId: 'other-reviewer' } }, { t: 'text', text: ` ${request.question}` }] } })]);
     expect(f.workflowAdmissions).toHaveLength(0);
   });
   it('keeps child policy admission ahead of the host Machine handoff', async () => {

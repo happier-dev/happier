@@ -163,7 +163,7 @@ async function dispatch(record: ConsultationRecord, draft: ConsultationDraft): P
     if (!sessionId) return { failure: failure('outcome_unknown'), route };
     if (!stillAsking()) return { failure: failure('canceled'), route };
     const { localId, content, replyTarget } = prepareSecondOpinionQuestionV1({
-        discussionId: route.discussionId, sessionId, question: text, questionLocalId: id + ':question', quoteMessageId: route.messageId,
+        discussionId: route.discussionId, sessionIds: [sessionId], question: text, questionLocalId: id + ':question', quoteMessageId: route.messageId,
     });
     const post = await client.post({ discussionId: route.discussionId, localId, content, replyTarget });
     if (post.kind !== 'succeeded') return { failure: discussionFailure(post), route };

@@ -35,6 +35,8 @@ import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sess
 import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { deriveWorkflowSessionInputLocalIdV2, readSessionInputRequest, SESSION_MESSAGE_PROVENANCE_META_KEY, SessionInputAdmissionReceiptV1Schema, SessionInputRequestV1Schema,
     settleSessionInputRequestV1, settleSessionMessageProvenanceV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { accessKeysRoutes } from '@/app/api/routes/accessKeys/accessKeysRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
@@ -69,6 +71,7 @@ import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture'
 import { createReadyMachineContentRootSlot, createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { inviteDiscussionParticipant, listDiscussionParticipantsInTx, removeDiscussionParticipant } from './accessService';
 import { createDiscussion, postDiscussionMessage } from './mutations';
+import { assertWorkflowDiscussionAdmissionInTx } from '@/app/workflows/workflowRunAccess';
 import { sealFixtureDiscussionParticipantLaunch } from './participantLaunch.testkit';
 import { createDiscussionFollowInputIntake } from '../../../../cli/src/agent/runtime/session/follow/discussionFollowInput';
 import { createMachineSocketTransport } from '../../../../cli/src/api/machine/connection/createMachineSocketTransport';
@@ -88,7 +91,15 @@ import { retainRestrictedSessionBirthCarrier } from '../../../../cli/src/daemon/
 import { readScopedSessionDiscussionKey } from '../../../../cli/src/daemon/spawn/readScopedSessionDiscussionKey';
 import { legacyPidSessionTrackingKey } from '../../../../cli/src/daemon/sessions/sessionTrackingKey';
 import { resolveWorkflowSessionConversation } from '../../../../cli/src/daemon/workflows/invocationRecoveryObserver';
-import { createProductionWorkflowConversationOwner } from '../../../../cli/src/daemon/workflows/sessionStepExecutor';
+import { createWorkflowCoordinator } from '../../../../cli/src/daemon/workflows/coordinator';
+import { createCoordinatorWorkspaceResolver } from '../../../../cli/src/daemon/workflows/resolveWorkflowWorkspace';
+import { createWorkflowStepExecutorDispatcher } from '../../../../cli/src/daemon/workflows/executionRunStepExecutor';
+import { bindAutomationWorkflowInputs } from '../../../../cli/src/daemon/workflows/input';
+import { createProductionWorkflowConversationOwner, createProductionWorkflowSessionStepExecutor } from '../../../../cli/src/daemon/workflows/sessionStepExecutor';
+import { createInMemoryWorkflowCoordinatorStore } from '../../../../cli/src/daemon/workflows/workflowCoordinator.testkit';
+import { buildWorkflowActionContext } from '../../../../cli/src/daemon/workflows/workflowActionContext';
+import { createWorkflowDiscussionResultPublisher } from '../../../../cli/src/daemon/workflows/workflowDiscussionPublication';
+import { createDiscussionReplyReturnPublisher } from '../../../../cli/src/discussions/discussionReplyReturnPublisher';
 import { classifyWorkflowSessionInputResult, enqueueWorkflowSessionInput, observeWorkflowSessionInputResult } from '../../../../cli/src/daemon/workflows/stepExecution';
 import { withConfiguredDaemonTestHome } from '../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createDiscussionActionDeps } from '../../../../cli/src/discussions/discussionActionDeps';
@@ -211,6 +222,15 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
                 expect(await postDiscussionMessage({ authentication, actorAccountId: personId, discussionId,
                     request: { localId: randomUUID(), ...say(text, sessionId), mentionedAccountIds: [], mentionedSessionIds: [sessionId] } } as never)).toMatchObject({ ok: true });
             },
+            /** The person asks several with Fresh opinions: their question names none of them, and the Home admits the Workflow about it. */
+            askThroughWorkflow: async (discussionId: string, text: string) => {
+                const quote = await db.discussionMessage.findFirstOrThrow({ where: { discussionId }, orderBy: { seq: 'asc' } });
+                const posted = await postDiscussionMessage({ authentication, actorAccountId: personId, discussionId,
+                    request: { localId: randomUUID(), ...say(text), mentionedAccountIds: [], replyTarget: { kind: 'message', messageId: quote.id } } } as never);
+                if (!posted.ok) throw new Error(posted.error);
+                await inTx(tx => assertWorkflowDiscussionAdmissionInTx(tx, { accountId: personId, authentication, publishes: true, targetSessionIds: [sessionId],
+                    origin: { discussion: { serverId: 'home', discussionId }, messageId: posted.value.message.id, throughSeq: posted.value.message.seq } }));
+            },
             discussions: () => db.discussion.count({ where: { createdByAccountId: personId } }),
             messages: (discussionId: string) => db.discussionMessage.count({ where: { discussionId } }),
         };
@@ -223,18 +243,22 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
         const created = await createDiscussion({ authentication, actorAccountId: personId, request: { creationLocalId: randomUUID(),
             ...await writes.newDiscussion('Opinion'), firstMessage: { localId: randomUUID(), ...writes.say('Quote'), mentionedAccountIds: [] } } as never });
         if (!created.ok) throw new Error(created.error);
-        const discussionParticipant = { discussionId: created.value.discussion.id, participantSlotId: 'model-reviewer' };
+        return { discussionKey, ...await reserveSlot(personId, homeId, machineId, created.value.discussion.id, 'model-reviewer', encryptedPerson) };
+    }
+
+    async function reserveSlot(personId: string, homeId: string, machineId: string, discussionId: string, participantSlotId: string, encryptedPerson?: Readonly<{ contentRoot: Uint8Array; writesSince: Date }>) {
+        const discussionParticipant = { discussionId, participantSlotId };
         const reviewer = { executionTarget: { serverId: homeId, machineId }, directory: { kind: 'path' as const, path: '/workspace' }, permissionMode: 'read-only' as const,
             agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
         const launch = encryptedPerson ? sealFixtureDiscussionParticipantLaunch({ ...discussionParticipant, material: { type: 'contentRoot', contentRoot: encryptedPerson.contentRoot },
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: encryptedPerson.writesSince.getTime() }), launch: reviewer }) : reviewer;
         const invite = async () => {
             const reserved = await inviteDiscussionParticipant({ actorAccountId: personId, authentication, discussionId: discussionParticipant.discussionId,
-                request: { participant: { kind: 'model', participantSlotId: 'model-reviewer', launch }, answerPolicy: 'when_addressed' } });
+                request: { participant: { kind: 'model', participantSlotId, launch }, answerPolicy: 'when_addressed' } });
             if (!reserved.ok || !reserved.value.modelParticipant) throw new Error('Expected a reserved place');
             return reserved.value.modelParticipant;
         };
-        return { discussionKey, invite, discussionParticipant, discussionParticipantLaunch: (await invite()).launch };
+        return { invite, discussionParticipant, discussionParticipantLaunch: (await invite()).launch };
     }
 
     type Journey = Awaited<ReturnType<typeof agentOf>> & Readonly<{
@@ -247,7 +271,15 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
         read: (url: string, headers?: Record<string, string>) => Promise<Readonly<{ status: number; body: any }>>;
         setAccess: (accessClass: 'full' | 'restricted') => Promise<void>; signInThere: () => Promise<string>; connect: () => Promise<void>;
         /** A Workflow of this person, on a computer of their own, asks this Session about a Discussion. The result reads its answer. */
-        workflowAsks: (discussionId: string, question: string) => Promise<() => Promise<unknown>>;
+        workflowAsks: (discussionId: string, question: string) => Promise<(() => Promise<unknown>) & Readonly<{
+            /** The Workflow settles this step and brings the answer into the Discussion. */
+            publish: () => Promise<void> }>>;
+        /** One more Session of this person on the colleague's computer that takes part in the Discussion. */
+        secondReviewer: (discussionId: string) => Promise<string>;
+        /** The Workflow Fresh opinions runs on a computer of the person's own and asks these Sessions. */
+        freshOpinions: (discussionId: string, question: string, reviewers: readonly string[], whileTheyWork: () => Promise<void>) => Promise<Readonly<{ state: unknown;
+            /** What the Run keeps of the step that asked each of them. */
+            opinions: unknown }>>;
         /** Another Agent of this person, on a computer of their own, asks this Session in a Discussion. The result gives the answers waiting for that Agent. */
         ownAgentAsks: (discussionId: string, question: string, afterMessageOf?: 'colleague') => Promise<() => Promise<string[]>>;
         colleaguesPrograms: (use: (programs: Readonly<{
@@ -306,96 +338,104 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
             const actionId = 'session.spawn_new';
             const input = { directory: { kind: 'path', path: '/workspace' },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
-            const requestId = randomUUID();
             const target = { kind: 'machine' as const, machineId };
-            const readProof = async () => {
-                if (start === 'full, by API key') {
-                    const key = await auth.createApiToken({ accountId: person.id, tokenId: randomUUID(),
-                        label: await preparePlainAccountApiTokenLabel(person.id, 'Key'), grant: API_TOKEN_FULL_GRANT_V1 });
-                    await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers: { authorization: `Bearer ${key.token}` },
-                        payload: { v: 1, requestId, target, input } });
-                    return (received[0] as { executionAuthorization?: unknown } | undefined)?.executionAuthorization;
-                }
-                const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
-                    headers: { authorization: `Bearer ${personBearer}` },
-                    payload: { v: 1, machineId, ...(encrypted ? { restrictedSpawnBeforeActionSelection: [] } : {}),
-                        envelope: encrypted ? sealExternalActionRequestV2({ writePolicy: 'invocation',
-                            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-                            material: { type: 'dataKey', machineKey: randomBytes(32) }, randomBytes, input,
-                            binding: { serverIdentityId: homeId, accountId: person.id, actionId, requestId, target,
-                                authentication: { kind: 'account', tokenEpoch: person.tokenEpoch } } })
-                            : { v: 1, requestId, target, input } } });
-                expect(minted.statusCode, minted.body).toBe(200);
-                return minted.json();
-            };
-            const proof = ExternalActionExecutionAuthorizationV1Schema.parse(await readProof());
-            const signed = (method: 'GET' | 'POST', path: string, body?: unknown) => ({
-                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: proof.token,
-                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
-                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(proof.binding.target),
-                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: proof.token,
-                    effectActionId: actionId, target: proof.binding.target, installationId, requestId: proof.binding.requestId,
-                    method, path, body, privateKey: keys.secretKey }),
-            });
-            // A plain person's Full start isn't signed for one Session: the computer works with the sign-in it got.
-            const lentSignIn = start === 'full, plain person' ? await makeOtherComputerSignIn(app, personBearer, machineId) : undefined;
-            expect([proof.binding.restrictedTarget, proof.binding.sealsRequesterSignIn])
-                .toEqual([lentSignIn ? undefined : true, start === 'full, encrypted person' ? true : undefined]);
-            const dataKey = randomBytes(32);
-            const place = start.endsWith('for a Discussion') ? await reservePlace(person.id, homeId, reservedFor ?? machineId,
-                encrypted && { contentRoot: encrypted.rotatedRoot, writesSince }) : undefined;
-            const discussionKey = place?.discussionKey ?? new Uint8Array(randomBytes(32));
-            const birth = { tag: lentSignIn ? randomUUID() : deriveRestrictedSpawnSessionCreationTagV1(proof.binding), metadataLayoutVersion: 1,
-                ...(encrypted ? { preparedFinalSessionId: randomUUID(), sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, dataKey)) },
-                    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1, workspace: { path: '/workspace', machineId } }, randomBytes,
-                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: writesSince.getTime() }),
-                        material: { type: 'contentRoot', contentRoot: encrypted.rotatedRoot } }),
-                    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'self',
-                        dataKey, contentRoot: encrypted.rotatedRoot, randomBytes })), encryptionMode: 'e2ee' }
-                    : { sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: '/workspace', machineId } } },
-                        dataEncryptionKey: null, encryptionMode: 'plain' }) };
+            const encryptedPerson = encrypted && { contentRoot: encrypted.rotatedRoot, writesSince };
+            const place = start.endsWith('for a Discussion') ? await reservePlace(person.id, homeId, reservedFor ?? machineId, encryptedPerson) : undefined;
             const origin = await app.listen({ port: 0, host: '127.0.0.1' });
-            /** The computer's own writer starts the Session for its place in the Discussion. */
-            const startForPlace = async ({ discussionParticipant, discussionParticipantLaunch }: NonNullable<typeof place>) => {
-                const projected = await projectExternalActionRequesterHttpAuthorization({ authorization: proof, serverId: homeId, serverIdentityId: homeId,
-                    serverHttpBaseUrl: origin, target, installationId, privateKey: keys.secretKey, rootAdmitted: true, isCurrent: async () => true });
-                const authority = projected && readRestrictedSessionHttpAuthority(projected, bearer);
-                if (!projected || !authority) throw new Error('Expected the computer to hold the signed start');
-                if (encrypted) retainRestrictedSessionBirthCarrier(projected, { birth: { sessionId: birth.preparedFinalSessionId, sessionDataKey: encodeBase64(dataKey),
-                    ownerMetadata: birth.ownerMetadata, dataEncryptionKey: birth.dataEncryptionKey } as never,
-                    discussion: { participant: discussionParticipant, launch: discussionParticipantLaunch as never } });
-                let refusal: number | undefined;
-                const born = await commitRestrictedDaemonSessionBirth({ authorization: projected, authority, token: bearer,
-                    metadata: { path: '/workspace', host: 'shared', homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier',
-                        happyLibDir: '/home/shared/lib', happyToolsDir: '/home/shared/tools', machineId },
-                    discussion: { discussionParticipant, discussionParticipantLaunch }, onHttpRefusal: status => { refusal = status; } });
-                if (!born) throw new Error(`The Home refused the start: ${refusal}`);
-                return born.sessionId;
+            const startSession = async (slot?: Awaited<ReturnType<typeof reserveSlot>>) => {
+                const requestId = randomUUID();
+                const readProof = async () => {
+                    if (start === 'full, by API key') {
+                        const key = await auth.createApiToken({ accountId: person.id, tokenId: randomUUID(),
+                            label: await preparePlainAccountApiTokenLabel(person.id, 'Key'), grant: API_TOKEN_FULL_GRANT_V1 });
+                        await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers: { authorization: `Bearer ${key.token}` },
+                            payload: { v: 1, requestId, target, input } });
+                        return (received[0] as { executionAuthorization?: unknown } | undefined)?.executionAuthorization;
+                    }
+                    const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+                        headers: { authorization: `Bearer ${personBearer}` },
+                        payload: { v: 1, machineId, ...(encrypted ? { restrictedSpawnBeforeActionSelection: [] } : {}),
+                            envelope: encrypted ? sealExternalActionRequestV2({ writePolicy: 'invocation',
+                                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                                material: { type: 'dataKey', machineKey: randomBytes(32) }, randomBytes, input,
+                                binding: { serverIdentityId: homeId, accountId: person.id, actionId, requestId, target,
+                                    authentication: { kind: 'account', tokenEpoch: person.tokenEpoch } } })
+                                : { v: 1, requestId, target, input } } });
+                    expect(minted.statusCode, minted.body).toBe(200);
+                    return minted.json();
+                };
+                const proof = ExternalActionExecutionAuthorizationV1Schema.parse(await readProof());
+                const signed = (method: 'GET' | 'POST', path: string, body?: unknown) => ({
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: proof.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(proof.binding.target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: proof.token,
+                        effectActionId: actionId, target: proof.binding.target, installationId, requestId: proof.binding.requestId,
+                        method, path, body, privateKey: keys.secretKey }),
+                });
+                // A plain person's Full start isn't signed for one Session: the computer works with the sign-in it got.
+                const lentSignIn = start === 'full, plain person' ? await makeOtherComputerSignIn(app, personBearer, machineId) : undefined;
+                expect([proof.binding.restrictedTarget, proof.binding.sealsRequesterSignIn])
+                    .toEqual([lentSignIn ? undefined : true, start === 'full, encrypted person' ? true : undefined]);
+                const dataKey = randomBytes(32);
+                const birth = { tag: lentSignIn ? randomUUID() : deriveRestrictedSpawnSessionCreationTagV1(proof.binding), metadataLayoutVersion: 1,
+                    ...(encrypted ? { preparedFinalSessionId: randomUUID(), sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, dataKey)) },
+                        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1, workspace: { path: '/workspace', machineId } }, randomBytes,
+                            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: writesSince.getTime() }),
+                            material: { type: 'contentRoot', contentRoot: encrypted.rotatedRoot } }),
+                        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'self',
+                            dataKey, contentRoot: encrypted.rotatedRoot, randomBytes })), encryptionMode: 'e2ee' }
+                        : { sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: '/workspace', machineId } } },
+                            dataEncryptionKey: null, encryptionMode: 'plain' }) };
+                /** The computer's own writer starts the Session for its place in the Discussion. */
+                const startForPlace = async ({ discussionParticipant, discussionParticipantLaunch }: NonNullable<typeof slot>) => {
+                    const projected = await projectExternalActionRequesterHttpAuthorization({ authorization: proof, serverId: homeId, serverIdentityId: homeId,
+                        serverHttpBaseUrl: origin, target, installationId, privateKey: keys.secretKey, rootAdmitted: true, isCurrent: async () => true });
+                    const authority = projected && readRestrictedSessionHttpAuthority(projected, bearer);
+                    if (!projected || !authority) throw new Error('Expected the computer to hold the signed start');
+                    if (encrypted) retainRestrictedSessionBirthCarrier(projected, { birth: { sessionId: birth.preparedFinalSessionId, sessionDataKey: encodeBase64(dataKey),
+                        ownerMetadata: birth.ownerMetadata, dataEncryptionKey: birth.dataEncryptionKey } as never,
+                        discussion: { participant: discussionParticipant, launch: discussionParticipantLaunch as never } });
+                    let refusal: number | undefined;
+                    const born = await commitRestrictedDaemonSessionBirth({ authorization: projected, authority, token: bearer,
+                        metadata: { path: '/workspace', host: 'shared', homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier',
+                            happyLibDir: '/home/shared/lib', happyToolsDir: '/home/shared/tools', machineId },
+                        discussion: { discussionParticipant, discussionParticipantLaunch }, onHttpRefusal: status => { refusal = status; } });
+                    if (!born) throw new Error(`The Home refused the start: ${refusal}`);
+                    return born.sessionId;
+                };
+                const startAnySession = async (): Promise<string> => {
+                    const born = await app.inject({ method: 'POST', url: '/v1/sessions', payload: birth, headers: {
+                        ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${lentSignIn ?? bearer}`,
+                        [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ machineId, installationId }), ...(lentSignIn ? {} : signed('POST', '/v1/sessions', birth)) } });
+                    expect(born.statusCode, born.body).toBe(200);
+                    return born.json().session.id;
+                };
+                const sessionId = await (slot ? startForPlace(slot) : startAnySession());
+                const machineEnvelope = encrypted && await sealRestrictedSpawnSessionDataKeyV1({ binding: proof.binding,
+                    installation: proof.installationRecipient!, dataKey, sessionId, randomBytes });
+                const keyed = await app.inject({ method: 'POST', url: `/v1/access-keys/${sessionId}/${machineId}`,
+                    headers: { authorization: `Bearer ${personBearer}` }, payload: { data: 'requester-only',
+                        ...(machineEnvelope ? { machineEnvelope: encodeBase64(machineEnvelope) } : {}) } });
+                expect([200, 409], keyed.body).toContain(keyed.statusCode);
+                return { proof, signed, lentSignIn, dataKey, sessionId };
             };
-            const startAnySession = async (): Promise<string> => {
-                const born = await app.inject({ method: 'POST', url: '/v1/sessions', payload: birth, headers: {
-                    ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${lentSignIn ?? bearer}`,
-                    [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ machineId, installationId }), ...(lentSignIn ? {} : signed('POST', '/v1/sessions', birth)) } });
-                expect(born.statusCode, born.body).toBe(200);
-                return born.json().session.id;
-            };
-            const sessionId = await (place ? startForPlace(place) : startAnySession());
-            const machineEnvelope = encrypted && await sealRestrictedSpawnSessionDataKeyV1({ binding: proof.binding,
-                installation: proof.installationRecipient!, dataKey, sessionId, randomBytes });
-            const keyed = await app.inject({ method: 'POST', url: `/v1/access-keys/${sessionId}/${machineId}`,
-                headers: { authorization: `Bearer ${personBearer}` }, payload: { data: 'requester-only',
-                    ...(machineEnvelope ? { machineEnvelope: encodeBase64(machineEnvelope) } : {}) } });
-            expect([200, 409], keyed.body).toContain(keyed.statusCode);
+            const { proof, signed, lentSignIn, dataKey, sessionId } = await startSession(place);
+            const discussionKey = place?.discussionKey ?? new Uint8Array(randomBytes(32));
 
-            const connect = async () => {
-                runner?.disconnect();
-                const socket = runner = connectSocket(origin, { path: '/v1/updates', transports: ['websocket'], reconnection: false,
+            const openRunner = async ({ sessionId, signed, lentSignIn }: Pick<Awaited<ReturnType<typeof startSession>>, 'sessionId' | 'signed' | 'lentSignIn'>) => {
+                const socket = connectSocket(origin, { path: '/v1/updates', transports: ['websocket'], reconnection: false,
                     timeout: 5000, auth: { token: lentSignIn ?? bearer, clientType: 'session-scoped', sessionId, machineId,
                         ...(lentSignIn ? {} : { restrictedSessionExecution: signed('GET', bindRestrictedSessionSocketSigningPathV1(sessionId)) }) } });
                 await new Promise<void>((resolve, reject) => { socket.once('connect', resolve); socket.once('connect_error', reject); });
                 expect(await socket.timeout(5000).emitWithAck(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, {
                     sessionId, mutationId: randomUUID(), snapshot: { state: 'idle', activeCount: 0 },
                 })).toMatchObject({ status: 'applied' });
+                return socket;
+            };
+            const connect = async () => {
+                runner?.disconnect();
+                runner = await openRunner({ sessionId, signed, lentSignIn });
             };
             // A person's App goes on as soon as the start is accepted. The Session's process connects later.
             if (!starting) await connect();
@@ -444,7 +484,8 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
                 return { ...own, token, credentials: { token, encryption: encrypted ? { type: 'rotatedContent' as const, contentRoot: encrypted.rotatedRoot, recoveryLocator: new Uint8Array(32) } : null } };
             };
             type OwnComputer = Awaited<ReturnType<typeof createOwnComputer>>;
-            const onOwnComputer = <T>(own: OwnComputer, use: (send: NonNullable<Parameters<typeof enqueueWorkflowSessionInput>[0]['machineAdmissionTransport']>) => Promise<T>) => withConfiguredDaemonTestHome({
+            const onOwnComputer = <T>(own: OwnComputer, use: (send: NonNullable<Parameters<typeof enqueueWorkflowSessionInput>[0]['machineAdmissionTransport']>,
+                emit: (event: string, payload: unknown) => Promise<unknown>) => Promise<T>) => withConfiguredDaemonTestHome({
                 prefix: 'session-discussion-scope-own-', env: { HAPPIER_SERVER_URL: origin, HAPPIER_ACTIVE_SERVER_ID: homeId } }, async () => {
                 const publicKey = Buffer.from(own.keys.publicKey).toString('base64url');
                 const { socket, transport } = createMachineSocketTransport({ serverUrl: origin, token: own.token, machineId: own.machineId, installationId: own.installationId,
@@ -455,7 +496,8 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
                     await publishMachineOperationProtocolCapabilitiesOnSocket({ socket, machineId: own.machineId, capabilities: computerRuns });
                     return await runWithServerHttpBaseUrl(origin, () => use((request, options) => enqueueSessionPendingByMachineOnSocket({ socket, machineId: own.machineId, request,
                         readInstallation: () => ({ version: 1, installationId: own.installationId, createdAt: 1, publicKey,
-                            privateKey: Buffer.from(own.keys.secretKey).toString('base64url') }), ...(options ? { options } : {}) })));
+                            privateKey: Buffer.from(own.keys.secretKey).toString('base64url') }), ...(options ? { options } : {}) }),
+                        (event, payload) => socket.timeout(10_000).emitWithAck(event as never, payload as never)));
                 } finally { await transport.disconnect({ intentional: true }); }
             });
             const workflowAsks: Journey['workflowAsks'] = async (discussionId, question) => {
@@ -463,7 +505,7 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
                 const { credentials } = own;
                 return await onOwnComputer(own, async machineAdmissionTransport => {
                     const run = await db.automationRun.create({ data: { accountId: person.id, originKind: 'direct', causeKind: null, scheduledAt: new Date(),
-                        dueAt: new Date(), workflowAcceptedSnapshotEnvelope: 'accepted', workflowCustodyState: 'pending' } });
+                        dueAt: new Date(), workflowAcceptedSnapshotEnvelope: 'accepted', workflowCustodyState: 'pending', claimedByMachineId: own.machineId, assignments: { create: { machineId: own.machineId } } } });
                     const invocation = await db.workflowRunInvocation.create({ data: { runId: run.id, sequence: 1n, memberOrdinal: 0n, lifecycle: 'running', contentEnvelope: 'sealed' } });
                     const about = await db.discussionMessage.findFirstOrThrow({ where: { discussionId }, orderBy: { seq: 'desc' } });
                     const none = async (): Promise<never> => { throw new Error('The step names an existing Session'); };
@@ -483,10 +525,100 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
                         machineAdmissionTransport });
                     expect(sent, JSON.stringify(sent)).toMatchObject({ status: 'accepted' });
                     const { localId } = sent as { localId: string };
-                    return () => runWithServerHttpBaseUrl(origin, async () => {
+                    const answer = () => runWithServerHttpBaseUrl(origin, async () => {
                         const observed = await observeWorkflowSessionInputResult({ credentials, sessionId, localId, deadlineMs: Date.now() + 5000 });
                         return observed.ok ? classifyWorkflowSessionInputResult(observed.result, observed.replyOutcome) : observed;
                     });
+                    let kept: ReturnType<typeof answer> | undefined;
+                    return Object.assign(answer, { publish: async () => {
+                        // The Run keeps the result of its step; bringing it again reads nothing again.
+                        const settled = await (kept ??= answer());
+                        if (!('kind' in settled) || settled.kind !== 'completed') throw new Error(JSON.stringify(settled));
+                        await db.workflowRunInvocation.update({ where: { id: invocation.id }, data: { lifecycle: 'completed' } });
+                        await onOwnComputer(own, async (_send, emit) => {
+                            const signal = new AbortController().signal;
+                            await createWorkflowDiscussionResultPublisher({ credentials, isCurrent: async () => true, signal,
+                                origin: { discussion: { serverId: homeId, discussionId }, messageId: about.id, throughSeq: about.seq },
+                                publish: createDiscussionReplyReturnPublisher({ credentials, machineId: own.machineId, serverId: homeId, serverHttpBaseUrl: origin, signal, isCurrent: async () => true,
+                                    workflowActionContext: buildWorkflowActionContext({ runId: run.id, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } as never),
+                                    postWorkflowMessage: async publication => DiscussionAgentPublisherResponseV1Schema.parse(await emit(DISCUSSION_AGENT_POST_EVENT_V1,
+                                        { v: 2, operation: 'terminal_return', machineId: own.machineId, publication })) as never }),
+                            })({ runId: run.id, invocation: { ...step.invocation, runId: run.id, recordId: invocation.id, attempt: 0, lifecycle: 'completed', result: settled.result,
+                                execution: { kind: 'session', sessionId, localInputId: localId } } as never });
+                        });
+                    } });
+                });
+            };
+            const secondReviewer: Journey['secondReviewer'] = async discussionId => {
+                const second = await startSession(place && await reserveSlot(person.id, homeId, machineId, discussionId, 'second-reviewer', encryptedPerson));
+                // It ran there once. A Session that never ran is still on its way, and nobody refuses its start.
+                (await openRunner(second)).disconnect();
+                if (!place) expect(await inviteDiscussionParticipant({ authentication, actorAccountId: person.id, discussionId,
+                    request: { participant: { kind: 'session', sessionId: second.sessionId }, answerPolicy: 'when_addressed' } })).toMatchObject({ ok: true });
+                return second.sessionId;
+            };
+            const freshOpinions: Journey['freshOpinions'] = async (discussionId, question, reviewers, whileTheyWork) => {
+                const own = await createOwnComputer();
+                const { credentials } = own;
+                return await onOwnComputer(own, async (machineAdmissionTransport, emit) => {
+                    const run = await db.automationRun.create({ data: { accountId: person.id, originKind: 'direct', causeKind: null, scheduledAt: new Date(), dueAt: new Date(),
+                        workflowAcceptedSnapshotEnvelope: 'accepted', workflowCustodyState: 'pending', claimedByMachineId: own.machineId, assignments: { create: { machineId: own.machineId } } } });
+                    const about = await db.discussionMessage.findFirstOrThrow({ where: { discussionId }, orderBy: { seq: 'desc' } });
+                    const originOfRun = { discussion: { serverId: homeId, discussionId }, messageId: about.id, throughSeq: about.seq };
+                    const workspace = { machineId: own.machineId, directory: '/own', checkoutRootPath: '/own' };
+                    // Only the step in which everybody answers; collecting and summing up the answers starts afterwards.
+                    const { finalOutput: _collected, ...builtin } = resolveBuiltinWorkflowDefinitionV1('fresh-opinions')!.definition;
+                    const definition = { ...builtin, blocks: builtin.blocks.filter(block => block.id === 'opinions') };
+                    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' }, context: { source: { kind: 'inline' },
+                        inputs: bindAutomationWorkflowInputs({ definition, evidence: { question, synthesis: false,
+                            participants: reviewers.map(id => ({ kind: 'session', session: { serverId: homeId, sessionId: id } })) } }),
+                        machineId: own.machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+                        origin: { kind: 'direct', discussion: originOfRun }, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+                        effects: { resolveTargetAvailability: async () => true, readActionContract: async () => null,
+                            resolveSessionTarget: async value => ({ address: (typeof value === 'string' ? { serverId: homeId, sessionId: value } : value) as { serverId: string; sessionId: string }, machineId }) } });
+                    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+                    const none = async (): Promise<never> => { throw new Error('Every reviewer names an existing Session'); };
+                    let steps = 0n, waiting = 0;
+                    const stop = new AbortController();
+                    let theyWork: (work: Promise<void>) => void = () => {};
+                    const answersCanCome = new Promise<void>(resolve => { theyWork = resolve; });
+                    const signal = new AbortController().signal;
+                    const publish = createWorkflowDiscussionResultPublisher({ credentials, isCurrent: async () => true, signal, origin: originOfRun,
+                        publish: createDiscussionReplyReturnPublisher({ credentials, machineId: own.machineId, serverId: homeId, serverHttpBaseUrl: origin, signal, isCurrent: async () => true,
+                            workflowActionContext: buildWorkflowActionContext({ runId: run.id, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } as never),
+                            postWorkflowMessage: async publication => DiscussionAgentPublisherResponseV1Schema.parse(await emit(DISCUSSION_AGENT_POST_EVENT_V1,
+                                { v: 2, operation: 'terminal_return', machineId: own.machineId, publication })) as never }) });
+                    const store = createInMemoryWorkflowCoordinatorStore();
+                    const conversationDeps = { credentials, machineId: own.machineId, createFreshConversation: none, resolveSharedRunConversation: none, resolveProducerConversation: none,
+                        resolveExistingSessionConversation: (input: { sessionId: string; machineId: string; signal?: AbortSignal }) => resolveWorkflowSessionConversation({ ...input, credentials }) };
+                    const conversations = createProductionWorkflowConversationOwner(conversationDeps);
+                    const coordinator = createWorkflowCoordinator({ serverId: homeId, store, resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace: workspace }),
+                        // Each answers in the folder of its own Session, on the other computer.
+                        prepareStep: async step => {
+                            const preparedStep = await conversations.prepare(step);
+                            return { preparedStep, conversationWorkspace: { machineId: preparedStep.existing!.machineId, directory: preparedStep.existing!.directory } };
+                        },
+                        executeStep: createWorkflowStepExecutorDispatcher({ detachedRun: none, session: createProductionWorkflowSessionStepExecutor({ ...conversationDeps, machineAdmissionTransport,
+                            sessionInput: {
+                                enqueue: async request => {
+                                    await db.workflowRunInvocation.create({ data: { id: request.workflow.invocationRecordId, runId: run.id, sequence: steps += 1n, memberOrdinal: 0n,
+                                        lifecycle: 'running', contentEnvelope: 'sealed' } });
+                                    return await enqueueWorkflowSessionInput(request);
+                                },
+                                observe: async request => {
+                                    // Both have their question now. The other computer works before this one looks for the answers.
+                                    if (++waiting === reviewers.length) theyWork(whileTheyWork());
+                                    await answersCanCome;
+                                    return await observeWorkflowSessionInputResult(request);
+                                } } }) }),
+                        onInvocationSettled: async settled => {
+                            await db.workflowRunInvocation.updateMany({ where: { id: settled.invocation.recordId }, data: { lifecycle: settled.invocation.lifecycle } });
+                            await publish(settled);
+                        } });
+                    const finished = await Promise.race([coordinator.run({ ...accepted.snapshot, runId: run.id, signal: stop.signal }),
+                        // Nobody waits for an answer that can't come any more.
+                        new Promise<never>((_resolve, reject) => { answersCanCome.catch(error => { reject(error); stop.abort(); }); })]);
+                    return { state: finished, opinions: store.list().filter(row => row.blockId === 'answer') };
                 });
             };
             const ownAgentAsks: Journey['ownAgentAsks'] = async (discussionId, question, afterMessageOf) => {
@@ -646,7 +778,7 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
                     }));
                 } finally { await transport.disconnect({ intentional: true }); }
             });
-            await run({ ...agent, workflowAsks, ownAgentAsks, read, waitingQuestions, colleaguesPrograms, ownersHeaders: { authorization: `Bearer ${bearer}` }, personsHeaders: { authorization: `Bearer ${personBearer}` }, answersIn: place?.discussionParticipant.discussionId ?? '', inviteAgain: async () => (await place?.invite())?.sessionId, machineId, colleagueId: colleague.id, personId: person.id, inviteWithKey, setAccess, connect, signInThere: () => makeOtherComputerSignIn(app, personBearer, machineId) });
+            await run({ ...agent, workflowAsks, secondReviewer, freshOpinions, ownAgentAsks, read, waitingQuestions, colleaguesPrograms, ownersHeaders: { authorization: `Bearer ${bearer}` }, personsHeaders: { authorization: `Bearer ${personBearer}` }, answersIn: place?.discussionParticipant.discussionId ?? '', inviteAgain: async () => (await place?.invite())?.sessionId, machineId, colleagueId: colleague.id, personId: person.id, inviteWithKey, setAccess, connect, signInThere: () => makeOtherComputerSignIn(app, personBearer, machineId) });
         } finally {
             runner?.disconnect();
             await closeSocket();
@@ -845,6 +977,57 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
         expect(await refusedAnswer).toMatchObject({ kind: 'failed', message: 'The message wasn’t delivered. Its Session couldn’t be started or reached.' });
         // The Workflow itself writes the answers into the Discussion.
         expect(await agent.messages(discussionId)).toBe(1);
+    }));
+
+    it.each(['encrypted, for a Discussion', 'restricted'] as const)('gets the question of Fresh opinions on its person\'s own computer once and answers once (%s)', start => withColleaguesComputer(start, async agent => {
+        const discussionId = agent.answersIn || agent.joined;
+        await agent.askThroughWorkflow(discussionId, 'Is the plan complete?');
+        // The Discussion itself brings it nothing: the Workflow asks.
+        await agent.colleaguesPrograms(async programs => { expect(await programs.bringQuestions()).toEqual([]); });
+        const asked = await agent.workflowAsks(discussionId, 'Is the plan complete?');
+        await agent.colleaguesPrograms(async programs => {
+            expect(await programs.openInput()).toContain('Is the plan complete?');
+            await programs.finishTurn('Nothing is missing.');
+        });
+        // The Session's own process leaves the answer to the Workflow, which brings it once, also when it starts again.
+        expect(await agent.messages(discussionId)).toBe(2);
+        await asked.publish();
+        await asked.publish();
+        await agent.colleaguesPrograms(async programs => {
+            expect(await programs.bringQuestions()).toEqual([]);
+            const messages = await programs.openDiscussion(discussionId);
+            expect(messages).toHaveLength(3);
+            expect(messages.filter(message => message.includes('Nothing is missing.'))).toHaveLength(1);
+        });
+    }));
+
+    it.each(['encrypted, for a Discussion', 'restricted'] as const)('brings the answer of one reviewer and the reason of the other, which can\'t start any more (%s)', start => withColleaguesComputer(start, async agent => {
+        const discussionId = agent.answersIn || agent.joined;
+        const stopped = await agent.secondReviewer(discussionId);
+        await db.session.update({ where: { id: stopped }, data: { active: false } });
+        await agent.askThroughWorkflow(discussionId, 'Is the plan complete?');
+        const finished = await agent.freshOpinions(discussionId, 'Is the plan complete?', [agent.sessionId, stopped], async () => {
+            const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: agent.machineId } });
+            const computer = { custodianAccountId: agent.colleagueId, machineId: agent.machineId, installationId: installationId! };
+            const waiting = await listWaitingGuestStarts(computer);
+            if (!waiting.ok || !('waitingStarts' in waiting)) throw new Error(JSON.stringify(waiting));
+            expect(waiting.waitingStarts, JSON.stringify(waiting)).toEqual([expect.objectContaining({ sessionId: stopped })]);
+            expect(await refuseGuestStart(computer, { v: 1, operation: 'refuse_start', ...waiting.waitingStarts[0]! } as never)).toMatchObject({ ok: true });
+            await agent.colleaguesPrograms(async programs => {
+                expect(await programs.openInput()).toContain('Is the plan complete?');
+                await programs.finishTurn('Nothing is missing.');
+            });
+        });
+        expect(finished.state, JSON.stringify(finished)).toMatchObject({ state: 'succeeded', completedWithFailures: true });
+        // The Run shows why one of them gave no opinion; the Discussion gets only the answer.
+        expect(finished.opinions, JSON.stringify(finished.opinions)).toEqual(expect.arrayContaining([
+            expect.objectContaining({ lifecycle: 'completed', result: 'Nothing is missing.' }),
+            expect.objectContaining({ lifecycle: 'failed', reasonMessage: 'The message wasn’t delivered. Its Session couldn’t be started or reached.' })]));
+        await agent.colleaguesPrograms(async programs => {
+            const messages = await programs.openDiscussion(discussionId);
+            expect(messages.filter(message => message.includes('Nothing is missing.')), JSON.stringify(messages)).toHaveLength(1);
+            expect(messages).toHaveLength(3);
+        });
     }));
 
     it.each(['encrypted, for a Discussion', 'restricted'] as const)('answers another Agent of its person, once (%s)', start => withColleaguesComputer(start, async agent => {

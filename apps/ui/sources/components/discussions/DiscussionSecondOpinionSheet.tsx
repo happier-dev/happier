@@ -42,6 +42,7 @@ import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/s
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
 import { useChosenSharePrincipalPresentations } from '@/components/sharing/useChosenSharePrincipalPresentations';
 import { executableParticipantOptionId } from './useExecutableParticipantSections';
+import { useFreshOpinionsMachines } from './useDiscussionWorkflowProject';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { discussionFailureLabel } from './discussionFailureLabel';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -214,7 +215,11 @@ function BoundForm(
   const setQuestion = React.useCallback((question: string) => {
     controller.updateDraft({ ...controller.getSnapshot().draft, question });
   }, [controller]);
-  // Asking several starts Fresh opinions, a Workflow that runs where the Discussion's Workflows run.
+  // Asking several starts Fresh opinions, a Workflow, while a computer can run it. Else the question itself asks each of them.
+  const freshOpinionsMachines = useFreshOpinionsMachines(binding, active);
+  const canRunFreshOpinions = freshOpinionsMachines?.length !== 0;
+  const several = snapshot.draft.reviewers.length > 1;
+  const freshOpinions = several && canRunFreshOpinions;
   const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(null);
   const [suggestion] = React.useState<DiscussionSecondOpinionRetained>(() => props.retained ?? {});
   // Naming somebody means them, not them and the one the start had chosen by itself.
@@ -257,7 +262,7 @@ function BoundForm(
     busy: snapshot.working || snapshot.submitted, sessionsContext: t('session.collaboration.discussion.secondOpinion.yourSession'),
     excludeSessionId: sourceSession.sessionId, consumerSessionId: sourceSession.sessionId, onChoose: toggleReviewer, people, startAs: OPINION_START_AS,
     selected: selectedReviewers, onReplace: replaceReviewer,
-    question, onQuestionChange: setQuestion, showWhere: snapshot.draft.reviewers.length > 1, onProject: setProject });
+    question, onQuestionChange: setQuestion, showWhere: freshOpinions, whereMachines: freshOpinionsMachines, onProject: setProject });
   const composer = useContextualStartComposer(composerSource, OPINION_ADMISSIBLE);
 
   // A second opinion opens ready to ask (lab T3-A): the first suitable one is chosen, once, until the person chooses.
@@ -292,10 +297,9 @@ function BoundForm(
   const ask = async () => {
     const draft = snapshot.draft;
     if (question !== draft.question) controller.updateDraft({ ...draft, question });
-    await controller.ask({ project });
+    await controller.ask({ project: freshOpinions ? project : null });
   };
 
-  const several = snapshot.draft.reviewers.length > 1;
   const preview = snapshot.preview?.preview ?? null;
   const sourceGrants = preview ? resolveDiscussionSecondOpinionSourceGrantsV1(preview) : null;
   const needsGrant = sourceGrants?.ok === true && sourceGrants.accountIds.length > 0;
@@ -313,7 +317,7 @@ function BoundForm(
     ((discuss && snapshot.discussion === null && snapshot.draft.reviewers.length === 0) ||
       ((snapshot.draft.reviewers.length > 0 || (snapshot.draft.participants?.length ?? 0) > 0) &&
         question.trim().length > 0 &&
-        (!several || project !== null)));
+        (!freshOpinions || project !== null)));
 
   const subtitle = sourceTitle
     ? t('session.collaboration.discussion.secondOpinion.subtitle', {
@@ -358,7 +362,7 @@ function BoundForm(
             ? t('session.collaboration.discussion.create')
             : needsGrant
               ? t('session.collaboration.discussion.secondOpinion.shareAndAsk')
-              : several
+              : freshOpinions
                 ? t('session.collaboration.discussion.secondOpinion.askFreshOpinions', {
                     count: snapshot.draft.reviewers.length,
                   })
@@ -416,7 +420,7 @@ function BoundForm(
         />
       ) : (
         <ContextualStartComposerBody model={composer} form="short"
-          whoHint={several ? null : t('session.collaboration.discussion.secondOpinion.freshOpinionsHint')} />
+          whoHint={several || !canRunFreshOpinions ? null : t('session.collaboration.discussion.secondOpinion.freshOpinionsHint')} />
       )}
       {active && !done && preview ? (
         <ReadsSheet

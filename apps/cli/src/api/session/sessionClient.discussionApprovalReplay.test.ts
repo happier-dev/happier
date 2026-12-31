@@ -1232,7 +1232,7 @@ it.each([
       await client.postAgentDiscussionMessage({ operation: 'create', request: wireCreate.request,
         sourceSession: request.executionOriginV1.sessionInputSource ?? undefined });
       const expectedQuestion = prepareSecondOpinionQuestionV1({ discussionId: createdDiscussion!.id,
-        sessionId: reviewer.selection.session.sessionId, question: secondOpinion.question,
+        sessionIds: [reviewer.selection.session.sessionId], question: secondOpinion.question,
         questionLocalId: secondOpinion.retry.questionLocalId, quoteMessageId: 'created-first' });
       expect(await producer({ actionId: 'discussion.post', input: expectedQuestion, context: opinionPublicationContext }))
         .toMatchObject({ ok: false, errorCode: 'discussion_post_denied' });
