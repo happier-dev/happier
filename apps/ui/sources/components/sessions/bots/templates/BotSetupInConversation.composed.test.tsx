@@ -14,7 +14,7 @@ import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { ChatListFooterWithKeyboardInset } from '@/components/sessions/transcript/ChatListFrameSlots';
 import { storage } from '@/sync/domains/state/storage';
-import type { Session } from '@/sync/domains/state/storageTypes';
+import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { resolveSessionViewHeaderProps } from '@/components/sessions/shell/view/resolveSessionViewHeaderProps';
 import { BotForLaterInHead } from './BotForLaterInHead';
 import { BotForLaterSection } from './BotForLaterSection';
@@ -145,6 +145,16 @@ describe('a new Bot asks for what it needs', () => {
         bot.put([['account', 'github'], ['account', 'codex']]);
         const screen = await bot.conversation();
         await vi.waitFor(() => expect(screen.findByTestId(starterCard(bot.starterKey))).not.toBeNull());
+        // It says which computer has to be on; a cloud computer is woken for the work, so nobody has to.
+        const runOn = (managedMachineRef: Machine['managedMachineRef']) => act(async () => {
+            storage.setState({ machineListByServerId: { [bot.serverId]: [createMachineFixture({ id: 'machine-1', managedMachineRef })] } });
+            bot.put([['account', 'github'], ['account', 'codex']], { metadata: { machineId: 'machine-1' } as NonNullable<Session['metadata']> });
+        });
+        await runOn(null);
+        expect(screen.findByTestId('bot-setup-only-while')).not.toBeNull();
+        await runOn({ homeId: bot.serverId, managedId: 'cloud' });
+        expect(screen.findByTestId('bot-setup-only-while')).toBeNull();
+
         bot.automations.respondWith(method => method === 'PUT'
             ? Response.json({ error: 'automation_stored_content_unavailable' }, { status: 409 }) : undefined);
         await screen.pressByTestIdAsync('bot-setup-do');

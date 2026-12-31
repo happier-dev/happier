@@ -3,8 +3,7 @@ import { View } from 'react-native';
 import { HappierDisclosureToggle } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
-import { useSessionMachineDisplayTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionComputer } from '@/components/sessions/agents/presentation/useSessionComputer';
 import { readSessionAgentLabel } from '@/components/sessions/companion/summary/useSessionSummaryModel';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -12,7 +11,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { Text } from '@/components/ui/text/Text';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { useServerScopedMachine, useSession } from '@/sync/domains/state/storage';
+import { useSession } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import type { RepeatResultSource } from './repeatResultSources';
@@ -32,10 +31,7 @@ export type RepeatResultFact = Readonly<{
 export function useRepeatResultFacts(serverId: string, sessionId: string): Readonly<{ facts: readonly RepeatResultFact[]; machineName: string | null; machineWaits: boolean }> {
     const { theme } = useUnistyles();
     const session = useSession(sessionId, serverId);
-    const machineName = useSessionMachineName(sessionId, serverId);
-    // A computer somebody turns on is waited for; a cloud computer is woken for the work.
-    const machineId = useSessionMachineDisplayTarget(sessionId, serverId)?.machineId;
-    const machineWaits = useServerScopedMachine(serverId, machineId, machine => machine !== null && !machine.managedMachineRef);
+    const { name: machineName, waits: machineWaits } = useSessionComputer(sessionId, serverId);
     const agent = session ? readSessionAgentLabel(session) : null;
     const agentId = session ? readSessionPresentationAgentId(session) : null;
     const facts = React.useMemo((): RepeatResultFact[] => describeRepeatResultFacts({ machineName, machineWaits, agent, agentId, color: theme.colors.text.secondary }),

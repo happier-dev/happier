@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useSessionComputer } from '@/components/sessions/agents/presentation/useSessionComputer';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { QuestionCard, QuestionLine, QuestionLineLead, QuestionStandsAlone } from '@/components/tools/renderers/workflow/QuestionCard';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -10,7 +11,6 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { Text } from '@/components/ui/text/Text';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { describeRepeatEdition } from '@/components/workflows/repeat/repeatDates';
 import { parseCalendarSchedule } from '@/components/workflows/triggers/triggerSchedule';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -18,9 +18,8 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { BotTemplateFinishSetup, type BotFinishSetupState } from './BotTemplateFinishSetup';
-import { askForSetupStep, isBotSetupStep, isDeferredSetupItem, nameSetupStep, setupStepAction, setupStepKey, type BotSetupStep } from './botSetupStepWords';
+import { askForSetupStep, describeStarter, isBotSetupStep, isDeferredSetupItem, nameSetupStep, setupStepAction, setupStepKey, starterFirstDate, type BotSetupStep } from './botSetupStepWords';
 import { ClockFace } from './BotTemplatePictures';
-import { automationWords } from './BotTemplatePreview';
 import { SetupNeedMark } from './SetupNeedMark';
 
 type Starter = Extract<BotSetupStep, { kind: 'starterAutomation' }>;
@@ -67,7 +66,7 @@ function BotSetupView({ state, working, asked, onAsked, sessionId, serverId }: B
                         {`${t('tools.askUserQuestion.forLater')}: ${nameSetupStep(step)}`}
                     </QuestionLine>
                 ))}
-                {card ? <SetupCard key={cardKey} step={card} onPutBack={() => setTakenUp(null)} /> : null}
+                {card ? <SetupCard key={cardKey} step={card} sessionId={sessionId} serverId={serverId} onPutBack={() => setTakenUp(null)} /> : null}
             </View>
         </View>
     );
@@ -90,14 +89,12 @@ function DoneLine({ step }: Readonly<{ step: BotSetupStep }>) {
     </QuestionLine>;
 }
 
-const firstDate = (step: Starter) => typeof step.nextRunAt === 'number'
-    ? describeRepeatEdition(step.nextRunAt, step.schedule?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, false).fullDate : null;
 const firstTime = (step: Starter) => {
-    const date = firstDate(step);
+    const date = starterFirstDate(step);
     return date ? t('botTemplates.setupFirstTime', { date }) : null;
 };
 
-function SetupCard({ step, onPutBack }: Readonly<{ step: BotSetupStep; onPutBack: () => void }>) {
+function SetupCard({ step, sessionId, serverId, onPutBack }: Readonly<{ step: BotSetupStep; sessionId: string; serverId: string; onPutBack: () => void }>) {
     const [busy, setBusy] = React.useState<'later' | 'on' | null>(null);
     const [failure, setFailure] = React.useState<string | null>(null);
     const turnOn = step.kind === 'starterAutomation' ? step.turnOn : undefined;
@@ -118,7 +115,7 @@ function SetupCard({ step, onPutBack }: Readonly<{ step: BotSetupStep; onPutBack
         <QuestionStandsAlone.Provider value>
             <QuestionCard>
                 <View testID={`bot-setup-card:${setupStepKey(step)}`} style={styles.card}>
-                    {step.kind === 'starterAutomation' ? <StarterBody step={step} /> : <ConnectionBody step={step} />}
+                    {step.kind === 'starterAutomation' ? <StarterBody step={step} sessionId={sessionId} serverId={serverId} /> : <ConnectionBody step={step} />}
                     {failure ? <Text testID="bot-setup-failure" accessibilityLiveRegion="polite" style={styles.failure}>{failure}</Text> : null}
                     <View style={styles.foot}>
                         {later ? <RoundButton testID="bot-setup-later" size="normal" display="ghost" title={t('tools.askUserQuestion.later')}
@@ -155,14 +152,15 @@ function ConnectionBody({ step }: Readonly<{ step: Connection }>) {
     );
 }
 
-/** What it would do on its own, with its hour as a clock: nothing runs until the person turns it on. */
-function StarterBody({ step }: Readonly<{ step: Starter }>) {
+/** What it would do on its own, with its hour as a clock and the computer it waits for: nothing runs until the person turns it on. */
+function StarterBody({ step, sessionId, serverId }: Readonly<{ step: Starter; sessionId: string; serverId: string }>) {
     const { theme } = useUnistyles();
     const clockPx = useDeviceType() === 'phone' ? 56 : 72;
-    const words = automationWords(step.need, step.schedule);
+    const computer = useSessionComputer(sessionId, serverId);
     const calendar = step.schedule?.kind === 'cron' && step.schedule.scheduleExpr ? parseCalendarSchedule(step.schedule.scheduleExpr) : null;
     const time = calendar && calendar.repeat !== 'hourly' ? calendar.times[0] : undefined;
-    const date = firstDate(step);
+    const date = starterFirstDate(step);
+    const does = describeStarter(step);
     return (
         <>
             <Heading>{askForSetupStep(step)}</Heading>
@@ -171,12 +169,15 @@ function StarterBody({ step }: Readonly<{ step: Starter }>) {
                     {time ? <ClockFace time={time} size={clockPx} /> : <Icon name={step.schedule ? 'clock' : 'lightning'} size={clockPx / 2} color={theme.colors.text.primary} />}
                 </View>
                 <Text style={styles.starterText}>
-                    {words.when ? `${words.when}\n` : null}
+                    {/[.。]$/.test(does) ? `${does} ` : `${does}\n`}
                     <Text style={styles.starterQuiet}>
                         {date ? t('botTemplates.setupFirstTimeOff', { date }) : t('botTemplates.setupOffUntilOn')}
                     </Text>
                 </Text>
             </View>
+            {computer.name && computer.waits ? <QuestionLine testID="bot-setup-only-while" icon="laptop">
+                {t('repeatResult.onlyWhile', { computer: computer.name })}
+            </QuestionLine> : null}
         </>
     );
 }

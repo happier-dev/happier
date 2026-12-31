@@ -88,6 +88,8 @@ export type StarterTurnOnResult = Readonly<{ kind: 'written'; result: WorkflowTr
     | Readonly<{ kind: 'refused'; failure: WorkflowActionError }>;
 type SavedSchedule = Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'schedule' }>;
 type StarterStep = SetupStep<'starterAutomation', Starter> & Readonly<{
+    /** The published template it came with, whose words the App may have. */
+    templateId?: string;
     automation?: WorkflowTriggerSetV1;
     schedule?: SavedSchedule['schedule'];
     nextRunAt?: SavedSchedule['nextRunAt'];
@@ -293,7 +295,8 @@ function TemplateSetupRead({ instance, session, serverId, metadata, onRevealComp
                 return { kind: 'written', result };
             } : undefined;
         return {
-            ...state, kind: 'starterAutomation', key: need.key, need, automation, open: openAutomations, turnOn,
+            ...state, kind: 'starterAutomation', key: need.key, need, automation,
+            templateId: instance.source.kind === 'plugin' ? instance.source.contributionId : undefined, open: openAutomations, turnOn,
             schedule: saved?.kind === 'schedule' ? saved.schedule
                 : initial.trigger.kind === 'schedule' ? initial.trigger.schedule : undefined,
             nextRunAt: saved?.kind === 'schedule' ? saved.nextRunAt : undefined,

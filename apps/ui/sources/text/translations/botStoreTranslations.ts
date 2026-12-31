@@ -1,4 +1,5 @@
 import type { SupportedLanguage } from '../_all';
+import { botStarterQuestionTranslations } from './botStarterQuestionTranslations';
 
 const words = {
     en: ["From a template…", "Start your own Bot from a template. Its memory, sign-ins and Machine stay yours.", "Search Bot templates", "From the Store", "Shared with you", "Templates people on this server gave you a copy of.", "Published as plugins. Each one starts a Bot of your own.", "A template is a Bot, ready to copy", "It brings someone's instructions, skills and face. To share one of yours, open a Bot's ⋯ and choose Give a copy.", "Describe a job or search templates", "Blank bot", "Name it and tell it what to look after", "Describe the job; Happier drafts it with you", "Pick a template to see what it does and make it yours."],
@@ -49,6 +50,7 @@ export function botStoreTranslations(language: SupportedLanguage) {
         setupCanUseNow: setup.canUseNow,
         setupCanUseDescribed: ({ name }: { name: string }) => setup.canUseDescribed.replace('{name}', () => name),
         setupTurnOnNamed: ({ name }: { name: string }) => setup.turnOnNamed.replace('{name}', () => name),
+        setupStarter: botStarterQuestionTranslations(language),
         setupCountForLater: ({ count }: { count: number }) => setup.countForLater.replace('{count}', () => String(count)),
         setupThingsForLater: ({ count }: { count: number }) => setup.thingsForLater.replace('{count}', () => String(count)),
         setupFirstTime: ({ date }: { date: string }) => setup.firstTime.replace('{date}', () => date),

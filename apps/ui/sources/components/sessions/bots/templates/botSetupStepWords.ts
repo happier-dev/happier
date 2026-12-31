@@ -1,3 +1,6 @@
+import { describeRepeatEdition } from '@/components/workflows/repeat/repeatDates';
+import { formatCronSentence } from '@/components/workflows/triggers/formatTriggerSummary';
+import { parseCalendarSchedule } from '@/components/workflows/triggers/triggerSchedule';
 import { t } from '@/text';
 
 import type { BotFinishSetupItem } from './BotTemplateFinishSetup';
@@ -9,6 +12,8 @@ import { automationWords } from './BotTemplatePreview';
  */
 export type BotSetupStep = Exclude<BotFinishSetupItem, { kind: 'request' | 'approval' | 'sourceAutomation' }>;
 
+type StarterStep = Extract<BotSetupStep, { kind: 'starterAutomation' }>;
+
 export const isBotSetupStep = (item: BotFinishSetupItem): item is BotSetupStep =>
     item.kind !== 'request' && item.kind !== 'approval' && item.kind !== 'sourceAutomation';
 
@@ -16,10 +21,51 @@ export const setupStepKey = (step: BotSetupStep) => `${step.kind}:${step.key}`;
 
 export const nameSetupStep = (step: BotSetupStep) => step.kind === 'starterAutomation' ? automationWords(step.need).title : step.need.name;
 
+/** The everyday templates' Automations, which the App can say in the person's language; the key is the template's and its Automation's. */
+const EVERYDAY = {
+    'customer-help': { ask: 'botTemplates.setupStarter.customerHelp.ask', does: 'botTemplates.setupStarter.customerHelp.does' },
+    'morning-summary': { ask: 'botTemplates.setupStarter.morningSummary.ask', does: 'botTemplates.setupStarter.morningSummary.does' },
+    'shop-watch': { ask: 'botTemplates.setupStarter.shopWatch.ask', does: 'botTemplates.setupStarter.shopWatch.does' },
+    notes: { ask: 'botTemplates.setupStarter.notes.ask', does: 'botTemplates.setupStarter.notes.does' },
+} as const;
+const everydayWords = (step: StarterStep) => step.templateId === step.need.key && Object.hasOwn(EVERYDAY, step.need.key)
+    ? EVERYDAY[step.need.key as keyof typeof EVERYDAY] : undefined;
+
+/** Its moment inside a question: "every morning at 8", "every Friday at 4:00 PM". */
+function starterMoment({ schedule }: StarterStep): string | null {
+    const expression = schedule?.kind === 'cron' ? schedule.scheduleExpr : null;
+    if (!expression) return null;
+    const calendar = parseCalendarSchedule(expression);
+    const [time, ...more] = calendar?.repeat === 'daily' ? calendar.times : [];
+    if (time && more.length === 0 && time.minute === 0 && time.hour >= 5 && time.hour < 12) return t('botTemplates.setupStarter.everyMorning', { hour: time.hour });
+    const sentence = formatCronSentence(expression);
+    return sentence && sentence.charAt(0).toLocaleLowerCase() + sentence.slice(1);
+}
+
+/** The day it would run first, as the words "First time …" take it. */
+export function starterFirstDate(step: StarterStep): string | null {
+    if (typeof step.nextRunAt !== 'number') return null;
+    const dateOf = (at: number) => describeRepeatEdition(at, step.schedule?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, false).fullDate;
+    const date = dateOf(step.nextRunAt);
+    return date === dateOf(Date.now() + 86_400_000) ? t('botTemplates.setupStarter.tomorrow', { date }) : date;
+}
+
+function askForStarter(step: StarterStep): string {
+    const when = starterMoment(step);
+    return when ? t(everydayWords(step)?.ask ?? 'botTemplates.setupStarter.own', { when }) : t('botTemplates.setupTurnOnNamed', { name: nameSetupStep(step) });
+}
+
+/** What it does then and where that is found; an Automation the App has no words for is named. */
+export function describeStarter(step: StarterStep): string {
+    const everyday = everydayWords(step);
+    if (everyday) return t(everyday.does);
+    return step.need.kind === 'memoryUpkeep' ? t('botTemplates.upkeepTidies') : nameSetupStep(step);
+}
+
 /** What the card asks. A product is asked for by its name; "Messaging channel" or "Your package manager" describes one, so it leads. */
 export function askForSetupStep(step: BotSetupStep): string {
+    if (step.kind === 'starterAutomation') return askForStarter(step);
     const name = nameSetupStep(step);
-    if (step.kind === 'starterAutomation') return t('botTemplates.setupTurnOnNamed', { name });
     return t(step.kind === 'software' || step.kind === 'channel' ? 'botTemplates.setupCanUseDescribed' : 'botTemplates.setupCanUse', { name });
 }
 
