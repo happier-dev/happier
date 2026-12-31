@@ -394,6 +394,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["workflow.run.resume",{"mcpToolName":"workflow_run_resume","rpcMethod":"workflow.run.resume","voiceClientToolName":"workflow_run_resume"}],
     ["workflow.run.update",{"mcpToolName":"workflow_run_update","rpcMethod":"workflow.run.update","voiceClientToolName":"workflow_run_update"}],
     ["workflow.run.cancel",{"mcpToolName":"workflow_run_cancel","rpcMethod":"workflow.run.cancel","voiceClientToolName":"workflow_run_cancel"}],
+    ["workflow.run.handover",{"mcpToolName":"workflow_run_handover","rpcMethod":"workflow.run.handover","voiceClientToolName":"workflow_run_handover"}],
     ["workflow.run.invocations.list",{"mcpToolName":"workflow_run_invocations_list","rpcMethod":"workflow.run.invocations.list","voiceClientToolName":"workflow_run_invocations_list"}],
     ["workflow.run.invocations.get",{"mcpToolName":"workflow_run_invocations_get","rpcMethod":"workflow.run.invocations.get","voiceClientToolName":"workflow_run_invocations_get"}],
     ["workflow.run.invocations.retry",{"mcpToolName":"workflow_run_invocations_retry","rpcMethod":"workflow.run.invocations.retry","voiceClientToolName":"workflow_run_invocations_retry"}],

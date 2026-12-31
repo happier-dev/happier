@@ -944,6 +944,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"workflow.run.resume","path":["workflow","run","resume"],"visibility":"canonical","pattern":["workflow","run","resume"]},
   {"actionId":"workflow.run.update","path":["workflow","run","update"],"visibility":"canonical","pattern":["workflow","run","update"]},
   {"actionId":"workflow.run.cancel","path":["workflow","run","cancel"],"visibility":"canonical","pattern":["workflow","run","cancel"]},
+  {"actionId":"workflow.run.handover","path":["workflow","run","handover"],"visibility":"canonical","pattern":["workflow","run","handover"]},
   {"actionId":"workflow.run.invocations.list","path":["workflow","run","invocations","list"],"visibility":"canonical","pattern":["workflow","run","invocations","list"]},
   {"actionId":"workflow.run.invocations.get","path":["workflow","run","invocations","get"],"visibility":"canonical","pattern":["workflow","run","invocations","get"]},
   {"actionId":"workflow.run.invocations.retry","path":["workflow","run","invocations","retry"],"visibility":"canonical","pattern":["workflow","run","invocations","retry"]},

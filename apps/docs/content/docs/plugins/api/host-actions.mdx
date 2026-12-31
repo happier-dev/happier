@@ -6950,6 +6950,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `newVisitorsUntilMs` (json, required): New visitors until ms
 - `resultOnMs` (json, required): Result on ms
 - `endsAtMs` (integer): Ends at ms
+- `participation` (integer): Participation
+- `groupIds` (text_list): Group ids
 - `ruleId` (text): Rule id
 - `counted` (json): Counted
 - `publication` (json): Publication
@@ -33294,6 +33296,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `runId` (text, required): Run id
 - `includeUsage` (boolean): Include usage
 - `includeDisplayMetadata` (boolean): Include display metadata
+
+## `workflow.run.handover`
+
+**Hand over a Workflow result** — Send the result of this Workflow to another Session of yours. A Workflow started by a Run cannot be handed over because it reports to that Run.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+**Input guidance**
+
+- `recipientSessionId` (text, required): Recipient Session — The Session that receives the result
+- `expectedRecipientSessionId` (text, required): Current recipient Session — The Session that receives it now. At first that is the Session that started the Workflow.
+- `runId` (text, required): Run id
 
 ## `workflow.run.invocations.complete_review`
 

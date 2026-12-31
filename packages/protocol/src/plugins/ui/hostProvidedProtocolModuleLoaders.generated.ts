@@ -3625,6 +3625,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/terminal/workspace': () => require('@happier-dev/protocol/terminal/workspace'),
     '@happier-dev/protocol/testing/accountScopedCipherFixtures': () => require('@happier-dev/protocol/testing/accountScopedCipherFixtures'),
     '@happier-dev/protocol/testing/deploymentHeaderFixturesV1': () => require('@happier-dev/protocol/testing/deploymentHeaderFixturesV1'),
+    '@happier-dev/protocol/testing/deploymentTestScopeFixtureV1': () => require('@happier-dev/protocol/testing/deploymentTestScopeFixtureV1'),
     '@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture': () => require('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture'),
     '@happier-dev/protocol/testing/pluginInstallationReviewFixture': () => require('@happier-dev/protocol/testing/pluginInstallationReviewFixture'),
     '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture': () => require('@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture'),

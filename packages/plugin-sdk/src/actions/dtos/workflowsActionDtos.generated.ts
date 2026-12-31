@@ -424,6 +424,11 @@ export type WorkflowsActionInputById = {
         expectedRevision: number;
         machineId?: string | undefined;
     };
+    readonly "workflow.run.handover": {
+        expectedRecipientSessionId: string;
+        runId: string;
+        recipientSessionId: string;
+    };
     readonly "workflow.run.invocations.list": {
         runId: string;
         cursor?: string | undefined;
@@ -2168,6 +2173,10 @@ export type WorkflowsActionResultById = {
             status: 'unconfirmed';
             result?: JsonValue | undefined;
         };
+    };
+    readonly "workflow.run.handover": {
+        runId: string;
+        recipientSessionId: string;
     };
     readonly "workflow.run.invocations.list": {
         invocations: ActionDtoShape_5d77ad9b9950e7d6[];

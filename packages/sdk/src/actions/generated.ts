@@ -1255,6 +1255,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "workflow.run.cancel",
   "workflow.run.delete",
   "workflow.run.edit",
+  "workflow.run.handover",
   "workflow.run.invocations.complete_review",
   "workflow.run.invocations.publish_draft",
   "workflow.run.invocations.retry",
@@ -4886,6 +4887,7 @@ export type GeneratedActions = Readonly<{
       readonly delete: (input: PublicActionInputById["workflow.run.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.delete">>;
       readonly edit: (input: PublicActionInputById["workflow.run.edit"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.edit">>;
       readonly get: (input: PublicActionInputById["workflow.run.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.get">>;
+      readonly handover: (input: PublicActionInputById["workflow.run.handover"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.handover">>;
       readonly invocations: Readonly<{
         readonly completeReview: (input: PublicActionInputById["workflow.run.invocations.complete_review"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.invocations.complete_review">>;
         readonly get: (input: PublicActionInputById["workflow.run.invocations.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.invocations.get">>;
@@ -8784,6 +8786,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           delete: (input: PublicActionInputById["workflow.run.delete"], options?: ActionExecutionOptions) => execute("workflow.run.delete", input, options),
           edit: (input: PublicActionInputById["workflow.run.edit"], options?: ActionExecutionOptions) => execute("workflow.run.edit", input, options),
           get: (input: PublicActionInputById["workflow.run.get"], options?: ActionExecutionOptions) => execute("workflow.run.get", input, options),
+          handover: (input: PublicActionInputById["workflow.run.handover"], options?: ActionExecutionOptions) => execute("workflow.run.handover", input, options),
           invocations: {
             completeReview: (input: PublicActionInputById["workflow.run.invocations.complete_review"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.complete_review", input, options),
             get: (input: PublicActionInputById["workflow.run.invocations.get"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.get", input, options),
