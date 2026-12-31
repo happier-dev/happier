@@ -479,6 +479,8 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             ...(externalActionCredential ? { externalActionCredential } : {}),
             externalActionExecutionAuthorization: authorization,
             externalActionTarget,
+            ...(preparedSource?.prepareNestedApprovalKeyEvidence
+              ? { prepareNestedApprovalKeyEvidence: preparedSource.prepareNestedApprovalKeyEvidence } : {}),
             signExternalActionApprovalInput: ({ actionId, input: actionInput, target, requesterConfirmation, sessionTargetsV1 }) =>
               signExternalActionApprovalInputV1({
                 authorizationToken: authorization.token,

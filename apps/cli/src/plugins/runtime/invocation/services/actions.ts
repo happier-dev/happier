@@ -1006,6 +1006,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 ? { workflowActionMachineTransport: source.workflowActionMachineTransport } : {}),
             ...(contributionRef && source?.retainBoardDigestSourceUsage
                 ? { retainBoardDigestSourceUsage: source.retainBoardDigestSourceUsage } : {}),
+            ...(source?.prepareNestedApprovalKeyEvidence
+                ? { prepareNestedApprovalKeyEvidence: source.prepareNestedApprovalKeyEvidence } : {}),
             ...(source?.signExternalActionApprovalInput
                 ? { signExternalActionApprovalInput: source.signExternalActionApprovalInput } : {}),
             ...(source?.callerPermissionMode !== undefined ? { callerPermissionMode: source.callerPermissionMode } : {}),

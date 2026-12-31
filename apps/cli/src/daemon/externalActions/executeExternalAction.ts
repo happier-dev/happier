@@ -25,6 +25,7 @@ import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess
 import type { StoredCredentials } from '@/persistence';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
+import { prepareNestedApprovalKeyEvidence } from './approvalRootKeyEvidence';
 import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { admitOwnAccountAction, assertRequesterActionPolicy, keepsOpenedTokenDeploymentRoot, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -1983,6 +1984,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
             || isReviewedMachineSetupChildRootV1(executionAuthorization.data.binding)
             || openedOwnTransport && executionAuthorization.data.binding.accountId === input.currentAccountId
             ? { originalActionEnvelope: envelope.data } : {}),
+          ...(openedOwnTransport && input.receivingCustody.kind === 'account'
+            ? { prepareNestedApprovalKeyEvidence: prepareNestedApprovalKeyEvidence(
+                executionAuthorization.data, envelope.data, openedOwnTransport.encryption.material, true) } : {}),
           signExternalActionApprovalInput: ({ actionId: approvalActionId, input: approvalInput, target: approvalTarget, requesterConfirmation, sessionTargetsV1 }) =>
             signExternalActionApprovalInputV1({
               authorizationToken: executionAuthorization.data.token,

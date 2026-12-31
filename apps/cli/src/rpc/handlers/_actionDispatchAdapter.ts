@@ -228,7 +228,10 @@ export function buildActionExecutorContextForRpc(
                 serverIdentityId: externalActionExecutionAuthorization.binding.serverIdentityId,
                 ...(localActionContext?.externalActionExecutionAuthorization === externalActionExecutionAuthorization
                     && localActionContext.signExternalActionApprovalInput
-                    ? { signExternalActionApprovalInput: localActionContext.signExternalActionApprovalInput } : {}) } : {}),
+                    ? { signExternalActionApprovalInput: localActionContext.signExternalActionApprovalInput } : {}),
+                ...(localActionContext?.externalActionExecutionAuthorization === externalActionExecutionAuthorization
+                    && localActionContext.prepareNestedApprovalKeyEvidence
+                    ? { prepareNestedApprovalKeyEvidence: localActionContext.prepareNestedApprovalKeyEvidence } : {}) } : {}),
         ...(params.actionId === 'session.handoff' && effectiveAuthorization?.binding.handoffAdmission?.recap
             && localActionContext?.continueHandoffRecap
             ? { continueHandoffRecap: localActionContext.continueHandoffRecap } : {}),

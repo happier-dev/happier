@@ -51,6 +51,7 @@ export type PluginExternalActionContext = Readonly<{
     externalActionCredential?: NonNullable<ActionExecutorContext['externalActionCredential']>;
     externalActionExecutionAuthorization: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
     externalActionTarget: NonNullable<ActionExecutorContext['externalActionTarget']>;
+    prepareNestedApprovalKeyEvidence?: ActionExecutorContext['prepareNestedApprovalKeyEvidence'];
     signExternalActionApprovalInput?: NonNullable<ActionExecutorContext['signExternalActionApprovalInput']>;
     prepareSelectedResourceWatch?: () => Promise<void>;
 }>;

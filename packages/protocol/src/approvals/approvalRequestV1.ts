@@ -52,7 +52,7 @@ import {
   ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionRequestEnvelopeSchema,
   ExternalActionRequestEnvelopeV2Schema,
-  type ExternalActionExecutionAuthorizationBindingV1,
+  type ExternalActionRequestEnvelope,
   isExternalActionResolvedTargetAllowedV1,
   isExternalActionMachineWorkflowActionIdV1,
   isExternalActionDeploymentWorkflowActionIdV1,
@@ -285,11 +285,22 @@ export const ApprovalPublicExecutionOriginCallerV1Schema = lazyZodSchema(() => z
 ]));
 export type ApprovalExecutionOriginCallerV1 = z.infer<typeof ApprovalExecutionOriginCallerV1Schema>;
 
-export function isOwnEncryptedSessionApprovalProposalV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
-  return binding.actionId === APPROVAL_REQUEST_CREATE_ACTION_ID_V1 && 'authentication' in binding
-    && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
-    && binding.sessionActionOrigin !== undefined
-    && binding.accountEncryptionMode === 'e2ee' && binding.accountId === binding.custodianAccountId;
+/** Classify the signed root. Key possession still requires opening the transport. */
+export function classifyOwnEncryptedApprovalKeyEvidenceV1(
+  authorization: Pick<z.infer<typeof ExternalActionExecutionAuthorizationV1Schema>, 'binding' | 'invocationTransportKey'>,
+  askedActionId: string,
+  callerKind?: ApprovalExecutionOriginCallerV1['kind'],
+  envelope?: ExternalActionRequestEnvelope,
+): 'session_proposal' | 'nested_action' | undefined {
+  const { binding } = authorization;
+  if (binding.actionId === askedActionId || !('authentication' in binding)
+    || (binding.authentication.kind !== 'account' && binding.authentication.kind !== 'terminal')
+    || binding.accountEncryptionMode !== 'e2ee' || binding.accountId !== binding.custodianAccountId
+    || authorization.invocationTransportKey || binding.restrictedSessionSpawnCodec || binding.workflowActionOrigin
+    || binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || callerKind === 'workflowRun'
+    || envelope && (envelope.v !== 2 || envelope.invocationKeys || envelope.managedCreationCodec)) return undefined;
+  if (binding.actionId !== APPROVAL_REQUEST_CREATE_ACTION_ID_V1) return binding.restrictedTarget ? undefined : 'nested_action';
+  if (binding.sessionActionOrigin && (callerKind === undefined || callerKind === 'session')) return 'session_proposal';
 }
 
 /**
@@ -352,7 +363,7 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   externalActionExecutionAuthorization: zMini.optional(ExternalActionExecutionAuthorizationV1Schema),
   /** Exact signed invocation input retained only while finite daemon replay still needs it. */
   originalActionEnvelope: zMini.optional(ExternalActionRequestEnvelopeSchema),
-  /** The encrypted create invocation can prove Account keys for this proposal alone. */
+  /** Private encrypted evidence of the original Account request. */
   proposalKeyEvidence: zMini.optional(ExternalActionRequestEnvelopeV2Schema),
   externalActionInputSignature: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{86}$/u))),
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),

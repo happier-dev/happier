@@ -546,7 +546,7 @@ import { resolveSubagentLaunchStructuredSend } from '../messages/structured/suba
 import { resolveSubagentCommandStructuredSend } from '../messages/structured/subagentCommandV1.js';
 import { ParticipantRecipientRoutingIdentityV1Schema } from '../messages/structured/participantMessageV1.js';
 import { refuseExecutionRunSendV1 } from './actionRefusalDiagnostic.js';
-import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, classifySignedProviderSecretBindV1, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, isOwnEncryptedSessionApprovalProposalV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, admitApprovalRequesterReplayV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, classifySignedProviderSecretBindV1, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, classifyOwnEncryptedApprovalKeyEvidenceV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, admitApprovalRequesterReplayV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { projectApprovalExecutionFailureV2 } from '../approvals/approvalExecutionFailure.js';
 import { canClaimOpenApprovalRequestV2, canReplayApprovalResultDeliveryV1, canSendApprovalResultAgainV1, isApprovalResultRouteRefusalV1, isApprovalResultRouteUnavailableV1, reopenRefusedApprovalRequestV2, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
@@ -2720,9 +2720,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (args.claimFromOpen) return refusal;
         const reopened = reopenRefusedApprovalRequestV2(request);
         if (reopened) {
-          const updateFailure = readActionFailureEnvelope(await approvalsUpdate({ artifactId: args.artifactId,
-            request: reopened, serverId: args.artifactServerId, expectedStatus: 'approved' }));
-          return updateFailure ?? refusal;
+          try {
+            const updateFailure = readActionFailureEnvelope(await approvalsUpdate({ artifactId: args.artifactId,
+              request: reopened, serverId: args.artifactServerId, expectedStatus: 'approved' }));
+            if (updateFailure) recordCaughtActionCause(updateFailure, 'approval.refusal.reopen');
+          } catch (error) {
+            recordCaughtActionCause(error, 'approval.refusal.reopen');
+          }
+          return refusal;
         }
       }
       // If preparation refuses before the combined claim, record the decision
@@ -2803,6 +2808,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const latestParsed = StoredApprovalRequestSchema.safeParse(latestRaw);
       const latestRequest = latestParsed.success ? latestParsed.data : null;
       if (latestRequest) {
+        const forwardedRefusal = args.preExecutionFailure;
+        if (latestRequest.status === 'open' && forwardedRefusal && isRefusedApprovalDecision(forwardedRefusal)
+          && sameStrictJsonValue(latestRequest, reopenRefusedApprovalRequestV2(args.request))) {
+          return { ...forwardedRefusal, effectAttempted: false };
+        }
         const recordedExecutionResult = buildActionExecuteResultFromRecordedApprovalExecution(latestRequest);
         if (recordedExecutionResult) {
           return finishExecution(latestRequest, recordedExecutionResult);
@@ -3617,6 +3627,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', details: { reason: 'requester_account_unavailable' } };
         }
         if (prepared) executionContext = { ...executionContext, externalActionExecutionAuthorization: prepared.authorization,
+          ...(prepared.prepareNestedApprovalKeyEvidence
+            ? { prepareNestedApprovalKeyEvidence: prepared.prepareNestedApprovalKeyEvidence } : {}),
           ...(prepared.signExternalActionApprovalInput ? { signExternalActionApprovalInput: prepared.signExternalActionApprovalInput } : {}),
           ...(prepared.actionsSettings ? { actionsSettings: prepared.actionsSettings } : {}) };
         if (args.privateActionInputContinuation) {
@@ -11537,7 +11549,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const replayAuthorization = existing.v === 2 ? existing.executionOriginV1.externalActionExecutionAuthorization : undefined;
         const prepareProposalBeforeDecision = existing.status === 'open' && existing.v === 2
           && existing.requesterConfirmation && ctx.requesterApprovalDecision && replayAuthorization
-          && !replayAuthorization.requesterAccountContext && isOwnEncryptedSessionApprovalProposalV1(replayAuthorization.binding);
+          && !replayAuthorization.requesterAccountContext
+          && classifyOwnEncryptedApprovalKeyEvidenceV1(replayAuthorization, existing.actionId, existing.executionOriginV1.caller.kind) === 'session_proposal';
         let approvedRequest = existing;
         if (existing.status === 'open') {
           const updatedAtMs = Math.max(now, existing.updatedAtMs);

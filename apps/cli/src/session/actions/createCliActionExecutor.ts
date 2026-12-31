@@ -50,6 +50,8 @@ import { isScmRefineSavedSessionScopeV1, readExternalActionBindingAuthority, sig
 import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readHostAdmittedBackupReceiverSetupApplyV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { prepareDeploymentSaveApprovalKeyEvidence } from '@/daemon/externalActions/approvalExecutionAuthorization';
+import { prepareNestedApprovalKeyEvidence } from '@/daemon/externalActions/approvalRootKeyEvidence';
+import { projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { executeOriginalAccountRequesterOperation, prepareOriginalAccountPresetAcquire, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -926,6 +928,15 @@ export function createCliActionHost(params: CliActionExecutorParams):
       && isSameRetainedVerifiedExternalActionRequester(previousRequester.authorization, authorization)
       ? { ...previousRequester, ...readRetainedVerifiedExternalActionRequester(authorization) }
       : undefined;
+    const originalEnvelope = context?.originalActionEnvelope;
+    const prepareChildEvidence: ActionExecutorContext['prepareNestedApprovalKeyEvidence'] =
+      canSignOriginalSessionApproval && authorization && credentials && originalEnvelope && !context.prepareNestedApprovalKeyEvidence
+        ? root => {
+            const encryption = projectInstalledAccountEncryption(credentials);
+            return encryption?.accountContentEncryption
+              ? prepareNestedApprovalKeyEvidence(authorization, originalEnvelope, encryption.material, false)(root) : undefined;
+          }
+        : undefined;
     return ({
     ...(context ?? {}),
     ...(restrictedCopyPress ? { externalRequesterPolicy: restrictedCopyPress } : {}),
@@ -938,6 +949,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
     surface,
     authority,
     ...(signExternalActionApprovalInput ? { signExternalActionApprovalInput } : {}),
+    ...(prepareChildEvidence ? { prepareNestedApprovalKeyEvidence: prepareChildEvidence } : {}),
     ...(canSignOriginalSessionApproval && authorization && credentials && context?.originalActionEnvelope
       ? { prepareDeploymentSaveApprovalKeyEvidence: prepareDeploymentSaveApprovalKeyEvidence(
           authorization, context.originalActionEnvelope, credentials) } : {}),

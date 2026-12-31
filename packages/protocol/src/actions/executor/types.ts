@@ -1204,6 +1204,9 @@ export type ActionExecutorContext = Readonly<{
   externalActionContinuation?: true;
   /** Exact admitted public envelope retained locally for closed Project SOURCE routing. */
   originalActionEnvelope?: import('../externalActionApi.js').ExternalActionRequestEnvelope;
+  /** Host-private proof of the opened Account root, retained only when a child asks. */
+  prepareNestedApprovalKeyEvidence?: (authorization: ExternalActionExecutionAuthorizationV1) =>
+    import('../externalActionApi.js').ExternalActionRequestEnvelopeV2 | undefined;
   /** Host-private Account proof for a prepared Save whose original transport contained the draft. */
   prepareDeploymentSaveApprovalKeyEvidence?: (preparedInput: unknown) =>
     import('../externalActionApi.js').ExternalActionRequestEnvelopeV2 | undefined;
@@ -3934,13 +3937,14 @@ export type ActionExecutorDeps = Readonly<{
     approvedAction?: Readonly<Pick<ApprovalRequest, 'actionId' | 'actionArgs'>>;
     /** Existing signed-bound private ciphertext, reopened by the original receiver. */
     originalActionEnvelope?: ActionExecutorContext['originalActionEnvelope'];
-    /** Account proof from the create invocation. Reviewed operands still come from the Ask. */
+    /** Account proof of the root invocation. Reviewed operands still come from the Ask. */
     proposalKeyEvidence?: import('../externalActionApi.js').ExternalActionRequestEnvelopeV2;
     signal?: AbortSignal;
   }>) => Promise<Readonly<{
     authorization: ExternalActionExecutionAuthorizationV1;
     /** Current Settings from this same reacquired requester holder, never the decider's Account. */
     actionsSettings?: ActionsSettingsV1;
+    prepareNestedApprovalKeyEvidence?: ActionExecutorContext['prepareNestedApprovalKeyEvidence'];
     /** Original receiver's signer, rebound to the unchanged verified requester root. */
     signExternalActionApprovalInput?: ActionExecutorContext['signExternalActionApprovalInput'];
     dispose?: () => Promise<void>;

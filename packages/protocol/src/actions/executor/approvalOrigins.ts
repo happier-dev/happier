@@ -1,4 +1,4 @@
-import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, isOwnEncryptedSessionApprovalProposalV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
+import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, classifyOwnEncryptedApprovalKeyEvidenceV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
 import { isSharedRequesterActionV1 } from '../actionRequestAttributionV1.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isSessionSpawnNewActionIdV1, isOriginalAccountAskActionIdV1, isSessionMessageApprovalActionV1, type ActionId } from '../actionIds.js';
@@ -291,9 +291,12 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   const contextTarget = requesterStart?.binding.target ?? params.context.externalActionTarget;
   const keepExactEnvelope = inputAuthorization?.binding.actionId === params.actionId && Boolean(params.context.originalActionEnvelope);
   const envelope = params.context.originalActionEnvelope;
-  const proposalKeyEvidence = params.requesterConfirmation && caller.kind === 'session' && inputAuthorization && !keepExactEnvelope
-    && !inputAuthorization.invocationTransportKey && isOwnEncryptedSessionApprovalProposalV1(inputAuthorization.binding)
+  const evidenceKind = inputAuthorization
+    && classifyOwnEncryptedApprovalKeyEvidenceV1(inputAuthorization, params.actionId, caller.kind, envelope);
+  const proposalKeyEvidence = evidenceKind === 'session_proposal' && params.requesterConfirmation
     && envelope?.v === 2 && !envelope.invocationKeys && !envelope.managedCreationCodec ? envelope
+    : evidenceKind === 'nested_action' && inputAuthorization
+      ? params.context.prepareNestedApprovalKeyEvidence?.(inputAuthorization)
     : !envelope && params.actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1
       ? params.context.prepareDeploymentSaveApprovalKeyEvidence?.(params.input) : undefined;
   let externalAuthorization = inputAuthorization;

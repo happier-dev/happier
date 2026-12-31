@@ -284,6 +284,34 @@ export function createExternalActionContinuationCipherV2(
   };
 }
 
+/** Retain key evidence in the request frame without projecting it as executable operands. */
+export function sealExternalActionApprovalKeyEvidenceV2(params: RequestSealOptions & Readonly<{
+  binding: ExternalActionEncryptionBindingV2;
+  evidence: unknown;
+}>): ExternalActionRequestEnvelopeV2 {
+  const payload = RequestSchema.parse({ ...params.binding, v: 2, direction: 'request',
+    input: projectNativeJsonValueForTransport(params.evidence) });
+  return ExternalActionRequestEnvelopeV2Schema.parse({ v: 2, requestId: payload.requestId, target: payload.target,
+    payload: { t: 'encrypted', c: sealExternalActionTransportCiphertext({
+      material: params.material, framing: params.writePolicy, payload, randomBytes: params.randomBytes,
+    }) } });
+}
+
+/** Read private key evidence against the root. The approval owner checks the expected evidence value. */
+export function openExternalActionApprovalKeyEvidenceV2(params: Readonly<{
+  envelope: ExternalActionRequestEnvelopeV2;
+  binding: ExternalActionEncryptionBindingV2;
+  material: Material;
+}>): Readonly<{ input: z.infer<typeof StrictJsonValueSchema> }> | null {
+  const { envelope, binding, material } = params;
+  if (envelope.requestId !== binding.requestId || !envelope.target
+    || !externalActionTargetsEqualV1(envelope.target, binding.target)) return null;
+  const decoded = RequestSchema.safeParse(open(envelope.payload.c, material, EXTERNAL_ACTION_ENCRYPTED_REQUEST_PLAINTEXT_MAX_BYTES_V2));
+  if (!decoded.success || !matches(decoded.data, binding)
+    || 'limitedApiToken' in decoded.data && decoded.data.limitedApiToken) return null;
+  return { input: decoded.data.input };
+}
+
 export function sealExternalActionRequestV2(params: RequestSealOptions & Readonly<{
   binding: ExternalActionEncryptionBindingV2; input: unknown;
   workflowPreparation?: z.infer<typeof ExternalActionWorkflowPreparationV1Schema>;

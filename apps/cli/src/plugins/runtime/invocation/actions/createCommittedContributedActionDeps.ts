@@ -147,6 +147,8 @@ function projectExternalActionContext(
     ...(credential ? { externalActionCredential: credential } : {}),
     externalActionExecutionAuthorization: authorization,
     externalActionTarget: target,
+    ...(context.prepareNestedApprovalKeyEvidence
+      ? { prepareNestedApprovalKeyEvidence: context.prepareNestedApprovalKeyEvidence } : {}),
     ...(signer ? { signExternalActionApprovalInput: signer } : {}),
     ...(context.mountedSelectedActionInput?.prepareResourceWatch
       ? { prepareSelectedResourceWatch: context.mountedSelectedActionInput.prepareResourceWatch } : {}),
