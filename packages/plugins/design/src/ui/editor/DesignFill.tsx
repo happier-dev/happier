@@ -679,9 +679,15 @@ export function createDesignFillDraft() {
         if (read?.request === request) set({ imageRead: { ...read, status: 'failed' } });
       });
     },
+    /** A row the person edits replaces a file that is still being read. */
+    editBulkRows(bulk: BulkState) {
+      bulkFileRead = undefined;
+      set({ bulk });
+    },
     replaceBulkPicture(index: number, column: string, file: File) {
       const bulk = draft.bulk;
       if (!bulk || draft.creating || (bulk.pictureRead && !bulk.pictureRead.failed)) return;
+      bulkFileRead = undefined;
       const read = { index, column };
       set({ bulk: { ...bulk, pictureRead: read } });
       void file.arrayBuffer().then(bytes => {
@@ -796,7 +802,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     const nextFailedByIndex = new Map(failedByIndex);
     if (applied.ok) nextFailedByIndex.delete(index);
     else nextFailedByIndex.set(index, applied);
-    draft.set({ bulk: { ...bulk, editedRecords: nextEditedRecords } });
+    draft.editBulkRows({ ...bulk, editedRecords: nextEditedRecords });
     setOverrides({
       base: baseComputed,
       editedEntries: nextEditedEntries,

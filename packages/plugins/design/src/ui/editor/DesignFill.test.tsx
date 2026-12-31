@@ -260,6 +260,26 @@ describe('Design Fill', () => {
     expect(kit.drawn().join(' ')).toContain('Summer launch');
   });
 
+  it('Bulk: creates with a row typed while a file is still being read', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const late = await chooseBulkFile(kit, 'late.csv');
+    await kit.press('Add row');
+    await kit.press('Row 1 headline');
+    const editor = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 1 headline"]')!;
+    await kit.type(editor, 'Typed by hand');
+    await act(async () => editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    await act(async () => late.resolve('headline\nFrom the file'));
+
+    expect(kit.drawn().join(' ')).toContain('Typed by hand');
+    await kit.press('One design per row');
+    await kit.press('Create 1 design');
+    expect(kit.applied).toEqual([expect.objectContaining({
+      rows: [expect.objectContaining({ values: { headline: 'Typed by hand' } })],
+    })]);
+  });
+
   it('Bulk: reports a failed replacement and keeps the reviewed rows until another file is read', async () => {
     const kit = await mountKit();
     await kit.press('Fill');
