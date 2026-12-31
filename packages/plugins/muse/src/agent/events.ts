@@ -55,6 +55,7 @@ export function createMuseEventProjection<SessionId extends string | undefined =
   const workflows = new Map<string, { nativeTurnId: string; parentToolCallId: string; item?: NativeRecord; released?: boolean }>();
   const childItems = new Map<string, NativeChild>();
   let expectedCompaction: { request: AgentSessionCompactRequest; itemId?: string } | undefined;
+  let nativeActivity: 'active' | 'idle' | 'unknown' = 'unknown';
 
   function publish(content: EventContent | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'catalog-changed' }>, 'sequence' | 'sessionId' | 'emittedAtMs'>,
     emittedAtMs?: number) {
@@ -133,6 +134,7 @@ export function createMuseEventProjection<SessionId extends string | undefined =
 
   function activity(status: JsonValue | undefined) {
     const state = status === 'running' ? 'active' : status === 'idle' ? 'idle' : 'unknown';
+    nativeActivity = state;
     options.onActivity?.(state);
     publish({ kind: 'runtime-activity-snapshot', state, activeCount: state === 'active' ? 1 : 0 });
     if (state === 'idle') {
@@ -596,6 +598,10 @@ export function createMuseEventProjection<SessionId extends string | undefined =
       if (admission.pendingSteers?.size && (params.terminal === 'completed'
         || params.terminal === 'interrupted' || params.terminal === 'cancelled')) {
         admission.deferredTerminal = params;
+        if (nativeActivity === 'idle') {
+          admission.pendingSteers.clear();
+          settleTerminal(params.turnId, params);
+        }
         return;
       }
       settleTerminal(params.turnId, params);

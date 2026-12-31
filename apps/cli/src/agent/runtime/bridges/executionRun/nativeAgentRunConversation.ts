@@ -73,6 +73,8 @@ export function createNativeAgentRunConversation(params: Readonly<{
     let dispatch: InputDispatch | null = null;
     const session: AgentSessionRuntime = {
         get runtimeCapabilities() { return runtime.runtimeCapabilities; },
+        // The Run decided this when it opened; it has no active-input binding to ask later.
+        inFlightSteerSupported: params.supportsSteer === true,
         watch(listener) {
             return runtime.watch(event => {
                 if (event.kind === 'runtime-ended') {
