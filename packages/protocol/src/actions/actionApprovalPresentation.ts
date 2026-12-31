@@ -79,7 +79,9 @@ import { ARTIFACT_CREATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.j
 import { CREW_CREATE_ACTION_ID_V1 } from '../sessions/crews/crewActionIdsV1.js';
 import { ROLE_CREATE_ACTION_ID_V1 } from '../prompts/roles/roleActionIdsV1.js';
 import { PROFILE_CREATE_ACTION_ID_V1 } from '../profiles/profileActionIdsV1.js';
-import { ARTIFACT_FOLDER_CREATE_ACTION_ID_V1 } from '../prompts/library/artifactFolderActionIdsV1.js';
+import { ARTIFACT_FOLDER_CREATE_ACTION_ID_V1, isSharedArtifactFolderActionIdV1 } from '../prompts/library/artifactFolderActionIdsV1.js';
+import { PluginCollectionContractRefV1Schema } from '../plugins/data/collectionContractRefV1.js';
+import { isPluginCollectionSharingActionIdV1 } from '../plugins/data/collectionSharingActionIdsV1.js';
 import { MACHINE_POOL_ACTION_IDS_V1, MACHINE_POOL_CREATE_ACTION_ID_V1 } from '../machines/pools/actionIdsV1.js';
 import { MachinePoolUpdateActionInputV1Schema } from '../machines/pools/v1.js';
 import {
@@ -317,8 +319,10 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'reviewComment'; id: string }>
   /** A Store listing, read by its public title. `elsewhere`: it isn't on the reviewing Home's Index, so only its link name says which. */
   | Readonly<{ kind: 'storeListing'; id: string; elsewhere?: true }>
-  /** A saved database connection, read by the name its owner gave it. */
-  | Readonly<{ kind: 'databaseConnection'; id: string; ownerAccountId: string }>
+  /** One item a plugin keeps (a saved database connection), read by the name its owner gave it. Without an owner it is the reviewer's own. */
+  | Readonly<{ kind: 'collectionItem'; id: string; pluginId: string; collectionId: string; ownerAccountId?: string }>
+  /** A shared folder, read by the name every person it is shared with sees. */
+  | Readonly<{ kind: 'artifactSharedFolder'; id: string }>
   /** A saved Home layout item, read through the presenting Account's existing layout projection. */
   | Readonly<{ kind: 'homeLayoutItem'; id: string }>
   | Readonly<{ kind: 'homeSetupStep'; id: string }>
@@ -392,6 +396,7 @@ const SESSION_REFERENCE_KEYS = new Set([
 const PRINCIPAL_OPERAND_REFERENCES = new Map<string, 'account' | 'team'>([
   ['initialOwnerAccountId', 'account'],
   ['recipientAccountId', 'account'],
+  ['ownerAccountId', 'account'],
   ['primaryTeamId', 'team'],
 ]);
 
@@ -556,6 +561,12 @@ function describeActionSpecificApprovalReference(actionId: string, field: Action
     return { kind: field.path === 'groupId' ? 'group' : 'teamMembership', id: value.trim(), teamId: input.teamId.trim() };
   }
   if (actionId.startsWith('artifact.') && field.path === 'artifactId') return { kind: 'artifact', id: value };
+  if (isSharedArtifactFolderActionIdV1(actionId) && (field.path === 'folderId' || field.path === 'parentId')) return { kind: 'artifactSharedFolder', id: value };
+  if (isPluginCollectionSharingActionIdV1(actionId) && field.path === 'rowId' && isRecord(input)) {
+    const collection = PluginCollectionContractRefV1Schema.safeParse(input.collectionRef);
+    return collection.success
+      ? { kind: 'collectionItem', id: value, pluginId: collection.data.pluginId, collectionId: collection.data.collectionId } : undefined;
+  }
   if (actionId.startsWith('crews.') && field.path === 'crewId') return { kind: 'artifact', id: value };
   // A saved Role is its Artifact; a built-in one has a readable id and is changed through roles.override.*.
   if ((actionId === 'roles.update' || actionId === 'roles.delete') && field.path === 'roleId') return { kind: 'artifact', id: value };

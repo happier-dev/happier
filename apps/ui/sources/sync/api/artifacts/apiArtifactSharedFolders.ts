@@ -342,8 +342,9 @@ export async function listArtifactSharedFolders(
   scope: ServerAccountScope,
   query?: Readonly<{ projectKey?: string }>,
   signal?: AbortSignal,
+  account?: LazyActionAccountContext,
 ): Promise<ArtifactSharedFolderResult<readonly ArtifactSharedFolderV1[]>> {
-  const result = await requestSharedFolder(scope, action.list, query ?? {}, ArtifactSharedFolderListResponseV1Schema, signal);
+  const result = await requestSharedFolder(scope, action.list, query ?? {}, ArtifactSharedFolderListResponseV1Schema, signal, account);
   return result.ok ? { ok: true, value: result.value.folders } : result;
 }
 

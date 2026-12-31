@@ -82,6 +82,7 @@ import { describeWorkspaceSyncEndpoint, endpointFor, type WorkspaceSyncRelations
 import { formatWorkspaceSyncRelationshipTitle } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { isActionApprovalRequiredInState } from '@/sync/domains/settings/actionsSettings';
+import { listArtifactSharedFolders } from '@/sync/api/artifacts/apiArtifactSharedFolders';
 import { createManagedMachineActionClient } from '@/sync/api/machines/managedMachineActions';
 import { createMachinePresetActionClient } from '@/sync/api/machines/managedMachinePresets';
 import { createMachinePoolActionClient } from '@/sync/api/machines/machinePoolActions';
@@ -113,8 +114,6 @@ import { createReviewCommentExecutor } from '@/sync/domains/reviews/comments/rev
 import { openAccountApiTokenLabel, readAccountApiTokenLabel } from '@/sync/ops/account/readAccountApiTokenLabel';
 import { createActivePluginCollectionClientForContractRef } from '@/sync/api/plugins/data/activePluginCollectionClient';
 import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
-import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
-import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexListingReadV1Schema } from '@happier-dev/protocol/registries';
 import { ReviewCommentGetResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
@@ -348,8 +347,8 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         sources.storeListingName = await readApprovalStoreListingName(reference.id, account, signal);
         account.assertCurrent();
     }
-    if (reference.kind === 'databaseConnection') {
-        sources.databaseConnectionName = await readApprovalDatabaseConnectionName(reference, account, signal);
+    if (reference.kind === 'collectionItem' || reference.kind === 'artifactSharedFolder') {
+        sources.sharedSubjectName = await readApprovalSharedSubjectName(reference, account, signal);
         account.assertCurrent();
     }
     if (reference.kind === 'accountSignIn') {
@@ -430,22 +429,31 @@ async function readApprovalStoreListingName(slug: string, account: LazyActionAcc
     }
 }
 
-/** A saved database connection by its owner's name for it, the reviewer's own or one shared with them; null when it can't be read. */
-async function readApprovalDatabaseConnectionName(reference: Extract<ApprovalReference, { kind: 'databaseConnection' }>,
+type SharedSubjectReference = Extract<ApprovalReference, { kind: 'collectionItem' | 'artifactSharedFolder' }>;
+
+/** A shared folder or a plugin's item by its owner's name for it, the reviewer's own or one shared with them; null when it can't be read. */
+async function readApprovalSharedSubjectName(reference: SharedSubjectReference,
     account: LazyActionAccountContext, signal?: AbortSignal): Promise<string | null> {
     try {
         const { accountLifetime } = account;
-        await ensureAddressedPluginAccountAvailability(accountLifetime, DATABASE_PLUGIN_ID_V1);
-        const admission = readPluginAccountAvailability(accountLifetime.scope).readCurrentCollectionContract({
-            pluginId: DATABASE_PLUGIN_ID_V1, collectionId: DATABASE_CONNECTION_COLLECTION_ID_V1 });
+        if (reference.kind === 'artifactSharedFolder') {
+            const folders = await listArtifactSharedFolders(accountLifetime.scope, undefined, signal, account);
+            return folders.ok ? folders.value.find(folder => folder.id === reference.id)?.name ?? null : null;
+        }
+        const { pluginId, collectionId, id: rowId, ownerAccountId = account.accountId } = reference;
+        await ensureAddressedPluginAccountAvailability(accountLifetime, pluginId);
+        const admission = readPluginAccountAvailability(accountLifetime.scope).readCurrentCollectionContract({ pluginId, collectionId });
         if (admission.kind !== 'available') return null;
         const collection = await createActivePluginCollectionClientForContractRef({ ref: admission.ref, accountLifetime, signal });
         if (collection.status !== 'ready') return null;
-        const { ownerAccountId, id: rowId } = reference;
         const own = ownerAccountId === account.accountId ? await collection.client.get(rowId, { signal }) : null;
         const value = own ? own.status === 'ready' ? own.row?.value : undefined
             : (await collection.client.sharing.get({ ownerAccountId, rowId }, { signal }))?.value;
-        return typeof value?.label === 'string' ? value.label.trim() || null : null;
+        // A plugin's own rows call their name one of these.
+        const body = value?.body;
+        const name = [value?.title, value?.name, value?.displayName, value?.label,
+            body && typeof body === 'object' && 'label' in body ? body.label : null].find(text => typeof text === 'string' && text.trim());
+        return typeof name === 'string' ? name.trim() : null;
     } catch {
         return null;
     }
@@ -725,7 +733,9 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
     if (reference.kind === 'accountApiToken') return { key, read: account => readApprovalApiTokenName(reference.id, account) };
     if (reference.kind === 'reviewComment') return { key, read: account => readApprovalReviewCommentName(reference.id, account) };
     if (reference.kind === 'storeListing') return reference.elsewhere ? null : { key, read: account => readApprovalStoreListingName(reference.id, account) };
-    if (reference.kind === 'databaseConnection') return { key, read: account => readApprovalDatabaseConnectionName(reference, account) };
+    if (reference.kind === 'collectionItem' || reference.kind === 'artifactSharedFolder') {
+        return { key, read: account => readApprovalSharedSubjectName(reference, account) };
+    }
     if (reference.kind === 'signInConnection' || reference.kind === 'signInProvider') {
         return { key, read: account => readApprovalSignInIdentityName(reference, account) };
     }
@@ -903,8 +913,8 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         signInIdentityResolving: signInReference !== null && !signInIdentityName && lookup.resolving,
         storeListingName: reference?.kind === 'storeListing' ? lookup.value : null,
         storeListingResolving: reference?.kind === 'storeListing' && lookup.resolving,
-        databaseConnectionName: reference?.kind === 'databaseConnection' ? lookup.value : null,
-        databaseConnectionResolving: reference?.kind === 'databaseConnection' && lookup.resolving,
+        sharedSubjectName: reference?.kind === 'collectionItem' || reference?.kind === 'artifactSharedFolder' ? lookup.value : null,
+        sharedSubjectResolving: (reference?.kind === 'collectionItem' || reference?.kind === 'artifactSharedFolder') && lookup.resolving,
         privateLabelName: privateLabel ? lookup.value : null,
         privateLabelResolving: privateLabel !== null && lookup.resolving,
         teamDomainName: teamReference ? lookup.value : null,
@@ -1080,8 +1090,8 @@ type ApprovalReferenceSources = {
     reviewCommentResolving?: boolean;
     storeListingName?: string | null;
     storeListingResolving?: boolean;
-    databaseConnectionName?: string | null;
-    databaseConnectionResolving?: boolean;
+    sharedSubjectName?: string | null;
+    sharedSubjectResolving?: boolean;
     privateLabelName?: string | null;
     privateLabelResolving?: boolean;
     teamDomainName?: string | null;
@@ -1194,10 +1204,10 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
         return sources.storeListingResolving ? { label, text: t('common.loading'), named: false, resolving: true }
             : { label, text: sources.storeListingName ?? reference.id, named: true };
     }
-    if (reference?.kind === 'databaseConnection') {
-        if (sources.databaseConnectionName != null) return { text: sources.databaseConnectionName, named: true };
-        if (sources.databaseConnectionResolving) return { text: t('common.loading'), named: false, resolving: true };
-        // Which database is what the person decides, so a folded question says why it can't name it.
+    if (reference?.kind === 'collectionItem' || reference?.kind === 'artifactSharedFolder') {
+        if (sources.sharedSubjectName != null) return { text: sources.sharedSubjectName, named: true };
+        if (sources.sharedSubjectResolving) return { text: t('common.loading'), named: false, resolving: true };
+        // Which folder, item or database is what the person decides, so a folded question says why it can't name it.
         return { text: t('approvals.referenceNameUnavailable'), named: false, explained: true };
     }
     if (reference?.kind === 'privateLabel') {

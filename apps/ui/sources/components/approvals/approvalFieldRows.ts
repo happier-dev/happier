@@ -10,6 +10,8 @@ import { HomeAdmissionModeV1Schema, HomeAuthenticationPolicyV1Schema, HomeGovern
 import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 import { readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { presentArtifactSharedFolderGrantLevelV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import { PluginCollectionContractRefV1Schema } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
+import { isSharedArtifactFolderActionIdV1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { ResourceContributedAccessLevelV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { SessionHistoryAccessV1Schema, TeamPolicySetInputV1Schema, TeamRoleV1Schema } from '@happier-dev/protocol/teams';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
@@ -17,6 +19,7 @@ import { TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/action
 import { HOME_IDENTITY_NETWORK_MODE_LABEL_KEYS, homeAdmissionModeLabel, homeGovernancePolicyFieldLabel, homeRoleLabel, homeStoragePolicyLabel, teamCreationPolicyLabel } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { crewAnswerPolicyLabel } from '@/components/discussions/discussionAnswerPolicyLabels';
 import { homeServerSettingTitle } from '@/components/settings/home/governance/homeServerSettingLabels';
+import { humanizeIdentifier } from '@/components/settings/home/governance/homeFeatureLabels';
 import { homeSettingTitle } from '@/components/settings/home/governance/homeServerSettingsRows';
 import { isArtifactProseDocument } from '@/components/artifacts/artifactBrowserModel';
 import { projectSessionAccessLevelLabel } from '@/components/sessions/access/projectSessionAccessLevelLabel';
@@ -61,7 +64,8 @@ export function demoteAskingSessionTarget(presentation: ApprovalFieldsPresentati
  * Action acts on (its operand, e.g. `homeServerId`) always stays visible, even when it is this Home or this Account.
  * A new Session placed on the approval's own Home (`executionTarget.serverId`) says the same filler (p301).
  */
-const INVOCATION_CONTEXT_PATHS = new Set(['serverId', 'accountId', 'executionTarget.serverId']);
+// Whose Task or item it is only says something when it is somebody else's.
+const INVOCATION_CONTEXT_PATHS = new Set(['serverId', 'accountId', 'ownerAccountId', 'executionTarget.serverId']);
 export function demoteSelfReferences(presentation: ApprovalFieldsPresentation, approvalServerId: string | null | undefined,
     viewer: Readonly<{ serverId: string; accountId: string }> | null): ApprovalFieldsPresentation {
     if (!approvalServerId) return presentation;
@@ -469,11 +473,48 @@ function nameShareAccess(presentation: ApprovalFieldsPresentation, document: Dec
     }) };
 }
 
+/** The plugin's collection whose item a request shares or edits. */
+export function readSharedItemCollection(presentation: ApprovalFieldsPresentation): Readonly<{ pluginId: string; collectionId: string }> | null {
+    const row = presentation.rows.find(row => row.kind === 'value' && row.path === 'collectionRef');
+    if (row?.kind !== 'value') return null;
+    try { return PluginCollectionContractRefV1Schema.safeParse(JSON.parse(row.value)).data ?? null; } catch { return null; }
+}
+
+/** A plugin's item reads by its name, what kind it is, its plugin and, when it is somebody else's, its owner; the address behind them is technical. */
+function nameSharedItem(presentation: ApprovalFieldsPresentation, pluginName: string | null): ApprovalFieldsPresentation {
+    if (!presentation.rows.some(row => row.path === 'collectionRef' || row.path === 'ownerAccountId')) return presentation;
+    const address: ApprovalFieldRow[] = [];
+    const rows = presentation.rows.flatMap((row): ApprovalFieldRow[] => {
+        if (row.kind !== 'value') return [row];
+        if (row.path === 'ownerAccountId') return [{ ...row, title: t('shareSheet.owner') }];
+        if (row.path === 'rowId' && row.reference?.kind === 'collectionItem') return [{ ...row, title: 'Item' }];
+        if (row.path !== 'collectionRef') return [row];
+        address.push({ ...row, technical: true, ...(row.entries ? { entries: row.entries.map(entry => ({ ...entry, technical: true as const })) } : {}) });
+        const collection = readSharedItemCollection(presentation);
+        return [{ kind: 'value', path: 'collectionRef.pluginId', title: localizeBuiltinInputFieldTitle('Plugin'), value: pluginName ?? UNNAMED_REFERENCE_VALUE },
+            // A plugin gives its collections no other name.
+            ...(collection ? [{ kind: 'value' as const, path: 'collectionRef.collectionId', title: localizeBuiltinInputFieldTitle('Kind'),
+                value: humanizeIdentifier(collection.collectionId) }] : [])];
+    });
+    return { ...presentation, rows: [...rows, ...address] };
+}
+
+/** Where a shared folder goes, in its Share window's words. */
+function nameSharedFolderPlace(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined): ApprovalFieldsPresentation {
+    if (!request || !isSharedArtifactFolderActionIdV1(request.actionId)) return presentation;
+    return { ...presentation, rows: presentation.rows.map((row): ApprovalFieldRow => {
+        if (row.kind !== 'value' || row.path !== 'parentId') return row;
+        const { valueFormat, ...place } = { ...row, title: t('shareSheet.folders.inside') };
+        return valueFormat === 'clear' ? { ...place, value: t('shareSheet.folders.topLevel') } : { ...row, title: place.title };
+    }) };
+}
+
 /** The facts a person judges: what the reader already knows and what no person reads waits in Technical details. */
 export function presentRequestFields(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined,
-    serverId: string | null | undefined, viewer: Readonly<{ serverId: string; accountId: string }> | null, sharedDocument: DecryptedArtifact | null = null): ApprovalFieldsPresentation {
+    serverId: string | null | undefined, viewer: Readonly<{ serverId: string; accountId: string }> | null, sharedDocument: DecryptedArtifact | null = null,
+    itemPluginName: string | null = null): ApprovalFieldsPresentation {
     return demoteOpaqueValues(demoteSelfReferences(demoteAskingSessionTarget(
-        nameShareAccess(nameInvitedCrewMember(sayMissingRunPermission(presentation, request), request), sharedDocument), readAskingSessionId(request)), serverId, viewer));
+        nameSharedFolderPlace(nameSharedItem(nameShareAccess(nameInvitedCrewMember(sayMissingRunPermission(presentation, request), request), sharedDocument), itemPluginName), request), readAskingSessionId(request)), serverId, viewer));
 }
 
 /** The stored Action carries the daemon alias and verified Home identity together; that pairing holds only on the matching Home. */

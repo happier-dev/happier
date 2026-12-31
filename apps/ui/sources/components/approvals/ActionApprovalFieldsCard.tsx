@@ -57,6 +57,7 @@ import {
     nameApprovalReferenceLabel,
     presentRequestFields,
     readSharedDocumentId,
+    readSharedItemCollection,
     readApprovalFieldLabel,
     readRequestHomeAlias,
     readableApprovalReferenceText,
@@ -71,6 +72,10 @@ import {
     isUnansweredRow,
 } from './approvalFieldRows';
 import type { ApprovalHomeAccountSubject } from './approvalRequestTitle';
+import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
+import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { readBundledPluginName, resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { useArtifact, useAutomation } from '@/sync/store/hooks';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -192,8 +197,12 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     const onOwnHome = Boolean(viewer && props.serverId && areServerProfileIdentifiersEquivalent(viewer.serverId, props.serverId));
     const sharedDocument = useArtifact(onOwnHome ? readSharedDocumentId(props.presentation) : null);
     const language = usePreferredLanguage();
-    const presentation = React.useMemo(() => presentRequestFields(props.presentation, props.request, props.serverId, viewer, sharedDocument),
-        [language, props.presentation, props.request, props.serverId, sharedDocument, viewer]);
+    const itemPluginId = readSharedItemCollection(props.presentation)?.pluginId ?? null;
+    const itemPluginName = useAppShellPluginUiProjection(value => itemPluginId === null ? null
+        : resolveInstalledPluginText(itemPluginId, 'displayName', value.pluginUiProjection?.installedPackagesById[itemPluginId]?.displayName)
+            ?? readBundledPluginName(itemPluginId));
+    const presentation = React.useMemo(() => presentRequestFields(props.presentation, props.request, props.serverId, viewer, sharedDocument, itemPluginName),
+        [itemPluginName, language, props.presentation, props.request, props.serverId, sharedDocument, viewer]);
     const reading = { ...props, presentation, detailsOpen, setDetailsOpen };
     // Which database changes is what the person decides, so it also leads a folded card.
     const databaseTarget = React.useMemo(() => props.databaseTarget ?? (props.request ? readDatabaseChangeApprovalTarget(props.request) : null),
@@ -299,7 +308,8 @@ function DatabaseChangeApprovalFields(props: ApprovalFieldsReadingProps & Readon
         return [
             ...(target.kind === 'connection' ? [{ kind: 'value' as const, path: 'input.target.database',
                 title: t('projects.deployments.services.columnDatabase'), value: target.connectionId, lead: true as const,
-                reference: { kind: 'databaseConnection' as const, id: target.connectionId, ownerAccountId: target.ownerAccountId } }] : []),
+                reference: { kind: 'collectionItem' as const, id: target.connectionId, ownerAccountId: target.ownerAccountId,
+                    pluginId: DATABASE_PLUGIN_ID_V1, collectionId: DATABASE_CONNECTION_COLLECTION_ID_V1 } }] : []),
             ...(database ? [{ kind: 'value' as const, path: 'input.target.database', title: t('projects.deployments.services.columnDatabase'),
                 value: database, lead: true as const }] : []),
             ...(environment ? [{ kind: 'value' as const, path: 'input.target.environment', title: t('projects.deployments.services.columnEnvironment'),

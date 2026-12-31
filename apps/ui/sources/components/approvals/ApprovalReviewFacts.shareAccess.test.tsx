@@ -32,10 +32,12 @@ describe('sharing requests', () => {
     beforeEach(async () => { standardCleanup(); await harness.reset(); });
     afterEach(() => standardCleanup());
 
-    async function read(actionId: string, actionArgs: Readonly<Record<string, unknown>>, resolved: readonly unknown[] = [people[0].resolved], kind?: string | null) {
+    async function read(actionId: string, actionArgs: Readonly<Record<string, unknown>>, resolved: readonly unknown[] = [people[0].resolved], kind?: string | null,
+        folders: readonly unknown[] = []) {
         const home = await harness.addHome({ name: 'Home', serverUrl: 'https://share.test', accountId: 'viewer' });
         harness.answer(home, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: resolved } });
-        if (kind !== undefined) storage.setState({ settingsScope: { serverId: home, accountId: 'viewer' } });
+        harness.answer(home, 'GET /v1/artifact-folders', { body: { folders } });
+        storage.setState({ settingsScope: { serverId: home, accountId: 'viewer' } });
         if (kind !== undefined) storage.getState().applyArtifacts([{ id: documentId, title: 'Price list', isDecrypted: true, ownerAccountId: 'viewer', access: 'owner',
             header: { title: 'Price list', kind }, headerVersion: 1, body: '', bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } as never]);
         const args = actionId.startsWith('tasks.') ? { scope: { serverId: home, accountId: 'viewer' }, ...actionArgs } : actionArgs;
@@ -79,6 +81,41 @@ describe('sharing requests', () => {
         // Only a folder has things in it.
         if (actionId.startsWith('plugins.')) expect(text).not.toContain(t('shareSheet.folders.help.edit'));
         expect(text).not.toMatch(/Principal|Subject|Person, Team or group|Account, Team or Group|\badmin\b|\bcomment\b(?!s)/);
+    });
+
+    it('names whose Task it is only when it is somebody else’s', async () => {
+        const args = { ...task, accessLevel: 'edit' };
+        const own = await read('tasks.internal.share', args);
+        expect(own).not.toMatch(/Scope|Owner|viewer|Server id/);
+        const theirs = await read('tasks.internal.share', { ...args, ownerAccountId: person.accountId });
+        expect(theirs).toContain(`${t('shareSheet.owner')} Ada Lovelace`);
+        expect(theirs).not.toMatch(/Scope|Owner account|viewer|Server id/);
+        expect(theirs).not.toContain(person.accountId);
+    });
+
+    it.each([
+        ['artifact.folders.shared.grants.set', { principal: person, accessLevel: 'view' }],
+        ['artifact.folders.shared.grants.remove', { principal: person }],
+        ['artifact.folders.shared.placement.set', { artifactId: documentId }],
+    ])('names the shared folder, never its id: %s', async (actionId, args) => {
+        const folders = [{ id: 'cmfolder0000000000000kitc', name: 'Kitchen plans', parentId: null, projectKey: null, ownerAccountId: 'viewer', access: 'owner' }];
+        const named = await read(actionId, { ...args, folderId: folders[0].id }, undefined, undefined, folders);
+        expect(named).toContain('Folder Kitchen plans');
+        expect(named).not.toContain(folders[0].id);
+        const unnamed = await read(actionId, { ...args, folderId: unreadId }, undefined, undefined, folders);
+        expect(unnamed).toContain(t('approvals.referenceNameUnavailable'));
+        expect(unnamed).not.toContain(unreadId);
+    });
+
+    it.each([
+        ['takes a document out of its folder', 'artifact.folders.shared.placement.set', { artifactId: documentId, folderId: null }, 'Price list', 'Clears Folder'],
+        ['moves a folder to the top level', 'artifact.folders.shared.reparent', { folderId: 'cmfolder0000000000000kitc', parentId: null }, 'Kitchen plans', 'Inside Top level'],
+    ])('says when a request %s', async (_name, actionId, args, subject, place) => {
+        const text = await read(actionId, args, undefined, null,
+            [{ id: 'cmfolder0000000000000kitc', name: 'Kitchen plans', parentId: null, projectKey: null, ownerAccountId: 'viewer', access: 'owner' }]);
+        expect(text).toContain(subject);
+        expect(text).toContain(place);
+        expect(text).not.toContain('cmfolder');
     });
 
     it.each([
