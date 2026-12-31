@@ -73,6 +73,11 @@ export function readSignedHomeAuthorizationHttpError(status: 401 | 403, payload:
                 error: `The token does not allow ${actionId.success ? actionId.data : 'this action'} on this computer.`,
             }, phase);
         }
+        if (failureCause?.phase === `${homeAuthorizationPhasePrefix}effect_family` && failureCause.errorCode === response.error) {
+            return new SignedHomeAuthorizationHttpError(status, {
+                ...projectExternalActionHttpFailureV1(response), errorCode: response.error,
+            }, phase);
+        }
     }
     const domainPreparationRefusal = phase === 'deployment_domain_preparation'
         && status === 403 && responseCode === 'credential_scope_denied';

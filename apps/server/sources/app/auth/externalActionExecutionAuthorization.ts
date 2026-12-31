@@ -244,7 +244,8 @@ import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/se
 import { deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readActivePressedWorkflowRunInTx, readPressedWorkflowStepRecordId } from '@/app/workflows/pressedWorkflowRunAdmission';
-import { activeWorkflowRunStates, isWorkflowRunHeldByMachine } from '@/app/workflows/workflowRunHeldByMachine';
+import { isDeploymentVersionWorkflowEffectActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { activeWorkflowRunStates, hasCurrentWorkflowStepRunInTx, isWorkflowRunHeldByMachine, type VerifiedWorkflowStepRun } from '@/app/workflows/workflowRunHeldByMachine';
 import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
 import { PROFILE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/profiles/profileActionIdsV1';
 import { buildProfileArtifactReferenceRecordV1, PROFILE_RECORDS_ROUTE_V1, ProfileRowMutationV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
@@ -287,7 +288,7 @@ import { readManagedCredentialDeliveryAuthorityInTx, readManagedCredentialDelive
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import type { RestrictedMachineSessionPlacement } from "@/app/api/utils/apiTokenRouteAdmission";
 import { enforceLoginEligibility } from "./enforceLoginEligibility";
-import { hasOtherComputerSignIn, isRenewedOtherComputerSignInCurrentInTx, readRestrictedSessionSignInInTx } from "./accountSignIns";
+import { isRenewedOtherComputerSignInCurrentInTx, readRestrictedSessionSignInInTx } from "./accountSignIns";
 import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 export { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -571,6 +572,7 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
         requireOnline?: boolean;
         retainDisconnectedDiagnostic?: boolean;
         workflowAdmission?: WorkflowExternalActionAdmission;
+        installedVersionWorkflow?: true;
         managedCreationAdmission?: ManagedCreationChildAdmission;
         capturedMachineAdmission?: SocketRpcMachineAdmissionContextV1;
         ownSessionReviewCountInstallationId?: string;
@@ -621,6 +623,10 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
     const admission = await resolveExternalActionExecutionMachineAccessInTx(reader, input);
     if (admission.kind !== 'admitted' || !input.carrier) return admission;
     if (admission.sessionStopAdmission) return admission;
+    // The verified publisher carries only the requester's signature to the version route.
+    // The requester's ordinary Machine admission above and Environment permission remain required.
+    if (input.carrier === 'select' && input.installedVersionWorkflow
+        && isDeploymentVersionWorkflowEffectActionIdV1(input.actionId)) return admission;
     const origin = input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin;
     if (input.carrier === 'select' && origin && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
         && input.requesterStart?.kind === 'session' && input.requesterStart.startsWithoutSignIn
@@ -1669,6 +1675,17 @@ export async function hasCurrentExternalActionWorkflowOriginInTx(reader: Tx, inp
             state: { in: [...activeWorkflowRunStates] },
         }, select: { id: true } }) !== null;
     }
+    if (isDeploymentVersionWorkflowEffectActionIdV1(input.actionId)) {
+        if (input.target.kind !== 'machine' || input.target.machineId !== input.machineId
+            || origin.sessionLeaf || origin.sessionAuthority || origin.reviewedChild) return false;
+        if (phase === 'admission') {
+            return await readCurrentMachineWorkflowOriginInTx(reader, { ...input, publisherMachineId: input.machineId,
+                publisherInstallationId: input.publisherInstallationId ?? input.installationId }, phase) !== null;
+        }
+        return input.custodianAccountId !== undefined && await hasCurrentWorkflowStepRunInTx(reader, {
+            runId: origin.runId, accountId: input.accountId, custodianAccountId: input.custodianAccountId, machineId: input.machineId,
+        });
+    }
     const selectedDatabaseRead = isSelectedDeploymentDatabaseReadV1(input.deploymentReadAdmission);
     if (selectedDatabaseRead) {
         if (input.target.kind !== 'machine' || input.target.machineId !== input.machineId
@@ -1734,6 +1751,7 @@ function projectAdmittedHandoffPrincipal(binding: ExternalActionExecutionAuthori
 }
 
 type SignedExecutionCurrentness = Readonly<{
+    deferWorkflowRunActivity?: boolean;
     retainedRestrictedSession?: 'session' | 'restricted-machine';
     pressedWorkflowSessionBirth?: true;
     requesterSignInId?: string;
@@ -1814,7 +1832,8 @@ async function readCurrentExternalActionPrincipal(
         const issuedManagedFact = purpose?.kind === 'issued-managed-intent-native-fact'
             || purpose?.kind === 'issued-managed-native-credential-fact';
         if (issuedManagedFact ? !isAdmittedWorkflowOriginAction(binding)
-            : !await hasCurrentExternalActionWorkflowOriginInTx(reader, binding, deploymentContinuation, 'execution')) return null;
+            : !currentness?.deferWorkflowRunActivity
+                && !await hasCurrentExternalActionWorkflowOriginInTx(reader, binding, deploymentContinuation, 'execution')) return null;
         // The assigned Run already admitted its requester. Later effects retain
         // that signed identity and consult the existing active-job owner only.
         return projectAcceptedDeploymentPrincipal(binding);
@@ -1963,6 +1982,7 @@ export type WorkspaceSyncSeedAdmission = Readonly<{
 }>;
 
 export type VerifiedExternalActionExecutionRequest = Readonly<{
+    deploymentVersionWorkflowOrigin?: VerifiedWorkflowStepRun;
     /** The signed Status effect spends only the exact Session's keyless status projection. */
     keylessSessionStatusAdmitted?: true;
     reviewFindingsInstallation?: Readonly<{ machineId: string; installationId: string }>;
@@ -2536,7 +2556,7 @@ function readGrantedSessionAgentReadinessChild(binding: ExternalActionExecutionA
  */
 async function isWorkflowStepEffect(binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string, target: ExternalActionTargetV1, workflowRunId: string | undefined,
-    onGrantDenied?: (reason: ApiTokenGrantDenialReasonV1) => void): Promise<boolean> {
+    onGrantDenied?: (reason: ApiTokenGrantDenialReasonV1) => void, deferRunActivity = false): Promise<boolean> {
     if (!workflowRunId || binding.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || effectActionId === binding.actionId
         || binding.accountId !== binding.custodianAccountId && (binding.restrictedTarget === true || !('authentication' in binding))) return false;
     const spec = findActionSpec(effectActionId);
@@ -2549,12 +2569,7 @@ async function isWorkflowStepEffect(binding: ExternalActionExecutionAuthorizatio
             return false;
         }
     }
-    const run = await db.automationRun.findFirst({ where: { id: workflowRunId, accountId: binding.accountId,
-        claimedByMachineId: binding.machineId, workflowCustodyState: 'pending',
-        state: { in: [...activeWorkflowRunStates] } }, select: { createdAt: true } });
-    // Another person's computer acts there with the sign-in it got for this Run, and no longer than that sign-in stands.
-    return run !== null && (binding.accountId === binding.custodianAccountId
-        || await hasOtherComputerSignIn(db, binding.accountId, binding.machineId, run.createdAt));
+    return deferRunActivity || await hasCurrentWorkflowStepRunInTx(db, { ...binding, runId: workflowRunId });
 }
 
 /** The computer's message connection acts for its own Account, so the requester's access to the Session is asked here. */
@@ -2915,6 +2930,8 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     const workflowStepTarget = tokenMachineDetail
         ? binding.accountEncryptionMode === 'plain' && target.kind === 'machine' ? readExactMachineLookupTarget(proof) : null
         : target;
+    const deploymentVersionRequest = isDeploymentVersionWorkflowEffectActionIdV1(effectActionId)
+        && isAccountActionHttpOperation(effectActionId, proof);
     let workflowStepGrantFailure: ActionExecuteFailure | undefined;
     const workflowStep = workflowStepTarget !== null && !crossesEffectFamily && !Object.values(sibling).some(Boolean)
         && await isWorkflowStepEffect(binding, effectActionId, workflowStepTarget, proof.workflowRunId,
@@ -2926,7 +2943,13 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
                     failureCause: { phase: `${HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1}effect_family`, errorClass: 'HttpStatusError',
                         errorCode: 'credential_scope_denied', httpStatus: 403, nativeErrorReason: reason },
                 };
-            } : undefined);
+            } : undefined, deploymentVersionRequest);
+    const deploymentVersionRunId = deploymentVersionRequest
+        ? workflowStep ? proof.workflowRunId : effectActionId === binding.actionId ? binding.workflowActionOrigin?.runId : undefined
+        : undefined;
+    const deploymentVersionWorkflowOrigin: VerifiedWorkflowStepRun | undefined = deploymentVersionRunId === undefined ? undefined : {
+        runId: deploymentVersionRunId, accountId: binding.accountId, custodianAccountId: binding.custodianAccountId, machineId: binding.machineId,
+    };
     const effectFamilyAdmitted = workflowStep || (hasMatchingExecutionEffectFamily(binding.actionId, effectActionId) || crossesEffectFamily)
         && (binding.actionId === effectActionId || !binding.handoffContinuation && !binding.handoffPreflight
             && (isContributedActionRoot(binding.actionId)
@@ -2939,7 +2962,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const analyticsWorkbenchRead = isAnalyticsWorkbenchHttpRead(binding, effectActionId, proof);
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead || analyticsWorkbenchRead;
-    return { managedProvisionerCatalog, workflowStep, workflowStepGrantFailure, effectFamilyAdmitted, usesRootCredential, klipyMediaPurpose, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
+    return { managedProvisionerCatalog, deploymentVersionWorkflowOrigin, workflowStep, workflowStepGrantFailure, effectFamilyAdmitted, usesRootCredential, klipyMediaPurpose, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
         createPreparationEffect, domainAlertsDefaults, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
         reviewedSetupRead, candidatePublication, rolloutRecoveryScope, prepareSession, deploymentWorkspaceRead, deploymentReferenceRead, deploymentReferenceServices, sibling,
         nativeTransition: readDeploymentNativeTransition(binding, effectActionId, proof, rolloutRecoveryScope),
@@ -3281,7 +3304,7 @@ async function verifyCommon(
             && verifySignature(decodeBase64(custody.installationPublicKey, 'base64url'), controllerInstallationId)
         : verifyBoundMachineKey();
     const boundMachineSigned = signatureCurrent;
-    if (managedExecWake && !boundMachineSigned) return refuse('machine_signature');
+    if ((managedExecWake || childPurpose.deploymentVersionWorkflowOrigin) && !boundMachineSigned) return refuse('machine_signature');
     if (managedExecWakeContinuation && !await isAdmittedManagedExecWakeInTx(db, binding, managedExecWakeContinuation)) {
         return refuse('managed_control_purpose');
     }
@@ -3635,6 +3658,7 @@ async function verifyCommon(
         ? projectAcceptedDeploymentPrincipal(binding)
         : await verifyCurrentExternalActionPrincipalForPurpose(binding, purpose, deploymentContinuation, retainedCreationAdmission,
             { requesterSignInId, retainedRestrictedSession,
+                deferWorkflowRunActivity: childPurpose.deploymentVersionWorkflowOrigin !== undefined,
                 ...(proof.approvedAskReplay ? { onApiTokenNotCurrent: () => { apiTokenNotCurrent = true; } } : {}) });
     const principal = currentPrincipal && projectVerifiedExternalActionBoundPrincipal(binding, currentPrincipal);
     if (!principal) return apiTokenNotCurrent
@@ -8482,7 +8506,8 @@ export async function verifyExternalActionDomainExecutionRequest(
         ? readForeignSessionCollectorRelaySourceV1(verified.binding) : undefined;
     const ownedPrivateCredentialPromotionAdmitted = verified.signedChildPurpose.sibling.connectedCredentialPromotion
         && 'grant' in verified.binding && isRequesterOwnMachineRequest(verified);
-    const result = { ...publicVerified, ...(isAdmittedRootRelay ? { admittedRootRelay: true as const } : {}),
+    const result = { ...publicVerified, deploymentVersionWorkflowOrigin: verified.signedChildPurpose.deploymentVersionWorkflowOrigin,
+        ...(isAdmittedRootRelay ? { admittedRootRelay: true as const } : {}),
         ...(keylessSessionStatusAdmitted ? { keylessSessionStatusAdmitted: true as const } : {}),
         ...(accountHttpPurpose && typeof accountHttpPurpose === 'object' ? { reviewFindingsInstallation: accountHttpPurpose } : {}),
         ...(verified.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1

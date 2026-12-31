@@ -1,3 +1,5 @@
+import { isDeploymentVersionWorkflowEffectActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { projectExternalActionIssuerFailure } from './externalActionIssuerRefusal';
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
@@ -2208,8 +2210,26 @@ export function createAccountServerActionDeps(input: Readonly<{
           && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
           && binding.sessionActionOrigin && binding.accountId === actionContext.runtimeAccountId
           && binding.accountId === readAccountIdFromToken(input.token);
+        let requestContext = nativeCommentScopeRead ? { ...actionContext, externalActionExecutionAuthorization: undefined } : actionContext;
+        if (actionContext.actionCaller?.kind === 'workflowRun' && !binding && !actionContext.externalActionCredential
+          && isDeploymentVersionWorkflowEffectActionIdV1(actionId)) {
+          const { machineId, externalActionMachineInstallationId: installationId,
+            externalActionMachineRequestPrivateKey: privateKey, isCredentialCurrent } = input;
+          const refused = { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+          if (!machineId || !serverIdentityId || !installationId || !privateKey || input.credentials?.token !== input.token) return refused;
+          const target = { kind: 'machine' as const, machineId };
+          const { prepareInstalledWorkflowActionAuthorizationResult } = await import('./installedWorkflowActionAuthorization');
+          const prepared = await prepareInstalledWorkflowActionAuthorizationResult({
+            credentials: input.credentials, context: signal ? { ...actionContext, signal } : actionContext,
+            actionId, input: actionInput, target, machineId, serverId, serverIdentityId, serverHttpBaseUrl, installationId, privateKey,
+            ...(isCredentialCurrent ? { isCurrent: async () => await isCredentialCurrent() } : {}),
+          });
+          if (!prepared) return refused;
+          if ('ok' in prepared) return projectExternalActionIssuerFailure(prepared, refused.errorCode);
+          requestContext = { ...actionContext, externalActionExecutionAuthorization: prepared.authorization, externalActionTarget: target };
+        }
         const requestHeaders = resolveRequestHeaders({
-          context: nativeCommentScopeRead ? { ...actionContext, externalActionExecutionAuthorization: undefined } : actionContext,
+          context: requestContext,
           effectActionId: actionId === TEAM_CREDENTIAL_GET_ACTION_ID_V1 && labelActionId
             && isTeamCredentialRetainedLabelActionIdV1(labelActionId) ? labelActionId : actionId,
           method: request.method,

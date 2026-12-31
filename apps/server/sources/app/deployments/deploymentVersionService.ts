@@ -1,3 +1,4 @@
+import { hasCurrentWorkflowStepRunInTx, type VerifiedWorkflowStepRun } from '@/app/workflows/workflowRunHeldByMachine';
 import { readProjectSourceContentReferencesInTx } from '@/app/projects/sources/projectSourceContentReferences';
 import { createHash, randomUUID } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -306,14 +307,14 @@ class DeploymentPublicationStartRefused extends Error {
 }
 
 export async function changeDeploymentVersion(actor: string, authentication: DeploymentAuthentication, change: DeploymentVersionChange,
-    signal = new AbortController().signal) {
+    signal = new AbortController().signal, workflowOrigin?: VerifiedWorkflowStepRun) {
     const pageFiles = new DeploymentWriteEffect<void>();
     const roundReading = new DeploymentWriteEffect<CountedRoundReading>();
     const nowMs = Date.now();
     try {
         return await pageFiles.run(() => inTx(async tx => {
             const apply = (next: DeploymentVersionChange, deferPageFiles?: (write: () => void) => void) =>
-                changeDeploymentVersionInTx(tx, actor, authentication, next, nowMs, pageFiles, roundReading, signal, deferPageFiles);
+                changeDeploymentVersionInTx(tx, actor, authentication, next, nowMs, pageFiles, roundReading, signal, deferPageFiles, workflowOrigin);
             if (change.kind !== 'start' || !change.input.publication) return apply(change);
 
             const { environmentId, key, serverId, expectedRevision, publication, counted } = change.input;
@@ -340,7 +341,7 @@ export async function changeDeploymentVersion(actor: string, authentication: Dep
 export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authentication: DeploymentAuthentication,
     change: DeploymentVersionChange, nowMs = Date.now(), fileEffect = new DeploymentWriteEffect<void>(),
     roundReading = new DeploymentWriteEffect<CountedRoundReading>(), signal = new AbortController().signal,
-    deferPageFiles?: (write: () => void) => void) {
+    deferPageFiles?: (write: () => void) => void, workflowOrigin?: VerifiedWorkflowStepRun) {
     const { serverId, environmentId, key, expectedRevision } = change.input;
     const publishesPage = change.kind === 'save' && change.input.serving?.versions.some(version => version.value.kind === 'page');
     if (publishesPage) {
@@ -350,6 +351,10 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     // Keep unavailable Environment details undisclosed to a caller without Source access.
     if (!loaded.ok || loaded.row.deletedAt || !canDeployDeploymentEnvironment(loaded.admission, loaded.row)) return deploymentFailure('deployment_access_denied');
     if (!publishesPage) await lockDeploymentEnvironmentInTx(tx, environmentId);
+    if (workflowOrigin && (change.kind === 'start' || change.kind === 'keep')
+        && !await hasCurrentWorkflowStepRunInTx(tx, workflowOrigin, true)) {
+        return { ok: false, error: 'credential_scope_denied', authorizationRefusal: 'effect_family' } as const;
+    }
     const where = { environmentId, key };
     const previous = await tx.deploymentVersion.findUnique({ where: { environmentId_key: where }, select: { id: true, revision: true, serving: true, countedPlan: true, countedResults: true, steps: true } });
     const retained = DeploymentVersionServingV1Schema.safeParse(previous?.serving);

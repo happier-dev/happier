@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import {
     DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
     DEPLOYMENT_VERSION_ASK_HTTP_PATH_V1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1,
@@ -65,7 +66,15 @@ export function registerDeploymentVersionRoutes(app: Fastify, status: FailureSta
             if (next.input.environmentId !== request.params.environmentId) return reply.code(400).send(deploymentFailure('deployment_invalid'));
             const authentication = readTeamOperationAuthenticationFromRequest(request);
             try {
-                const result = await changeDeploymentVersion(request.userId, authentication, next, next.kind === 'start' ? createRequestAbortSignal(reply) : undefined);
+                const result = await changeDeploymentVersion(request.userId, authentication, next,
+                    next.kind === 'start' ? createRequestAbortSignal(reply) : undefined, request.externalActionDeploymentVersionWorkflowOrigin);
+                if ('error' in result && result.error === 'credential_scope_denied') {
+                    return reply.code(403).send({
+                        error: result.error, authorizationRefusal: result.authorizationRefusal,
+                        failureCause: { phase: `${HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1}${result.authorizationRefusal}`,
+                            errorClass: 'HttpStatusError', errorCode: result.error, httpStatus: 403 },
+                    });
+                }
                 return 'error' in result ? reply.code(status(result)).send(result) : reply.code(200).send(result);
             } catch (error) {
                 if (error instanceof PrivateStorageUnavailableError) {

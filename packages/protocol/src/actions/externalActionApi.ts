@@ -65,7 +65,7 @@ import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationAc
 export { WorkspaceSyncAdmissionV1Schema, projectWorkspaceSyncAdmissionInputV1, deriveWorkspaceSyncRelationshipId,
   readWorkspaceSyncSourceAdmissionV1,
   type WorkspaceSyncAdmissionV1, type WorkspaceSyncAdmissionInputV1 } from '../workspaces/workspaceSyncAdmissionV1.js';
-import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1, isDeploymentVersionWorkflowEffectActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { RestrictedSpawnBeforeActionSelectionV1Schema } from '../automations/automationActionOccurrenceV1.js';
 import { RegistryAppUpdateAdmissionV1Schema, projectRegistryAppUpdateAdmissionV1,
@@ -1959,6 +1959,7 @@ export function isExternalActionWorkflowActionIdV1(actionId: string): boolean {
   return WorkflowActionIdV1Schema.safeParse(actionId).success
     || isExternalActionMachineWorkflowActionIdV1(actionId)
     || isWorkflowMachineVitalsReadActionIdV1(actionId)
+    || isDeploymentVersionWorkflowEffectActionIdV1(actionId)
     || actionId.startsWith('session.') && isRoleActionIdV1(actionId);
 }
 export const ExternalActionWorkflowAccountServerPrincipalV1Schema = lazyZodSchema(() => z.strictObject({

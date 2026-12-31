@@ -198,6 +198,7 @@ declare module 'fastify' {
         admittedInternalActionId?: ActionId;
         /** Exact Machine-bound external Action proof admitted this request. */
         externalActionExecutionAuthorized?: true;
+        externalActionDeploymentVersionWorkflowOrigin?: VerifiedExternalActionExecutionRequest['deploymentVersionWorkflowOrigin'];
         externalActionKeylessSessionStatusAdmitted?: true;
         externalActionReviewFindingsInstallation?: VerifiedExternalActionExecutionRequest['reviewFindingsInstallation'];
         externalActionSessionCollectorAdmission?: Readonly<{

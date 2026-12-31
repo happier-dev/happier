@@ -47,7 +47,7 @@ import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accou
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, projectExternalActionRunNowAutomationIdV1, readExternalActionPatAdmissionSurfaceV1, readForeignSessionCollectorRelaySourceV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, isDeploymentRolloutActionIdV1, isDeploymentVersionWorkflowEffectActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isExactDeploymentBuildLogCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isNewDeploymentOrBotWorkEnabled } from './actionFeatureAdmission';
 import { ExternalActionTokenSessionInvocationRecipientV1Schema, ExternalActionTokenSessionInvocationSelectionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1422,6 +1422,8 @@ export function registerExternalActionRoutes(
                     ...(requesterOperationRead ? { requesterOperationRead } : {}),
                     ...(telemetryCollectorCodec ? { telemetryCollectorCodec } : {}),
                     ...(!requesterOperationRead && workflowAdmission ? { workflowAdmission } : {}),
+                    ...('workflowActionOrigin' in principal && isDeploymentVersionWorkflowEffectActionIdV1(actionId.data)
+                        ? { installedVersionWorkflow: true as const } : {}),
                     ...(body.data.sessionActionSource ? { sessionActionSource: body.data.sessionActionSource } : {}),
                     ...('sessionActionOrigin' in principal ? { sessionActionOrigin: principal.sessionActionOrigin } : {}),
                     authentication: { authenticationAuthority: principal.authority,

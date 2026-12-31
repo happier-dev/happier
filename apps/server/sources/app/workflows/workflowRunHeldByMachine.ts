@@ -8,6 +8,24 @@ import { workflowRunIdentityWhere } from "./workflowRunService";
 /** The Run still works on a step. A pause lets that step finish. */
 export const activeWorkflowRunStates = ["claimed", "running", "pause_requested"] as const satisfies readonly AutomationRunState[];
 
+export type VerifiedWorkflowStepRun = Readonly<{
+    runId: string; accountId: string; custodianAccountId: string; machineId: string;
+}>;
+
+export async function hasCurrentWorkflowStepRunInTx(reader: Pick<Tx, 'automationRun' | 'accountSignIn'>,
+    { runId, accountId, custodianAccountId, machineId }: VerifiedWorkflowStepRun, excludeStopping = false): Promise<boolean> {
+    const run = await reader.automationRun.findFirst({ where: { id: runId, accountId,
+        claimedByMachineId: machineId, workflowCustodyState: 'pending',
+        state: { in: [...activeWorkflowRunStates] },
+        // Stop records intent on the root invocation while the Run still holds cleanup custody.
+        ...(excludeStopping ? { workflowInvocations: { none: { parentRecordId: null, memberOrdinal: 0n,
+            lifecycle: { in: ['cancel_requested', 'cancelled'] } } } } : {}),
+    }, select: { createdAt: true } });
+    // On another person's computer, the sign-in that admitted the Run still has to stand.
+    return run !== null && (accountId === custodianAccountId
+        || await hasOtherComputerSignIn(reader, accountId, machineId, run.createdAt));
+}
+
 /** The computer has the Run and still renews its lease on it. */
 export function workflowRunHeldByMachineWhere(machineId: string) {
     return { state: { in: [...activeWorkflowRunStates] }, claimedByMachineId: machineId,
