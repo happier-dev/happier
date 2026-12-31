@@ -5664,6 +5664,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.thePicture'
     | 'plugins.documentPreviews.officePage.undo'
     | 'plugins.documentPreviews.officePage.undoAll'
+    | 'plugins.documentPreviews.officePage.undone'
     | 'plugins.documentPreviews.officePage.viewerSlow'
     | 'plugins.documentPreviews.officePage.was'
     | 'plugins.documentPreviews.officePage.wordsNotSaved'
@@ -18344,6 +18345,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.thePicture",
   "plugins.documentPreviews.officePage.undo",
   "plugins.documentPreviews.officePage.undoAll",
+  "plugins.documentPreviews.officePage.undone",
   "plugins.documentPreviews.officePage.viewerSlow",
   "plugins.documentPreviews.officePage.was",
   "plugins.documentPreviews.officePage.wordsNotSaved",
