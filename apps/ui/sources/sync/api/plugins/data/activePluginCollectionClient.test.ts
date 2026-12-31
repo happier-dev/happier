@@ -1085,7 +1085,9 @@ describe('active Account Collection direct client', () => {
         const harness = await loadClient({
             homeIdentityId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z',
             credentials: { ...e2eeCredentials, token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature',
-                recoveryLocator: Buffer.from(locator).toString('base64url') },
+                recoveryLocator: Buffer.from(locator).toString('base64url'),
+                // A device keeps its earlier content key at sign-in, so opening the Account asks the Home for nothing more.
+                legacyContentKey: Buffer.from(new Uint8Array(32).fill(71)).toString('base64url') },
             currentness: { ...e2eeCurrentness, signingKeyFingerprint, accountScopedWriteV2At: 13,
                 rotatedContentKeyFingerprint: matches ? computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey)
                     : signingKeyFingerprint },
