@@ -4852,7 +4852,7 @@ it('tells the current Session about a fresh repository selection with its saved 
   }), expect.anything());
 });
 
-it.each([1440, 390])('imports a repository folder into a Home Design at %ipx after choosing a checkout', async width => {
+it.each([1440, 390])('imports a repository folder into a Home Design once at %ipx despite failed reopening', async width => {
   const checkout = { serverId: 'home', workspaceId: 'chosen-workspace', machineId: 'chosen-machine', rootPath: '/work/chosen' };
   const selectActionInput = vi.fn<PluginUiHostApi['selectActionInput']>()
     .mockResolvedValueOnce({ kind: 'cancelled' })
@@ -4866,6 +4866,21 @@ it.each([1440, 390])('imports a repository folder into a Home Design at %ipx aft
     }
     throw new Error(id);
   } });
+  const execute = studio.executeAction.getMockImplementation()!;
+  let acknowledged = false;
+  let failedReads = 2;
+  studio.executeAction.mockImplementation(async (id, value, options) => {
+    if (id === 'artifact.get' && acknowledged && failedReads > 0) {
+      failedReads--;
+      throw new PluginError({ code: 'action_failed', message: 'Folder reopen failed.' });
+    }
+    const result = await execute(id, value, options);
+    if (id === DESIGN_ACTION_IDS.assetsImportRepoFolder) acknowledged = true;
+    if (id === 'artifact.get' && acknowledged && result && typeof result === 'object' && 'artifact' in result && result.artifact && typeof result.artifact === 'object') {
+      return { ...result, artifact: { ...result.artifact, revision: { headerVersion: 2, bodyVersion: 2 } } };
+    }
+    return result;
+  });
   const uploads = await openInsertPanel(studio.root, 'uploads');
   await act(async () => insertChoice(uploads, 'Import assets…').click());
   await act(async () => button(studio.root, 'Choose checkout').click());
@@ -4878,4 +4893,9 @@ it.each([1440, 390])('imports a repository folder into a Home Design at %ipx aft
   expect(studio.executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.assetsImportRepoFolder,
     expect.objectContaining({ artifactId: 'scratch', source: { kind: 'repo-folder',
       workspaceId: checkout.workspaceId, machineId: checkout.machineId, path: 'brand/icons' } }), expect.anything());
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await act(async () => button(studio.root, 'Retry').click());
+  }
+  expect(studio.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.assetsImportRepoFolder)).toHaveLength(1);
+  expect(studio.root.textContent).toContain('Imported 1 asset into this design.');
 });

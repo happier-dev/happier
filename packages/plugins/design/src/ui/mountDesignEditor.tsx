@@ -3511,7 +3511,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                 signal: input.signal, executeAction: input.executeAction, onImport: insertLocalAssets,
                 ...(input.hostApi?.openResource ? { onOpenPack: (artifactId, signal) => input.hostApi!.openResource!({ kind: 'artifact', artifactId }, { signal }) } : {}),
               },
-              ...(mediaCheckout ? { onImportRepoFolder: (path: string, mode: DesignSvgImportMode) => importRepoFolder(mediaCheckout, path, mode) }
+              ...(mediaCheckout ? { onImportRepoFolder: (path: string, mode: DesignSvgImportMode, onImported: () => void) => importRepoFolder(mediaCheckout, path, mode, onImported) }
                 : input.copyToRepo?.hasCheckout ? { chooseRepoFolderImport: chooseRepoFolderImport, hasRepoFolderCheckout: input.copyToRepo.hasCheckout } : {}),
               onInsertMediaSource: (item, target, workAssetId) => insertMediaSourceItem(item, target, { workAssetId }),
               insertSources,
@@ -3895,16 +3895,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function chooseRepoFolderImport(signal: AbortSignal) {
     const checkout = await input.copyToRepo?.chooseCheckout(signal);
     if (!checkout || signal.aborted) return;
-    return (path: string, mode: DesignSvgImportMode) => importRepoFolder(checkout, path, mode);
+    return (path: string, mode: DesignSvgImportMode, onImported: () => void) => importRepoFolder(checkout, path, mode, onImported);
   }
 
-  async function importRepoFolder(checkout: Pick<CopyRepoCheckout, 'workspaceId' | 'machineId'>, path: string, svgMode: DesignSvgImportMode) {
-    if (!editable() || !canWrite()) return false;
+  async function importRepoFolder(checkout: Pick<CopyRepoCheckout, 'workspaceId' | 'machineId'>, path: string,
+    svgMode: DesignSvgImportMode, onImported: () => void) {
+    if (!editable() || !canWrite()) return;
     const source = { kind: 'repo-folder', workspaceId: checkout.workspaceId, machineId: checkout.machineId, path,
       ...(svgMode === 'keep-original' ? { svgMode } : {}) };
-    let imported = false;
     let failure: { cause: unknown } | undefined;
-    await enqueue(async (snapshot, refuse) => {
+    await enqueue(async (snapshot, refuse, _retrying, keepReopen) => {
       const request: JsonValue = repo ? { ref: repo.ref, repoSaveBasis: repo.basis, source }
         : { artifactId: artifactBasis().ref.artifactId, expectedRevision: artifactBasis().revision, source };
       let result: unknown;
@@ -3920,19 +3920,28 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!isRecord(result) || !Array.isArray(result.assetIds) || !result.assetIds.every(id => typeof id === 'string')) {
         throw new Error(say('plugins.design.ui.theImportedAssetsCouldNot', 'The imported assets could not be read.'));
       }
+      const count = result.assetIds.length;
+      const finish = () => {
+        if (stopped()) return;
+        input.onStatus(sayCount(count, ['plugins.design.ui.imported1AssetIntoThis', 'Imported 1 asset into this design.'], ['plugins.design.ui.importedAssetsIntoThisWork', 'Imported {count} assets into this design.']));
+        onImported();
+      };
       if (repo) {
         acceptRepoSave(DesignRepoSaveBasisSchema.parse(result.repoSaveBasis), result.workspaceFileWrite);
         committed = includeDesignWorkAssetIds(snapshot, result.assetIds);
+        finish();
       } else {
-        await adoptMutation(result, undefined, true);
+        const revision = readRevision(result);
+        const reopenSaved = async () => {
+          await reopen(undefined, revision, 'own-write');
+          finish();
+        };
+        keepReopen(reopenSaved);
+        await adoptMutation(result);
+        await reopenSaved();
       }
-      if (!root || input.signal.aborted) return;
-      const count = result.assetIds.length;
-      input.onStatus(sayCount(count, ['plugins.design.ui.imported1AssetIntoThis', 'Imported 1 asset into this design.'], ['plugins.design.ui.importedAssetsIntoThisWork', 'Imported {count} assets into this design.']));
-      imported = true;
     });
     if (failure) throw failure.cause;
-    return imported;
   }
 
   async function watchPanelReconnect(refresh: () => void, signal: AbortSignal) {

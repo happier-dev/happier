@@ -353,8 +353,8 @@ export type DesignCanvasEditorProps = Readonly<{
     onOpenPack?: OpenDesignAssetPack;
     onImport(items: DesignAssetImportSelection['items'], target: DesignLayerInsertTarget, onPlaced: () => void): Promise<readonly string[] | undefined>;
   }>;
-  onImportRepoFolder?: (path: string, svgMode: DesignSvgImportMode) => Promise<boolean>;
-  chooseRepoFolderImport?: (signal: AbortSignal) => Promise<((path: string, svgMode: DesignSvgImportMode) => Promise<boolean>) | undefined>;
+  onImportRepoFolder?: (path: string, svgMode: DesignSvgImportMode, onImported: () => void) => Promise<void>;
+  chooseRepoFolderImport?: (signal: AbortSignal) => Promise<DesignCanvasEditorProps['onImportRepoFolder']>;
   hasRepoFolderCheckout?: (signal: AbortSignal) => Promise<boolean>;
   onInsertMediaSource?: (
     item: DesignMediaSourceIntakeItem,
@@ -2915,7 +2915,7 @@ function DesignAssetImportFolder({ onImport, chooseImport, hasCheckout, onClose 
 }
 
 function DesignAssetImportForm({ onImport, onClose }: Readonly<{
-  onImport(path: string, svgMode: DesignSvgImportMode): Promise<boolean>;
+  onImport: NonNullable<DesignCanvasEditorProps['onImportRepoFolder']>;
   onClose(): void;
 }>) {
   const [busy, setBusy] = useState(false);
@@ -2927,9 +2927,9 @@ function DesignAssetImportForm({ onImport, onClose }: Readonly<{
     if (!path || busy) return;
     setBusy(true);
     setError(undefined);
-    void onImport(path, svgMode).then(imported => {
-      if (imported) onClose();
-    }, reason => setError(errorMessage(reason, say('plugins.design.ui.theRepoFolderCouldNot', 'The repo folder could not be imported.')))).finally(() => setBusy(false));
+    void onImport(path, svgMode, () => {
+      if (form.isConnected) onClose();
+    }).catch(reason => setError(errorMessage(reason, say('plugins.design.ui.theRepoFolderCouldNot', 'The repo folder could not be imported.')))).finally(() => setBusy(false));
   }}>
     <div className="dce-libsave-head">
       <h2>{say('plugins.design.ui.importAssets', 'Import assets')}</h2>
