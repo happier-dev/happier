@@ -341,7 +341,9 @@ export function resolveSpokenActionOutcome(
   if (openRequest) return openRequest;
   const { body } = readOwnerOutput(envelope);
   if (owner === VOICE_WATCH_START_ACTION_ID_V1) {
-    if (body.notificationTold === true) return { kind: 'delegated_reply' };
+    // Exact playback settled this readout. False records interruption; an
+    // absent value leaves the readout for the ordinary model fallback.
+    if (typeof body.notificationTold === 'boolean') return { kind: 'delegated_reply' };
     const args = record(entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME ? record(entry.args)?.input : entry.args);
     return readVoiceAfterCallFollowText(body.notification, record(args?.target)?.afterCall, body.watchingInCall);
   }

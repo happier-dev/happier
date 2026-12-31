@@ -83,6 +83,61 @@ async function withCall(run: (call: Awaited<ReturnType<typeof openHostedVoiceCal
 
 const SESSION_ID = 'voice-history-openai-composed';
 
+async function shareBrowserTabForWatch(signal: AbortSignal) {
+    const [{ getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId }, { captureActiveServerAccountScopeLifetime },
+        { installImageAnnotationCanvasBoundary }, { applyBrowserControlEvent, createBrowserControlState },
+        { buildBrowserAdapterCapabilities }, { registerBrowserRuntimeControlAdapter },
+        { registerBrowserContextAnnotationAdapter }, { createBrowserContextAnnotationAdapter },
+        { startBrowserAnnotationDraft }, { createBrowserContextState }] = await Promise.all([
+        import('@/voice/session/voiceSessionStore'), import('@/sync/domains/scope/activeServerAccountScope'),
+        import('@/dev/testkit/mocks/imageAnnotationCanvas'), import('@/sync/domains/browser/control'),
+        import('@/sync/domains/browser/adapters/capabilities'), import('@/sync/domains/browser/actions/runtimeControlRegistry'),
+        import('@/sync/domains/browser/context/runtimeAnnotationRegistry'), import('@/sync/domains/browser/context/annotationAdapter'),
+        import('@/sync/domains/browser/context/annotationDraft'), import('@/sync/domains/browser/context/state'),
+    ]);
+    installImageAnnotationCanvasBoundary();
+    const feature = await getRegisteredVoiceVisualFeature(getVoiceSessionAttemptId());
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!feature?.available || !accountLifetime) throw new Error('Expected the mounted visual attempt');
+    const row = { key: 'tab', browserSessionId: 'browser', viewId: 'tab', navigationGeneration: 3,
+        url: 'https://notes.example.test/', title: 'Willow Plan', platform: 'web' as const };
+    const opened = applyBrowserControlEvent(createBrowserControlState(), {
+        kind: 'sessionCreated', eventId: 'created', browserSessionId: row.browserSessionId, profileId: 'profile', occurredAt: 1,
+    });
+    const state = applyBrowserControlEvent(opened, {
+        kind: 'viewOpened', eventId: 'opened', browserSessionId: row.browserSessionId, viewId: row.viewId,
+        navigationGeneration: row.navigationGeneration, occurredAt: 2,
+        target: { kind: 'externalUrl', targetId: 'notes', url: row.url }, platform: row.platform,
+        adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', adapterCapabilities: buildBrowserAdapterCapabilities({
+            adapterKind: 'chromiumSidecar', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'],
+        }),
+    });
+    const stopControl = registerBrowserRuntimeControlAdapter({ browserSessionId: row.browserSessionId, managedAutomationMachineId: 'machine',
+        control: { readState: () => state, applyDispatchResult: () => {}, accountLifetime } });
+    let context = startBrowserAnnotationDraft(createBrowserContextState(), { browserSessionId: row.browserSessionId, viewId: row.viewId,
+        navigationGeneration: row.navigationGeneration, source: { width: 120, height: 80, scale: 1, uri: 'data:image/png;base64,AQID' }, nowMs: 3,
+        capture: { mediaId: 'picture', mediaKind: 'image', width: 120, height: 80, sizeBytes: 1 },
+    });
+    const annotation = createBrowserContextAnnotationAdapter({
+        resolveBinding: () => ({ state: context, view: state.viewsById[row.viewId], browserContextEnabled: true,
+            contextCapabilities: { enabled: true, available: true, supportedContextKinds: ['browserAnnotation'],
+                supportedAdapterKinds: ['chromiumSidecar'], screenshot: { supported: true, requiresAttachmentUploads: true },
+                text: { maxSelectionChars: 20, maxSummaryChars: 20 }, disabledReasons: [], policyDeniedReasons: [] } }),
+        onStateChange: next => { context = next; },
+    });
+    const stopAnnotation = registerBrowserContextAnnotationAdapter({ browserSessionId: row.browserSessionId, viewId: row.viewId,
+        scope: accountLifetime.scope, adapter: annotation });
+    const share = feature.mountVoiceBrowserPicker({ machineId: 'machine', accountLifetime, processingDestination: 'Happier Voice',
+        listViews: () => [row], readView: () => row,
+    }, signal)?.disclose({ key: row.key, access: 'see' })?.share();
+    if (share !== true) throw new Error('Expected Browser tab sharing');
+    expect(await annotation.applyOperations?.({ operations: [{ kind: 'mark.add', mark: {
+        id: 'willow', kind: 'rectangle', rect: { x: 10, y: 13, width: 24, height: 20 }, color: 'red', size: 's',
+    } }] })).toBe(true);
+    return { stop() { stopAnnotation(); stopControl(); } };
+}
+
+
 it('keeps the mounted call live when Home pushes a Clear History deletion from another client', async () => {
     await withCall(async call => {
         expect(storage.getState().sessions[SESSION_ID]).toBeDefined();
@@ -761,6 +816,75 @@ describe('a Session watched by speaking', () => {
             expect(getVoiceSessionSnapshot().status).toBe('connected');
         });
     });
+
+    it.each([true, false])('answers once when a person speaks over an in-call Watch confirmation (shared: %s)', async shared => {
+        await setUpNotificationBoundary('off');
+        await withCall(async call => {
+            const surface = new AbortController();
+            let sharedTab: Awaited<ReturnType<typeof shareBrowserTabForWatch>> | undefined;
+            try {
+                const watch = call.askFor('Tell me when Blue notes is done.', 'startVoiceWatch', afterCall('finished'));
+                void watch.catch(() => {});
+                const confirmation = [t('voiceSurface.followAfterCallOff'), t('voiceSurface.followInCall')].join(' ');
+                await vi.waitFor(() => expect(call.forcedWords()).toEqual([confirmation]));
+                if (shared) sharedTab = await shareBrowserTabForWatch(surface.signal);
+                const playback = call.sent().find(event => event.item?.type === 'force_message')!.item;
+                const start = call.sent().length;
+                const sourceCount = call.speaker.sources.length;
+                call.beginReply('watch-confirmation', playback.id);
+                call.emit({ type: 'response.output_audio.delta', response_id: 'watch-confirmation', item_id: playback.id,
+                    delta: Buffer.from(new Int16Array(24_000).fill(8_000).buffer).toString('base64') });
+                await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(sourceCount));
+                const overlapId = 'watch-overlap';
+                call.emit({ type: 'input_audio_buffer.speech_started', item_id: overlapId });
+                await settled();
+                call.emit({ type: 'response.done', response: { id: 'watch-confirmation', status: 'cancelled', output: [] } });
+                for (const source of call.speaker.sources.slice(sourceCount)) source.onended?.();
+                await settled();
+                call.emit({ type: 'input_audio_buffer.committed', item_id: overlapId });
+                call.emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: overlapId,
+                    transcript: 'What do you see on the page?' });
+                call.emit({ type: 'input_audio_buffer.speech_stopped', item_id: overlapId });
+
+                const outcome = await watch;
+                expect(outcome).toMatchObject({ ok: true, notification: 'notifications_off', watchingInCall: true });
+                expect(outcome.notificationTold).not.toBe(true);
+                await vi.waitFor(() => expect(call.sent().slice(start).some(event => event.type === 'response.create')).toBe(true));
+                await settled();
+                const interactions = () => call.sent().slice(start).flatMap(event => {
+                    if (event.type === 'response.create') return ['reply'];
+                    if (event.item?.content?.some((part: { type: string }) => part.type === 'input_image')) return ['picture'];
+                    return [];
+                });
+                expect(interactions()).toEqual(shared ? ['picture', 'reply'] : ['reply']);
+                call.beginReply('overlap-answer');
+                call.endReply('overlap-answer');
+                await settled();
+                expect(interactions()).toEqual(shared ? ['picture', 'reply'] : ['reply']);
+                expect(call.forcedWords()).toEqual([confirmation]);
+                expect(followWrites()).toEqual([]);
+                expect(getVoiceSessionSnapshot().status).toBe('connected');
+
+                const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+                const feature = await getRegisteredVoiceVisualFeature();
+                expect(feature?.runWatch.read()?.status).toBe('watching');
+                const report = t('voicePresence.sessionWatch.finished', { name: 'Blue notes' });
+                await vi.waitFor(() => {
+                    endTurn('completed');
+                    expect(feature?.runWatch.read()?.status).toBe('finished');
+                    expect(call.spokenTexts().filter(text => text?.includes(report))).toHaveLength(1);
+                });
+                call.beginReply('watch-finished');
+                call.endReply('watch-finished');
+                await settled();
+                expect(call.spokenTexts().filter(text => text?.includes(report))).toHaveLength(1);
+            } finally {
+                sharedTab?.stop();
+                surface.abort();
+            }
+        });
+    });
+
 
     it('refuses a Watch hang-up operand for a request to hang up later', async () => {
         await setUpNotificationBoundary('enabled', async () =>
