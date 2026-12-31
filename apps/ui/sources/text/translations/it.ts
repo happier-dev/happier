@@ -10154,6 +10154,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         reuseSubtitle: ({ path }: { path: string }) => path,
       },
       nameStep: {
+        taken: ({ name }: { name: string }) => `Esiste già un worktree o un branch chiamato “${name}”`,
+        change: 'Cambia nome',
         title: "Assegna un nome al worktree",
         backLabel: "Branch",
         placeholder: "Assegna un nome a questo worktree",

@@ -25,6 +25,8 @@ export type AgentInputSelectionListPopoverProps = Readonly<{
     anchorRef: React.RefObject<any>;
     boundaryRef?: React.RefObject<any> | null;
     rootStep: SelectionListStep;
+    /** The step the list opens at, with the way back to `rootStep`. */
+    openAt?: SelectionListStep;
     onActiveStepChange?: (step: SelectionListStep) => void;
     onChangeInputValue?: (next: string) => void;
     selectedOptionId?: string | null;
@@ -92,6 +94,7 @@ export function AgentInputSelectionListPopover(props: AgentInputSelectionListPop
                         currentUiContextCommandScope={props.currentUiContextCommandScope}
                         currentUiContextForegroundOverlay
                         rootStep={props.rootStep}
+                        syncActiveStep={props.openAt}
                         onActiveStepChange={props.onActiveStepChange}
                         onChangeInputValue={props.onChangeInputValue}
                         {...(props.selection ? { selection: props.selection } : { selectedOptionId: props.selectedOptionId })}

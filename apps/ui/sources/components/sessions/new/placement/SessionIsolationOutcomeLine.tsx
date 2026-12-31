@@ -245,7 +245,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   link: { flexShrink: 0 },
   mark: { height: Typography.variant('meta').lineHeight, justifyContent: 'center' },
-  text: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1 },
+  // A folder path has no spaces to wrap at: without the maximum it widens the line past a phone's edge.
+  text: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1, maxWidth: '100%' },
   ownLine: { flexBasis: '100%' },
   warning: {
     ...Typography.variant('meta'),

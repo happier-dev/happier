@@ -9870,6 +9870,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 reuseSubtitle: ({ path }: { path: string }) => path,
             },
             nameStep: {
+                taken: ({ name }: { name: string }) => `Ein Worktree oder Branch namens „${name}“ existiert bereits`,
+                change: 'Namen ändern',
                 title: 'Benenne deinen Worktree',
                 backLabel: 'Branches',
                 placeholder: 'Benenne diesen Worktree',

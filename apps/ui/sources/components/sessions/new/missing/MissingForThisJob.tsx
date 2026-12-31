@@ -234,7 +234,7 @@ function useFolderNeeds({ folder, names, line }: NewSessionMissing): Need[] {
                 loading: bindings.pendingName === name,
                 disabled: !bindings.available || bindings.pendingName !== null,
                 onPress: () => { void bindings.choose(name).then(saved => { if (saved) folder.checkAgain(); }); },
-            } : scripts(name),
+            } : undefined,
         };
     });
 }

@@ -9351,6 +9351,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 reuseSubtitle: ({ path }: { path: string }) => path,
             },
             nameStep: {
+                taken: ({ name }: { name: string }) => `Ja hi ha un worktree o una branca amb el nom «${name}»`,
+                change: 'Canvia el nom',
                 title: 'Anomena el teu worktree',
                 backLabel: 'Branques',
                 placeholder: 'Anomena aquest worktree',

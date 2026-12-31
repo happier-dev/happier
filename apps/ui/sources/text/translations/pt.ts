@@ -10019,6 +10019,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         reuseSubtitle: ({ path }: { path: string }) => path,
       },
       nameStep: {
+        taken: ({ name }: { name: string }) => `Já existe um worktree ou branch chamado “${name}”`,
+        change: 'Mudar o nome',
         title: "Nomeie seu worktree",
         backLabel: "Ramos",
         placeholder: "Nomeie este worktree",

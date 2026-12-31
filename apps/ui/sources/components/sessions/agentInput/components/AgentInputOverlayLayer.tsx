@@ -550,6 +550,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                             onOpen={popover.onOpen}
                             anchorRef={anchorRef}
                             rootStep={rootStep}
+                            openAt={popover.openAt}
                             selectedOptionId={popover.selectedOptionId ?? null}
                             {...(popover.selection ? { selection: popover.selection } : {})}
                             onSelect={() => {

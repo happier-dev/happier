@@ -9650,6 +9650,8 @@ export const ru: TranslationStructure = {
         reuseSubtitle: ({ path }: { path: string }) => path,
       },
       nameStep: {
+        taken: ({ name }: { name: string }) => `Worktree или ветка с именем «${name}» уже существует`,
+        change: 'Изменить имя',
         title: "Назовите worktree",
         backLabel: "Ветки",
         placeholder: "Назовите этот worktree",

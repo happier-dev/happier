@@ -9921,6 +9921,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         reuseSubtitle: ({ path }: { path: string }) => path,
       },
       nameStep: {
+        taken: ({ name }: { name: string }) => `Ya existe un worktree o una rama con el nombre «${name}»`,
+        change: 'Cambiar nombre',
         title: "Nombra tu worktree",
         backLabel: "Ramas",
         placeholder: "Nombra este worktree",

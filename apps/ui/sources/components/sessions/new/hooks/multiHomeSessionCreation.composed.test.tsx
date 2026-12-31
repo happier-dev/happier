@@ -97,6 +97,7 @@ vi.mock('@/text', async () => {
         if (key === 'newSession.startPresetProgramMissing') return en.newSession.startPresetProgramMissing({
             presetName: String(params?.presetName ?? ''), path: typeof params?.path === 'string' ? params.path : undefined,
         });
+        if (key === 'newSession.worktree.nameStep.taken') return en.newSession.worktree.nameStep.taken({ name: String(params?.name ?? '') });
         return key === 'errors.errorWithCode'
             ? `${key}:${String(params?.code ?? '')}:${String(params?.message ?? '')}` : key;
     } });
@@ -7272,9 +7273,14 @@ describe('multi-Home Session creation composition', () => {
             } finally { await composer.hook.unmount(); }
         });
 
-        it('explains a worktree name collision above the draft and keeps the chosen name', async () => {
+        it.each([
+            ['changes the name', 'fix-login'],
+            ['uses the worktree that has the name', 'other'],
+        ] as const)('explains a taken worktree name above the kept draft, and %s before the next Send', async (_label, displayName) => {
             const { readSessionCreationTargetPreparationResultV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1');
-            const checkoutCreationDraft = { kind: 'git_worktree', displayName: 'fix-login', baseRef: 'main', branchMode: 'new' } as const;
+            const { findCheckoutChip } = await import('./__tests__/checkoutChipSelectors');
+            const { t } = await import('@/text');
+            const checkoutCreationDraft = { kind: 'git_worktree', displayName, baseRef: 'main', branchMode: 'new' } as const;
             const composer = await openWorktreeComposer({ git: true, checkoutCreationDraft });
             try {
                 const collision = readSessionCreationTargetPreparationResultV1({
@@ -7283,13 +7289,42 @@ describe('multi-Home Session creation composition', () => {
                 });
                 if (collision.ok) throw new Error('Expected a worktree collision at the Machine boundary');
                 expect((await composer.start(composer.hook, collision.result)).checkoutCreationDraft).toEqual(checkoutCreationDraft);
-                await vi.waitFor(() => expect(readStartFailure(composer.hook.getCurrent())?.text)
-                    .toBe('The selected worktree branch or folder is already in use'));
-                const model = composer.hook.getCurrent();
-                if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+                const simple = () => {
+                    const model = composer.hook.getCurrent();
+                    if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+                    return model;
+                };
+                await vi.waitFor(() => expect(simple().simpleProps.connectionStatus?.text)
+                    .toContain(`“${displayName}”`));
+                const model = simple();
                 expect(model.simpleProps.promptStore.getPrompt()).toBe('Work on it.');
                 expect(model.simpleProps.checkoutCreationDraft).toEqual(checkoutCreationDraft);
                 expect(composer.readDraft()?.checkoutCreationDraft).toEqual(checkoutCreationDraft);
+
+                const line = model.simpleProps.connectionStatus;
+                if (displayName === 'fix-login') {
+                    expect(line?.secondaryAction?.label).toBe(t('approvals.technicalDetails'));
+                    await act(async () => { line?.action?.onPress(); });
+                    const chip = findCheckoutChip(composer.hook.getCurrent());
+                    expect(simple().simpleProps.composerPickerRequest).toMatchObject({ kind: 'chip', chipKey: chip?.key });
+                    const popover = chip?.collapsedOptionsPopover;
+                    if (popover?.presentation !== 'list') throw new Error('Expected the checkout list');
+                    await act(async () => { popover.openAt?.onCommitInputValue?.('fix-login-2'); });
+                } else {
+                    expect(line?.secondaryAction?.label).toBe(t('newSession.worktree.reuseOrCreate.useExisting'));
+                    await act(async () => { line?.secondaryAction?.onPress(); });
+                }
+                await flushHookEffects();
+                await vi.waitFor(() => expect(simple().simpleProps.connectionStatus?.text).not.toBe(line?.text));
+                expect(simple().simpleProps.promptStore.getPrompt()).toBe('Work on it.');
+                const next = await composer.start(composer.hook);
+                if (displayName === 'fix-login') {
+                    expect(next.checkoutCreationDraft).toEqual({ ...checkoutCreationDraft, displayName: 'fix-login-2' });
+                } else {
+                    expect(next.checkoutCreationDraft ?? null).toBeNull();
+                    expect(composer.readDraft()?.selectedPath ?? otherWorktree).toBe(otherWorktree);
+                    expect(JSON.stringify(next)).toContain(otherWorktree);
+                }
             } finally { await composer.hook.unmount(); }
         });
 

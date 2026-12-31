@@ -9741,6 +9741,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         reuseSubtitle: ({ path }: { path: string }) => path,
       },
       nameStep: {
+        taken: ({ name }: { name: string }) => `Un worktree ou une branche nommé « ${name} » existe déjà`,
+        change: 'Changer le nom',
         title: "Nomme ton worktree",
         backLabel: "Branches",
         placeholder: "Nomme ce worktree",

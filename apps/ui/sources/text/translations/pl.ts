@@ -9761,6 +9761,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         reuseSubtitle: ({ path }: { path: string }) => path,
       },
       nameStep: {
+        taken: ({ name }: { name: string }) => `Worktree lub gałąź o nazwie „${name}” już istnieje`,
+        change: 'Zmień nazwę',
         title: "Nazwij swój worktree",
         backLabel: "Gałęzie",
         placeholder: "Nazwij ten worktree",

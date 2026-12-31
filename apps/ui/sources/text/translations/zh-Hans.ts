@@ -9619,6 +9619,8 @@ export const zhHans: TranslationStructure = {
         reuseSubtitle: ({ path }: { path: string }) => path,
       },
       nameStep: {
+        taken: ({ name }: { name: string }) => `名为“${name}”的 worktree 或分支已存在`,
+        change: '更改名称',
         title: "命名你的 worktree",
         backLabel: "分支",
         placeholder: "为此 worktree 命名",

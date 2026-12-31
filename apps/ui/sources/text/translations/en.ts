@@ -10320,6 +10320,8 @@ const enNewSession = {
       reuseSubtitle: ({ path }: { path: string }) => path,
     },
     nameStep: {
+      taken: ({ name }: { name: string }) => `A worktree or branch named “${name}” already exists`,
+      change: 'Change name',
       title: 'Name your worktree',
       backLabel: 'Branches',
       placeholder: 'Name this worktree',

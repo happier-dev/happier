@@ -201,10 +201,9 @@ describe('Missing for this job, on New Session', () => {
         expect(shows(screen, need('TAX_REGION'))).toBe(true);
         expect(home.reads).toHaveLength(2);
 
-        await screen.pressByTestIdAsync(`${need('TAX_REGION')}.fix`);
-        expect(navigation.push).toHaveBeenCalledTimes(1);
-        expect(JSON.stringify(navigation.push.mock.calls[0]?.[0])).toContain('scripts');
-        expect(home.reads).toHaveLength(2);
+        // No page lists a plain value, so it's only named.
+        expect(shows(screen, `${need('MAIL_KEY')}.fix`)).toBe(true);
+        expect(shows(screen, `${need('TAX_REGION')}.fix`)).toBe(false);
     });
 
     it('never shows the folder that was left while it was still being read', async () => {

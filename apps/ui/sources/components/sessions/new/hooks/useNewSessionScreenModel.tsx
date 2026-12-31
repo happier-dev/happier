@@ -242,10 +242,10 @@ import { buildSecretRequirementRouteParams } from '@/components/sessions/new/nav
 import { PromptLinkComposerBanner, usePromptLinkComposerBanner, type PromptLinkTargetRow } from '@/components/sessions/composerBanners/PromptLinkComposerBanner';
 import { isRetainedRegistryAgentTarget, MissingRegistryAgentNotice } from '@/components/settings/agents/add/MissingRegistryAgentNotice';
 import { usePromptLinkProjectCheckouts } from './screenModel/usePromptLinkProjectCheckouts';
-import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { readWorkspacePathSpellingV1, resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolvePromptLinkCheckoutHint } from '@/components/sessions/new/modules/newSessionCheckoutChipModel';
-import type { NewSessionPullRequestReview } from './screenModel/useNewSessionCheckoutActionChip';
+import { NEW_SESSION_CHECKOUT_CHIP_KEY, type NewSessionPullRequestReview } from './screenModel/useNewSessionCheckoutActionChip';
 import { openProjectCloneDraft, useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
 import { useNewSessionHappyRouteFlag } from '@/components/sessions/new/hooks/screenModel/useNewSessionHappyRouteFlag';
 import { useRouteBackendTargetSelectionSync } from '@/components/sessions/new/hooks/screenModel/useRouteBackendTargetSelectionSync';
@@ -5740,6 +5740,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         checkoutPickerOpen,
         setCheckoutPickerOpen,
         checkoutCreationDraft,
+        worktreeNameTaken: actionStartFailureLine?.refusalSource === 'worktreeName',
         pullRequestReview: reviewingPullRequest ? pullRequestReview : null,
         onPullRequestCheckout: commitLinkedCheckout,
         selectedMachineId,
@@ -5907,6 +5908,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const ownsFailedPreset = Boolean(accountSettingsScope && failedPreset && !failedPreset.artifactId
         && !failedPreset.shared && !isEmbedWindowContext());
     const startFailureLine = React.useMemo((): AgentSessionStartBlockLine | null => {
+        if (actionStartFailureLine?.refusalSource === 'worktreeName' && checkoutCreationDraft && selectedMachineId) {
+            const name = checkoutCreationDraft.displayName;
+            const existing = checkoutChipModel.options.find(option => option.kind === 'linked_checkout'
+                && (option.gitBranch === name || resolveWorkspacePathBasenameV1(option.path) === name));
+            return {
+                text: t('newSession.worktree.nameStep.taken', { name }), wrapText: true,
+                action: { label: t('newSession.worktree.nameStep.change'), testID: 'new-session-start-failure-change-worktree-name',
+                    onPress: () => setComposerPickerRequest({ kind: 'chip', key: randomUUID(), chipKey: NEW_SESSION_CHECKOUT_CHIP_KEY }) },
+                secondaryAction: existing?.kind === 'linked_checkout' ? {
+                    label: t('newSession.worktree.reuseOrCreate.useExisting'), testID: 'new-session-start-failure-use-existing-worktree',
+                    onPress: () => commitLinkedCheckout(selectedMachineId, existing.path),
+                } : actionStartFailureLine.action,
+            };
+        }
         if (!failedProgram || !profileLaunchFailure) return actionStartFailureLine;
         const programVariable = ownsFailedPreset
             ? failedPreset?.environmentVariables.filter(variable => variable.name === failedProgram.envKey).pop() : undefined;
@@ -5919,7 +5934,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 onPress: () => openProfileEdit({ profileId: profileLaunchFailure.profileId }) }, secondaryAction: failedProgram.details }
                 : { action: failedProgram.details }),
         };
-    }, [actionStartFailureLine, failedPreset, failedProgram, openProfileEdit, ownsFailedPreset, profileLaunchFailure]);
+    }, [actionStartFailureLine, checkoutChipModel, checkoutCreationDraft, commitLinkedCheckout, failedPreset, failedProgram, openProfileEdit,
+        ownsFailedPreset, profileLaunchFailure, selectedMachineId]);
 
     const requesterDisclosure = React.useMemo(() => targetAccountScopeResolution.kind === 'bound' && selectedMachine?.access
         && selectedMachine.access.custodian.accountId !== targetAccountScopeResolution.scope.accountId

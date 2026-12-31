@@ -31,7 +31,8 @@ import { isFirstPartyGitScmBackendId } from '@/scm/registry/firstPartyScmBackend
 import { generateWorktreeName } from '@/utils/worktree/generateWorktreeName';
 import { pathsAreSameWorktree } from '@/components/sessions/new/modules/worktreePathComparison';
 
-const CHIP_KEY = 'new-session-checkout';
+export const NEW_SESSION_CHECKOUT_CHIP_KEY = 'new-session-checkout';
+const CHIP_KEY = NEW_SESSION_CHECKOUT_CHIP_KEY;
 
 /**
  * Module scope on purpose. The chip descriptor below is rebuilt whenever any of its inputs move —
@@ -159,6 +160,8 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
     checkoutPickerOpen: boolean;
     setCheckoutPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
+    /** The start was refused because the draft's worktree name is taken: the picker opens where it is named. */
+    worktreeNameTaken?: boolean;
     pullRequestReview?: NewSessionPullRequestReview | null;
     onPullRequestCheckout?: (machineId: string, path: string) => void;
     serverId?: string | null;
@@ -191,6 +194,7 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         setCheckoutCreationDraft,
         setCheckoutPickerOpen,
         setSelectedPath,
+        worktreeNameTaken,
     } = params;
 
     const clearPending = React.useCallback(() => {
@@ -261,9 +265,10 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         pendingWorktree: pendingWorktreeName === null
             ? null
             : { name: pendingWorktreeName, baseRef: pendingWorktreeBaseRef },
+        pendingNameTaken: worktreeNameTaken,
         onCreateWorktree: createWorktree,
         onSelectPendingWorktree: closePopover,
-    }), [closePopover, createWorktree, pendingWorktreeBaseRef, pendingWorktreeName]);
+    }), [closePopover, createWorktree, pendingWorktreeBaseRef, pendingWorktreeName, worktreeNameTaken]);
 
     const picker = useCheckoutSelectionPicker({
         repoScmSnapshot: params.repoScmSnapshot,
@@ -298,6 +303,7 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
                 label,
                 icon: (tint: string) => normalizeNodeForView(<Icon name="git-branch" size={16} color={tint} />),
                 rootStep,
+                ...(!pullRequestStep && picker?.renameStep ? { openAt: picker.renameStep } : {}),
                 selectedOptionId: pullRequestStep ? undefined : picker?.selectedOptionId,
                 onSelect: () => {
                     // Selection actions live on each SelectionList option's `onSelect`; the wrapper

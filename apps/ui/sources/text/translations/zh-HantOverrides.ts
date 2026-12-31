@@ -8450,6 +8450,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 reuseSubtitle: ({ path }: { path: string }) => path,
             },
             nameStep: {
+                taken: ({ name }: { name: string }) => `名為「${name}」的 worktree 或分支已存在`,
+                change: '變更名稱',
                 title: '為你的 worktree 命名',
                 backLabel: '分支',
                 placeholder: '為此 worktree 命名',

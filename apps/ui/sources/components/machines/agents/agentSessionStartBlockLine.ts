@@ -19,7 +19,8 @@ export type AgentSessionStartBlockLine = Readonly<{
 export function presentAgentSessionStartBlockLine(line: AgentSessionStartBlockLine,
     colors: Readonly<{ foreground: string; textForeground: string }>): SessionInstrumentStripConnectionStatus {
     const { text, detail, wrapText, action, secondaryAction } = line;
-    return { text, detail, wrapText, action, secondaryAction, isPulsing: false, color: colors.textForeground, dotColor: colors.foreground };
+    // A sentence that wraps keeps a readable width on a phone; its actions go below it.
+    return { text, detail, wrapText, wrapAction: wrapText, action, secondaryAction, isPulsing: false, color: colors.textForeground, dotColor: colors.foreground };
 }
 
 /**

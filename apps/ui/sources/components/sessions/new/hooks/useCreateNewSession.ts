@@ -1,5 +1,6 @@
 import type { PrepareManagedMachinePresetForFirstStart } from './newSessionScreenModelTypes';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { projectSessionDefaultsSelectionForHome } from '@/hooks/projects/useProjectSessionDefaults';
 import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveMachineRetentionNativeIntentV1, resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
@@ -395,7 +396,7 @@ type ProfileLaunchFailure = Readonly<{
     }>;
 }>;
 
-type NewSessionActionFailureLine = AgentSessionStartBlockLine & Readonly<{ refusalSource: 'pool' | 'start' }>;
+type NewSessionActionFailureLine = AgentSessionStartBlockLine & Readonly<{ refusalSource: 'pool' | 'start' | 'worktreeName' }>;
 
 type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
     | Readonly<{ kind: 'preparation'; cause: 'target_changed' }>
@@ -499,6 +500,7 @@ function buildLaunchErrorScopeKey(
     kind: NewSessionLaunchFailure['kind'] = 'provider',
 ): string {
     const modelRef = params.authoringDraft?.modelSelection?.ref ?? null;
+    const checkout = params.authoringDraft?.checkoutCreationDraft ?? null;
     const backendTarget = params.backendTarget
         ?? params.spawnBackendTarget
         ?? { kind: 'backend' as const, backendId: params.agentType };
@@ -510,6 +512,8 @@ function buildLaunchErrorScopeKey(
         normalizeLaunchScopePart(params.selectedProfileId),
         ...(kind === 'preparation' || kind === 'agent' || kind === 'start' || kind === 'connectedAccount' || kind === 'botStart' ? [params.draftScope?.serverId, params.draftScope?.accountId, params.draftId] : []),
         ...(kind === 'botStart' ? [params.botDraftConfigurationKey] : []),
+        // A start refused for the worktree the person named says nothing about another one.
+        ...(kind === 'start' && checkout && !checkout.automatic ? [checkout.displayName, checkout.baseRef, checkout.branchMode] : []),
         ...(kind === 'provider' ? [modelRef
             ? sessionModelSelectionKey(sessionModelPickerValueFromRef(modelRef)) : params.modelMode] : []),
     ]);
@@ -4336,7 +4340,9 @@ export function useCreateNewSession(params: Readonly<{
             ? { label: t('common.retry'), testID: 'new-session-start-failure-retry', onPress: retryProviderLaunch } : undefined;
         const recovery = failure.recovery ? { ...failure.recovery, testID: 'new-session-start-failure-open-session' } : undefined;
         const action = poolRecovery?.action ?? recovery ?? retry;
-        return { refusalSource: poolRecovery ? 'pool' : 'start',
+        const nameTaken = failure.failureCause && 'errorCode' in failure.failureCause
+            && failure.failureCause.errorCode === SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE;
+        return { refusalSource: poolRecovery ? 'pool' : nameTaken ? 'worktreeName' : 'start',
             text: uncertain ? t('toolView.pending.unknownDescription') : failure.reason ?? t('newSession.failedToStart'), wrapText: true,
             action: action ?? details,
             secondaryAction: poolRecovery?.secondaryAction ?? (action ? details : undefined) };

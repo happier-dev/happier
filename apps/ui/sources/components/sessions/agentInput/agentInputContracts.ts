@@ -260,6 +260,8 @@ export type AgentInputCollapsedOptionsPopover =
     | (AgentInputCollapsedOptionsPopoverBase & Readonly<{
         presentation: 'list';
         onOpen?: () => void;
+        /** The step the list opens at, with the way back to its root. */
+        openAt?: SelectionListStep;
         options?: undefined;
     }> & (
         | Readonly<{ rootStep: SelectionListStep; buildRootStep?: never }>

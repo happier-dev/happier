@@ -10235,6 +10235,8 @@ localTailscale: {
         reuseSubtitle: ({ path }: { path: string }) => path,
       },
       nameStep: {
+        taken: ({ name }: { name: string }) => `「${name}」という名前のワークツリーまたはブランチは既にあります`,
+        change: '名前を変更',
         title: "ワークツリーに名前を付ける",
         backLabel: "ブランチ",
         placeholder: "このワークツリーに名前を付ける",
