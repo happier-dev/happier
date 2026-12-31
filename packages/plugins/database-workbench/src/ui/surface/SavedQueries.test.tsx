@@ -1920,7 +1920,7 @@ describe('saved queries in the Console', () => {
       if (responseGate) await responseGate;
       return projectNativeJsonValueForTransport(result);
     }
-    let setConsoleFolded = (_folded: boolean) => { throw new Error('The Console layout is unavailable'); };
+    let setConsoleFolded: (folded: boolean) => void = () => { throw new Error('The Console layout is unavailable'); };
     const { page, control, remote, instance, targetKey } = await mountConsole({
       sql,
       invokeAnalyticsView,
