@@ -1262,6 +1262,7 @@ describe('callMachineRpc', () => {
       ? { ...input, discussionParticipant: { discussionId: 'discussion', participantSlotId: input.creationKey }, initialTriggers: [] }
       : input;
     axiosRequest.mockImplementation(async (request: { url: string; method: string }) => {
+      if (request.url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (request.url.endsWith('/v1/home/governance/get')) return { status: 200, data: { homeDefaults: null } };
       if (request.url.endsWith('/v1/discussions/discussion') && request.method === 'GET') return { status: 200, data: { discussion: {
         id: 'discussion', ownerAccountId: 'bob', encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true,
