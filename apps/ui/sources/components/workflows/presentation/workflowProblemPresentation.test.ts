@@ -397,6 +397,12 @@ describe('workflowProblemPresentation', () => {
         });
     });
 
+    it('says that a step was cut off when its computer or Session was lost', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'interrupted', errorCode: 'session_host_lost' })).toMatchObject({
+            message: 'session.transcriptTurnEnd.cutOff', repair: 'none', accessibilitySemantics: 'alert',
+        });
+    });
+
     it('says that the connection to the Home timed out when a Run ends before its Session starts', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'socket_connect_timeout' })).toMatchObject({
             message: 'workflows.problem.homeConnectionTimedOut', repair: 'none', accessibilitySemantics: 'alert',

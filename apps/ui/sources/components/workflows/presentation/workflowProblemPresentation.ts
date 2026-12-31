@@ -58,6 +58,7 @@ import { ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/e
 import { presentMissingPresetSecret, presentSavedCheckoutRefusal } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionApprovalDeclinedErrorCode, isActionExecuteFailure, isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
@@ -1028,6 +1029,9 @@ export function describeKnownWorkflowRunFailure(
     });
     if (code === 'session_reply_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.sessionReplyTimedOut',
+    });
+    if (code === SESSION_HOST_LOST_TURN_ISSUE_CODE) return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'session.transcriptTurnEnd.cutOff',
     });
     if (code === 'socket_connect_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.homeConnectionTimedOut',
