@@ -379,6 +379,39 @@ describe('createDeviceSttController', () => {
     },
   );
 
+  it.each(['web', 'android'])('keeps a correction after natural recognizer end in a held %s conversation', async platform => {
+    platformOsMock.value = platform;
+    vi.useFakeTimers();
+    const { createDeviceSttController } = await import('./DeviceSttController');
+    const controller = createDeviceSttController({ getSettings: () => baseSettings(false, null) });
+    let listening = false;
+    const end = () => {
+      listening = false;
+      listeners.end?.({});
+    };
+    const speak = (transcript: string) => {
+      if (listening) listeners.result?.({ results: [{ transcript }], isFinal: true });
+    };
+    start.mockImplementation(() => { listening = true; });
+    stop.mockImplementation(end);
+    try {
+      await controller.start({
+        capturePurpose: 'conversation', micSession: createMicSession(), sink: createSink(),
+      });
+      speak('Send it to Cedar');
+      end();
+      await vi.advanceTimersByTimeAsync(VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs);
+      speak('no, to Willow');
+      await expect(controller.stop()).resolves.toEqual({ finalText: 'Send it to Cedar no, to Willow' });
+      expect(listening).toBe(false);
+    } finally {
+      await controller.stop();
+      start.mockReset();
+      stop.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['web', 'android'])('rearms %s after natural end and sends a last-second correction in one turn', async (platform) => {
     platformOsMock.value = platform;
     vi.useFakeTimers();
@@ -395,7 +428,7 @@ describe('createDeviceSttController', () => {
       listeners.end?.({});
     });
     try {
-      await controller.start({ micSession: createMicSession(), sink: createSink(), handsFree: true });
+      await controller.start({ micSession: createMicSession(), sink: createSink(), capturePurpose: 'conversation' });
 
       expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ continuous: false }));
       listeners.result?.({ results: [{ transcript: 'Cedar' }], isFinal: true });
@@ -432,7 +465,7 @@ describe('createDeviceSttController', () => {
       onEndpointSignal,
     });
 
-    await controller.start({ micSession: createMicSession(), sink, handsFree: true });
+    await controller.start({ micSession: createMicSession(), sink, capturePurpose: 'conversation' });
     listeners.result?.({ results: [{ transcript: 'open Cedar' }], isFinal: true });
     listeners.end?.({});
     expect(start).toHaveBeenCalledTimes(2);
@@ -465,7 +498,7 @@ describe('createDeviceSttController', () => {
       onEndpointSignal,
     });
 
-    await controller.start({ micSession: createMicSession(), sink: createSink(), handsFree: true });
+    await controller.start({ micSession: createMicSession(), sink: createSink(), capturePurpose: 'conversation' });
     listeners.result?.({ results: [{ transcript: 'open Cedar' }], isFinal: true });
     listeners.end?.({});
     await vi.advanceTimersByTimeAsync(200);
@@ -1038,7 +1071,7 @@ describe('createDeviceSttController', () => {
     const { createDeviceSttController } = await import('./DeviceSttController');
     const handsFree = scenario.terminal !== 'stop';
     const controller = createDeviceSttController({ getSettings: () => baseSettings(handsFree) });
-    await controller.start({ micSession: createMicSession(), sink: createSink(), handsFree, capturePurpose: 'conversation' });
+    await controller.start({ micSession: createMicSession(), sink: createSink(), capturePurpose: 'conversation' });
     expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ continuous: true }));
 
     listeners.result?.({ results: [{ transcript: 'Send it to Cedar' }], isFinal: true });

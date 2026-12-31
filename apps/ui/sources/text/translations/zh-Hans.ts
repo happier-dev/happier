@@ -17199,6 +17199,7 @@ settingsSession: {
         speech_recognition_unavailable: '这里无法使用语音识别。请选择其他语音识别引擎。',
         previous_session_stop_failed: '无法停止上一个语音会话。',
         voice_in_use: 'Voice 正在其他设备或标签页中使用。',
+        speech_connection_lost: '与你电脑的连接中断，刚才说的话没有发送。请再说一遍。',
         conversation_full: '此对话已满。请开始新的对话。',
         hosted_out_of_credit: '此 Home 的 Happier Voice 服务余额不足。',
         agent_selection_unavailable: '所选智能体不可用。请在语音设置中选择智能体。',

@@ -19607,6 +19607,7 @@ const enSettingsVoice = {
       speech_recognition_unavailable: 'Speech recognition isn’t available here. Choose another speech engine.',
       previous_session_stop_failed: 'Couldn’t stop the previous voice session.',
       voice_in_use: 'Voice is already in use on another device or tab.',
+      speech_connection_lost: 'The connection to your computer dropped, so your last words weren\'t sent. Please say them again.',
       conversation_full: 'This conversation is full. Start a new one.',
       hosted_out_of_credit: 'Happier Voice is out of credit on this Home.',
       agent_selection_unavailable: 'The selected agent is unavailable. Choose an agent in Voice settings.',

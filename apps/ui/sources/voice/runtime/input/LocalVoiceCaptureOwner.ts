@@ -909,7 +909,6 @@ export function createLocalVoiceCaptureOwner(
                     try {
                         await getDeviceSttController().start({
                             capturePurpose,
-                            handsFree,
                             sessionId: normalizedSessionId,
                             micSession,
                             sink,

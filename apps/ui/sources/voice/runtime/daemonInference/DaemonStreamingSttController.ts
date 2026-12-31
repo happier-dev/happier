@@ -118,6 +118,9 @@ function createDaemonStreamingSttFinishResponseError(
 }
 
 function classifyDaemonStreamingSttFinalizationFailure(error: unknown) {
+    if (error instanceof DaemonSpeechRelayDisconnectedError) {
+        return createVoiceMachineError({ kind: 'transport_disconnect', reason: error.code, cause: error });
+    }
     const code = readSafeVoiceRuntimeFailureCode(error);
     const machineReason = resolveDaemonStreamingSttMachineFailureReason(code);
     if (machineReason) return createVoiceMachineError({ kind: 'provider_error', reason: machineReason, cause: error });
@@ -222,13 +225,14 @@ export function createDaemonStreamingSttController(
                     break;
                 }
                 case 'endpoint': {
-                    const text = [handle.prefixText, event.transcript.trim()].filter(Boolean).join(' ');
-                    if (text.length > 0) {
-                        handle.finalText = text;
-                        sink.onFinal(text);
+                    const segment = event.transcript.trim();
+                    if (segment) {
+                        // Each endpoint commits a new segment. A final event carries the whole stream.
+                        handle.finalText = [handle.finalText, segment].filter(Boolean).join(' ');
+                        sink.onFinal(handle.finalText);
                     }
                     sink.onEndpoint(mapEndpointReason(event.reason));
-                    signalEndpoint(handle, text);
+                    signalEndpoint(handle, segment ? [handle.prefixText, segment].filter(Boolean).join(' ') : '');
                     break;
                 }
                 case 'final': {
@@ -342,18 +346,21 @@ export function createDaemonStreamingSttController(
                         }
                     }, (error: unknown) => {
                         if (active !== admittedHandle || admittedHandle.aborted) return;
-                        if (error instanceof DaemonSpeechRelayDisconnectedError && callSignal && !stopping && error.waitForReconnect) {
-                            void recoverCapture(admittedHandle, error.waitForReconnect);
-                            return;
-                        }
+                        const relayDisconnect = error instanceof DaemonSpeechRelayDisconnectedError ? error : null;
                         const code = readSafeVoiceRuntimeFailureCode(error);
                         const reason = resolveDaemonStreamingSttMachineFailureReason(code)
                             ?? (code === 'daemon_speech_stream_backpressure'
                                 ? 'daemon_streaming_stt_pcm_backpressure'
                                 : 'daemon_streaming_stt_pcm_chunk_failed');
-                        const failure = createVoiceMachineError({ kind: 'provider_error', reason, cause: error });
+                        const failure = relayDisconnect
+                            ? classifyDaemonStreamingSttFinalizationFailure(relayDisconnect)
+                            : createVoiceMachineError({ kind: 'provider_error', reason, cause: error });
                         Object.defineProperty(failure, 'cause', { value: error, enumerable: false });
                         admittedHandle.appendFailure = failure;
+                        if (relayDisconnect?.waitForReconnect && callSignal && !stopping) {
+                            void recoverCapture(admittedHandle, relayDisconnect.waitForReconnect);
+                            return;
+                        }
                         void cancelActive(admittedHandle).then(() => {
                             if (active !== admittedHandle || stopping) return;
                             active = null;
@@ -544,7 +551,8 @@ export function createDaemonStreamingSttController(
         }
         const abortedResult = async (): Promise<SttStopResult> => {
             await cancelActive(handle);
-            return handle.appendFailure ? { error: handle.appendFailure } : { finalText: handle.finalText };
+            const failure = handle.appendFailure ?? recovering?.handle.appendFailure;
+            return failure ? { error: failure } : { finalText: handle.finalText };
         };
         const pending = (async () => {
             try {
@@ -567,9 +575,7 @@ export function createDaemonStreamingSttController(
                     applyEvents(handle, {
                         onAudioStarted: () => {},
                         onPartial: () => {},
-                        onFinal: (text) => {
-                            handle.finalText = text.trim() || handle.finalText;
-                        },
+                        onFinal: () => {},
                         onEndpoint: () => {},
                         onError: () => {},
                     }, response.events);

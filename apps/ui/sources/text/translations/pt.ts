@@ -17775,6 +17775,7 @@ settingsSession: {
         speech_recognition_unavailable: 'O reconhecimento de fala não está disponível aqui. Escolha outro mecanismo de fala.',
         previous_session_stop_failed: 'Não foi possível encerrar a sessão de voz anterior.',
         voice_in_use: 'O Voice já está em uso em outro dispositivo ou aba.',
+        speech_connection_lost: 'A conexão com o seu computador caiu e suas últimas palavras não foram enviadas. Diga-as de novo, por favor.',
         conversation_full: 'Esta conversa está cheia. Inicie uma nova.',
         hosted_out_of_credit: 'O Happier Voice ficou sem créditos neste Home.',
         agent_selection_unavailable: 'O agente selecionado não está disponível. Escolha um agente nas configurações de voz.',

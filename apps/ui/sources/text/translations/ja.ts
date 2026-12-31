@@ -17962,6 +17962,7 @@ settingsSession: {
         speech_recognition_unavailable: 'ここでは音声認識を利用できません。別の音声認識エンジンを選んでください。',
         previous_session_stop_failed: '前の音声セッションを停止できませんでした。',
         voice_in_use: 'Voice は別のデバイスまたはタブですでに使用中です。',
+        speech_connection_lost: 'コンピューターとの接続が切れたため、最後の発言は送信されませんでした。もう一度話してください。',
         conversation_full: 'この会話は上限に達しました。新しい会話を始めてください。',
         hosted_out_of_credit: 'この Home の Happier Voice はクレジット残高がなくなりました。',
         agent_selection_unavailable: '選択したエージェントを利用できません。音声設定でエージェントを選択してください。',

@@ -106,6 +106,8 @@ function resolveDictationCaptureFailure(
     } else if (error.kind === 'mic_ended' || error.kind === 'mic_permission_revoked'
         || error.kind === 'speech_recognition_unavailable') {
         reason = error.kind;
+    } else if (error.kind === 'transport_disconnect') {
+        reason = 'transcription_transfer_failed';
     } else if (error.kind === 'provider_error') {
         reason = 'provider_unavailable';
     }

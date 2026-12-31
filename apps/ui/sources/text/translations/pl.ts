@@ -17499,6 +17499,7 @@ settingsSession: {
         speech_recognition_unavailable: 'Rozpoznawanie mowy nie jest tutaj dostępne. Wybierz inny silnik rozpoznawania mowy.',
         previous_session_stop_failed: 'Nie udało się zatrzymać poprzedniej sesji głosowej.',
         voice_in_use: 'Voice jest już używany na innym urządzeniu lub karcie.',
+        speech_connection_lost: 'Połączenie z komputerem zostało przerwane, więc ostatnie słowa nie zostały wysłane. Powiedz je jeszcze raz.',
         conversation_full: 'Ta rozmowa jest pełna. Zacznij nową.',
         hosted_out_of_credit: 'W tym Home skończyły się środki na Happier Voice.',
         agent_selection_unavailable: 'Wybrany agent jest niedostępny. Wybierz agenta w ustawieniach głosu.',

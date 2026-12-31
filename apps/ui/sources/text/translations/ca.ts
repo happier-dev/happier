@@ -16788,6 +16788,7 @@ settingsSession: {
                 speech_recognition_unavailable: 'El reconeixement de veu no està disponible aquí. Tria un altre motor de veu.',
                 previous_session_stop_failed: 'No s’ha pogut aturar la sessió de veu anterior.',
                 voice_in_use: 'Voice ja s’està utilitzant en un altre dispositiu o pestanya.',
+                speech_connection_lost: 'S’ha tallat la connexió amb el teu ordinador i les teves últimes paraules no s’han enviat. Torna-les a dir, si us plau.',
                 conversation_full: 'Aquesta conversa és plena. Comença’n una de nova.',
                 hosted_out_of_credit: 'Happier Voice s’ha quedat sense crèdit en aquest Home.',
                 agent_selection_unavailable: 'L’agent seleccionat no està disponible. Tria un agent a la configuració de veu.',

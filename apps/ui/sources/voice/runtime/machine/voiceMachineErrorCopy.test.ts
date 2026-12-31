@@ -88,6 +88,8 @@ describe('voiceMachineErrorCopy', () => {
 
     it('says that Voice is in use elsewhere when the Home refuses a second conversation', () => {
         expect(resolveVoiceMachineErrorTranslationKey('provider_error', 'rate_limited')).toBe('settingsAccount.nativePassword.rateLimited');
+        expect(resolveVoiceMachineErrorTranslationKey('transport_disconnect', 'daemon_speech_relay_disconnected'))
+            .toBe('settingsVoice.local.machineErrors.speech_connection_lost');
         expect(resolveVoiceMachineErrorTranslationKey('provider_error', 'too_many_sessions'))
             .toBe('settingsVoice.local.machineErrors.voice_in_use');
     });

@@ -17545,6 +17545,7 @@ settingsSession: {
         speech_recognition_unavailable: 'La reconnaissance vocale n’est pas disponible ici. Choisis un autre moteur de reconnaissance.',
         previous_session_stop_failed: 'La session vocale précédente n’a pas pu être arrêtée.',
         voice_in_use: 'Voice est déjà utilisé sur un autre appareil ou dans un autre onglet.',
+        speech_connection_lost: 'La connexion à votre ordinateur a été interrompue et vos derniers mots n’ont pas été envoyés. Répétez-les.',
         conversation_full: 'Cette conversation est pleine. Commences-en une nouvelle.',
         hosted_out_of_credit: 'Happier Voice n’a plus de crédit sur ce Home.',
         agent_selection_unavailable: 'L’agent sélectionné est indisponible. Choisissez un agent dans les réglages vocaux.',

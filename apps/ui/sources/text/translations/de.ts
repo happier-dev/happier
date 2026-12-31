@@ -17743,6 +17743,7 @@ settingsSession: {
                 speech_recognition_unavailable: 'Spracherkennung ist hier nicht verfügbar. Wähle eine andere Spracherkennung.',
                 previous_session_stop_failed: 'Die vorherige Voice-Session konnte nicht beendet werden.',
                 voice_in_use: 'Voice wird bereits auf einem anderen Gerät oder in einem anderen Tab verwendet.',
+                speech_connection_lost: 'Die Verbindung zu deinem Computer ist abgebrochen. Deine letzten Worte wurden nicht gesendet, bitte sag sie noch einmal.',
                 conversation_full: 'Dieses Gespräch ist voll. Starte ein neues.',
                 hosted_out_of_credit: 'Happier Voice hat auf diesem Home kein Guthaben mehr.',
                 agent_selection_unavailable: 'Der ausgewählte Agent ist nicht verfügbar. Wähle einen Agenten in den Voice-Einstellungen.',

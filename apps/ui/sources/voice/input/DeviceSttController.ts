@@ -246,7 +246,7 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
     }
   };
 
-  const start = async ({ capturePurpose = 'dictation', handsFree, micSession, sink, signal }: SttStartParams) => {
+  const start = async ({ capturePurpose = 'dictation', micSession, sink, signal }: SttStartParams) => {
     if (signal?.aborted) {
       completedResult = {
         error: createVoiceMachineError({ kind: 'turn_aborted', reason: 'turn_aborted' }),
@@ -438,7 +438,7 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
     }
 
     const continuous = resolveDeviceContinuousRecognition({ platformOs, isDomRuntime: dom });
-    const rearmAfterFinal = capturePurpose === 'dictation' || (handsFree && !continuous);
+    const rearmAfterFinal = capturePurpose === 'dictation' || !continuous;
     let segmentCountAtRecognizerStart = 0;
 
     const committedTranscript = (): string => nextHandle.finalSegments.join(' ').trim();

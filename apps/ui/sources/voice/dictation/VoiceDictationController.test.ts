@@ -1331,6 +1331,7 @@ describe('createVoiceDictationController', () => {
     it.each([
         ['provider_error', 'device_stt_unavailable', 'provider_unavailable'],
         ['provider_error', 'stt_language_unavailable', 'stt_language_unavailable'],
+        ['transport_disconnect', 'daemon_speech_relay_disconnected', 'transcription_transfer_failed'],
         ['mic_ended', 'web_mic_track_ended', 'mic_ended'],
         ['mic_permission_revoked', 'web_mic_track_ended', 'mic_permission_revoked'],
     ] as const)('projects %s from the capture owner separately from silent cancellation', async (kind, reason, expected) => {
