@@ -5521,7 +5521,7 @@ describe('Project deployments page', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
-  it.each(['saved', 'conflicted', 'after release settlement'] as const)('reviews the current stored Compose on a serving fleet (%s)', async scenario => {
+  it.each(['saved', 'conflicted', 'saved elsewhere while editing', 'after release settlement'] as const)('reviews the current stored Compose on a serving fleet (%s)', async scenario => {
     const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
     const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -5616,20 +5616,46 @@ describe('Project deployments page', () => {
         await act(async () => { refresh.resolve(); });
       } else {
         advance(compose(3));
-        await screen.pressByTestIdAsync('project-deployments.environment.deploy');
         const reviewAgain = 'project-deployments.outcome.refused.other.action';
+        if (scenario === 'saved elsewhere while editing') {
+          // The refused Save has loaded the other text; the typed one stays beside it until the person decides.
+          await screen.pressByTestIdAsync('project-deployments.definition.save');
+          await waitForContent(screen, reviewAgain);
+          expect(screen.findByTestId('project-deployments.definition.document')?.props.value).toBe(compose(2));
+          expect(screen.findByTestId('project-deployments.definition.savedMeanwhile.document')?.props.value).toBe(compose(3));
+          await screen.pressByTestIdAsync(reviewAgain);
+          expect(screen.findByTestId(reviewAgain)).toBeNull();
+          expect(screen.findByTestId('project-deployments.definition.document')?.props.value).toBe(compose(2));
+        }
+        await screen.pressByTestIdAsync('project-deployments.environment.deploy');
         await waitForContent(screen, reviewAgain);
         await screen.pressByTestIdAsync(reviewAgain);
       }
       const settledRevision = detail.environment.revision + (scenario === 'after release settlement' ? 1 : 0);
+      const fromElsewhere = scenario === 'conflicted' || scenario === 'saved elsewhere while editing';
       await waitForHomeGovernance(() => {
         expect(updates, screen.getTextContent()).toEqual(
-          scenario === 'conflicted' ? [] : [{ revision: settledRevision, document: compose(2) }]);
+          fromElsewhere ? [] : [{ revision: settledRevision, document: compose(2) }]);
         expect(requested, screen.getTextContent()).toHaveBeenCalledExactlyOnceWith('compose-review');
       });
       expect(reviewed).toEqual([{ revision: settledRevision + 1,
-        document: compose(scenario === 'conflicted' ? 3 : 2),
+        document: compose(fromElsewhere ? 3 : 2),
         linkRevision: link.revision + (scenario === 'after release settlement' ? 1 : 0) }]);
+      if (fromElsewhere) {
+        await selectEnvironmentTab(screen, 'settings');
+        await waitForContent(screen, 'project-deployments.definition.document');
+        expect(screen.findByTestId('project-deployments.definition.document')?.props.value).toBe(compose(2));
+        await screen.pressByTestIdAsync('project-deployments.definition.save');
+        await waitForHomeGovernance(() => {
+          expect(updates).toEqual([{ revision: settledRevision + 1, document: compose(2) }]);
+          expect(screen.findByTestId('project-deployments.definition.savedMeanwhile')).toBeNull();
+        });
+        // The saved edit is over: the next text saved elsewhere simply shows.
+        advance(compose(4));
+        const lease = controller.acquireEnvironment(detail.environment.id, shown);
+        try { await act(async () => { await lease.refresh(); }); } finally { lease.release(); }
+        expect(screen.findByTestId('project-deployments.definition.document')?.props.value).toBe(compose(4));
+      }
     } finally { refresh.resolve(); await screen.unmount(); controller.retire(); }
   });
 

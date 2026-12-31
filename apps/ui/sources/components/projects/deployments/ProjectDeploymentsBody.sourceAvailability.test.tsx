@@ -200,9 +200,9 @@ describe('a Source whose Team wants another sign-in', () => {
         expect(text.split(t('teams.entry.ssoRequiredTitle'))).toHaveLength(2);
         for (const other of ['projects.sources.unavailable', 'projects.deployments.environmentErrorTitle', 'projects.deployments.emptyTitle'] as const)
           expect(text).not.toContain(t(other));
-        push.mockClear();
+        routerMock.spies.push.mockClear();
         await screen.pressByTestIdAsync(`${card}-action`);
-        const target = new URL(String(push.mock.calls[0]?.[0]), 'https://app.test');
+        const target = new URL(String(routerMock.spies.push.mock.calls[0]?.[0]), 'https://app.test');
         expect(target.pathname).toBe('/teams/team-acme/sign-in');
         expect(target.searchParams.get('serverId')).toBe(serverId);
       }

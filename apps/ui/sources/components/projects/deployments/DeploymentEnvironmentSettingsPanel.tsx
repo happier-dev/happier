@@ -282,7 +282,9 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     // the Compose editor sits right under the page lead, so its outcome stays there.
     const changeOutcome = (at: DeploymentEnvironmentSettingsSectionV1 | null) => change.outcome && editing && change.outcomeAt === at ? (
       <DeployOutcomeBanner
-        controller={change.banner}
+        // The press that was refused holds the old revision: reviewing reads the saved settings, a typed Compose text stays.
+        controller={at === null && change.outcome.kind === 'refused' && change.outcome.code === 'deployment_conflict'
+          ? { ...change.banner, retry: async () => { change.dismissOutcome(); editing.onChanged(); } } : change.banner}
         machine={controllerMachineName}
         copy="setting"
       />

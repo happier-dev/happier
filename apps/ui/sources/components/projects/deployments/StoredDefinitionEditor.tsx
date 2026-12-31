@@ -13,20 +13,26 @@ import { storedComposeDocumentText } from './storedComposeDocumentText';
 
 type StoredDefinition = Extract<DeploymentEnvironmentContentV1['definition'], { kind: 'stored' }>;
 export type StoredDefinitionDocument = Readonly<{ document: string; changed: boolean; change: (document: string) => void;
-  readDraft: (definition: StoredDefinition) => string | null }>;
+  readDraft: (definition: StoredDefinition) => Readonly<{ document: string; base: StoredDefinition }> | null }>;
 
-/** The page owns typing across tab changes; a newly loaded document supplies the next editing base. */
+/** The page owns typing across tab changes. Typed text stays until it is saved or cancelled, also when another save arrives. */
 export function useStoredDefinitionDocument(environmentId: string, definition: DeploymentEnvironmentContentV1['definition'] | undefined): StoredDefinitionDocument {
   // People edit the file as they read it: a document stored as JSON opens as YAML (the receipt shows the same text).
   const stored = definition?.kind === 'stored' ? definition.document : null;
   const base = React.useMemo(() => (stored === null ? '' : storedComposeDocumentText(stored)), [stored]);
-  const [draft, setDraft] = React.useState<Readonly<{ environmentId: string; base: string; document: string }> | null>(null);
-  const draftForBase = (currentBase: string) =>
-    draft?.environmentId === environmentId && draft.base === currentBase && draft.document !== currentBase ? draft.document : null;
-  const document = draftForBase(base);
-  return { document: document ?? base, changed: document !== null,
-    readDraft: current => draftForBase(current.document === stored ? base : storedComposeDocumentText(current.document)),
-    change: document => setDraft({ environmentId, base, document }) };
+  const [kept, setDraft] = React.useState<Readonly<{ environmentId: string; base: StoredDefinition; document: string }> | null>(null);
+  const draft = kept?.environmentId === environmentId && kept.document !== base ? kept : null;
+  // Once the saved text is the typed text, the edit is over: a later save by somebody else must not bring it back.
+  if (kept?.environmentId === environmentId && stored !== null && draft === null) setDraft(null);
+  return { document: draft?.document ?? base, changed: draft !== null,
+    readDraft: current => {
+      const text = current.document === stored ? base : storedComposeDocumentText(current.document);
+      if (draft === null || draft.document === text) return null;
+      return { document: draft.document, base: storedComposeDocumentText(draft.base.document) === text ? current : draft.base };
+    },
+    change: document => {
+      if (definition?.kind === 'stored') setDraft({ environmentId, base: draft?.base ?? definition, document });
+    } };
 }
 
 /** The one write of an edited document: the editor's Save, and Deploy, which takes the open edit along. */
@@ -95,6 +101,8 @@ export function StoredDefinitionEditor(props: Readonly<{
   const { definition, save, change } = props;
   const { document, changed } = props.document;
   const readable = React.useMemo(() => storedComposeDocumentText(definition.document), [definition.document]);
+  const draft = props.document.readDraft(definition);
+  const savedMeanwhile = draft !== null && draft.base !== definition;
   return <ItemGroup testID="project-deployments.definition"
     // Section names the concept; the row names the file, so "Compose file" is said once (lab stored/overview).
     title={t('projects.deployments.overviewStatus.definitionTitle')}
@@ -107,6 +115,13 @@ export function StoredDefinitionEditor(props: Readonly<{
         accessibilityLabel={t('projects.deployments.composeFile')} value={document} onChangeText={props.document.change}
         editable={save !== null && !change.running} multiline growWithText monospace
         autoCapitalize="none" autoComplete="off" />} />
+    {savedMeanwhile ? <Item testID="project-deployments.definition.savedMeanwhile"
+      title={t('projects.deployments.overviewStatus.definitionSavedMeanwhileTitle')}
+      subtitle={t('projects.deployments.overviewStatus.definitionSavedMeanwhileBody')} subtitleLines={0}
+      accessoryLayout="stacked" showChevron={false}
+      rightElement={<FieldTextInput testID="project-deployments.definition.savedMeanwhile.document"
+        accessibilityLabel={t('projects.deployments.overviewStatus.definitionSavedMeanwhileTitle')} value={readable}
+        editable={false} multiline growWithText monospace />} /> : null}
     {save && changed ? <Item title={t('common.cancel')} testID="project-deployments.definition.cancel"
       disabled={change.running} onPress={() => props.document.change(readable)} /> : null}
   </ItemGroup>;

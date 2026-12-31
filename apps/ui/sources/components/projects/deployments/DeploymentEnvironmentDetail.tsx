@@ -1057,7 +1057,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             if (environmentEditing && definition?.kind === 'stored') {
               const draft = definitionDocument.readDraft(definition);
               if (draft !== null) {
-                const update = await saveStoredDefinitionDocument(environmentEditing.actions, refreshEnvironmentForSave, definition, draft);
+                const update = await saveStoredDefinitionDocument(environmentEditing.actions, refreshEnvironmentForSave, draft.base, draft.document);
                 if (!update.ok) return update;
                 current = await readEnvironmentForDeploy(true);
               }
