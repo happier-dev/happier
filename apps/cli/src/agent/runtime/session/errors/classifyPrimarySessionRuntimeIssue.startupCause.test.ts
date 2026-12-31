@@ -152,6 +152,20 @@ describe('native startup failure cause retention', () => {
       code: issue.code, details: { v: 1, source: issue.source, failureCause: issue.failureCause } } });
     expect(replay.failureCause).toEqual(issue.failureCause);
   });
+  it.each([
+    [
+      'node:fs:483\n  const result = binding.open(\n                         ^\nError: ENOENT: no such file or directory, open \'/home/alice/missing.txt\'\n    at Object.openSync (node:fs:483:10)\nNode.js v22.14.0',
+      "Error: ENOENT: no such file or directory, open '[REDACTED_PATH]'",
+    ],
+    [
+      'Traceback (most recent call last):\n  File \'/home/alice/runner.py\', line 1, in <module>\n    open(\'missing\')\nFileNotFoundError: [Errno 2] No such file or directory: \'missing\'',
+      "FileNotFoundError: [Errno 2] No such file or directory: 'missing'",
+    ],
+    ['agent refused to start', 'agent refused to start'],
+    ['Usage limit reached.\nHttpError: 429', 'Usage limit reached.'],
+  ] as const)('projects the useful error line from multiline startup output', (message, expected) => {
+    expect(readNativeStartupFailureDetail(message).providerErrorMessage).toBe(expected);
+  });
   it.each(['\n', '\r\n', '\r', '\u2028', '\u2029'])('omits native multiline context after the first line (%j)', separator => {
     const firstLine = 'Native startup refused api_key=synthetic-private-token';
     const message = `${firstLine}${separator}PRIVATE_STDERR`;

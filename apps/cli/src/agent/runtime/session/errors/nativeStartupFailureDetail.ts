@@ -8,7 +8,10 @@ export function projectNativeStartupFailureMessage(value: unknown): string | und
   if (typeof value !== 'string') return undefined;
   const firstLine = value.split(/[\r\n\u2028\u2029]/u, 1)[0]?.trim();
   if (!firstLine) return undefined;
-  const safe = projectPluginFailureMessage(firstLine).trim();
+  // A crashed program prints where it stopped first and its error further down.
+  const errorLine = /^(?:(?:node:|file:|[a-z]:\\|\/).*:\d+|Traceback \(most recent call last\):)$/iu.test(firstLine)
+    ? value.split(/[\r\n\u2028\u2029]/u).findLast(line => /^[\w.]*(?:Error|Exception)(?: \[[^\]]+\])?:/u.test(line)) : undefined;
+  const safe = projectPluginFailureMessage(errorLine ?? firstLine).trim();
   return safe || undefined;
 }
 
