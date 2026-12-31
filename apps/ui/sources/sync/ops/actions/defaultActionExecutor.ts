@@ -162,7 +162,7 @@ import { withoutHostReviewedParentV1 } from '@happier-dev/protocol/actions/execu
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { hasRuntimeSessionGoalControls } from '@/sync/domains/session/control/sessionGoalExecutionCapabilities';
 import { readCrewRunRowSelectorV1, startsRunsFromOwnDeviceV1 } from '@happier-dev/protocol/actions/agentStartActions';
-import { projectSessionReferenceFailure, resolveServerIdForSession, resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
+import { projectSessionReferenceFailure, resolveExecutionRunScope, resolveServerIdForSession, resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { resolveAppApprovalResultPublicationRouteV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -224,7 +224,7 @@ import { readSkillRulesForItemV1 } from '@happier-dev/protocol/prompts/library/s
 import { readSkillUsageCatalogV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import { readPromptLibraryCatalogProjectionInContext, mutatePromptLibraryRoleOverrideInContext, PromptLibraryRowOperationError } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionContextualDefaults, getActionSpec, hasDeclaredActionDaemonIngress, SessionSendMessageInputSchema, resolveActionExecutionPlacementForInput, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
-import { ACTION_INVOKE_ACTION_ID_V1, AGENT_BACKENDS_LIST_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId,
+import { ACTION_INVOKE_ACTION_ID_V1, AGENT_BACKENDS_LIST_ACTION_ID_V1, ActionIdSchema, EXECUTION_RUN_START_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId,
   WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -2647,6 +2647,10 @@ function deferActionPort<T>(create: () => T): () => T {
     return disclosures;
   };
 
+  const executionRunActions = createUiExecutionRunActionDeps(accountContext?.accountLifetime.scope, accountContext, accountContext
+      // Home can still list a Session as running after its process was lost, so its own word doesn't count here.
+      ? async (sessionId, context) => await startSession(accountContext,
+        await readAccountSessionControlTarget(accountContext, sessionId, context.signal), context) : undefined, readConfirmationPresenter);
   const deps: ActionExecutorDeps = {
     browserProfileLoginsImport: ({ input, context }) => importBrowserProfileLoginsInContext(accountContext ?? null, input,
       call => actionMachineRpc({ serverId: accountContext?.serverId, accountId: accountContext?.accountId,
@@ -3842,10 +3846,7 @@ function deferActionPort<T>(create: () => T): () => T {
       const settings = accountContext?.readLiveSettings();
       return settings ? readSettingsDeclarationOperation(anchor, settings) : undefined;
     },
-    ...createUiExecutionRunActionDeps(accountContext?.accountLifetime.scope, accountContext, accountContext
-      // Home can still list a Session as running after its process was lost, so its own word doesn't count here.
-      ? async (sessionId, context) => await startSession(accountContext,
-        await readAccountSessionControlTarget(accountContext, sessionId, context.signal), context) : undefined, readConfirmationPresenter),
+    ...executionRunActions,
     sessionDelete: createUiSessionDeleteAction(accountContext),
     resolveSessionSpawnAgentInventorySelection: args => resolveSessionSpawnAgentInventorySelectionForActions({ ...args,
       signal: accountContext?.invocationSignal, accountLifetime: accountContext?.accountLifetime }),
@@ -7713,6 +7714,11 @@ function deferActionPort<T>(create: () => T): () => T {
       && actionId !== WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 && actionId !== WORKFLOW_DEFINITION_GET_ACTION_ID_V1) return null;
     if (isMachineOwnedAdmissionAction(actionId, input, context)) {
       if (isAnsweredByLiveSession(actionId, input, context)) return null;
+      if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && context.surface === 'ui' && isPresentUserHostInvocation(context)
+        && readCrewRunRowSelectorV1(actionId, input) !== undefined) {
+        const sessionId = resolveExecutionRunScope(input, context);
+        if (sessionId && await executionRunActions.canOpenCrewRunOnRequesterDevice(sessionId, context)) return null;
+      }
       if (actionId === REVIEW_START_ACTION_ID_V1 && context.surface === 'ui' && !context.actionRequestAttributionV1
         && isPresentUserHostInvocation(context) && requiresReviewWorkflowCompositionV1(readRecord(input))) {
         // A guest's App composes the Workflow before Home admits its start, including for a detached folder.

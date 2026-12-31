@@ -396,6 +396,76 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
         state: { awaitedRuns: [expect.objectContaining({ runId: expect.any(String) })] } });
     }, 480_000);
 
+  it.each(['encrypted guest', 'plain guest', 'machine owner'] as const)('starts a Crew Run from the %s’s Session', async placement => {
+    let person = placement === 'machine owner' ? owner : requester;
+    let computer = machine;
+    if (placement === 'plain guest') {
+      const { policy } = HomeGovernanceProjectionV1Schema.parse(succeeded(
+        await owner.executeAsPerson('home.governance.get', {}), 'home.governance.get'));
+      HomeGovernancePolicyProjectionV1Schema.parse(succeeded(await owner.executeAsPerson('home.policy.set', {
+        expectedRevision: policy.revision, confirmWidening: true,
+        authenticationPolicy: { v: 1, permittedAccountModes: ['e2ee', 'plain'], recommendedProvisioningMode: 'plain' },
+      }), 'home.policy.set'));
+      person = await fixture.createAccount('plain-personal-crew-requester', { encryptionMode: 'plain' });
+      const custodian = await fixture.createAccount('plain-personal-crew-custodian', { encryptionMode: 'plain' });
+      computer = await fixture.enrollDaemon(custodian, { env: { HAPPIER_CLAUDE_PATH: nativeExecutable } });
+      await shareMachineWithRequester(person, custodian, computer);
+    } else if (person !== owner) {
+      await shareMachineWithRequester(person, owner, computer);
+    }
+    const runRow = { ...builder, as: 'subagent', roleId: 'builder' };
+    const crewId = await createCrew({ name: 'Personal Release Crew', lead, members: [runRow] }, person);
+    const sessionId = await person.withPersonActionClient(async execute => {
+      const launch = placement === 'encrypted guest'
+        ? await selectOwnAgentKey(person, SYNTHETIC_CREDENTIAL_MARKER + randomUUID())
+        : { agentTarget: claude, permissionMode: 'default', approvalProfileId: null,
+          connectedServices: { v: 2, bindingsByServiceId: {} } };
+      const birth = await execute('session.spawn_new', {
+        ...launch, crewId, executionTarget: computer.target,
+        directory: { kind: 'path', path: computer.workspaceDir }, terminal: { mode: 'plain' },
+      });
+      const joined = await joinSessionStart({ executeAsPerson: execute }, computer.target.serverId, birth);
+      const details = !joined.ok && isRecord(joined.details) ? joined.details : {};
+      if (!joined.ok) throw new Error(`Session birth refused: ${joined.errorCode} (${String(details.reason ?? details.code ?? 'no typed reason')})`);
+      return readSessionId(joined.result);
+    });
+    const start = { sessionId, intent: 'delegate', permissionMode: 'default', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: false };
+    const location = { defaultSessionId: sessionId, executionRunTargetMachineId: computer.target.machineId };
+    const named = await person.executeAsPerson('execution.run.start', {
+      ...start, backendTarget: claude, instructions: 'Named Agent control turn.',
+    }, location);
+    ExecutionRunStartResponseSchema.parse(succeeded(named, 'Named Agent start'));
+    const instructions = `Work Loop delegate: describe the release change and its check outcome. ${randomUUID()}`;
+    const started = await person.executeAsPerson('execution.run.start', {
+      ...start, crewRowId: runRow.rowId, instructions,
+    }, location);
+    const { runId } = ExecutionRunStartResponseSchema.parse(succeeded(started, 'Crew row start'));
+    await waitForFakeClaudeUserText(nativeLog, prompt => prompt.includes(instructions) && prompt.includes(runRow.instructions),
+      { timeoutMs: turnWaitMs });
+    const address = { sessionId, runId };
+    const readRun = async () => ExecutionRunGetResponseSchema.parse(succeeded(
+      await person.executeAsPerson('execution.run.get', { ...address, includeStructured: true }, location), 'execution.run.get'));
+    let requestId: string | undefined;
+    await waitFor(async () => {
+      requestId = (await readRun()).run.attention?.requestIds[0];
+      return requestId !== undefined;
+    }, { context: 'the Crew Run asks its requester', timeoutMs: turnWaitMs });
+    succeeded(await person.executeAsPerson('session.user_action.answer', {
+      sessionId, requestId, answers: [{ question: 'path', answer: 'choice-1' }],
+    }, location), 'session.user_action.answer');
+    await waitFor(async () => {
+      const { run } = await readRun();
+      if (run.status === 'running') return false;
+      expect(run.status).toBe('succeeded');
+      return true;
+    }, { context: 'the Crew Run reports to its requester', timeoutMs: turnWaitMs, failFast: true });
+    const reopened = await readRun();
+    expect(reopened.run).toMatchObject({ runId, status: 'succeeded' });
+    expect(reopened.structuredMeta?.kind).toBe('delegate_output.v1');
+    expect(DelegateOutputV1Schema.parse(reopened.structuredMeta?.payload).summary).toMatch(/^FAKE_DELEGATE_SUMMARY_/);
+  }, 480_000);
+
   it('starts and reports on the requester’s Crew from a Session on another Account’s Machine (Presets and Crews U3, F4)', async () => {
     const computer = await fixture.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: nativeExecutable } });
     await shareMachineWithRequester(requester, owner, computer);

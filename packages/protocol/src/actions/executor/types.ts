@@ -2849,6 +2849,9 @@ export type ActionExecutorDeps = Readonly<{
     parent?: import('../../sessions/creation/projectSessionSpawnStartV1.js').SessionStartDocumentsV1['parent'];
     readCrewLeadMemory?: ActionExecutorContext['readCrewLeadMemory'];
   }> | ActionExecuteFailure | undefined>;
+  /** Project a person's resolved Crew Run onto the built-in start fields before dispatch. */
+  projectPersonCrewRunStart?: (input: Readonly<Record<string, unknown>>, context: ActionExecutorContext) =>
+    Promise<Readonly<Record<string, unknown>>>;
   /** Read private Setup choices for an opened Crew under the original Action requester. */
   readCrewRecipientChoices?: (crewId: string, context: ActionExecutorContext) =>
     Promise<import('../../account/settings/accountSettings.js').CrewRecipientChoicesV1 | undefined>;

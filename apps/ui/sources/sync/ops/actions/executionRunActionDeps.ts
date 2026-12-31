@@ -18,6 +18,10 @@ import { completeActionResult } from '@happier-dev/protocol/actions/executor/res
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
+import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { resolvePromptStackSystemAppendBlocksV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
+import { withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 
 import { machineCapabilitiesDescribe } from '@/sync/ops/capabilities';
@@ -178,7 +182,7 @@ export function createUiExecutionRunActionDeps(
     /** Starts a Session whose process is gone. Nothing comes back once it answers. */
     startSession?: (sessionId: string, opts: NonNullable<ExecutionRunOptions>) => Promise<Readonly<{ ok: false; errorCode: string; error: string }> | null>,
     readConfirmationPresenter?: () => ActionExecutorDeps['presentUserActionConfirmation'],
-): UiExecutionRunActionDeps {
+) {
     const withRunRequestSignal = <T>(opts: ExecutionRunOptions, run: (opts: NonNullable<ExecutionRunOptions>) => Promise<T>) =>
         withActionAccountRequestSignal(account, opts?.signal, signal => run({ ...opts, signal }));
     /** Resuming a Run or starting a Review's next one starts the named Session when its process is gone, as a message does. */
@@ -325,7 +329,7 @@ export function createUiExecutionRunActionDeps(
         const parsed = schema && answerReader(schema).safeParse(response);
         return parsed?.success ? parsed.data : response;
     };
-    return {
+    const runActions: UiExecutionRunActionDeps = {
         detachedSessionDelete: ({ input, context }) => withActionAccountRequestSignal(account, context.signal,
             async signal => {
                 const opts = { ...readContextRunOptions(context), targetMachineId: input.machineId, signal };
@@ -486,4 +490,33 @@ export function createUiExecutionRunActionDeps(
             ? await openDetachedRun(EXECUTION_RUN_WAIT_ACTION_ID_V1, SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, request, opts)
             : await sessionExecutionRunWait(sessionId, request, readOptions(opts))),
     };
+    const canOpenCrewRunOnRequesterDevice = (sessionId: string, context: ActionExecutorContext) =>
+        bringsAccount(sessionId, {}, {
+            ...readContextRunOptions(context),
+            targetMachineId: context.executionRunTargetMachineId,
+        });
+    const projectPersonCrewRunStart: NonNullable<ActionExecutorDeps['projectPersonCrewRunStart']> = async (input, context) => {
+        const sessionId = normalizeId(input.sessionId);
+        const row = context.startedCrewRunRow;
+        if (!account || !row || !sessionId || context.surface !== 'ui' || !isPresentUserHostInvocation(context)
+            || !await canOpenCrewRunOnRequesterDevice(sessionId, context)) return input;
+        const role = context.startedCrewRunRole;
+        const profileEntries = role ? projectRoleInstructionStackV1(role.instructions) : [];
+        const blocks = profileEntries.length === 0 ? [] : (await withUiPromptLibraryArtifactReader(
+            reader => resolvePromptStackSystemAppendBlocksV1({
+                ...reader, surface: 'coding', profileEntries, signal: context.signal,
+                scope: { serverId: account.serverId, accountId: account.accountId },
+            }),
+            { accountContext: account, signal: context.signal },
+        )).blocks;
+        const { roleId: _roleId, ...resolvedInput } = input;
+        return {
+            ...resolvedInput,
+            instructions: [...blocks, renderSessionRoleBlockV1({
+                source: 'execution_run', role, startedCrewRow: row,
+            }), typeof input.instructions === 'string' ? input.instructions : undefined].filter(Boolean).join('\n\n'),
+            display: { ...readRecord(input.display), title: row.title },
+        };
+    };
+    return { ...runActions, canOpenCrewRunOnRequesterDevice, projectPersonCrewRunStart };
 }

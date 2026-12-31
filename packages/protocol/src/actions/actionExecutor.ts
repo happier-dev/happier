@@ -5159,10 +5159,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const crew = await prepareCrewRunStartV1(actionId, authoredStart, deps, ctx, null);
       if (crew && !crew.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, crew);
       if (crew?.ok) {
-        admittedInput = crew.input;
         ctx = { ...ctx, startedCrewRunRow: crew.startedCrewRow, startedCrewRunRole: crew.role,
           executionRunTargetMachineId: crew.machineId, expectedSessionMachineId: crew.machineId,
           agentStartWorkspaceWrites: crew.role?.workspaceWrites };
+        admittedInput = actionId === EXECUTION_RUN_START_ACTION_ID_V1 && deps.projectPersonCrewRunStart
+          ? await deps.projectPersonCrewRunStart(crew.input, ctx)
+          : crew.input;
       }
     }
     if ((isAgentCaller(ctx) && (!admittedWorkflowLeafStart || actionId === 'review.start') && (agentStartAction || roleTargetAction || selectorGoalMutation) && !sessionTargetGroup) || userRoleStart || automationRoleStart) {
