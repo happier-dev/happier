@@ -544,13 +544,17 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
         fingerprint: 'published-member-pin', previous: null, storedSourceVersion: null };
     let saved: ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse> | undefined;
     let enrollment: ReturnType<typeof BrokerPermissionEnrollmentV1Schema.parse> | undefined;
-    let previousPermission: { permissionId: string; permissionDigest: string } | undefined;
     let stored: unknown;
     let puts = 0;
     let offered = false;
     let failedShare = false;
     let permissionRequests = 0;
     let preparationReads = 0;
+    const latestPermissions = new Map<string, Readonly<{
+        permission: ReturnType<typeof BrokerPermissionEnrollmentV1Schema.parse>['permission'];
+        permissionId: string;
+        permissionDigest: string;
+    }>>();
     let awaiting: readonly (typeof expectedRecipient)[] = [];
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId, credentials,
         configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
@@ -570,12 +574,21 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
                 permissionRequests += 1;
                 const results = batch.map((submitted: unknown) => {
                     enrollment = BrokerPermissionEnrollmentV1Schema.parse(submitted);
-                    if (previousPermission && !enrollment.permission.replaces) {
+                    const subject = enrollment.permission.subject;
+                    const latest = subject.kind === 'person' ? latestPermissions.get(subject.accountId) : undefined;
+                    if (latest && !enrollment.permission.replaces
+                        && latest.permission.subject.kind === 'person'
+                        && latest.permission.subject.signingPublicKey !== subject.signingPublicKey) {
                         const errorCode = 'broker_signer_unavailable';
-                        return { status: 403, body: { ok: false, error: errorCode, errorCode, details: { previousPermission } } };
+                        return { status: 403, body: { ok: false, error: errorCode, errorCode,
+                            details: { previousPermission: { permissionId: latest.permissionId, permissionDigest: latest.permissionDigest } } } };
                     }
+                    const permissionId = enrollment.permission.permissionId;
+                    const permissionDigest = computeBrokerPermissionDigestV1(enrollment.permission);
+                    if (subject.kind === 'person') latestPermissions.set(subject.accountId,
+                        { permission: enrollment.permission, permissionId, permissionDigest });
                     return { status: 201, body: { ok: true, permissionId: enrollment.permission.permissionId,
-                        permissionDigest: computeBrokerPermissionDigestV1(enrollment.permission) } };
+                        permissionDigest } };
                 });
                 return Array.isArray(request.permissions) ? Response.json({ ok: true, results })
                     : Response.json(results[0]!.body, { status: results[0]!.status });
@@ -669,25 +682,36 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
             stored: { t: 'broker_permission', permission: enrollment?.permission, signature: enrollment?.signature },
         }]);
         if (!enrollment) throw new Error('Expected the first recipient enrollment');
-        previousPermission = { permissionId: enrollment.permission.permissionId,
+        const initialPermission = { t: 'broker_permission' as const, permission: enrollment.permission, signature: enrollment.signature };
+        awaiting = [
+            { ...expectedRecipient, storedSourceVersion: 'old-source-version', previous: initialPermission },
+            { ...expectedRecipient, accountId: 'unchanged-source-member', storedSourceVersion: sourceVersion,
+                previous: initialPermission },
+        ];
+        await broker.reconcilePermissions();
+        expect(puts).toBe(2);
+        expect(stored).toMatchObject([{ recipientAccountId: expectedRecipient.accountId, expectedStoredSourceVersion: 'old-source-version' }]);
+        const latestPermission = { permissionId: enrollment.permission.permissionId,
             permissionDigest: computeBrokerPermissionDigestV1(enrollment.permission) };
-        expectedRecipient.signingPublicKey = encodeBase64(
+        const changedMemberSigningKey = encodeBase64(
             await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(new Uint8Array(32).fill(58))), 'base64url',
         );
+        awaiting = [{ ...expectedRecipient, signingPublicKey: changedMemberSigningKey,
+            storedSourceVersion: 'changed-source-version', previous: initialPermission }];
         await broker.reconcilePermissions();
         expect(enrollment?.permission.replaces).toBeUndefined();
-        expect(puts).toBe(1);
-        awaiting = [expectedRecipient, { ...expectedRecipient, accountId: 'another-new-recipient' }];
-        await broker.share({ source, teamId, resourceId, shareAgainForAccountId: expectedRecipient.accountId });
-        expect(enrollment?.permission.replaces).toEqual(previousPermission);
         expect(puts).toBe(2);
+        awaiting = [{ ...expectedRecipient, signingPublicKey: changedMemberSigningKey },
+            { ...expectedRecipient, accountId: 'another-new-recipient' }];
+        await broker.share({ source, teamId, resourceId, shareAgainForAccountId: expectedRecipient.accountId });
+        expect(enrollment?.permission.replaces).toEqual(latestPermission);
+        expect(puts).toBe(3);
         expect(await executeTeamCredentialShareAction({
             kind: 'delete', input: { resourceId, expectedRevision: 17 }, openRecord: async () => host,
             readResource: async () => { throw new Error('Unexpected read'); }, callHome: async () => ({ ok: true }),
         })).toEqual({ ok: true });
-        previousPermission = undefined;
         await broker.reconcilePermissions();
-        expect(puts).toBe(2);
+        expect(puts).toBe(3);
 
         expect(await record(false)).toEqual({ id: resourceId });
         for (const members of [2, 20]) {

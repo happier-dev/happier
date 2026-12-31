@@ -303,7 +303,8 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
                 const explicitShare = !background && input.shareAgainForAccountId === recipient.accountId;
                 const sameKey = previous?.subject.kind === 'person'
                     && previous.subject.signingPublicKey === recipient.signingPublicKey;
-                if ((!includeAll && !chosen.includes(recipient.accountId)) || (!explicitShare && previous !== undefined)) return [];
+                if ((!includeAll && !chosen.includes(recipient.accountId))
+                    || (!explicitShare && previous !== undefined && recipient.storedSourceVersion === page.sourceVersion)) return [];
                 matchedExplicitRecipient ||= explicitShare;
                 return [{
                     recipient, explicitShare,
