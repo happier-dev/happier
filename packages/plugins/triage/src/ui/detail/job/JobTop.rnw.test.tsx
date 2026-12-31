@@ -35,7 +35,10 @@ type Address = NonNullable<SessionQuestionProps['candidates'][number]['task']>;
 /** Stands in for the App, which knows which of these Sessions waits for an answer. */
 function QuestionHost(props: React.PropsWithChildren<{ answerable: string; about?: Address; onCandidates?: (sessionIds: string[]) => void; onWorkers?: (names: string[]) => void }>) {
   const host = useOptionalPluginUiPresentationHost()!;
-  return <PluginUiPresentationHostProviderInternal host={{ ...host, renderSessionQuestion: ({ candidates }: SessionQuestionProps) => {
+  return <PluginUiPresentationHostProviderInternal host={{ ...host,
+    renderWorkerUpdateCard: ({ run }) => <>{`Files from ${run.runId}`}</>,
+    renderReturnedArtifactPreview: ({ results }) => <>{results.map(result => `${result.artifactId} v${result.bodyVersion}`).join(', ')}</>,
+    renderSessionQuestion: ({ candidates }: SessionQuestionProps) => {
     props.onCandidates?.(candidates.filter(candidate => candidate.task === undefined).map(candidate => candidate.sessionId));
     const drawn = candidates.find(({ sessionId, task }) => sessionId === props.answerable
       && (task === undefined || (task.taskId === props.about?.taskId && task.ownerAccountId === props.about.ownerAccountId)));
@@ -111,6 +114,24 @@ const phased: TaskList = { ...list, todos: [
   { ...task, id: 'send', title: 'Delivery', group: true }, { ...task, id: 'prices', title: 'Delivery prices', parentId: 'send' },
 ] };
 const about = (taskId: string, ownerAccountId = 'owner') => ({ tasks: phased, about: { taskId, ownerAccountId } });
+
+it('draws the edition returned by the Task that needs review in a phase', async () => {
+  const withReturn: TaskList = { ...phased, todos: phased.todos.map(row => row.id !== 'card' ? row
+    : { ...row, state: 'ready_for_review', results: [{ artifactId: 'checkout-screenshot', bodyVersion: 2 }] }) };
+  await show({}, 'nobody', { tasks: withReturn, open: 'pay' });
+  expect(document.body.textContent).toContain('checkout-screenshot v2');
+});
+
+it.each(['report', 'files'] as const)('shows the phase result as %s when there is no edition', async (kind) => {
+  const report = 'Payment by card is ready.';
+  const withReturn: TaskList = { ...phased, todos: phased.todos.map(row => row.id !== 'card' ? row
+    : { ...row, state: 'ready_for_review', ...(kind === 'report' ? { report } : {}),
+      runLink: { sessionId: 'worker', runId: 'payment-run' } }) };
+  await show({}, 'nobody', { tasks: withReturn, open: 'pay' });
+  const content = document.body.textContent;
+  expect(content).toContain(kind === 'report' ? report : 'Files from payment-run');
+  expect(content).not.toContain(kind === 'report' ? 'Files from payment-run' : report);
+});
 
 it('names on the job the phase or Task the planner asks about', async () => {
   const phase = await show({}, 'session-lead', about('send'));

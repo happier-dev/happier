@@ -179,6 +179,9 @@ const LazySessionQuestion = retryableLazy(async () => ({
 const LazyItemDiscussionThread = retryableLazy(async () => ({
     default: (await import('@/components/discussions/ItemDiscussionThread')).ItemDiscussionThread,
 }));
+const LazyReturnedArtifactPreview = retryableLazy(async () => ({
+    default: (await import('@/components/artifacts/ArtifactCardPreview')).ReturnedArtifactPreview,
+}));
 const LazyRunReportCard = retryableLazy(async () => ({
     default: (await import('@/components/sessions/work/RunReportCard')).RunReportCard,
 }));
@@ -1105,11 +1108,18 @@ export function createPluginUiPrivatePresentationHost(
                     <LazyPluginAutomationSubjectPicker {...input} {...automations} />
                 </React.Suspense>;
             },
+            renderReturnedArtifactPreview(input: import('@happier-dev/plugin-ui/components').ReturnedArtifactPreviewProps) {
+                const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
+                if (!lifetime) return input.fallback ?? null;
+                return <React.Suspense fallback={null}>
+                    <LazyReturnedArtifactPreview {...input} lifetime={lifetime} />
+                </React.Suspense>;
+            },
             renderWorkerUpdateCard(input: import('@happier-dev/plugin-ui/components').WorkerUpdateCardProps) {
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
                 if (!lifetime) return input.fallback ?? null;
                 return <React.Suspense fallback={input.fallback ?? null}>
-                    <LazyRunReportCard serverId={lifetime.scope.serverId} run={input.run} fallback={input.fallback} />
+                    <LazyRunReportCard serverId={lifetime.scope.serverId} run={input.run} fallback={input.fallback} taskResult={input.taskResult} />
                 </React.Suspense>;
             },
             renderSessionQuestion(input: Parameters<NonNullable<PluginUiPresentationHost['renderSessionQuestion']>>[0]) {

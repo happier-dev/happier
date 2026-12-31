@@ -48,7 +48,7 @@ export const ReturnedResults = React.memo(function ReturnedResults(props: Readon
     serverId: string | null | undefined;
     layout?: ReturnedResultsLayout;
     /** The narrow pane beside a conversation takes the phone's smaller picture. */
-    pictures?: ResultPictureSize;
+    pictures?: ResultPictureSize | false;
     /** One quiet line under the sheet that is about these results together. */
     footer?: React.ReactNode;
     testID?: string;
@@ -91,7 +91,7 @@ function foldResults(results: readonly ReturnedItem[]): readonly ReturnedItem[] 
 }
 
 type ReturnedItem = ReturnedResultsItem & Readonly<{ reference: ReturnedResultReference | ReturnedReviewReference }>;
-type ReturnedRowProps = Readonly<{ item: ReturnedItem; serverId: string | null | undefined; divided: boolean; layout: ReturnedResultsLayout; pictures?: ResultPictureSize }>;
+type ReturnedRowProps = Readonly<{ item: ReturnedItem; serverId: string | null | undefined; divided: boolean; layout: ReturnedResultsLayout; pictures?: ResultPictureSize | false }>;
 
 function DatedResultRow({ cameBack, ...row }: ReturnedRowProps & Readonly<{ cameBack: NonNullable<ReturnedResultsItem['cameBack']> }>) {
     const conversation = useConversationName(cameBack.to?.serverId ?? '', cameBack.to?.sessionId);
@@ -153,7 +153,7 @@ export function ResultRow(props: Readonly<{
     livePage?: React.ComponentProps<typeof ResultPicture>['livePage'];
     /** It has no sheet of its own (a link, a live page): its mark stands alone. */
     plain?: boolean;
-    pictures?: ResultPictureSize;
+    pictures?: ResultPictureSize | false;
     /** Its picture lies there as a print: a snapshot under the page it was taken of. */
     print?: boolean;
     title: string;
@@ -176,8 +176,8 @@ export function ResultRow(props: Readonly<{
     const version = props.version === undefined ? null : t('artifacts.browser.history.version', { n: props.version });
     const versionWords = version ? <Text testID={`${testID}:version`} variant="meta" style={[styles.fact, styles.version]}>{version}</Text> : null;
     const content = <>
-        <ResultPicture icon={problem ? 'warning-circle' : props.icon} entry={props.entry} onWithheld={props.onWithheld} livePage={props.livePage}
-            size={props.pictures ?? 'regular'} sheet={(!props.plain || Boolean(props.livePage)) && !problem} print={props.print} problem={problem} />
+        {props.pictures === false ? null : <ResultPicture icon={problem ? 'warning-circle' : props.icon} entry={props.entry} onWithheld={props.onWithheld} livePage={props.livePage}
+            size={props.pictures ?? 'regular'} sheet={(!props.plain || Boolean(props.livePage)) && !problem} print={props.print} problem={problem} />}
         <View style={styles.words}>
             <Text variant="label" emphasis="semiBold" style={styles.title}>{title}</Text>
             {checked ? <Text testID={`${testID}:checks`} variant="body" numberOfLines={1} style={styles.fact}>

@@ -16,6 +16,7 @@ import { getInternalTask, INTERNAL_TASK_DRAFT_V1, type TaskList } from '../../in
 import type { TriageTaskChangeRequestControlV1 } from './taskChangeRequest.js';
 import type { TriageEditTaskPlacementV1 } from './taskFields.js';
 import { createTaskActionControlTestkit as createPluginUiTestkit } from './taskActionControl.test-support.js';
+import { useAskForChange } from './taskAskChange.js';
 import { TriageTaskReturned } from './taskReturned.js';
 import { TriageTaskStory, TriageTaskTopScope } from './taskStory.js';
 import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
@@ -162,6 +163,23 @@ it('leads a Ready for review Task with the agent’s Run report and Mark as done
   expect(transitions).toHaveLength(1);
 });
 
+it('keeps the Run notes on a Task with a saved report and no edition', async () => {
+  const runLink = { sessionId: 'lead', runId: 'run-7' };
+  const report = 'Both emails are written.';
+  const notes = 'One email uses the older template.';
+  function RunHost(props: React.PropsWithChildren) {
+    const host = useOptionalPluginUiPresentationHost()!;
+    return <PluginUiPresentationHostProviderInternal host={{ ...host,
+      renderWorkerUpdateCard: ({ run, taskResult, fallback }) =>
+        run.runId !== runLink.runId ? null : taskResult === 'files' ? <Text value="emails.md" /> : <>{fallback}<Text value={notes} /></>,
+    }}>{props.children}</PluginUiPresentationHostProviderInternal>;
+  }
+  await mountNode(<RunHost><TaskPage task={placement(true)} entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null}
+    review={{ state: 'ready_for_review', runLink, earlierResult: { by: runLink, version: 3, report } }} /></RunHost>, 'task-run-notes');
+  expect(document.body.textContent).toContain(report);
+  expect(document.body.textContent).toContain(notes);
+});
+
 it('shows the returned report, and who brought it back above the notes', async () => {
   const review = { state: 'ready_for_review', earlierResult: { by: { sessionId: 'lead', runId: 'run-7' }, version: 3, report: 'Both emails are written.' } };
   const fixture = await mountStory(HAPPIER_TASK, true, { review, returnedBy: 'Codex' }, { ...placement(true), complete: COMPLETE });
@@ -220,6 +238,26 @@ it('leads with Accept in a job, where other work waits for the yes', async () =>
   expect(await fixture.getByRole('button', { name: 'Accept' })).toBeTruthy();
   expect(await fixture.queryByRole('button', { name: 'Mark as done' })).toBeUndefined();
   expect(document.body.textContent).toContain('1 waits for it');
+});
+
+it('offers Accept again when the last acceptance was taken back', async () => {
+  function WaitingTask() {
+    const ask = useAskForChange({
+      offered: true, kind: 'returned', recipient: 'agent', edition: 'third',
+      send: async () => ({ kind: 'sent' }),
+    });
+    return <TriageTaskReturned complete={COMPLETE} place={{ waits: '1 waits for it' }}
+      acceptedBy={{ you: true }} ask={ask} review={{
+        state: 'ready_for_review',
+        acceptance: { returnVersion: 3, by: { kind: 'person', accountId: 'me' }, asked: true },
+        earlierResult: { by: { sessionId: 'lead' }, version: 3, report: 'Both emails are written.' },
+      }} />;
+  }
+  const fixture = await mountNode(<WaitingTask />, 'accept-taken-back');
+  expect(document.body.textContent).not.toContain('You accepted it.');
+  const accept = await fixture.getByRole('button', { name: 'Accept' });
+  expect(accept.state?.disabled).toBeFalsy();
+  expect(await fixture.getByRole('button', { name: 'Ask for a change' })).toBeTruthy();
 });
 
 type Offered = Extract<TriageTaskChangeRequestControlV1, { offered: true }>;
@@ -338,6 +376,19 @@ it('sends nothing about a result that came while the person wrote, until they se
   expect(sent).toEqual(['Say the date as well.']);
 });
 
+it.each([
+  ['its opening sentences', 'Both. At €7.90 fewer people paid, and a dark photo sold half.\n\nCounted from the orders.', 'Both. At €7.90 fewer people paid, and a dark photo sold half.', 'Counted from the orders.'],
+  ['only as much as three lines hold', 'The new checkout works from the basket to the invoice, beside the old one. No customer sees it yet.', 'The new checkout works from the basket to the invoice, beside the old one.', 'No customer sees it yet.'],
+  ['no list', '- The basket works.\n- The invoice works.', null, '- The basket works.\n- The invoice works.'],
+  ['no long sentence', `The checkout ${'really '.repeat(14)}works.`, null, `The checkout ${'really '.repeat(14)}works.`],
+] as const)('opens a returned report with %s as the headline', async (name, report, headline, rest) => {
+  const review = { state: 'ready_for_review' as const, earlierResult: { by: { sessionId: 'lead' }, version: 3, report } };
+  await mountNode(<TriageTaskReturned review={review} complete={COMPLETE} own={{ agentMark: null }} />, `headline-${name}`);
+  const shown = [...document.querySelectorAll('*')].filter(node => node.childElementCount === 0).map(node => node.textContent);
+  if (headline !== null) expect(shown).toContain(headline);
+  expect(shown).toContain(rest);
+});
+
 /** Stands in for the App's Markdown, which draws the words without their marks. */
 function MarkdownHost({ children }: React.PropsWithChildren) {
   const host = useOptionalPluginUiPresentationHost()!;
@@ -448,6 +499,8 @@ it.each([
   if (said === null) expect(shown).not.toMatch(/It’s merged|Couldn’t check/u);
   else expect(shown.split(said)).toHaveLength(2);
   expect(shown.includes('It’s done once the pull request is merged.')).toBe(!merged);
+  // The line has the merge as its open step, unless the sentence already says what became of it.
+  expect(await fixture.queryByRole('list', { name: 'Where it stands' }) !== undefined).toBe(!merged);
   // The person ends what its merge didn't. What couldn't be checked may still be open, so the merge ends it.
   expect(await fixture.queryByRole('button', { name: 'Mark as done' }) !== undefined).toBe(merged);
   expect(await fixture.getByRole('link', { name: 'See the changes' })).toBeTruthy();
@@ -610,4 +663,49 @@ it('shows a returned report once and above the notes, while it awaits review and
     await fixture.dispose();
     mounted.splice(mounted.indexOf(fixture), 1);
   }
+});
+
+it('presents the returned edition while work is back, and leaves it out of the top during a correction', async () => {
+  const earlierResult = { by: { sessionId: 'worker' }, version: 3, results: [{ artifactId: 'screenshot', bodyVersion: 2 }],
+    report: 'What changed' };
+  function ResultHost(props: React.PropsWithChildren) {
+    const host = useOptionalPluginUiPresentationHost()!;
+    return <PluginUiPresentationHostProviderInternal host={{ ...host,
+      renderReturnedArtifactPreview: ({ results }) =>
+        <Text value={results.map(({ artifactId, bodyVersion }) => `${artifactId} v${bodyVersion}`).join(', ')} />,
+    }}>{props.children}</PluginUiPresentationHostProviderInternal>;
+  }
+  for (const state of ['ready_for_review', 'started']) {
+    const fixture = await mountNode(<ResultHost><TaskPage own task={placement(false)} entryRef={HAPPIER_TASK} notes={null}
+      renderAgentStep={() => null} review={{ state, earlierResult }} /></ResultHost>, `edition-${state}`);
+    if (state === 'ready_for_review') expect(await fixture.getByText('screenshot v2')).toBeTruthy();
+    else {
+      expect(await fixture.getByRole('heading', { name: 'Earlier result' })).toBeTruthy();
+      expect(await fixture.getByText('screenshot v2')).toBeTruthy();
+      const page = document.body.textContent ?? '';
+      expect(page.indexOf('Earlier result')).toBeLessThan(page.indexOf('screenshot v2'));
+      expect(page.split('screenshot v2')).toHaveLength(2);
+    }
+    await fixture.dispose();
+    mounted.splice(mounted.indexOf(fixture), 1);
+  }
+});
+
+it.each([
+  [{ pullRequest: 'open', deployment: 'waiting', asked: true }, ['Pull request', 'Accept', 'Merge', 'Deploy'], false],
+  [{ pullRequest: 'merged', deployment: 'clean', asked: true }, ['Pull request', 'Accept', 'Merged', 'Deployed'], false],
+  [{ pullRequest: 'merged', deployment: 'regression', by: { kind: 'person', accountId: 'me' } }, ['Pull request', 'Accepted', 'Merged', 'Deploy failed'], true],
+  [{ pullRequest: 'open', mergeOnly: true }, ['Pull request', 'Merge'], false],
+  [{ pullRequest: 'merged', deployment: 'clean', by: { kind: 'person', accountId: 'me' } }, [], true],
+  [{ asked: true }, [], false],
+] as const)('draws the recorded and required steps of a returned Task as one line: %j', async (facts, wanted, accepted) => {
+  const review = readInternalTaskDetailDataV1({
+    state: 'completed', acceptance: { returnVersion: 3, ...facts },
+    earlierResult: { by: { sessionId: 'worker' }, version: 3, report: 'Changed the emails.', pullRequestUrl: 'https://example.test/pull/61' },
+  });
+  const fixture = await mountNode(<TriageTaskReturned review={review} complete={null} />, 'where-it-stands');
+  const line = await fixture.queryByRole('list', { name: 'Where it stands' });
+  expect(line === undefined).toBe(wanted.length === 0);
+  expect(Array.from(document.querySelectorAll('[role="listitem"]')).map(step => step.textContent)).toEqual(wanted);
+  expect((document.body.textContent ?? '').includes('It was accepted.')).toBe(accepted);
 });

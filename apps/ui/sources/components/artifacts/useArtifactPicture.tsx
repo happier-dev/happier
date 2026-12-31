@@ -3,14 +3,14 @@ import { Image, Platform, StyleSheet, View } from 'react-native';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { useProjectAccountLifetime } from '@/components/projects/useProjectContext';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useFilePreviewSource, type FilePreviewSource } from '@/components/ui/media/useFilePreviewSource';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useOnScreen } from '@/components/ui/presentation/useOnScreen';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 import { readArtifactPreview } from './artifactBrowserModel';
-import { buildStillPage, PICTURE_WITHHELD, readArtifactPicture, STILL_PAGE_MIME } from './readArtifactPicture';
+import { buildStillPage, PICTURE_WITHHELD, readArtifactPicture, STILL_PAGE_MIME, STILL_PAGE_WIDTH } from './readArtifactPicture';
 
 /** Which entry, and which of its versions. A version never changes, so together they name one picture. */
 export type ArtifactPictureEntry = Readonly<{ serverId: string; artifactId: string; bodyVersion?: number }>;
@@ -22,7 +22,7 @@ export type ArtifactPicture =
     | Readonly<{ kind: 'words'; text: string; mimeType?: string }>;
 
 /** A page is laid out as in a window of this width and shown small, so it looks as it does on a computer. */
-const WINDOW_WIDTH = 800;
+const WINDOW_WIDTH = STILL_PAGE_WIDTH;
 /** A phone would need a web view of its own for every row, so a page keeps its icon there. */
 const DRAWS_PAGES = Platform.OS === 'web';
 
@@ -31,9 +31,8 @@ const DRAWS_PAGES = Platform.OS === 'web';
  * screen, one after another over the whole App, and then held in the App's picture cache: off screen, or on a hidden
  * page, nothing starts. Null: not there yet, or there is nothing to draw. `onWithheld`: the Home gives this reader none of it.
  */
-export function useArtifactPicture(entry: ArtifactPictureEntry, held: DecryptedArtifact | null, target: React.RefObject<View | null>, onWithheld?: () => void): ArtifactPicture | null {
-    const { serverId, artifactId, bodyVersion = held?.bodyVersion } = entry;
-    const { lifetime } = useProjectAccountLifetime(serverId);
+export function useArtifactPicture(entry: ArtifactPictureEntry, held: DecryptedArtifact | null, target: React.RefObject<View | null>, lifetime: ServerAccountScopeLifetime | null, onWithheld?: () => void, readOnOpen = false) {
+    const { artifactId, bodyVersion = held?.bodyVersion } = entry;
     const onScreen = useOnScreen(target);
     const presented = useLayoutPresentationActive();
     const wanted = presented && onScreen;
@@ -43,19 +42,20 @@ export function useArtifactPicture(entry: ArtifactPictureEntry, held: DecryptedA
         ? { kind: 'resource', id: JSON.stringify(['artifact-picture', lifetime.scope, artifactId]), name: 'picture', lifetime,
             readBytes: signal => readArtifactPicture({ artifactId, bodyVersion }, lifetime, DRAWS_PAGES, signal) }
         : { kind: 'uri', uri: '' }, [artifactId, bodyVersion, lifetime]);
-    const read = useFilePreviewSource({ enabled: source.kind === 'resource' && seen.current && canHavePicture(held), cacheOnly: !wanted,
-        source, cacheKey: `version:${bodyVersion}` });
+    const read = useFilePreviewSource({ enabled: source.kind === 'resource' && seen.current && canHavePicture(held), cacheOnly: !wanted && !readOnOpen,
+        source, cacheKey: readOnOpen ? null : `version:${bodyVersion}` });
     const withheld = read.status === 'error' && read.errorCode === PICTURE_WITHHELD;
     const say = React.useRef(onWithheld);
     React.useEffect(() => { say.current = onWithheld; });
     React.useEffect(() => { if (withheld) say.current?.(); }, [withheld]);
-    return React.useMemo(() => {
+    const picture = React.useMemo<ArtifactPicture | null>(() => {
         if (read.status !== 'loaded') return null;
         if (read.text === undefined) return read.uri ? { kind: 'image', uri: read.uri } : null;
         if (!read.text) return null;
         return read.mimeType === STILL_PAGE_MIME ? { kind: 'page', html: read.text } : { kind: 'words', text: read.text, mimeType: read.mimeType };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the read's own values, not its object.
     }, [read.status, read.uri, read.status === 'loaded' ? read.text : undefined]);
+    return { picture, settled: read.status === 'loaded' || read.status === 'error' };
 }
 
 /** A live page has no versions: the page as it is now, which its place already holds. */

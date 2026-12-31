@@ -423,6 +423,17 @@ describe('giving back a refused Take', () => {
     kind: 'leave_in_review' as const, taskId: 'task', attempt: priorAttempt, returnVersion: 4,
     prRef: { url: 'https://github.com/example/repo/pull/1' }, requireAccept: true as const,
   };
+  it.each([
+    [{}, undefined],
+    [{ requireCleanDeployment: true }, 'waiting'],
+    [{ deploymentOutcome: 'clean' }, 'clean'],
+    [{ requireCleanDeployment: true, deploymentOutcome: 'regression' }, 'regression'],
+  ] as const)('reads deployment only from the current recorded handoff (%j)', (deployment, status) => {
+    const todo = { ...returned, handoff: { ...handoff, ...deployment },
+      lastReturned: projectTodoLastReturnV1(returned.settledClaim) };
+    expect(readTodoReturnAcceptanceV1(todo)?.deployment).toBe(status);
+  });
+
   const hold = { at: 2, by: { kind: 'person' as const, accountId: 'responsible' } };
   const returned: TodoItemV1 = {
     ...createTodoItemV1({ id: 'task', title: 'Review the work' }, 1),

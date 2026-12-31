@@ -30,6 +30,8 @@ function deliveryTime(locale: string, atMs: number, nowMs: number): string {
 function stepLabel(step: TriageDeliveryStep, text: Translate): string {
   const happened = step.state === 'done' || step.state === 'half';
   switch (step.key) {
+    case 'pullRequest':
+      return text('plugins.triage.prCard.title', 'Pull request');
     case 'reviewed':
       return step.state === 'bad' ? text('plugins.triage.stands.changesRequested', 'Changes requested')
         : happened ? text('plugins.triage.stands.reviewed', 'Reviewed') : text('plugins.triage.stands.review', 'Review');
@@ -87,11 +89,11 @@ export function describeTriageDelivery(steps: TriageWhereItStands, text: Transla
 export const triageStandsAsLine = (steps: TriageWhereItStands): boolean => steps.length > 1;
 
 /** Where an issue's fix or a pull request stands, as the last line of the card that shows it. */
-export function TriageWhereItStandsLine(props: Readonly<{ steps: TriageWhereItStands; narrow?: boolean }>): React.ReactElement | null {
+export function TriageWhereItStandsLine(props: Readonly<{ steps: TriageWhereItStands; narrow?: boolean; bare?: boolean }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const { locale } = useSurfaceContext();
   if (!triageStandsAsLine(props.steps)) return null;
-  return <WhereItStands steps={describeTriageDelivery(props.steps, text, locale, Date.now())} narrow={props.narrow === true}
+  return <WhereItStands steps={describeTriageDelivery(props.steps, text, locale, Date.now())} narrow={props.narrow === true} bare={props.bare === true}
     accessibilityLabel={text('plugins.triage.stands.label', 'Where it stands')} testID="triage-stands" />;
 }
 

@@ -11,7 +11,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { WorkerUpdateCard } from './WorkerUpdateCard';
+import { useCanOpenWorkerSession, WorkerDeliverables, WorkerUpdateCard } from './WorkerUpdateCard';
 
 type RetainedRunReport = Readonly<{
   messageId: string;
@@ -39,6 +39,7 @@ export function RunReportCard(
     run: Readonly<{ sessionId: string; runId: string }>;
     fallback?: React.ReactNode;
     testID?: string;
+    taskResult?: 'files';
   }>,
 ): React.ReactElement {
   const activeServerId = useActiveServerSnapshot(true).serverId;
@@ -99,11 +100,15 @@ export function RunReportCard(
       sessionId={sessionId}
       serverId={props.serverId}
     >
-      <WorkerUpdateCard
-        update={report.update}
-        serverId={props.serverId}
-        at={report.at}
-      />
+      {props.taskResult === 'files'
+        ? <TaskReturnedFiles update={report.update} serverId={props.serverId} sessionId={sessionId} />
+        : <WorkerUpdateCard update={report.update} serverId={props.serverId} at={report.at} />}
     </AppSessionTranscriptSourceProvider>
   );
+}
+
+function TaskReturnedFiles({ update, serverId, sessionId }: Readonly<{ update: WorkerUpdateV1; serverId: string; sessionId: string }>) {
+  const allowed = useCanOpenWorkerSession(sessionId, '', serverId);
+  const files = React.useMemo(() => update.deliverables?.filter(file => file.kind === 'workspace_file'), [update.deliverables]);
+  return allowed && files?.length ? <WorkerDeliverables deliverables={files} serverId={serverId} enabled pictures={false} /> : null;
 }

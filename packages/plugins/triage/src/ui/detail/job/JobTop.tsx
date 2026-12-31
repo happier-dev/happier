@@ -4,7 +4,7 @@ import { Button, ProgressRing, Row, Stack, Text, useSurfaceContext } from '@happ
 import { SessionQuestion, TaskWorkerScreens, type SessionQuestionProps } from '@happier-dev/plugin-ui/components';
 import { internalTaskOwnerAccountIdV1 } from '../../../internalTasks/identity.js';
 import { taskMergedSentence } from '../taskMergeFailure.js';
-import { TriageReturnedCard } from '../taskReturned.js';
+import { TriageReturnedCard, TriageReturnedContent } from '../taskReturned.js';
 import { TriageReturnedStep } from '../returnedStep.js';
 import type { TriageJobEditing } from './JobEditing.js';
 import { isShortTriageJob, selectTriagePhaseTopReturn, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
@@ -87,7 +87,9 @@ function Returned(props: TriageJobTopProps & Readonly<{ piece: TriageJobPiece; l
           disabled={accept.busy} onPress={() => accept.press(piece)} />)}
         {step(<Button variant="secondary" title={text('plugins.triage.tasks.returned.look', 'Look at it')} onPress={() => onOpen(piece)} />)}
       </>}>
-      {piece.report === undefined ? null : <Text value={piece.report} numberOfLines={2} />}
+      <TriageReturnedContent results={piece.results} runLink={piece.runLink}>
+        {piece.report === undefined ? null : <Text value={piece.report.replace(/\s+/g, ' ')} numberOfLines={2} />}
+      </TriageReturnedContent>
       {accept?.notice}
     </TriageReturnedCard>
   );

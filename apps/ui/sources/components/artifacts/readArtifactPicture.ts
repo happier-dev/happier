@@ -10,6 +10,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 /** Enough for a card on a dense screen; the full picture is never held for one. */
 const PICTURE_MAX_BYTES = 48 * 1024;
 
+export const STILL_PAGE_WIDTH = 800;
 export const STILL_PAGE_MIME = 'text/html';
 /** The Home gives this reader none of the entry, they hold no key to it, or it is gone. */
 export const PICTURE_WITHHELD = 'not_found';
@@ -66,6 +67,13 @@ export function readArtifactPicture(entry: Readonly<{ artifactId: string; bodyVe
             // A drawing (SVG) has no pixels to make fewer of; it is shown as it is.
             return encodeImageToFit(binaryBytes, mimeType, PICTURE_MAX_BYTES).catch(() => ({ bytes: binaryBytes, mimeType }));
         }
+        if (binaryBytes && mimeType === 'application/pdf' && canDrawPages) {
+            const { readPdfFirstPage } = await import('@/components/ui/media/pdf/readPdfFirstPage');
+            const page = await readPdfFirstPage(binaryBytes, STILL_PAGE_WIDTH, signal);
+            return page ? encodeImageToFit(page, 'image/png', PICTURE_MAX_BYTES).catch(() => ({ bytes: page, mimeType: 'image/png' })) : NOTHING_TO_DRAW;
+        }
+        // A retained body has the current header. An empty edition has no excerpt of its own.
+        if (artifact.body === undefined || artifact.body === null || artifact.body === '') return NOTHING_TO_DRAW;
         const preview = readArtifactPreview(artifact);
         if (preview.kind === 'table') return { text: deriveArtifactExcerptV1(artifact.body ?? null) ?? '', mimeType: 'text/csv' };
         return preview.kind === 'markdown' || preview.kind === 'code'

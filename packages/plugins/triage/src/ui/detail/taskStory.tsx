@@ -31,7 +31,7 @@ import { useAskForChange, type TriageAskForChangeV1 } from './taskAskChange.js';
 import { TriageTaskReopen } from './taskReopen.js';
 import { TriageDiscussionQuotesCard } from './discussionQuotes.js';
 import { readDiscussionTaskBody } from './formatDiscussionTaskBody.js';
-import { TriageReturnedReport, TriageTaskCompletion, TriageTaskReturned } from './taskReturned.js';
+import { TriageReturnedContent, TriageReturnedReport, TriageTaskCompletion, TriageTaskReturned } from './taskReturned.js';
 import type { TaskStep } from './taskSteps.js';
 import { TaskSteps } from './taskStepsView.js';
 import type {
@@ -318,14 +318,16 @@ function TaskEarlierResult(props: Readonly<{
   const text = usePluginTranslation();
   const host = usePluginHostApi();
   const opener = useLinkedSessionOpen();
-  const { by, report, branch, pullRequestUrl } = props.earlier;
+  const { by, report, branch, pullRequestUrl, results } = props.earlier;
   return (
     <Step testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:earlier`}
       title={text('plugins.triage.tasks.earlier.title', 'Earlier result')}
       {...(branch === undefined ? {} : { trailing: <Text variant="micro" tone="secondary" value={branch} numberOfLines={1} /> })}>
       <Stack gap="small">
-        {report?.trim() ? <TriageReturnedReport report={report.trim()} />
-          : <Text variant="reading" value={text('plugins.triage.tasks.handover.returned', 'A result, without a report.')} />}
+        <TriageReturnedContent results={results}>
+          {report?.trim() ? <TriageReturnedReport report={report.trim()} />
+            : <Text variant="reading" value={text('plugins.triage.tasks.handover.returned', 'A result, without a report.')} />}
+        </TriageReturnedContent>
         <Row gap="small" align="center" wrap>
           {pullRequestUrl === undefined ? null : <Button size="small" variant="secondary"
             title={text('plugins.triage.tasks.earlier.pullRequest', 'Open pull request')} onPress={() => { void host.openExternalLink(pullRequestUrl); }} />}

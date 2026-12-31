@@ -95,12 +95,14 @@ export function readTodoReturnAcceptanceV1(todo: Readonly<ReturnContext & Handof
   const by = readAcceptance(todo, returnVersion);
   const current = resolveTodoStateV1(todo);
   const mergeOnly = handoff !== undefined && !handoff.requireAccept;
+  const deployment = handoff?.deploymentOutcome ?? (handoff?.requireCleanDeployment === true ? 'waiting' as const : undefined);
   const asked = current === 'ready_for_review' && !mergeOnly && readAcceptableTodoReturnV1(todo, lastReturned, returnVersion) !== undefined
     && (by === undefined || resolveAcceptedState(todo, undefined) !== current);
   return {
     returnVersion,
     ...(asked ? { asked: true as const } : {}),
     ...(by === undefined ? {} : { by }),
+    ...(deployment === undefined ? {} : { deployment }),
     ...(by === undefined && todo.returnAcceptances?.length ? { earlier: true as const } : {}),
     ...(handoff === undefined ? {} : {
       pullRequest: handoff.mergeCommitSha === undefined ? 'open' as const : 'merged' as const,

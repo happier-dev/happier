@@ -25,6 +25,8 @@ export type TriageJobTask = Readonly<{
   acceptance?: ReturnType<typeof readTodoReturnAcceptanceV1>;
   /** What came back, in the agent's own words. */
   report?: string;
+  results?: Task['results'];
+  runLink?: Task['runLink'];
   /** When it was finished. */
   completedAt?: number;
   /** The Session that made the job; only its owner is told. */
@@ -133,7 +135,7 @@ function projectTask(row: Row, blockers: readonly TriageEntryRefV1[]): TriageJob
   return { key, ref, title: projectTriageDisplayTextV1(task.title).value || task.id, state: task.state,
     ...(task.about === undefined ? {} : { outsideRef: task.about }),
     readiness: task.readiness, dueAt: task.dueAt, version: task.version, access: task.access, groupTask: row.group, blockers,
-    ...(task.state === 'ready_for_review' ? { acceptance: readTodoReturnAcceptanceV1(task), report: task.report?.trim() || undefined } : {}),
+    ...(task.state === 'ready_for_review' ? { acceptance: readTodoReturnAcceptanceV1(task), report: task.report?.trim() || undefined, results: task.results, runLink: task.runLink } : {}),
     ...(task.state === 'completed' && task.completedAt !== undefined ? { completedAt: task.completedAt } : {}),
     ...(task.savedLeadSessionId === undefined ? {} : { leadSessionId: task.savedLeadSessionId }),
     assignee: task.assignee ?? (task.owner === undefined ? undefined : { kind: 'person', accountId: task.owner }) };

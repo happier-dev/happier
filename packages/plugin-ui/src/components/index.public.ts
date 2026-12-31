@@ -250,6 +250,7 @@ export { HostedConnectedAccountCredential, type HostedConnectedAccountCredential
 export * from './Session.js';
 export { SessionQuestion, type SessionQuestionProps } from './SessionQuestion.js';
 export { SessionCard, useSessionReadTitle, type SessionCardProps, type SessionCardStatus, type SessionReadTitle } from './SessionCard.js';
+export { ReturnedArtifactPreview, type ReturnedArtifactPreviewProps } from './ReturnedArtifactPreview.js';
 export { WorkerUpdateCard, type WorkerUpdateCardProps, type WorkerUpdateCardRunV1 } from './WorkerUpdateCard.js';
 export { AnchoredDiscussionThread, type AnchoredDiscussionThreadProps } from './AnchoredDiscussionThread.js';
 export { TaskPersonTop, type TaskPersonTopProps } from './TaskPersonTop.js';

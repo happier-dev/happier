@@ -3,12 +3,13 @@ import type { SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import type { TriageSourceEntrySnapshotV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageDetailStatusOfferV1 } from '@happier-dev/triage-sources/ui';
 
+import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import type { DetailTaskReturn, IssueTaskEnding } from '../../internalTasks/source.js';
 import { readTriageDetailForgeReviewV1, type TriageDetailHeaderV1 } from './header.js';
 import type { TriageFixPullRequestsStateV1 } from './useTriageFixPullRequests.js';
 
 export type TriageDeliveryStep = {
-  key: 'reviewed' | 'accepted' | 'merged' | 'deployed' | 'issueClosed';
+  key: 'pullRequest' | 'reviewed' | 'accepted' | 'merged' | 'deployed' | 'issueClosed';
   state: 'open' | 'busy' | 'done' | 'half' | 'bad';
   by?: { you: true } | { name: string };
   place?: string;
@@ -167,6 +168,27 @@ export function projectTriageWhereItStands(input: DeliveryInput): TriageWhereItS
   return steps;
 }
 
+/**
+ * What a returned Task still waits for, from the facts its record holds: its pull request, the person's yes, the merge
+ * and a deployment. A step nobody asked for isn't there. `mergeSaid`: the page already says why the merge doesn't count.
+ */
+export function projectReturnedTaskWhereItStands(
+  acceptance: InternalTaskDetailDataV1['acceptance'],
+  input: Readonly<{ pullRequest: boolean; mergeSaid: boolean }>,
+): TriageWhereItStands {
+  if (acceptance === undefined) return [];
+  const { pullRequest, deployment } = acceptance;
+  const accepted = acceptance.by !== undefined && acceptance.asked !== true;
+  const steps: TriageDeliveryStep[] = [
+    ...(input.pullRequest ? [{ key: 'pullRequest', state: 'done' } as const] : []),
+    ...(accepted || acceptance.asked === true ? [{ key: 'accepted', state: accepted ? 'done' : 'open' } as const] : []),
+    ...(pullRequest === undefined || input.mergeSaid ? [] : [{ key: 'merged', state: pullRequest === 'merged' ? 'done' : 'open' } as const]),
+    ...(deployment === undefined ? [] : [{ key: 'deployed', state: deployment === 'clean' ? 'done' : deployment === 'regression' ? 'bad' : 'open' } as const]),
+  ];
+  // Without a merge or a deployment the card's own step says it all, and once all of it happened the yes does.
+  return (pullRequest === undefined && deployment === undefined) || (accepted && steps.every(step => step.state === 'done')) ? [] : steps;
+}
+
 export function selectTriageTaskReturnForPullRequest(
   returns: readonly DetailTaskReturn[],
   pullRequestUrl: string,
@@ -265,4 +287,25 @@ export function projectTriageDeliveryFacts(input: DeliveryInput): Readonly<{
     }
   }
   return { whereItStands, whatCameBack, suggestSourceCompletion: whereItStands.some(step => step.suggested === true) };
+}
+
+/** About three lines of the card's headline in a phone's column. */
+const HEADLINE_WIDTH = 90;
+// Marks that make a paragraph more than plain sentences: a list, a heading, a table, a quote, code or a link.
+const MARKED = /^\s*(?:[#>|+*-]|\d+[.)]\s)|[*_`[\]<>|~]|https?:/mu;
+
+/**
+ * What a report opens with, as the headline of its card (lab 11-5): its first sentences, as many as three lines hold,
+ * and the words that follow them. Only plain prose has one; anything else stays a report from its first line.
+ */
+export function splitReportHeadline(report: string): Readonly<{ headline: string; rest: string }> | null {
+  const [opening = ''] = report.split(/\r?\n\s*\n/u, 1);
+  if (MARKED.test(opening)) return null;
+  // Not after "3." or "e.g.": only a word's own full stop ends a sentence.
+  const ends = [...opening.matchAll(/(?<=[^\s\d.]{2}[.!?])\s+/gu)].map(match => match.index);
+  // A wide character takes the room of two.
+  const fits = (end: number) => [...opening.slice(0, end)].reduce((width, char) => width + (char.codePointAt(0)! > 0x2e80 ? 2 : 1), 0) <= HEADLINE_WIDTH;
+  const end = [...ends, opening.length].filter(fits).at(-1);
+  const headline = end === undefined ? '' : opening.slice(0, end).trim().replace(/\s+/gu, ' ');
+  return headline === '' || headline.endsWith(':') ? null : { headline, rest: report.slice(end).trim() };
 }

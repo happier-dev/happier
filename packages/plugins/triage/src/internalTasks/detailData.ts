@@ -41,6 +41,7 @@ const acceptanceSchema = defineProtocolObject({
   /** Only an earlier edition was accepted. */
   earlier: defineProtocolLiteral(true).optional(),
   pullRequest: defineProtocolUnion([defineProtocolLiteral('open'), defineProtocolLiteral('merged')]).optional(),
+  deployment: defineProtocolUnion([defineProtocolLiteral('waiting'), defineProtocolLiteral('clean'), defineProtocolLiteral('regression')]).optional(),
 }, { policy: 'closed' });
 export type InternalTaskAcceptanceV1 = ReturnType<typeof acceptanceSchema.parse>;
 export type InternalTaskEarlierResultV1 = ReturnType<typeof earlierResultSchema.parse>;

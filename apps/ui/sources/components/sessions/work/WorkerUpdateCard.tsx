@@ -175,7 +175,7 @@ async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId
  * Whether this person may open the worker's Session: they can read it, or the lead is theirs and only this device hasn't
  * loaded the worker yet. A reader of the lead alone, and a lead that is still loading, offer no way in.
  */
-function useCanOpenWorkerSession(sessionId: string | null, leadSessionId: string, serverId: string | null | undefined): boolean {
+export function useCanOpenWorkerSession(sessionId: string | null, leadSessionId: string, serverId: string | null | undefined): boolean {
     // A Run in the Session being read needs no second right.
     const elsewhere = sessionId !== null && sessionId !== leadSessionId;
     const worker = useSessionDisplayNameSource(elsewhere ? sessionId : '', serverId);
@@ -211,7 +211,7 @@ export function WorkerReportNotes({ deviations, nextStep, fileLinks }: Pick<Work
     </>;
 }
 
-export function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliverableReferenceV1[]; serverId: string | null | undefined; enabled: boolean; stepFile?: UnkeptStepFile }>) {
+export function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliverableReferenceV1[]; serverId: string | null | undefined; enabled: boolean; stepFile?: UnkeptStepFile; pictures?: false }>) {
     const { navigate, sessionId } = useSessionTranscriptSource();
     const { deliverables, serverId, enabled, stepFile } = props;
     const openArtifact = useArtifactOpener({ sessionId, serverId: serverId ?? null, navigate });
@@ -220,7 +220,7 @@ export function WorkerDeliverables(props: Readonly<{ deliverables: readonly Work
         return { key: `${serverId}:${index}`, testID: `worker-deliverable:${index}`, reference, stepFile,
             ...(opens && serverId ? { onOpen: () => openDeliverable(reference, serverId, navigate, openArtifact) } : {}) };
     }), [deliverables, enabled, navigate, openArtifact, serverId, stepFile]);
-    return <ReturnedResults testID="worker-deliverables" items={items} serverId={serverId} />;
+    return <ReturnedResults testID="worker-deliverables" items={items} serverId={serverId} pictures={props.pictures} />;
 }
 
 /**

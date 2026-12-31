@@ -30,7 +30,9 @@ const REPORT: WorkerUpdateV1 = {
   },
   deliverables: [
     { kind: 'check_outcome', name: 'Cart tests', outcome: 'passed' },
+    { kind: 'preview_url', url: 'https://preview.example.test/cart' },
   ],
+  deviations: 'Used the existing price fixture.',
   nextStep: 'Review the pull request.',
 };
 
@@ -82,6 +84,8 @@ describe('RunReportCard', () => {
       expect(text).not.toContain('Plain report');
       expect(text).toContain('Rounded the cart totals');
       expect(text).toContain('Cart tests');
+      expect(text).toContain('preview.example.test');
+      expect(text).toContain('Used the existing price fixture.');
       expect(text).toContain('Review the pull request.');
     } finally {
       await screen.unmount();
@@ -110,6 +114,23 @@ describe('RunReportCard', () => {
     try {
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('Rounded the cart totals'));
       expect(screen.getTextContent()).not.toContain('Plain report');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('shows only the workspace files when the Task opens the files fallback', async () => {
+    retainReport({ ...REPORT, deliverables: [
+      { kind: 'workspace_file', sessionId: 'lead', path: 'docs/cart.md' },
+      { kind: 'artifact', artifactId: 'private', title: 'A private draft' },
+    ] });
+    const screen = await renderScreen(
+      <RunReportCard serverId={serverId} run={{ sessionId: 'lead', runId: 'run-7' }} taskResult="files" />,
+    );
+    try {
+      expect(screen.getTextContent()).toContain('cart.md');
+      expect(screen.getTextContent()).not.toContain('A private draft');
+      expect(screen.getTextContent()).not.toContain('Rounded the cart totals');
     } finally {
       await screen.unmount();
     }

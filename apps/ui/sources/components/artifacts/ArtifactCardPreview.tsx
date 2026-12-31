@@ -1,8 +1,14 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Image, Platform, Pressable, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { HappierArtifactPreviewCard, type HappierArtifactPreviewCardHost } from '@happier-dev/plugin-ui/presentation';
+
+import type { ReturnedArtifactPreviewProps } from '@happier-dev/plugin-ui/components';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useProjectAccountLifetime } from '@/components/projects/useProjectContext';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { artifactViewRoute } from './artifactViewRoute';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
@@ -69,7 +75,7 @@ type PictureProps = Readonly<{
     /** The width and height of a picture beside a row. Absent: it fills a card. */
     small?: Readonly<{ width: number; height: number }>;
     /** Until there is a picture, or where none can be made. */
-    fallback: React.ReactElement;
+    fallback: React.ReactNode;
     testID?: string;
 }>;
 
@@ -90,7 +96,62 @@ export function ArtifactPicturePreview({ entry, onWithheld, ...props }: PictureP
 }
 
 function ReadPicture({ entry, onWithheld, target, ...props }: PictureProps & Readonly<{ entry: ArtifactPictureEntry; onWithheld?: () => void; target: React.RefObject<View | null> }>) {
-    return <Drawn {...props} picture={useArtifactPicture(entry, props.held, target, onWithheld)} />;
+    const { lifetime } = useProjectAccountLifetime(entry.serverId);
+    const { picture } = useArtifactPicture(entry, props.held, target, lifetime, onWithheld);
+    return <Drawn {...props} picture={picture} />;
+}
+
+/** The returned edition uses the same preview read and drawing as the Artifact browser. */
+export function ReturnedArtifactPreview({ results, fallback, lifetime }: ReturnedArtifactPreviewProps & Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+}>) {
+    const target = React.useRef<View>(null);
+    if (results.length === 0) return <>{fallback}</>;
+    return <View ref={target} collapsable={false}>
+        <ReturnedArtifactCandidate key={JSON.stringify([lifetime.scope, results])} results={results} index={0} fallback={fallback}
+            lifetime={lifetime} target={target} />
+    </View>;
+}
+
+function ReturnedArtifactCandidate({ results, index, fallback, beginning, lifetime, target }: ReturnedArtifactPreviewProps & Readonly<{
+    index: number;
+    beginning?: React.ReactElement;
+    lifetime: ServerAccountScopeLifetime;
+    target: React.RefObject<View | null>;
+}>) {
+    const { serverId } = lifetime.scope;
+    const { artifactId, bodyVersion } = results[index]!;
+    const router = useRouter();
+    const { theme } = useUnistyles();
+    const { picture, settled } = useArtifactPicture({ serverId, artifactId, bodyVersion }, null, target, lifetime, undefined, true);
+    const shown = picture === null ? null : <Pressable testID="returned-artifact-preview" accessibilityRole="link"
+        accessibilityLabel={t('sessionWork.cameBack.open.document')} style={picture.kind === 'words' ? [returnedPictureStyle, returnedWordsStyle, { borderColor: theme.colors.border.default }] : undefined}
+        onPress={() => router.push(artifactViewRoute(artifactId, { serverId, bodyVersion }))}>
+        {picture.kind === 'words' ? <Drawn picture={picture} fallback={null} /> : <ReturnedPicture picture={picture} />}
+    </Pressable>;
+    // Keep the first readable beginning in view while looking for an actual picture.
+    if (settled && (picture === null || picture.kind === 'words') && results[index + 1] !== undefined) {
+        return <ReturnedArtifactCandidate results={results} index={index + 1} fallback={fallback}
+            beginning={beginning ?? shown ?? undefined} lifetime={lifetime} target={target} />;
+    }
+    return <>{(picture?.kind === 'words' ? beginning : null) ?? shown ?? beginning ?? (settled ? fallback : null)}</>;
+}
+
+/** A returned picture in its own shape (lab 13-8): a tall screenshot stays tall, and a very long one shows its top. */
+function ReturnedPicture({ picture }: Readonly<{ picture: Exclude<ArtifactPicture, { kind: 'words' }> }>) {
+    const { theme } = useUnistyles();
+    const uri = picture.kind === 'image' ? picture.uri : null;
+    const [shape, setShape] = React.useState(PAGE_SHAPE);
+    React.useEffect(() => {
+        if (uri === null) return;
+        let current = true;
+        Image.getSize(uri, (width, height) => { if (current && width > 0 && height > 0) setShape(width / height); }, () => undefined);
+        return () => { current = false; };
+    }, [uri]);
+    const box = Math.max(shape, TALLEST_SHAPE);
+    return <View style={[returnedPictureStyle, { aspectRatio: box, maxWidth: box * RETURNED_PICTURE_HEIGHT, borderColor: theme.colors.border.default }]}>
+        <View style={{ aspectRatio: shape }}><ArtifactPictureFill picture={picture} /></View>
+    </View>;
 }
 
 /** The same for a live page, which has no versions. */
@@ -112,5 +173,12 @@ function Drawn({ picture, words, small, fallback, testID }: Omit<PictureProps, '
     return <View style={[paperStyle, { height: small.height / scale, transform: [{ scale }] }]}>{card}</View>;
 }
 
+/** A page, and a picture until its own shape is known. */
+const PAGE_SHAPE = 1.6;
+/** A phone's screen. */
+const TALLEST_SHAPE = 9 / 20;
+const RETURNED_PICTURE_HEIGHT = 416;
+const returnedPictureStyle = { width: '100%', overflow: 'hidden', borderRadius: 12, borderWidth: 1 } as const;
+const returnedWordsStyle = { aspectRatio: 2, maxWidth: 480 } as const;
 const pictureFrameStyle = { flex: 1, alignSelf: 'stretch', justifyContent: 'center' } as const;
 const paperStyle = { position: 'absolute', top: 0, left: 0, width: PAPER_WIDTH, transformOrigin: 'top left' } as const;
