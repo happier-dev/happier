@@ -23,7 +23,7 @@ import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dro
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { HelperQuietReportRow } from '@/components/settings/levels/HelperQuietReportRow';
+import { WorkSettingRow } from '@/components/settings/levels/WorkSettingRow';
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -355,7 +355,7 @@ function DefaultsEditor(props: Readonly<{
   /** Only a project names the Agent its new sessions start with. */
   projectAgent?: Readonly<{ current: AgentExecutionTargetV1 | undefined; onSelect: (target: AgentExecutionTargetV1 | undefined) => void }>;
   approvalProfile: Omit<React.ComponentProps<typeof ApprovalProfileDefaultRow>, 'testID'> | null;
-  /** How helpers work here; a project gives these settings their own section, the others keep them with the rest. */
+  /** How agents work here and how work starts; a project gives these settings their own sections, the others keep them with the rest. */
   workPlace: LeveledSettingPlace | undefined;
   workShared: boolean;
   workProjectName?: string;
@@ -370,9 +370,14 @@ function DefaultsEditor(props: Readonly<{
     () => getResolvedAgentCatalogEntries({ enabledAgentIds }).filter((entry) => entry.backendTargetKey !== null),
     [enabledAgentIds],
   );
-  const work = props.workPlace
-    ? <HelperQuietReportRow testID={`${testID}-helperQuiet`} place={props.workPlace} shared={props.workShared}
-        projectName={props.workProjectName} onApprovalPending={props.onApprovalPending} /> : null;
+  const { workPlace } = props;
+  const workRow = { shared: props.workShared, projectName: props.workProjectName, onApprovalPending: props.onApprovalPending };
+  const work = workPlace
+    ? <WorkSettingRow id="coordinationHelperQuietReport" testID={`${testID}-helperQuiet`} place={workPlace} {...workRow} /> : null;
+  const workStart = workPlace ? <>
+    <WorkSettingRow id="coordinationBigWork" testID={`${testID}-bigWork`} place={workPlace} {...workRow} />
+    <WorkSettingRow id="coordinationSaveAsTasks" testID={`${testID}-saveAsTasks`} place={workPlace} {...workRow} />
+  </> : null;
   return (
     <>
       {props.attention ? <AttentionBanner testID={`${testID}-attention`} {...props.attention} /> : null}
@@ -385,8 +390,10 @@ function DefaultsEditor(props: Readonly<{
         ) : null}
         {props.approvalProfile ? <ApprovalProfileDefaultRow {...props.approvalProfile} testID={`${testID}-approvalProfile`} /> : null}
         {props.workSection ? null : work}
+        {props.workSection ? null : workStart}
       </ItemGroup>
       {props.workSection && work ? <ItemGroup testID={`${testID}-work`} title={t('leveledSettings.whileAgentsWork')}>{work}</ItemGroup> : null}
+      {props.workSection && workStart ? <ItemGroup testID={`${testID}-workStart`} title={t('leveledSettings.howWorkStarts')}>{workStart}</ItemGroup> : null}
       <AgentDefaultsList agents={agents} state={row} selected={props.selectedAgent}
         conflictsFor={props.conflictsFor} testID={testID} />
     </>

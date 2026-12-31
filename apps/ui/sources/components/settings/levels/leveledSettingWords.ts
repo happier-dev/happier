@@ -1,6 +1,7 @@
 import type { LeveledSettingDecisionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 
 import { t } from '@/text';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 type Source = LeveledSettingDecisionV1<unknown>['source'];
 
@@ -106,6 +107,7 @@ export function describeWhyLeveledSettingCounts(input: Readonly<{
         if (sources.includes('team')) return t('leveledSettings.why.fixedByCompanyTeam', { name, team: ownerName('team', names) });
         return t(mineWaits ? 'leveledSettings.why.fixedByCompanyMineWaits' : 'leveledSettings.why.fixedByCompany', { name });
     }
+    if (counts.status === 'unavailable') return resolveActionExecutionErrorMessage(counts.failure, t('leveledSettings.source.unreadable'), { closedCodesOnly: true });
     if (counts.status !== 'available') return t('leveledSettings.why.unreadable');
     if (isStartSetup(counts.source)) {
         const said = value && /^\d/.test(value) ? value : null;

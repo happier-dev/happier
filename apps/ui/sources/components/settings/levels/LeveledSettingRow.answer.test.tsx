@@ -151,3 +151,16 @@ describe('a Group on its sheet', () => {
         expect(place(screen, 'group-1')).not.toContain('Design');
     });
 });
+
+it('claims no lower value while the level that comes first can’t be read', async () => {
+    const screen = await renderRow([{ source: 'project', names: {}, unreadable: true }, chose('member', 20)], {
+        counts: { status: 'unavailable', value: undefined, failure: { ok: false, errorCode: 'network_error', error: 'offline' } } });
+    expect(screen.findByTestId('row')?.props.accessibilityLabel).toContain('Can’t be read here');
+    expect(screen.getTextContent()).not.toContain('20');
+    await openWhy(screen);
+    expect(lying(screen)).toEqual(['project', 'member', 'default']);
+    expect(screen.findByTestId('row.sheets.project')?.props.accessibilityLabel).toContain('Can’t be read here');
+    // It says what went wrong; only a choice this app doesn't understand asks for an update.
+    expect(screen.getTextContent()).toContain(t('server.homes.unavailableDescription'));
+    expect(screen.getTextContent()).not.toContain(t('leveledSettings.why.unreadable'));
+});

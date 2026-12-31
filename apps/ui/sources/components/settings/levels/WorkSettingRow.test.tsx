@@ -10,7 +10,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
-const { HelperQuietReportRow } = await import('./HelperQuietReportRow');
+const { WorkSettingRow } = await import('./WorkSettingRow');
 const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
 const id = 'coordinationHelperQuietReport';
 
@@ -39,7 +39,7 @@ it('shows whose value counts, explains it, and gives the person’s own value ba
             return { body: { status: 'updated', rows: [{ key, revision: 25, content: mutation?.content }], cursor: 25 } };
         } });
         const place = { kind: 'project', scope: 'personal', projectRef, serverId } as const;
-        const screen = await renderScreen(<HelperQuietReportRow testID="quiet" place={place} />);
+        const screen = await renderScreen(<WorkSettingRow id={id} testID="quiet" place={place} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('quiet.source')).toBeTruthy());
         const sourceExpanded = () => screen.findByTestId('quiet.source')?.props['aria-expanded'];
         expect(screen.findByTestId('quiet.why')).toBeNull();

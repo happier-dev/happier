@@ -122,8 +122,9 @@ export function LeveledSettingAnswer<Id extends LeveledSettingIdV1>(props: Reado
             <Text variant={props.compact ? 'body' : 'label'} style={styles.sentence}>{answer.sentence}</Text>
             {/* Buttons keep their white fill on a page with a cover too, as the field and the sheet in front do. */}
             {back || useMine || chooseMine || openShared || openTeam || openPreset ? <HappierMaterialPlaneTransfer plane={null}><View style={styles.actions}>
-                {back ? <RoundButton testID={`${testID}.back`} size="small" display="secondary" title={answer.backTitle} disabled={state.saving} onPress={state.reset} />
-                    : useMine ? <RoundButton testID={`${testID}.useMine`} size="small" display="secondary" disabled={state.saving}
+                {back ? <RoundButton testID={`${testID}.back`} size="small" display="secondary" title={answer.backTitle} titleNumberOfLines={2} style={styles.action}
+                    disabled={state.saving} onPress={state.reset} />
+                    : useMine ? <RoundButton testID={`${testID}.useMine`} size="small" display="secondary" titleNumberOfLines={2} style={styles.action} disabled={state.saving}
                         title={describeLeveledSettingReturn('member', words.short(mine), names)} onPress={() => state.choose(mine)} />
                         : chooseMine ? <RoundButton testID={`${testID}.chooseMine`} size="small" display="secondary" title={t('leveledSettings.chooseMine')} onPress={chooseMine} /> : null}
                 {openShared ? <RoundButton testID={`${testID}.openShared`} size="small" display="ghost" title={t('leveledSettings.changeForEverybody')} onPress={openShared} /> : null}
@@ -142,4 +143,6 @@ const styles = StyleSheet.create((theme) => ({
     sentence: { color: theme.colors.text.primary, maxWidth: 620 },
     // On two lines a finger reaches 8 past each button, so the lines keep that much apart.
     actions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s8, rowGap: theme.space.s16 },
+    // A choice said in words can be longer than a phone is wide.
+    action: { maxWidth: '100%' },
 }));

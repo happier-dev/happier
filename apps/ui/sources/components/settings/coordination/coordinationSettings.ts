@@ -10,6 +10,13 @@ export const COORDINATION_SETTINGS = defineSettingsPage({
                 helperQuietReport: {},
             },
         },
+        howWorkStarts: {
+            titleKey: 'leveledSettings.howWorkStarts',
+            settings: {
+                bigWork: {},
+                saveAsTasks: {},
+            },
+        },
         newCoordinatorDefaults: {
             settings: {
                 newCoordinatorRole: {},

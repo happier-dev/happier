@@ -10,8 +10,12 @@ type Name = { name: string };
 type Count = { count: number };
 type Team = { team: string };
 
+/** A number belongs to its owner (“Use my 5 minutes”); other words stand on their own (“Use my: When it helps”). */
+const ownValue = (value: string) => /^(\d|Never)/.test(value) ? ` ${value}` : `: ${value}`;
+
 const en = {
   whileAgentsWork: 'While agents work',
+  howWorkStarts: 'How work starts',
   quiet: {
     title: 'Tell the lead if a helper goes quiet',
     description: 'The helper keeps working. The lead hears it once each time.',
@@ -22,6 +26,18 @@ const en = {
     lead: 'If a helper goes quiet',
     tell: ({ count }: Count) => count === 1 ? `tell the lead after 1 minute` : `tell the lead after ${count} minutes`,
     neverTell: 'never tell the lead',
+  },
+  bigWork: {
+    title: 'Big work',
+    description: 'What happens when a request needs several agents.',
+    startRightAway: 'Start right away',
+    showPlanFirst: 'Show me the plan first',
+  },
+  saveAsTasks: {
+    description: 'When agents write down their work as tasks you can track.',
+    whenItHelps: 'When it helps',
+    always: 'Always',
+    onlyWhenIAsk: 'Only when I ask',
   },
   source: {
     yours: 'Yours',
@@ -57,10 +73,10 @@ const en = {
     parent: 'Lead',
   },
   back: {
-    happier: ({ value }: Value) => `Use Happier’s ${value}`,
-    project: ({ value }: Value) => `Use the project’s ${value}`,
-    mine: ({ value }: Value) => `Use my ${value}`,
-    from: ({ name, value }: Name & Value) => `Use ${name}’s ${value}`,
+    happier: ({ value }: Value) => `Use Happier’s${ownValue(value)}`,
+    project: ({ value }: Value) => `Use the project’s${ownValue(value)}`,
+    mine: ({ value }: Value) => `Use my${ownValue(value)}`,
+    from: ({ name, value }: Name & Value) => `Use ${name}’s${ownValue(value)}`,
   },
   /** The words of a choice that is no number, inside a sentence. */
   quoted: ({ value }: Value) => value,
@@ -173,6 +189,7 @@ export const leveledSettingsTranslations = {
   en,
   ca: {
     whileAgentsWork: 'Mentre els agents treballen',
+    howWorkStarts: 'Com comença la feina',
     quiet: {
       title: 'Avisa qui coordina si un ajudant deixa de donar senyals',
       description: 'L’ajudant continua treballant. Qui coordina rep un avís cada vegada.',
@@ -183,6 +200,18 @@ export const leveledSettingsTranslations = {
       lead: 'Si un ajudant deixa de donar senyals',
       tell: ({ count }: Count) => count === 1 ? `avisa qui coordina al cap d’1 minut` : `avisa qui coordina al cap de ${count} minuts`,
       neverTell: 'no avisis mai qui coordina',
+    },
+    bigWork: {
+      title: 'Feina gran',
+      description: 'Què passa quan una petició necessita diversos agents.',
+      startRightAway: 'Comença ara',
+      showPlanFirst: 'Ensenya’m primer el pla',
+    },
+    saveAsTasks: {
+      description: 'Quan els agents apunten la feina com a tasques que pots seguir.',
+      whenItHelps: 'Quan sigui útil',
+      always: 'Sempre',
+      onlyWhenIAsk: 'Només quan ho demano',
     },
     source: {
       yours: 'Teva',
@@ -316,6 +345,7 @@ export const leveledSettingsTranslations = {
   },
   de: {
     whileAgentsWork: 'Während Agenten arbeiten',
+    howWorkStarts: 'Wie Arbeit beginnt',
     quiet: {
       title: 'Die Leitung informieren, wenn sich ein Helfer nicht mehr meldet',
       description: 'Der Helfer arbeitet weiter. Die Leitung bekommt jedes Mal einmal Bescheid.',
@@ -326,6 +356,18 @@ export const leveledSettingsTranslations = {
       lead: 'Wenn sich ein Helfer nicht mehr meldet',
       tell: ({ count }: Count) => count === 1 ? `Leitung nach 1 Minute informieren` : `Leitung nach ${count} Minuten informieren`,
       neverTell: 'Leitung nie informieren',
+    },
+    bigWork: {
+      title: 'Große Arbeit',
+      description: 'Was passiert, wenn eine Anfrage mehrere Agenten braucht.',
+      startRightAway: 'Sofort anfangen',
+      showPlanFirst: 'Erst den Plan zeigen',
+    },
+    saveAsTasks: {
+      description: 'Wann Agenten ihre Arbeit als Aufgaben festhalten, die du verfolgen kannst.',
+      whenItHelps: 'Wenn es hilft',
+      always: 'Immer',
+      onlyWhenIAsk: 'Nur wenn ich darum bitte',
     },
     source: {
       yours: 'Deine',
@@ -459,6 +501,7 @@ export const leveledSettingsTranslations = {
   },
   es: {
     whileAgentsWork: 'Mientras trabajan los agentes',
+    howWorkStarts: 'Cómo empieza el trabajo',
     quiet: {
       title: 'Avisa a quien coordina si un ayudante deja de dar señales',
       description: 'El ayudante sigue trabajando. Quien coordina recibe un aviso cada vez.',
@@ -469,6 +512,18 @@ export const leveledSettingsTranslations = {
       lead: 'Si un ayudante deja de dar señales',
       tell: ({ count }: Count) => count === 1 ? `avisar a quien coordina tras 1 minuto` : `avisar a quien coordina tras ${count} minutos`,
       neverTell: 'no avisar nunca a quien coordina',
+    },
+    bigWork: {
+      title: 'Trabajo grande',
+      description: 'Qué pasa cuando una petición necesita varios agentes.',
+      startRightAway: 'Empezar ya',
+      showPlanFirst: 'Enseñarme antes el plan',
+    },
+    saveAsTasks: {
+      description: 'Cuándo los agentes apuntan su trabajo como tareas que puedes seguir.',
+      whenItHelps: 'Cuando sea útil',
+      always: 'Siempre',
+      onlyWhenIAsk: 'Solo cuando lo pida',
     },
     source: {
       yours: 'Tuya',
@@ -602,6 +657,7 @@ export const leveledSettingsTranslations = {
   },
   fr: {
     whileAgentsWork: 'Pendant que les agents travaillent',
+    howWorkStarts: 'Comment le travail commence',
     quiet: {
       title: 'Préviens le responsable si un assistant ne donne plus de nouvelles',
       description: 'L’assistant continue de travailler. Le responsable reçoit un seul avis à chaque silence.',
@@ -612,6 +668,18 @@ export const leveledSettingsTranslations = {
       lead: 'Si un assistant ne donne plus de nouvelles',
       tell: ({ count }: Count) => count === 1 ? `prévenir le responsable après 1 minute` : `prévenir le responsable après ${count} minutes`,
       neverTell: 'ne jamais prévenir le responsable',
+    },
+    bigWork: {
+      title: 'Gros travail',
+      description: 'Ce qui se passe quand une demande a besoin de plusieurs agents.',
+      startRightAway: 'Sans attendre',
+      showPlanFirst: 'Me montrer d’abord le plan',
+    },
+    saveAsTasks: {
+      description: 'Quand les agents notent leur travail sous forme de tâches que tu peux suivre.',
+      whenItHelps: 'Quand c’est utile',
+      always: 'Toujours',
+      onlyWhenIAsk: 'Seulement si je le demande',
     },
     source: {
       yours: 'Ton choix',
@@ -745,6 +813,7 @@ export const leveledSettingsTranslations = {
   },
   it: {
     whileAgentsWork: 'Mentre gli agenti lavorano',
+    howWorkStarts: 'Come inizia il lavoro',
     quiet: {
       title: 'Avvisa chi coordina se un assistente non dà più notizie',
       description: 'L’assistente continua a lavorare. Chi coordina riceve un avviso ogni volta.',
@@ -755,6 +824,18 @@ export const leveledSettingsTranslations = {
       lead: 'Se un assistente non dà più notizie',
       tell: ({ count }: Count) => count === 1 ? `avvisa chi coordina dopo 1 minuto` : `avvisa chi coordina dopo ${count} minuti`,
       neverTell: 'non avvisare mai chi coordina',
+    },
+    bigWork: {
+      title: 'Lavoro grande',
+      description: 'Cosa succede quando una richiesta ha bisogno di più agenti.',
+      startRightAway: 'Inizia subito',
+      showPlanFirst: 'Mostrami prima il piano',
+    },
+    saveAsTasks: {
+      description: 'Quando gli agenti annotano il lavoro come attività che puoi seguire.',
+      whenItHelps: 'Quando è utile',
+      always: 'Sempre',
+      onlyWhenIAsk: 'Solo quando lo chiedo',
     },
     source: {
       yours: 'Tua',
@@ -888,6 +969,7 @@ export const leveledSettingsTranslations = {
   },
   pt: {
     whileAgentsWork: 'Enquanto os agentes trabalham',
+    howWorkStarts: 'Como o trabalho começa',
     quiet: {
       title: 'Avise quem coordena se um assistente deixar de dar notícias',
       description: 'O assistente continua trabalhando. Quem coordena recebe um aviso a cada vez.',
@@ -898,6 +980,18 @@ export const leveledSettingsTranslations = {
       lead: 'Se um assistente deixar de dar notícias',
       tell: ({ count }: Count) => count === 1 ? `avisar quem coordena após 1 minuto` : `avisar quem coordena após ${count} minutos`,
       neverTell: 'nunca avisar quem coordena',
+    },
+    bigWork: {
+      title: 'Trabalho grande',
+      description: 'O que acontece quando um pedido precisa de vários agentes.',
+      startRightAway: 'Começar já',
+      showPlanFirst: 'Me mostrar o plano primeiro',
+    },
+    saveAsTasks: {
+      description: 'Quando os agentes registram o trabalho como tarefas que você pode acompanhar.',
+      whenItHelps: 'Quando for útil',
+      always: 'Sempre',
+      onlyWhenIAsk: 'Só quando eu pedir',
     },
     source: {
       yours: 'Sua',
@@ -1031,6 +1125,7 @@ export const leveledSettingsTranslations = {
   },
   ja: {
     whileAgentsWork: 'エージェントの作業中',
+    howWorkStarts: '作業の始め方',
     quiet: {
       title: 'ヘルパーから連絡が途絶えたらリーダーに知らせる',
       description: 'ヘルパーは作業を続けます。リーダーへの通知はそのたびに1回だけです。',
@@ -1041,6 +1136,18 @@ export const leveledSettingsTranslations = {
       lead: 'ヘルパーから連絡が途絶えたら',
       tell: ({ count }: Count) => `${count}分後にリーダーに知らせる`,
       neverTell: 'リーダーに知らせない',
+    },
+    bigWork: {
+      title: '大きな作業',
+      description: '依頼に複数のエージェントが必要なときの進め方です。',
+      startRightAway: 'すぐに始める',
+      showPlanFirst: '先に計画を見せる',
+    },
+    saveAsTasks: {
+      description: 'エージェントが作業を、進み具合のわかるタスクとして残すタイミングです。',
+      whenItHelps: '役立つとき',
+      always: '常に',
+      onlyWhenIAsk: '頼んだときだけ',
     },
     source: {
       yours: '自分の設定',
@@ -1174,6 +1281,7 @@ export const leveledSettingsTranslations = {
   },
   pl: {
     whileAgentsWork: 'Gdy agenci pracują',
+    howWorkStarts: 'Jak zaczyna się praca',
     quiet: {
       title: 'Powiadom koordynatora, gdy pomocnik przestanie się odzywać',
       description: 'Pomocnik pracuje dalej. Koordynator dostaje za każdym razem jedno powiadomienie.',
@@ -1184,6 +1292,18 @@ export const leveledSettingsTranslations = {
       lead: 'Gdy pomocnik przestanie się odzywać',
       tell: ({ count }: Count) => count === 1 ? `powiadom koordynatora po 1 minucie` : `powiadom koordynatora po ${count} minutach`,
       neverTell: 'nigdy nie powiadamiaj koordynatora',
+    },
+    bigWork: {
+      title: 'Duża praca',
+      description: 'Co się dzieje, gdy prośba wymaga kilku agentów.',
+      startRightAway: 'Zacznij od razu',
+      showPlanFirst: 'Najpierw pokaż mi plan',
+    },
+    saveAsTasks: {
+      description: 'Kiedy agenci zapisują pracę jako zadania, które możesz śledzić.',
+      whenItHelps: 'Gdy to pomaga',
+      always: 'Zawsze',
+      onlyWhenIAsk: 'Tylko gdy poproszę',
     },
     source: {
       yours: 'Twoje',
@@ -1317,6 +1437,7 @@ export const leveledSettingsTranslations = {
   },
   ru: {
     whileAgentsWork: 'Пока агенты работают',
+    howWorkStarts: 'Как начинается работа',
     quiet: {
       title: 'Сообщить руководителю, если помощник перестанет выходить на связь',
       description: 'Помощник продолжает работать. Руководителю каждый раз приходит одно уведомление.',
@@ -1327,6 +1448,18 @@ export const leveledSettingsTranslations = {
       lead: 'Если помощник перестанет выходить на связь',
       tell: ({ count }: Count) => `сообщить руководителю через ${count} ${minutePlural(ruMinutePlural.select(count), 'минуту', 'минуты', 'минут')}`,
       neverTell: 'никогда не сообщать руководителю',
+    },
+    bigWork: {
+      title: 'Большая работа',
+      description: 'Что происходит, когда для запроса нужно несколько агентов.',
+      startRightAway: 'Начинать сразу',
+      showPlanFirst: 'Сначала показать план',
+    },
+    saveAsTasks: {
+      description: 'Когда агенты записывают свою работу как задачи, за которыми можно следить.',
+      whenItHelps: 'Когда это полезно',
+      always: 'Всегда',
+      onlyWhenIAsk: 'Только по моей просьбе',
     },
     source: {
       yours: 'Ваше',
@@ -1460,6 +1593,7 @@ export const leveledSettingsTranslations = {
   },
   'zh-Hans': {
     whileAgentsWork: 'Agent 工作时',
+    howWorkStarts: '工作如何开始',
     quiet: {
       title: '助手不再发来消息时通知负责人',
       description: '助手会继续工作。每次只通知负责人一次。',
@@ -1470,6 +1604,18 @@ export const leveledSettingsTranslations = {
       lead: '如果助手不再发来消息',
       tell: ({ count }: Count) => `${count} 分钟后通知负责人`,
       neverTell: '从不通知负责人',
+    },
+    bigWork: {
+      title: '大型工作',
+      description: '一个请求需要多个 Agent 时怎么做。',
+      startRightAway: '立即开始',
+      showPlanFirst: '先给我看计划',
+    },
+    saveAsTasks: {
+      description: 'Agent 何时把工作记为你可以跟踪的任务。',
+      whenItHelps: '有帮助时',
+      always: '始终',
+      onlyWhenIAsk: '仅在我要求时',
     },
     source: {
       yours: '你的设置',
@@ -1603,6 +1749,7 @@ export const leveledSettingsTranslations = {
   },
   'zh-Hant': {
     whileAgentsWork: 'Agent 工作時',
+    howWorkStarts: '工作如何開始',
     quiet: {
       title: '助手不再傳來訊息時通知負責人',
       description: '助手會繼續工作。每次只通知負責人一次。',
@@ -1613,6 +1760,18 @@ export const leveledSettingsTranslations = {
       lead: '如果助手不再傳來訊息',
       tell: ({ count }: Count) => `${count} 分鐘後通知負責人`,
       neverTell: '從不通知負責人',
+    },
+    bigWork: {
+      title: '大型工作',
+      description: '一個請求需要多個 Agent 時怎麼做。',
+      startRightAway: '立即開始',
+      showPlanFirst: '先給我看計畫',
+    },
+    saveAsTasks: {
+      description: 'Agent 何時把工作記為你可以追蹤的任務。',
+      whenItHelps: '有幫助時',
+      always: '一律',
+      onlyWhenIAsk: '僅在我要求時',
     },
     source: {
       yours: '你的設定',

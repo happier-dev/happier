@@ -40,8 +40,9 @@ const NO_SHADOW = Platform.OS === 'web' ? { boxShadow: 'none' } : { shadowOpacit
 /** From the edge of the sheet that covers a part of this one to its words. */
 const BESIDE = 9;
 const HAPPIER_MARK = { width: MARK.icon, height: MARK.icon, opacity: 0.75 };
-/** Longer words than these stand smaller, so they still fit the sheet. */
-const SHORT_WORD_LETTERS = 12;
+/** Longer words than this stand smaller, so they still fit the sheet. An East Asian letter is as wide as two others. */
+const SHORT_WORD_WIDTH = 8;
+const wordWidth = (words: string) => words.length + (words.match(/[\u2e80-\uffff]/g)?.length ?? 0);
 
 const OwnMark = React.memo(function OwnMark() {
     const profile = useProfile();
@@ -144,7 +145,7 @@ function Sheet(props: Readonly<{
     const note = front ? sheet.value === null ? t('leveledSettings.source.unreadable') : t('leveledSettings.countsHere')
         : kind === 'apart' ? t('leveledSettings.setAside') : null;
     const words = sheet.value === null ? '' : sheet.figure ? sheet.figure.amount : sheet.value;
-    const long = !sheet.figure && words.length > SHORT_WORD_LETTERS;
+    const long = !sheet.figure && wordWidth(words) > SHORT_WORD_WIDTH;
     const crowded = placement.crowded !== null;
     return (
         <Animated.View testID={props.testID} accessible
@@ -220,11 +221,12 @@ const styles = StyleSheet.create((theme) => ({
     said: { marginTop: 'auto' },
     words: { fontVariant: ['tabular-nums'] },
     wordsCrowded: { textAlign: 'right' },
-    frontShort: { fontSize: 46, lineHeight: 50, letterSpacing: -2 },
+    // The large words' lines are lower than their letters: a letter such as y keeps its tail, and nothing moves for it.
+    frontShort: { fontSize: 46, lineHeight: 50, letterSpacing: -2, paddingBottom: 4, marginBottom: -4 },
     frontLong: { fontSize: 21, lineHeight: 26, letterSpacing: -0.5 },
-    frontCompactShort: { fontSize: 40, lineHeight: 44, letterSpacing: -2 },
+    frontCompactShort: { fontSize: 40, lineHeight: 44, letterSpacing: -2, paddingBottom: 4, marginBottom: -4 },
     frontCompactLong: { fontSize: 18, lineHeight: 23, letterSpacing: -0.5 },
-    frontNarrowShort: { fontSize: 38, lineHeight: 42, letterSpacing: -1.5 },
+    frontNarrowShort: { fontSize: 38, lineHeight: 42, letterSpacing: -1.5, paddingBottom: 4, marginBottom: -4 },
     frontNarrowLong: { fontSize: 19, lineHeight: 24, letterSpacing: -0.4 },
     behindShort: { fontSize: 22, lineHeight: 26, letterSpacing: -0.5 },
     behindLong: { fontSize: 14, lineHeight: 18, letterSpacing: -0.1 },

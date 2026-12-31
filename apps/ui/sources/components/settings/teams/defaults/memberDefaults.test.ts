@@ -204,9 +204,10 @@ describe('memberDefaultsSummary', () => {
   });
 
   it('says nothing is set for an empty layer', () => {
-    expect(memberDefaultsSummary({})).toEqual({ machine: false, agents: 0, approvalProfile: 'unset', work: false });
+    expect(memberDefaultsSummary({})).toEqual({ machine: false, agents: 0, approvalProfile: 'unset', work: false, workStart: false });
     expect(memberDefaultsSummary({ settings: {} }).work).toBe(false);
     expect(memberDefaultsSummary({ settings: { coordinationHelperQuietReport: { afterMinutes: null } } }).work).toBe(true);
+    expect(memberDefaultsSummary({ settings: { coordinationBigWork: 'show_plan_first' } })).toMatchObject({ work: false, workStart: true });
   });
 
   it('counts each Agent once whatever it sets, and the Machine apart', () => {
@@ -215,6 +216,6 @@ describe('memberDefaultsSummary', () => {
       permissionModeByAgentTargetKey: { [CLAUDE]: 'read-only', codex: 'read-only' },
       modelByAgentTargetKey: { [CLAUDE]: {} as never, cursor: {} as never },
       connectedServicesByAgentTargetKey: { gemini: [], opencode: [{ purpose: 'git' } as never] },
-    } as ManagedSessionDefaultsV1)).toEqual({ machine: true, agents: 4, approvalProfile: 'unset', work: false });
+    } as ManagedSessionDefaultsV1)).toEqual({ machine: true, agents: 4, approvalProfile: 'unset', work: false, workStart: false });
   });
 });

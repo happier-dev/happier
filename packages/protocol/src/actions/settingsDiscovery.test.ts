@@ -13,4 +13,11 @@ describe('settings discovery', () => {
       expect(pages).toContain(pageId);
     }
   });
+  it.each([
+    ['bigWork', ['start_right_away', 'show_plan_first']],
+    ['saveAsTasks', ['when_it_helps', 'always', 'only_when_i_ask']],
+  ])('offers the choices of the %s setting', (id, allowedValues) => {
+    const declared = BUILT_IN_SETTINGS_DECLARATIONS_V1.find(setting => setting.anchor === `coordination.${id}`);
+    expect(declared?.storage?.allowedValues).toEqual(allowedValues);
+  });
 });

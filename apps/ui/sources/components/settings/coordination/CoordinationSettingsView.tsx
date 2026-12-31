@@ -12,7 +12,7 @@ import { FieldButton } from '@/components/workflows/triggers/WorkflowTriggerBloc
 import { showOnlyCoordinatorsInSessionList } from '@/components/sessions/shell/search/useSessionListViewFilters';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
-import { HelperQuietReportRow } from '@/components/settings/levels/HelperQuietReportRow';
+import { WorkSettingRow } from '@/components/settings/levels/WorkSettingRow';
 import { LeveledSettingPlaceLinks } from '@/components/settings/levels/LeveledSettingPlaceLinks';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
@@ -51,6 +51,7 @@ export const CoordinationSettingsView = React.memo(function CoordinationSettings
             <ShowCoordinatorsGroup />
             <LeveledSettingPlaceLinks testID="settings-coordination-place" />
             <WhileAgentsWorkGroup popoverBoundaryRef={popoverBoundaryRef} />
+            <HowWorkStartsGroup popoverBoundaryRef={popoverBoundaryRef} />
             <NewCoordinatorsGroup popoverBoundaryRef={popoverBoundaryRef} />
             <CoordinationFollowPreferences popoverBoundaryRef={popoverBoundaryRef} />
             <MorningBriefGroup />
@@ -89,7 +90,22 @@ function WhileAgentsWorkGroup(props: Readonly<{ popoverBoundaryRef: React.RefObj
         <SettingSection section={COORDINATION_SETTINGS.sectionRefs.whileAgentsWork}>
             <ItemGroup title={t('leveledSettings.whileAgentsWork')}>
                 <SettingAnchor setting={SETTINGS.helperQuietReport}>
-                    <HelperQuietReportRow testID="settings-coordination-helper-quiet" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                    <WorkSettingRow id="coordinationHelperQuietReport" testID="settings-coordination-helper-quiet" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                </SettingAnchor>
+            </ItemGroup>
+        </SettingSection>
+    );
+}
+
+function HowWorkStartsGroup(props: Readonly<{ popoverBoundaryRef: React.RefObject<ScrollView | null> }>) {
+    return (
+        <SettingSection section={COORDINATION_SETTINGS.sectionRefs.howWorkStarts}>
+            <ItemGroup title={t('leveledSettings.howWorkStarts')}>
+                <SettingAnchor setting={SETTINGS.bigWork}>
+                    <WorkSettingRow id="coordinationBigWork" testID="settings-coordination-big-work" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                </SettingAnchor>
+                <SettingAnchor setting={SETTINGS.saveAsTasks}>
+                    <WorkSettingRow id="coordinationSaveAsTasks" testID="settings-coordination-save-as-tasks" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
                 </SettingAnchor>
             </ItemGroup>
         </SettingSection>
