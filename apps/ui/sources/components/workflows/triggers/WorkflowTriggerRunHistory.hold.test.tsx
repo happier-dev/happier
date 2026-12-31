@@ -1560,6 +1560,61 @@ it.each([true, false])('adds an admitted event to open History without a summary
   expect(triggerReads()).toHaveLength(beforeUnrelated + (materialized ? 0 : 1));
 });
 
+it('previews the Workflow edited while the retained event read is pending', async () => {
+  const { buildAutomationPluginEventOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+  const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  const { FOLDER_FILE_ARRIVED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/plugins/events/machineServiceObservationV1');
+  const { createAutomationRunFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+  const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+  const { TriggerEventDiagnostic } = await import('./TriggerEventDiagnostic');
+  const automationId = 'hourly';
+  const runId = 'run-diagnostic';
+  const sourceInstanceId = '11111111-1111-4111-8111-111111111111';
+  const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef, sourceSelectorId: sourceInstanceId,
+    occurredAt: 1_000, occurrenceId: 'invoice', payload: { relativePath: 'invoice.pdf', sizeBytes: 42 } });
+  const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+  const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerRevision: 1, triggerId,
+    occurredAt: evidence.occurredAt, occurrenceKey, evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId } });
+  const requestStarted = createDeferred<void>();
+  const releaseRequest = createDeferred<void>();
+  onTestFinished(() => releaseRequest.resolve());
+  home.answer(serverId, `/v3/automations/${automationId}/runs/${runId}`, {
+    select: async () => {
+      requestStarted.resolve();
+      await releaseRequest.promise;
+      return { body: { ...createAutomationRunFixture({ id: runId, automationId, cause, triggerId, state: 'succeeded' }),
+        triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+        executionInputEnvelope: null, resultEnvelope: null, errorDetailEnvelope: null, legacySummaryCiphertext: null,
+        executionNativeRunId: null, executionNativeCallId: null, executionNativeSidechainId: null, events: [] } };
+    },
+  });
+  const target = getActiveServerSnapshot();
+  const credentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId });
+  if (!credentials) throw new Error('Expected credentials for the retained event Home');
+  const connection = await restoreServerAccountForTest({ serverUrl: target.serverUrl, accountId: 'account-a',
+    credentials, request: home.request });
+  onTestFinished(() => connection.dispose());
+
+  const workflow = (name: string) => createWorkflowDefinitionFixture({ blocks: [
+    { kind: 'wait', id: 'check', name, document: { text: 'Confirm the result', references: [], attachments: [] } },
+  ] });
+  let definition = workflow('Confirm old invoice');
+  const source = { eventRef, sourceInstanceId, sourceContractVersion: 1 };
+  const screen = await renderScreen(<TriggerEventDiagnostic testID="retained-preview" kind="retained" serverId={serverId}
+    retainedEvent={{ ...source, automationId, runId, occurrenceKey }}
+    trigger={{ ...source, filter: null, maximumObservationAgeMs: null }} readPreviewDefinition={() => definition} />);
+  const press = screen.pressByTestIdAsync('retained-preview');
+  await requestStarted.promise;
+  definition = workflow('Confirm edited invoice');
+  releaseRequest.resolve();
+  await press;
+
+  const preview = screen.getTextContent().toLowerCase();
+  expect(preview).toContain('invoice.pdf');
+  expect(preview).toContain('confirm edited invoice');
+  expect(preview).not.toContain('confirm old invoice');
+});
+
 it('says which file each arrival brought and opens it once across refreshes', async () => {
   const { buildAutomationPluginEventOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
   const { AutomationRunCauseSchema, AutomationV3RunDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
