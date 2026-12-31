@@ -21,6 +21,7 @@ export const AGENT_DEFINITION = Object.freeze({
     resume: { vendorResume: 'supported' as const, vendorResumeIdField: 'kimiSessionId' },
     sessionStorage: { direct: false, persisted: true },
     sessionCapabilities: {
+      stopScope: { smallHelpers: 'ends', backgroundCommands: 'ends' } as const,
       sessionListing: 'supported',
       sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
       sessionRollback: { conversation: 'unsupported' },

@@ -354,7 +354,6 @@ export const CODEX_PLUGIN = definePlugin({
           },
           surfaces: ['externalSessions'],
           sessions: {
-            stopScope: { backgroundCommands: 'ends' },
             open: ['create', 'resume'],
             functionTools: true,
             delivery: ['newTurn', 'steer'],

@@ -3161,6 +3161,7 @@ function reportChannelSessionSpawnRefusal(
   } else {
     const reason = spawned.code === 'update_required' ? spawned.details.reason
       : spawned.code === 'session_team_credential_binding_rejected' ? spawned.reason
+      : spawned.code === 'waiting_for_capacity' ? undefined
       : spawned.launchError?.code ?? spawned.incompatibleTarget?.reason;
     failure = new PluginError({ code: 'channels_thread_spawn_failed',
       message: 'The Session owner refused Channels Session creation.', retryable: spawned.retryable,
