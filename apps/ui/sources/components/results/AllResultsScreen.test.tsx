@@ -204,6 +204,18 @@ describe('/projects/results', () => {
         expect(listRequests()).toHaveLength(1);
     });
 
+    it('fits every column beside the sidebar of a 1440 window', async () => {
+        fixture.inventory = [{ ...document(1, 'Sale page'), acceptedVersions: [],
+            provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id(1), bodyVersion: 3,
+                provenance: { savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'sale/index.html', sha: 'a'.repeat(64) } } }) }];
+        const page = await openPage({ serverId: serverId(), sessionId }, 928);
+        await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+        const heading = page.getTextContent();
+        for (const column of ['result', 'version', 'whereItStands', 'madeBy', 'changed'] as const) {
+            expect(heading).toContain(t(`sessionWork.allResults.${column}`));
+        }
+    });
+
     it('says nothing about acceptance on a Home that does not tell it', async () => {
         fixture.inventory = [document(1, 'From an older Home')];
         const page = await openPage({ serverId: serverId(), sessionId });

@@ -301,12 +301,13 @@ function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonl
         // The picture says what kind of thing it is; a snapshot looks like the page it was taken of, so it says so.
         titleSuffix: (row: ListedRow) => isPostedSnapshot(row) ? present(row).fact : null,
         ...(origins ? { where: (row: ListedRow) => <MadeBy row={row} /> } : {}),
-        fields: [{ key: 'version', title: t('sessionWork.allResults.version'), minWidth: 160, priority: 8, leading: true,
+        // All five columns fit a page of ordinary width; the room beyond their narrowest goes to them and the title.
+        fields: [{ key: 'version', title: t('sessionWork.allResults.version'), minWidth: 128, maxWidth: 160, priority: 8, leading: true,
             render: (row: ListedRow) => <Text variant="body" style={styles.fact}>{[versionWords(row), latestWords(row)].filter(Boolean).join(' · ')}</Text> },
-        ...(standings ? [{ key: 'standing', title: t('sessionWork.allResults.whereItStands'), minWidth: 190, maxWidth: 260, priority: 7, leading: true,
+        ...(standings ? [{ key: 'standing', title: t('sessionWork.allResults.whereItStands'), minWidth: 160, maxWidth: 220, priority: 7, leading: true,
             render: (row: ListedRow) => <Text testID={`${rowTestID(row)}:standing`} variant="body" style={styles.standing}>{standingWords(row)}</Text> }] : []),
         // A field, not the narrow age slot: its heading needs the room.
-        { key: 'changed', title: t('sessionWork.allResults.changed'), minWidth: 96, maxWidth: 120, priority: 9, align: 'end',
+        { key: 'changed', title: t('sessionWork.allResults.changed'), minWidth: 72, maxWidth: 120, priority: 9, align: 'end',
             render: (row: ListedRow) => <Text variant="body" style={styles.fact}>{changedWords(row)}</Text> }],
         accessibilityLabel: row => [present(row).title, present(row).fact, versionWords(row), latestWords(row), standingWords(row)].filter(Boolean).join(', '),
         testID: rowTestID,
