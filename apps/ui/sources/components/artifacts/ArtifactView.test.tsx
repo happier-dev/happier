@@ -944,7 +944,7 @@ describe('Artifact composed view reads', () => {
     it.each(['plain', 'e2ee', 'substituted'] as const)('opens cold Review detail through one exact Artifact body read (%s)', async scenario => {
         const { Encryption } = await import('@/sync/encryption/encryption');
         const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
-        const { readReviewDetail } = await import('@/sync/api/reviews/detail');
+        const { readAppReviewRoundEvidence, readReviewDetail } = await import('@/sync/api/reviews/detail');
         const { createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
         const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const secret = new Uint8Array(32).fill(17);
@@ -978,7 +978,12 @@ describe('Artifact composed view reads', () => {
             if (request.path.startsWith('/v1/artifacts/')) return artifactStore.handle(request.path,
                 { method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
             if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
-            if (request.path === '/v1/reviews/get') return Response.json({ review: { reviewId: requestedId,
+            if (request.path === '/v1/reviews/get') return Response.json({
+                ...(request.url.searchParams.get('includeRoundEvidence') === 'true' ? {
+                    contentArtifact: artifacts.get(requestedId),
+                    roundFacts: { roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false },
+                } : {}),
+                review: { reviewId: requestedId,
                 projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct', state: 'completed',
                 currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } },
                 human: { reviewId: verdictId, roundOrdinal: 1, requests: [], verdicts: [{ accountId: 'owner', roundOrdinal: 1,
@@ -1002,16 +1007,25 @@ describe('Artifact composed view reads', () => {
                 .toEqual([expect.objectContaining({ artifactIds: [requestedId] })]);
             return;
         }
+        const requestsBeforeEvidence = served.requests.length;
+        const evidence = await readAppReviewRoundEvidence(scope, { reviewId: requestedId, roundOrdinal: 1 }, new AbortController().signal);
+        expect(evidence).toMatchObject({ admitted: true, record: { reviewId: requestedId, rounds: [{ ordinal: 1 }] },
+            facts: { roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false } });
+        expect(evidence).not.toHaveProperty('subject');
+        const evidenceReads = served.requests.slice(requestsBeforeEvidence).map(request => request.path)
+            .filter(path => path.startsWith('/v1/reviews/') || path.startsWith('/v1/artifacts/'));
+        expect(evidenceReads).toEqual(['/v1/reviews/get']);
+        const requestsBeforeView = served.requests.length;
         const screen = await renderScreen(<OpenView id={requestedId} />);
         try {
             const { getReviewDetailSnapshot, reviewDetailKey } = await import('@/sync/store/domains/reviews/detail');
             await waitForHomeGovernance(() => expect(getReviewDetailSnapshot(reviewDetailKey(scope, requestedId))
                 .data?.human.verdicts[0]?.body).toBe(prose.body));
-            await waitForHomeGovernance(() => expect(served.requests.filter(request => request.path === '/v1/reviews/comments')).toHaveLength(1));
-            const exact = served.requests.filter(request => request.path === '/v1/artifacts/read'
+            await waitForHomeGovernance(() => expect(served.requests.slice(requestsBeforeView).filter(request => request.path === '/v1/reviews/comments')).toHaveLength(1));
+            const exact = served.requests.slice(requestsBeforeView).filter(request => request.path === '/v1/artifacts/read'
                 || request.path === `/v1/artifacts/${requestedId}`);
             expect(exact).toHaveLength(1);
-            expect(served.requests.filter(request => request.path === '/v1/reviews/get')).toHaveLength(1);
+            expect(served.requests.slice(requestsBeforeView).filter(request => request.path === '/v1/reviews/get')).toHaveLength(1);
         } finally { await screen.unmount(); }
     });
     it('keeps a retained human verdict visible after requests move to a later Review round', async () => {

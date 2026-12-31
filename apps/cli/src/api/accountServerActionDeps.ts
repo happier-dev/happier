@@ -2502,7 +2502,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       const request = preparedRequest ? bindPublicProfilePreparedHttpRequestV1(actionId, preparedRequest)
         : bindHomeDomainActionHttpRequestV1(actionId, organizationInput);
       await organizationDisplay?.assertCurrent();
-      const acceptProjection = reviewRead && !sealedReview && !reviewCommentScope
+      const acceptProjection = reviewRead && !reviewRead.includeRoundEvidence && !sealedReview && !reviewCommentScope
         ? REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1 : undefined;
       const answered = await requestHome(request, homeDomainActionOutputSchemaV1(actionId, preparedRequest),
         getActionSpec(actionId).sideEffectClass, acceptProjection);
@@ -2510,7 +2510,14 @@ export function createAccountServerActionDeps(input: Readonly<{
       // This Action is one Home request, and the Home refused the caller before running it.
       const settled = refusal?.errorCode === 'present_user_required' && refusal.effectAttempted !== true
         ? { ...refusal, effectAttempted: false } : answered;
-      if (actionId === REVIEW_GET_ACTION_ID_V1) {
+      if (reviewRead) {
+        if (reviewRead.includeRoundEvidence) {
+          if (!refusal && input.isCredentialCurrent && !await input.isCredentialCurrent()) {
+            return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+          }
+          // The exact-round reader opens the admitted body using the requester's own Artifact codec.
+          return settled;
+        }
         const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
         const installed = input.installedReviewCredentials;
         const requester = authorization?.binding.accountId ?? actionContext.runtimeAccountId;

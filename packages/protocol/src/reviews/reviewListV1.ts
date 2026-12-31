@@ -180,6 +180,7 @@ export const ReviewListResponseV1Schema = z.strictObject({
 export type ReviewListResponseV1 = z.infer<typeof ReviewListResponseV1Schema>;
 
 export const REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1 = 'application/vnd.happier.review-findings.v1+json';
+export const REVIEW_GET_ROUND_EVIDENCE_QUERY_V1 = REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1;
 export const REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1 = 'includeContentArtifact';
 export const REVIEW_GET_HEADER_ARTIFACT_QUERY_V1 = 'includeHeaderArtifact';
 export const REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1 = 'knownContentArtifactTag';
@@ -196,6 +197,7 @@ export const ReviewGetHttpBodyV1Schema = z.strictObject({
   roundOrdinal: z.optional(ordinal),
 });
 export const ReviewGetRequestV1Schema = z.extend(ReviewGetHttpBodyV1Schema, {
+  includeRoundEvidence: z.optional(z.literal(true)),
   includeContentArtifact: z.optional(z.literal(true)),
   includeHeaderArtifact: z.optional(z.literal(true)),
   knownContentArtifactTag: z.optional(ReviewContentArtifactTagV1Schema),
@@ -205,6 +207,7 @@ const ReviewGetHeaderV1Schema = z.pick(ReviewArtifactHeaderV1Schema, { title: tr
 export const ReviewGetResponseV1Schema = z.strictObject({
   review: ReviewListItemV1Schema,
   human: ReviewHumanStateV1Schema,
+  roundFacts: z.optional(ReviewRoundEvidenceFactsV1Schema),
   contentArtifact: z.optional(ArtifactHttpReadV1Schema),
   contentArtifactUnchanged: z.optional(z.literal(true)),
   reviewHeader: z.optional(z.nullable(ReviewGetHeaderV1Schema)),
@@ -216,6 +219,7 @@ export const ReviewGetResponseV1Schema = z.strictObject({
 export const ReviewGetHttpResponseV1Schema = z.strictObject({
   review: ReviewGetResponseV1Schema.shape.review,
   human: ReviewGetResponseV1Schema.shape.human,
+  roundFacts: ReviewGetResponseV1Schema.shape.roundFacts,
   contentArtifact: ReviewGetResponseV1Schema.shape.contentArtifact,
   contentArtifactUnchanged: ReviewGetResponseV1Schema.shape.contentArtifactUnchanged,
   reviewFindings: ReviewGetResponseV1Schema.shape.reviewFindings,

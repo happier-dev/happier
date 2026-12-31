@@ -16,6 +16,7 @@ import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artif
 import { decodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
+import { readCliReviewRoundEvidence } from '../../../../cli/src/agent/reviews/readReviewRoundEvidence';
 import { createAccountServerActionDeps } from '../../../../cli/src/api/accountServerActionDeps';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -590,9 +591,23 @@ describe('Review read Actions through authenticated HTTP', () => {
                 attribution: { serverId: origin, accountId: requester.accountId, machineId: randomUUID(), installationId: randomUUID() } } });
             if (!requesterPorts) throw new Error('Expected requester Review ports');
             type Records = typeof requesterPorts.reviewRecords;
+            const oldHead = 'a'.repeat(40), currentHead = 'b'.repeat(40);
+            const machineId = randomUUID();
+            const locator = { providerId: 'github', repository: 'example/repo', number: 17 };
+            const sourceAction = {
+                action: { pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-changed-files' },
+                input: { owner: 'example', repo: 'repo', pullNumber: 17 },
+            };
             const runRound = async (records: Records, reviewId: string, title: string, round: { newRound?: true }, whileRunning: () => Promise<void>) => {
+                const reviewedHead = round.newRound ? currentHead : oldHead;
+                const comparisonId = reviewedHead.padEnd(64, '0');
                 const { reviewRound, updateHandle } = await records.start({ reviewId, title, subjectKind: 'comparison', sourceKind: 'direct',
-                    sourceSessionId: session.id, reviewerIds: ['reviewer'], startedAt: Date.now(), ...round });
+                    sourceSessionId: session.id, reviewerIds: ['reviewer'], startedAt: Date.now(), ...round,
+                    reviewedHead, comparisonId, comparisonCapture: {
+                        target: { kind: 'machine', machineId },
+                        input: { cwd: harness.baseDir, sessionId: session.id, comparisonId,
+                            source: { kind: 'pullRequest', locator: { ...locator, headOid: reviewedHead, sourceAction } } },
+                    } });
                 const run = { kind: 'execution' as const, runId: randomUUID(), machineId: randomUUID(), sessionId: session.id };
                 await records.linkExecutionRun({ ...reviewRound, run, updateHandle });
                 await whileRunning();
@@ -632,6 +647,60 @@ describe('Review read Actions through authenticated HTTP', () => {
             await expectList(requester, [requested(2)]);
             await expectList(viewer, [requested(2)]);
             await expectList(outsider, []);
+
+            const readCurrentHead = vi.fn(async () => ({
+                success: true as const, observation: { kind: 'pullRequestHead', locator, headOid: currentHead },
+            }));
+            const readRound = (who: typeof owner, roundOrdinal: number) => {
+                const executor = createActionExecutor({
+                    ...createAccountServerActionDeps({
+                        token: who.credentials.token, credentials: who.credentials, serverId: origin, serverHttpBaseUrl: origin,
+                        installedReviewCredentials: owner.credentials,
+                    }),
+                    // The comparison computer is the external boundary in this Home fixture.
+                    scmActionExecute: async ({ actionId, input, context }) => {
+                        expect(actionId).toBe('scm.diffSummary.capture');
+                        expect(context.runtimeAccountId).toBe(who.accountId);
+                        expect(context.externalActionTarget).toEqual({ kind: 'machine', machineId });
+                        expect(input).toMatchObject({ cwd: harness.baseDir, sessionId: session.id, projection: { kind: 'pullRequestHead' },
+                            source: { kind: 'pullRequest', locator: { ...locator, sourceAction } } });
+                        expect(input).not.toHaveProperty('comparisonId');
+                        return readCurrentHead();
+                    },
+                });
+                return readCliReviewRoundEvidence({ reviewId: requestedId, roundOrdinal }, {
+                    credentials: who.credentials,
+                    serverHttpBaseUrl: origin,
+                    context: { surface: 'cli', authority: 'present_user', serverId: origin,
+                        runtimeAccountId: who.accountId, bypassApprovals: true },
+                    execute: (actionId, input, context) => executor.execute(actionId, input, context),
+                });
+            };
+            await db.reviewRequestedReviewer.create({ data: { reviewId: requestedId, roundOrdinal: 2,
+                principalKey: `account:${requester.accountId}`, principal: { kind: 'account', accountId: requester.accountId }, required: true,
+                eligibleAccounts: { create: { accountId: requester.accountId } } } });
+            const old = await readRound(requester, 1);
+            const current = await readRound(requester, 2);
+            expect(old).toMatchObject({ admitted: true, record: { reviewId: requestedId, rounds: [{ ordinal: 1, reviewedHead: oldHead }] },
+                facts: { roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false } });
+            expect(current).toMatchObject({ admitted: true, record: { reviewId: requestedId, rounds: [{ ordinal: 2, reviewedHead: currentHead }] },
+                facts: { roundOrdinal: 2, requiredRepliesSettled: false, changesRequested: false, hasOpenFinding: false },
+                subject: { source: { kind: 'pullRequest', locator: { ...locator, headOid: currentHead } } } });
+            if (!old.admitted || !current.admitted) throw new Error('Review round read failed');
+            expect(projectReviewResultEvidenceV1(old).kind).toBe('changed');
+            expect(projectReviewResultEvidenceV1(current).kind).toBe('checked');
+            readCurrentHead.mockRejectedValueOnce(new Error('Computer disconnected'));
+            const offline = await readRound(requester, 1);
+            expect(offline).toMatchObject({ admitted: true, facts: old.facts });
+            expect(offline).not.toHaveProperty('subject');
+            await expect(readRound(outsider, 1)).resolves.toEqual({
+                address: { reviewId: requestedId, roundOrdinal: 1 }, admitted: false, reason: 'review_not_found',
+            });
+            await expect(readRound(requester, 3)).resolves.toEqual({
+                address: { reviewId: requestedId, roundOrdinal: 3 }, admitted: false, reason: 'review_round_not_admitted',
+            });
+            expect(readCurrentHead).toHaveBeenCalledTimes(3);
+
             await expect(runRound(viewer.records(), requestedId, 'Requested review', { newRound: true }, async () => {})).rejects.toThrow();
 
             for (const receiver of [viewer, owner]) {

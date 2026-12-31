@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 import {
     ReviewCommentReadErrorV1Schema, REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1, ReviewListHttpBodyV1Schema, ReviewListResponseV1Schema,
     REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, ReviewGetHttpBodyV1Schema, ReviewGetHttpResponseV1Schema,
+    REVIEW_GET_ROUND_EVIDENCE_QUERY_V1, reviewRoundEvidenceKeyV1,
     REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1, REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewContentArtifactTagV1Schema, computeReviewContentArtifactTagV1,
     ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema,
 } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -18,7 +19,7 @@ import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { readBodiesForAdmittedArtifactHeadersInTx } from '@/app/artifacts/artifactAccessService';
 import { projectArtifactHttpHeaderRead, projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { listReviewsInTx, projectAdmittedReviewDetail, readAdmittedReviewCountsInTx, readReviewHistoryInTx } from './reviewListService';
+import { listReviewsInTx, projectAdmittedReviewDetail, readAdmittedReviewCountsInTx, readAdmittedReviewRoundFactsInTx, readReviewHistoryInTx } from './reviewListService';
 import { resolveReviewAccessInTx, reviewNotFoundInTx } from './reviewAccess';
 import { readAdmittedReviewHumanStateInTx } from './reviewHumanService';
 import { reviewHumanErrorBody, reviewHumanErrorHttpStatus } from './reviewHumanRoutes';
@@ -56,18 +57,21 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
     reviewId: string;
     roundOrdinal?: number;
     includeContentArtifact: boolean;
+    includeRoundEvidence?: boolean;
     includeFindings?: boolean;
     includeHeaderArtifact?: boolean;
     knownContentArtifactTag?: string;
 }>) {
-    const deferContentBody = input.includeContentArtifact && input.knownContentArtifactTag !== undefined;
+    const roundOrdinal = input.roundOrdinal;
+    const evidenceOrdinal = input.includeRoundEvidence ? roundOrdinal : undefined;
+    const includeRoundEvidence = evidenceOrdinal !== undefined;
+    const deferContentBody = !includeRoundEvidence && input.includeContentArtifact && input.knownContentArtifactTag !== undefined;
     const access = await resolveReviewAccessInTx(tx, { actorAccountId: input.actorAccountId, authentication: input.authentication, reviewId: input.reviewId,
         includeDetail: true,
-        includeContentArtifact: input.includeContentArtifact && !deferContentBody,
+        includeContentArtifact: includeRoundEvidence || (input.includeContentArtifact && !deferContentBody),
         includeHeaderArtifact: input.includeHeaderArtifact || deferContentBody });
     if (!access) throw await reviewNotFoundInTx(tx, input);
     const currentRoundOrdinal = access.detail.metadata.currentRoundOrdinal;
-    const roundOrdinal = input.roundOrdinal;
     // The round writer admits every ordinal in sequence from one.
     if (roundOrdinal !== undefined && roundOrdinal > currentRoundOrdinal) {
         throw Object.assign(new Error('review_round_not_admitted'), { code: 'review_round_not_admitted' });
@@ -98,7 +102,10 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
     }
     const content = access.content;
     const header = content ?? access.header;
+    const address = content?.ok && evidenceOrdinal !== undefined ? { reviewId: access.reviewId, roundOrdinal: evidenceOrdinal } : undefined;
+    const roundFacts = address ? (await readAdmittedReviewRoundFactsInTx(tx, [address])).get(reviewRoundEvidenceKeyV1(address)) : undefined;
     return { ...detail,
+        ...(roundFacts ? { roundFacts } : {}),
         ...(content?.ok ? { contentArtifact: projectArtifactHttpRead(content.artifact) } : {}),
         ...(input.includeHeaderArtifact ? { headerArtifact: header?.ok ? projectArtifactHttpHeaderRead(header.artifact) : null } : {}) };
 }
@@ -164,6 +171,7 @@ export function registerReviewReadRoutes(app: Fastify) {
             body: ReviewGetHttpBodyV1Schema,
             querystring: z.object({ [REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1]: z.optional(z.literal('true')),
                 [REVIEW_GET_HEADER_ARTIFACT_QUERY_V1]: z.optional(z.literal('true')),
+                [REVIEW_GET_ROUND_EVIDENCE_QUERY_V1]: z.optional(z.literal('true')),
                 [REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1]: z.optional(ReviewContentArtifactTagV1Schema) }),
             response: { 200: ReviewGetHttpResponseV1Schema, ...errorResponses },
         },
@@ -179,6 +187,7 @@ export function registerReviewReadRoutes(app: Fastify) {
                 reviewId: request.body.reviewId,
                 roundOrdinal: request.body.roundOrdinal,
                 includeContentArtifact: !!request.query[REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1],
+                includeRoundEvidence: !!request.query[REVIEW_GET_ROUND_EVIDENCE_QUERY_V1],
                 includeFindings: request.admittedInternalActionId === REVIEW_GET_ACTION_ID_V1
                     || request.headers.accept === REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1,
                 includeHeaderArtifact: !!request.query[REVIEW_GET_HEADER_ARTIFACT_QUERY_V1],

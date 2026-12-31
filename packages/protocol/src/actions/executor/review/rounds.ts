@@ -136,6 +136,12 @@ export function readAdmittedImprovePlacementV1(context: ActionExecutorContext): 
   return { target: { kind: 'machine', machineId: workspace.machineId }, input: { cwd: workspace.directory, sessionId } };
 }
 
+export function withReviewComparisonPlacementV1(
+  context: ActionExecutorContext, input: ReviewComparisonPlacement['input'], target: ReviewComparisonPlacement['target'],
+): ReviewReplayPlacementContext {
+  return { ...context, [acceptedReviewReplayPlacement]: { input, target } };
+}
+
 export function readAcceptedReviewReplayScmTargetV1(
   context: ReviewReplayPlacementContext, sessionId: string, cwd: unknown,
 ): ReviewRoundComparisonCaptureV1['target'] | undefined {

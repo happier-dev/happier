@@ -1,5 +1,8 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ReviewGetResponseV1Schema, computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ReviewGetResponseV1Schema, computeReviewContentArtifactTagV1,
+    type ReviewRoundEvidenceAddressV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { withReviewComparisonPlacementV1 } from '@happier-dev/protocol/actions/executor/review/rounds';
+import { readReviewRoundEvidenceV1 } from '@happier-dev/protocol/reviews/readReviewRoundEvidenceV1';
 import type { ReviewRequestedReviewerV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { openReviewHumanStateV1, reviewVerdictKeyUnavailableError } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
 import { openReviewArtifactV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -25,6 +28,29 @@ export async function readReviewRoundRequests(scope: ServerAccountScope, reviewI
     })('review.get', { reviewId, roundOrdinal }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, signal });
     requireActionSuccess(result, 'review.get');
     return ReviewGetResponseV1Schema.parse(result.result).human.requests;
+}
+
+/** Used by a condition that names a Review round, independently of any Review view. */
+export async function readAppReviewRoundEvidence(scope: ServerAccountScope, address: ReviewRoundEvidenceAddressV1, signal: AbortSignal) {
+    const execute = scopedHomeActionExecutor(scope, {
+        hostActionApprovalLifetime: { actionId: 'review.get', signal, surface: 'ui' },
+    });
+    const context = { surface: 'ui', authority: 'present_user', serverId: scope.serverId, signal } as const;
+    let account: LazyActionAccountContext | undefined;
+    try {
+        return await readReviewRoundEvidenceV1(address, {
+            signal,
+            get: (id, input) => execute(id, input, context),
+            open: async artifact => {
+                account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+                const [opened] = await account.openArtifactContents([artifact], { signal });
+                if (opened?.status === 'rejected') throw opened.reason;
+                return opened?.value ?? null;
+            },
+            capture: (id, input, target) => execute(id, input, withReviewComparisonPlacementV1(
+                { ...context, defaultSessionId: input.sessionId, externalActionTarget: target }, input, target)),
+        });
+    } finally { account?.dispose(); }
 }
 
 /** Metadata and person state use the existing Account-bound Action front door. */

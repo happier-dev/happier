@@ -4773,9 +4773,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (explicitSessionId) {
         const serverId = ctx.sessionTargetsV1?.targets[0]?.serverId ?? ctx.serverId;
         const sameSession = ctx.defaultSessionId === explicitSessionId && ctx.serverId === serverId;
-        // A replay's stored comparison supplies the Machine and folder for this exact SCM operand.
-        // Otherwise an inherited Machine/Run target must not divert the selected Session's SCM.
-        const replayComparisonTarget = hostInternal
+        // The host can bind an opened Review's stored comparison to this exact SCM operand.
+        // Otherwise the selected Session decides where its SCM runs.
+        const replayComparisonTarget = hostInternal || actionId === 'scm.diffSummary.capture'
           ? readAcceptedReviewReplayScmTargetV1(ctx, explicitSessionId, readRecord(parsed.data).cwd) : undefined;
         ctx = { ...ctx, serverId, defaultSessionId: explicitSessionId,
           defaultSessionMachineId: sameSession ? ctx.defaultSessionMachineId : undefined,

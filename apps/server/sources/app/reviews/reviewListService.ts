@@ -18,7 +18,7 @@ import { FIRST_REVIEW_WORKFLOW_RUN, type ReviewAccessCapability, type ReviewDeta
 import { openRequestedReviewIdsSql, openReviewContinuationSql, readAdmittedReviewNeedsYouInTx, readAdmittedReviewRoundVetoesInTx } from './reviewHumanService';
 import { REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1, REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { ReviewFindingSeveritySchema, type ReviewFindingSeverity } from '@happier-dev/protocol/reviews/reviewFindingClassification';
-import { reviewRoundEvidenceKeyV1, type ReviewRoundEvidenceAddressV1, type ReviewListRequestV1, type ReviewListResponseV1, type ReviewHistoryRequestV1,
+import { reviewRoundEvidenceKeyV1, type ReviewRoundEvidenceAddressV1, type ReviewRoundEvidenceFactsV1, type ReviewListRequestV1, type ReviewListResponseV1, type ReviewHistoryRequestV1,
     type ReviewHistoryResponseV1, type ReviewWorkflowHistoryRequestV1, type ReviewWorkflowHistoryResponseV1,
     type ReviewSeenBeforeRequestV1, type ReviewSeenBeforeResponseV1, type ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { projectReviewHandoverFactV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
@@ -397,22 +397,13 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
         const artifacts = new Map((await readBodiesForAdmittedArtifactHeadersInTx(tx, admittedHeaders)).map(artifact => [artifact.id, artifact]));
         const admittedRounds = [...addresses].flatMap(([reviewId, ordinals]) => artifacts.has(reviewId)
             ? [...ordinals].map(roundOrdinal => ({ reviewId, roundOrdinal })) : []);
-        const vetoes = await readAdmittedReviewRoundVetoesInTx(tx, admittedRounds);
-        const findingVetoes = await readAdmittedReviewRoundFindingVetoesInTx(tx, admittedRounds);
+        const facts = await readAdmittedReviewRoundFactsInTx(tx, admittedRounds);
         for (const item of items) {
             const ordinals = addresses.get(item.reviewId);
             const artifact = artifacts.get(item.reviewId);
             if (!ordinals || !artifact) continue;
             item.roundEvidence = {
-                rounds: [...ordinals].map(roundOrdinal => {
-                    const findingVeto = findingVetoes.get(reviewRoundEvidenceKeyV1({ reviewId: item.reviewId, roundOrdinal }));
-                    return {
-                        roundOrdinal,
-                        requiredRepliesSettled: !vetoes.requiredOpen.get(item.reviewId)?.has(roundOrdinal),
-                        changesRequested: vetoes.changesRequested.get(item.reviewId)?.has(roundOrdinal) ?? false,
-                        hasOpenFinding: findingVeto === undefined ? false : findingVeto,
-                    };
-                }),
+                rounds: [...ordinals].map(roundOrdinal => facts.get(reviewRoundEvidenceKeyV1({ reviewId: item.reviewId, roundOrdinal }))!),
                 contentArtifact: projectArtifactHttpRead(artifact),
             };
         }
@@ -489,6 +480,26 @@ export async function readAdmittedReviewCountsInTx(tx: Tx, reviewIds: readonly s
         }
     }
     return counts;
+}
+
+/** Read the evidence facts only for rounds selected through Artifact admission in this snapshot. */
+export async function readAdmittedReviewRoundFactsInTx(tx: Tx, rounds: readonly ReviewRoundEvidenceAddressV1[]) {
+    const facts = new Map<string, ReviewRoundEvidenceFactsV1>();
+    if (rounds.length === 0) return facts;
+    const vetoes = await readAdmittedReviewRoundVetoesInTx(tx, rounds);
+    const findingVetoes = await readAdmittedReviewRoundFindingVetoesInTx(tx, rounds);
+    for (const address of rounds) {
+        const { reviewId, roundOrdinal } = address;
+        const key = reviewRoundEvidenceKeyV1(address);
+        const findingVeto = findingVetoes.get(key);
+        facts.set(key, {
+            roundOrdinal,
+            requiredRepliesSettled: !vetoes.requiredOpen.get(reviewId)?.has(roundOrdinal),
+            changesRequested: vetoes.changesRequested.get(reviewId)?.has(roundOrdinal) ?? false,
+            hasOpenFinding: findingVeto === undefined ? false : findingVeto,
+        });
+    }
+    return facts;
 }
 
 /** A finding keeps its Review-local decision even if a later round does not report it again. */

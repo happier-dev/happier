@@ -3,7 +3,7 @@ import { MachineRepairRefusalV1Schema } from '../machines/managed/repairCredenti
 export { splitCommunityIndexPublisherRequestV1, type CommunityIndexPublisherDestinationV1 } from './communityIndexPublisher.js';
 import { ReviewCreationAudienceErrorV1Schema } from '../reviews/reviewCreationAudienceV1.js';
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
-import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewCommentReadErrorV1Schema, ReviewGetHttpResponseV1Schema, ReviewGetRequestV1Schema, REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1, ReviewListRequestV1Schema } from '../reviews/reviewListV1.js';
+import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_ROUND_EVIDENCE_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewCommentReadErrorV1Schema, ReviewGetHttpResponseV1Schema, ReviewGetRequestV1Schema, REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1, ReviewListRequestV1Schema } from '../reviews/reviewListV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AccountAvatarUpdateErrorV1Schema, AccountUsernameUpdateErrorV1Schema } from '../account/profile.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -453,9 +453,10 @@ export function bindHomeDomainActionHttpRequestV1(
     }
   }
   if (actionId === 'review.get') {
-    const { includeContentArtifact, includeHeaderArtifact, knownContentArtifactTag, ...body } = ReviewGetRequestV1Schema.parse(request.body);
+    const { includeContentArtifact, includeRoundEvidence, includeHeaderArtifact, knownContentArtifactTag, ...body } = ReviewGetRequestV1Schema.parse(request.body);
     // Older Homes ignore projection hints and receive the same closed POST body.
     const query = new URLSearchParams();
+    if (includeRoundEvidence) query.set(REVIEW_GET_ROUND_EVIDENCE_QUERY_V1, 'true');
     if (includeContentArtifact) query.set(REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, 'true');
     if (includeHeaderArtifact) query.set(REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, 'true');
     if (includeContentArtifact && knownContentArtifactTag) query.set(REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, knownContentArtifactTag);
