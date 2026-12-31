@@ -306,6 +306,26 @@ describe('session isolation outcome line', () => {
             .toEqual({ kind: 'workspace', name: 'api-dev' });
     });
 
+    it('keeps the existing copy revision, recorded origin, and unknown source history available to the outcome line', () => {
+        const remoteWorkspace = {
+            workspaceName: 'api-dev', controllerName: 'devbox', rootPath: '/home/dev/api', providerTitle: null,
+            providerPluginId: null, isSsh: true, providerGlyph: 'hard-drives' as const,
+            placement: 'copy' as const, agent: 'controller' as const, copyOptionId: 'copy_once' as const,
+        };
+        const retainedCopy = {
+            folder: '/home/dev/.happier/workspaces/older', revision: '1'.repeat(40),
+            localChangeCount: 1, observedAtMs: 2000, seededAtMs: 1000, comparison: 'unknown' as const,
+            origin: { serverId: 'home', workspaceId: 'source', machineId: 'source-computer', rootPath: '/home/dev/api' },
+        };
+        const describe = (copy: typeof retainedCopy | (Omit<typeof retainedCopy, 'origin' | 'revision' | 'seededAtMs'>
+            & { origin: null; revision: null; seededAtMs: null })) => describeSessionIsolationOutcome({
+            machineName: 'devbox', snapshot: unset, remoteWorkspace, retainedCopyLookup: { kind: 'copy', retainedCopy: copy },
+        });
+        expect(describe(retainedCopy)).toMatchObject({ kind: 'remote', existingCopy: { fact: retainedCopy } });
+        const unknown = { ...retainedCopy, origin: null, revision: null, seededAtMs: null };
+        expect(describe(unknown)).toMatchObject({ kind: 'remote', existingCopy: { fact: unknown } });
+    });
+
     it('says that a start goes on in an existing copy, and keeps its place while that is not known', async () => {
         const { SessionIsolationOutcomeLine } = await import('./SessionIsolationOutcomeLine');
         const remoteWorkspace = {

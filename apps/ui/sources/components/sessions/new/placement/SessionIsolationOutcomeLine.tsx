@@ -3,6 +3,8 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 
+import type { SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
+
 import { resolveNewSessionOutcomeSlotStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -42,7 +44,7 @@ export function SessionIsolationOutcomeLine(
       {outcome.copy ? <OutcomeRow testID={`${props.testID ?? 'session-isolation-outcome'}.copy`}
         glyph={outcome.copy.glyph} text={outcome.copy.text} link={null} /> : null}
       {outcome.kind === 'remote' && outcome.existingCopy
-        ? <ExistingCopyRow testID={props.testID ?? 'session-isolation-outcome'} text={outcome.existingCopy.text} /> : null}
+        ? <ExistingCopyRow testID={props.testID ?? 'session-isolation-outcome'} fact={outcome.existingCopy.fact} /> : null}
     </>
   ) : null;
   // Keep the Agent choice's clearance reserved for remote workspaces.
@@ -54,15 +56,15 @@ export function SessionIsolationOutcomeLine(
 }
 
 /** The answer comes after the first paint: the longest sentence holds its place unseen, so the composer never moves. */
-function ExistingCopyRow(props: Readonly<{ testID: string; text: string | null }>) {
+function ExistingCopyRow(props: Readonly<{ testID: string; fact: SessionRetainedCopyFactV1 | null }>) {
   return (
     <View>
       <View style={styles.placeholder} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
         <OutcomeRow testID={`${props.testID}.place-for-copy`} glyph="copy" text={describeRetainedCopy({ localChangeCount: 999 })} link={null} />
       </View>
-      {props.text === null ? null : (
+      {props.fact === null ? null : (
         <View style={styles.overPlaceholder}>
-          <OutcomeRow testID={`${props.testID}.existing-copy`} glyph="copy" text={props.text} link={null} />
+          <OutcomeRow testID={`${props.testID}.existing-copy`} glyph="copy" text={describeRetainedCopy(props.fact)} link={null} />
         </View>
       )}
     </View>

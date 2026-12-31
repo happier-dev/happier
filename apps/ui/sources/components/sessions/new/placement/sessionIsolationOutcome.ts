@@ -1,5 +1,6 @@
 import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import type { MachineIsolationGetResultV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
+import type { SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
 import type { SessionRetainedCopyLookupResultV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyLookupV1';
 
 import { t } from '@/text';
@@ -8,7 +9,7 @@ import type { MachineIsolationPresentationV1, proposeMachineIsolationOutcome } f
 import type { MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import type { ConfiguredSandboxSelection } from './configuredSandboxMachineChoices';
 import type { NewSessionLaunchApprovalNoticeState } from '../components/NewSessionLaunchApprovalNotice';
-import { describeRemoteWorkspaceOutcome, describeRetainedCopy, type RemoteWorkspaceOutcomeProps } from './remoteWorkspacePlacementPresentation';
+import { describeRemoteWorkspaceOutcome, type RemoteWorkspaceOutcomeProps } from './remoteWorkspacePlacementPresentation';
 
 type PolicyProposal = ReturnType<typeof proposeMachineIsolationOutcome>;
 type UnavailableReason = Exclude<MachineIsolationGetResultV1['status'], 'ready'>
@@ -45,8 +46,8 @@ type SpokenOutcome =
     | { kind: 'directOnce'; machine: string }
     | { kind: 'unavailable'; machine: string; reason: UnavailableReason }
     | { kind: 'remote'; remote: RemoteWorkspaceOutcomeProps; description: RemoteDescription;
-        /** Present where a copy may be reused; `text` stays null until one is found. `otherOutcome` is what `description` says in the other case. */
-        existingCopy?: Readonly<{ text: string | null; otherOutcome: string }> }
+        /** Present where a copy may be reused; `fact` stays null until one is found. `otherOutcome` is what `description` says in the other case. */
+        existingCopy?: Readonly<{ fact: SessionRetainedCopyFactV1 | null; otherOutcome: string }> }
     | { kind: 'newMachine'; presetId: string; name?: string }
     | { kind: 'sandbox'; machine: string; presetId?: string; fresh: boolean }
     | { kind: 'worktree'; worktree: NonNullable<SessionIsolationOutcomeInput['worktree']> };
@@ -86,8 +87,8 @@ export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeIn
         const continuing = describeRemoteWorkspaceOutcome(remoteWorkspace, true) ?? description;
         return lookup.kind === 'copy'
             ? { speaks: true, kind: 'remote', remote: remoteWorkspace, description: continuing,
-                existingCopy: { text: describeRetainedCopy(lookup.retainedCopy), otherOutcome: description.text } }
-            : { speaks: true, kind: 'remote', remote: remoteWorkspace, description, existingCopy: { text: null, otherOutcome: continuing.text } };
+                existingCopy: { fact: lookup.retainedCopy, otherOutcome: description.text } }
+            : { speaks: true, kind: 'remote', remote: remoteWorkspace, description, existingCopy: { fact: null, otherOutcome: continuing.text } };
     }
     return describeMachineIsolationOutcome(input, machineName, offlineLabel);
 }

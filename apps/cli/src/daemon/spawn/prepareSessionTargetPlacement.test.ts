@@ -569,6 +569,11 @@ describe('Session placement on a managed target at spawn', () => {
         const copy = resolveRetainedCopyPath({ home, requesterAccountId: 'owner', sourceWorkspace });
         runGit(root, ['clone', source, copy]);
         await writeFile(join(copy, 'work.txt'), 'local edit');
+        const copiedRevision = runGit(copy, ['rev-parse', 'HEAD']);
+        await writeFile(join(source, 'new-base.txt'), 'only in the source');
+        runGit(source, ['add', 'new-base.txt']);
+        runGit(source, ['commit', '-m', 'Advance source']);
+        expect(runGit(source, ['rev-parse', 'HEAD'])).not.toBe(copiedRevision);
         const before = await stat(copy);
 
         const result = await readRetainedCopyPreviewFromLocal({ home, requesterAccountId: 'owner', sourceWorkspace,
@@ -576,9 +581,9 @@ describe('Session placement on a managed target at spawn', () => {
         expect(result.kind).toBe('copy');
         if (result.kind === 'copy') {
             expect(result.retainedCopy.folder).toBe(copy);
-            expect(result.retainedCopy.revision).toBe(runGit(copy, ['rev-parse', 'HEAD']));
+            expect(result.retainedCopy.revision).toBe(copiedRevision);
             expect(result.retainedCopy.localChangeCount).toBe(1);
-            expect(result.retainedCopy.comparison).toBe('unknown');
+            expect(result.retainedCopy).toMatchObject({ origin: null, seededAtMs: null, comparison: 'unknown' });
         }
         expect((await stat(copy)).mtimeMs).toBe(before.mtimeMs);
         expect(await readFile(join(copy, 'work.txt'), 'utf8')).toBe('local edit');
