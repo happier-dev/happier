@@ -142,7 +142,8 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
     const orientation = props.orientation ?? 'portrait';
     const inputAccepted = props.inputAccepted;
     const supports = props.supports;
-    const supportsMouseButtons = supports('pointer');
+    const supportsPointer = supports('pointer');
+    const capturesMouse = supportsPointer || (supports('drag') && !supports('swipe'));
     const supportsRightTap = supports('tap', 'right');
     const onGesture = props.onGesture;
     const gestureCallback = React.useRef(onGesture);
@@ -262,7 +263,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
         const cancelled = mapperRef.current!.map({ phase: 'cancel', point: { x: 0, y: 0 }, at: Date.now() }, latestContext.current);
         // Releasing an already-held browser button is cleanup even when input admission was withdrawn.
         for (const action of cancelled.actions) gestureCallback.current({ eventId: `cancel:${++sequence.current}`, action });
-    }, [inputAccepted, props.mode, supportsMouseButtons]);
+    }, [inputAccepted, props.mode, capturesMouse, supportsPointer]);
 
     const handleKeyDown = React.useCallback((event: KeyboardEventLike) => {
         if (!focusedRef.current || !inputAccepted) return;
@@ -353,7 +354,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
     const supportsHover = supports('move');
     React.useEffect(() => {
         const target = captureRef.current as (View & Partial<Element>) | null;
-        if (!inputAccepted || (!supportsHover && !supportsMouseButtons && !supportsRightTap)
+        if (!inputAccepted || (!supportsHover && !capturesMouse && !supportsRightTap)
             || !target?.addEventListener || !target.removeEventListener || !target.getBoundingClientRect) return;
         const relativePoint = (event: MouseEvent) => {
             const rect = target.getBoundingClientRect!();
@@ -366,7 +367,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
         };
         const move = (event: Event) => {
             const pointer = event as PointerEvent;
-            if (supportsMouseButtons && pointer.pointerType === 'mouse' && (pointer.buttons & 1)) {
+            if (capturesMouse && pointer.pointerType === 'mouse' && (pointer.buttons & 1)) {
                 positionMouse('move', pointer);
                 return;
             }
@@ -380,7 +381,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
         const press = (event: Event) => {
             const pointer = event as PointerEvent;
             if (pointer.pointerType !== 'mouse' || pointer.button !== 0) return;
-            // Keep the compatibility mouse events out of the touch responder.
+            // Prevent native drag and keep compatibility mouse events out of the touch responder.
             pointer.preventDefault();
             if (isControlClick(pointer)) return; // The contextmenu event owns this click.
             target.focus();
@@ -413,7 +414,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
             dispatchMapped({ ...result, actions: [{ kind: 'tap', button: 'right', point: result.point, viewport, content, orientation }] });
         };
         target.addEventListener('pointermove', move);
-        if (supportsMouseButtons) {
+        if (capturesMouse) {
             target.addEventListener('pointerdown', press);
             target.addEventListener('pointerup', release);
             target.addEventListener('pointercancel', cancel);
@@ -422,7 +423,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
         if (supportsRightTap) target.addEventListener('contextmenu', contextMenu);
         return () => {
             target.removeEventListener?.('pointermove', move);
-            if (supportsMouseButtons) {
+            if (capturesMouse) {
                 target.removeEventListener?.('pointerdown', press);
                 target.removeEventListener?.('pointerup', release);
                 target.removeEventListener?.('pointercancel', cancel);
@@ -433,7 +434,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
             pendingFrame.current = null;
             pendingMove.current = null;
         };
-    }, [dispatchMapped, inputAccepted, queueMove, supportsHover, supportsMouseButtons, supportsRightTap]);
+    }, [dispatchMapped, inputAccepted, queueMove, supportsHover, capturesMouse, supportsRightTap]);
 
     React.useEffect(() => {
         const target = captureRef.current as (View & Partial<Element>) | null;

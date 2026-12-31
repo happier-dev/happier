@@ -140,7 +140,7 @@ export function createLiveStreamGestureMapper() {
                 stroke = undefined;
                 return result(actions);
             }
-            if (current.mouse) {
+            if (current.mouse && context.supports('pointer')) {
                 if (input.phase === 'start') return result();
                 const normalized = normalize(input.point, context);
                 updatePointer(normalized, context);
@@ -230,6 +230,14 @@ export function createLiveStreamGestureMapper() {
                         if (current.held) actions.push({ kind: 'pointer', phase: 'move', point: pointerPoint(context), ...geometry });
                         else if (current.intent !== 'drag' && context.supports('move')) actions.push({ kind: 'move', point: pointerPoint(context), ...geometry });
                     }
+                } else if (current.mouse && context.supports('drag')) {
+                    const normalized = normalize(input.point, context);
+                    updatePointer(normalized, context);
+                    if (!current.intent && distance(current.start, input.point) >= HAPPIER_GESTURE_TIMING.slopPx) {
+                        current.intent = 'drag';
+                        current.trail.push(normalize(current.start, context));
+                    }
+                    if (current.intent === 'drag') current.trail.push(normalized);
                 }
                 current.latest = input.point;
                 current.latestAt = input.at;
@@ -262,9 +270,10 @@ export function createLiveStreamGestureMapper() {
                 if (current.intent === 'move') return result();
                 return result(context.supports('tap') ? [{ kind: 'tap', point, ...geometry }] : []);
             }
-            if (distance(current.start, current.latest) >= HAPPIER_GESTURE_TIMING.slopPx) {
+            const end = current.mouse ? input.point : current.latest;
+            if (current.intent === 'drag' || distance(current.start, end) >= HAPPIER_GESTURE_TIMING.slopPx) {
                 const kind = context.supports('swipe') ? 'swipe' : context.supports('drag') ? 'drag' : null;
-                if (kind) return result([{ kind, from: normalize(current.start, context), to: normalize(current.latest, context), durationMs, ...geometry }]);
+                if (kind) return result([{ kind, from: normalize(current.start, context), to: normalize(end, context), durationMs, ...geometry }]);
             }
             if (elapsedMs >= HAPPIER_GESTURE_TIMING.longPressMs && context.supports('long_press')) return result([{ kind: 'long_press', point: normalize(current.latest, context), durationMs, ...geometry }]);
             return result(context.supports('tap') ? [{ kind: 'tap', point: normalize(input.point, context), ...geometry }] : []);

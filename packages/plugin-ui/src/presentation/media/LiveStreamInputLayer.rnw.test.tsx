@@ -77,6 +77,37 @@ const computerInputKinds = new Set<HappierLiveStreamInputGesture['kind']>([
 const supportsComputerInput = (kind: HappierLiveStreamInputGesture['kind']) => computerInputKinds.has(kind);
 
 describe('Computer picture mouse input', () => {
+    it('captures a mouse drag, previews its trail, and sends one drag at release', () => {
+        vi.useFakeTimers();
+        const actions: HappierLiveStreamInputGesture[] = [];
+        const trails: (readonly { x: number; y: number }[])[] = [];
+        const mounted = mountThroughReactNativeWeb(<HappierLiveStreamInputLayer inputAccepted
+            supports={supportsComputerInput} viewport={{ width: 800, height: 400 }}
+            onGesture={({ action }) => actions.push(action)} testID="viewer"
+            renderDragTrail={points => { trails.push([...points]); return null; }} />);
+        try {
+            const capture = mounted.container.querySelector('[data-testid="viewer-capture"]')!;
+            act(() => {
+                expect(dispatchMousePointer(capture, 'pointerdown', { clientX: 80, clientY: 40, buttons: 1 }, 100)).toBe(false);
+                dispatchMousePointer(capture, 'pointermove', { clientX: 160, clientY: 120, buttons: 1 }, 150);
+                vi.runOnlyPendingTimers();
+            });
+            expect(actions).toEqual([]);
+            expect(trails.at(-1)).toEqual([{ x: 80, y: 40 }, { x: 160, y: 120 }]);
+            act(() => {
+                dispatchMousePointer(capture, 'pointerup', { clientX: 240, clientY: 160, buttons: 0 }, 250);
+                vi.runOnlyPendingTimers();
+            });
+            expect(actions).toMatchObject([
+                { kind: 'drag', from: { x: 0.1, y: 0.1 }, to: { x: 0.3, y: 0.4 }, durationMs: 150 },
+            ]);
+            expect(trails.at(-1)).toEqual([]);
+        } finally {
+            mounted.unmount();
+            vi.useRealTimers();
+        }
+    });
+
     it('sends one right tap from a plain contextmenu event', () => {
         const actions: HappierLiveStreamInputGesture[] = [];
         const mounted = mountThroughReactNativeWeb(<HappierLiveStreamInputLayer inputAccepted supports={kind => kind !== 'move' && supportsComputerInput(kind)}
@@ -119,8 +150,10 @@ describe('Computer picture mouse input', () => {
             ]);
 
             const leftClick = () => {
-                mouse('mousedown', { button: 0, buttons: 1 });
-                mouse('mouseup', { button: 0 });
+                act(() => {
+                    dispatchMousePointer(capture, 'pointerdown', { ...point, button: 0, buttons: 1 });
+                    dispatchMousePointer(capture, 'pointerup', { ...point, button: 0 });
+                });
             };
             leftClick();
             act(() => vi.runOnlyPendingTimers());
