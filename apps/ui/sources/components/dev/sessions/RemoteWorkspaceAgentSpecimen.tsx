@@ -14,7 +14,7 @@ import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
 
 export type RemoteWorkspaceAgentSpecimenScene =
-    | 'workspace' | 'controller' | 'ssh' | 'offline' | 'refusal' | 'long' | 'unavailable' | 'chip' | 'copy-sandbox' | 'copy-shared' | 'copy-new' | 'copy-existing';
+    | 'workspace' | 'controller' | 'ssh' | 'offline' | 'refusal' | 'long' | 'unavailable' | 'chip' | 'copy-sandbox' | 'copy-shared' | 'copy-new';
 
 const noop = () => {};
 const noSuggestions = async () => [];
@@ -33,8 +33,6 @@ const CODER: Omit<RemoteWorkspaceOutcomeProps, 'agent' | 'onSelectAgent'> = {
     workspaceName: 'api-dev', controllerName: 'nl3', rootPath: '/home/coder/api', providerTitle: 'Coder',
     providerPluginId: 'happier.machine.coder', isSsh: false, providerGlyph: 'terminal', placement: 'in_place', copyOptionId: null,
 };
-const EXISTING_COPY = { kind: 'copy', retainedCopy: { folder: '/home/dev/copies/api', revision: null, localChangeCount: 3,
-    observedAtMs: 1, seededAtMs: null, origin: null, comparison: 'unknown' } } as const;
 // A real fixture's names: the longest the line has to hold on a phone.
 const LONG: typeof CODER = { ...CODER, workspaceName: 'qa-rws-workspace', controllerName: 'NLDW3-5-36-33',
     rootPath: '/home/coder/qa-rws-repo' };
@@ -53,7 +51,7 @@ export function RemoteWorkspaceAgentSpecimen({ scene }: Readonly<{ scene: Remote
     }), [agent, scene]);
     const snapshot = scene === 'copy-sandbox' ? SANDBOX : UNSET;
     const isolation = proposeMachineIsolationOutcome(snapshot, 'sessions');
-    const outcome = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot, outcome: isolation, remoteWorkspace, retainedCopyLookup: scene === 'copy-existing' ? EXISTING_COPY : scene === 'copy-new' ? { kind: 'none' } : undefined,
+    const outcome = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot, outcome: isolation, remoteWorkspace,
         offline: scene === 'offline', sharedMachine: scene === 'copy-shared' ? { owner: 'Sam', machine: 'nl3' } : undefined });
     const refusal = scene === 'copy-sandbox' ? describeAgentPlaceRefusal(
         { title: 'Local Agent', runsInSessionTarget: false },

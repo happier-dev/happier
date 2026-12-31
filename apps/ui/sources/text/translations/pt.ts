@@ -9640,9 +9640,6 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         `Sincroniza ${path} em uma direção para uma cópia em ${machine}`,
       outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
         `Sincroniza ${path} nos dois sentidos com uma cópia em ${machine}`,
-      outcomeExistingCopy: ({ path, machine }: { path: string; machine: string }) =>
-        `Continua na sua cópia de ${path} em ${machine}; você revisa o que volta`,
-      existingCopyMayDiffer: 'Pode diferir da origem',
     },
     terminalHostUnavailableTitle: "Host de terminal indisponível",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `Instale ou atualize ${host} e reinicie seu servidor nesta máquina, ou escolha outro host de terminal. Seu rascunho é mantido.`,

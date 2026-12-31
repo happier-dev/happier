@@ -37,12 +37,10 @@ import { registerManagedWorkspaceTarget, registerSessionTargetWorkspace } from '
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { summarizeScmChanges } from '@happier-dev/protocol/scm';
 import type { SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
-import type { SessionRetainedCopyLookupResultV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyLookupV1';
 import { notRepositoryResponse, runScmRoute } from '@/scm/rpc/dispatch';
 import type { ScmBackend } from '@/scm/types';
 import { runWithHolderWorkspaceSource } from '@/workspaces/source/holderWorkspaceSource';
 import { currentWorkspaceSource, runWithWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 
 export type OpenManagedSessionTarget = (request: ManagedSessionTargetRequest) => Promise<ManagedSessionTarget>;
 
@@ -778,22 +776,6 @@ async function readRetainedCopyFact(input: Readonly<{
     }
     return { folder: input.folder, revision, localChangeCount, observedAtMs, seededAtMs: input.seededAtMs ?? null,
         origin: input.origin ?? null, comparison: 'unknown' };
-}
-
-export async function readRetainedCopyPreviewFromLocal(input: Readonly<{
-    home: string;
-    requesterAccountId: string;
-    sourceWorkspace: WorkspaceAddressV2;
-    registry?: ScmBackendRegistry;
-    signal: AbortSignal;
-}>): Promise<Exclude<SessionRetainedCopyLookupResultV1, { kind: 'not_known' }>> {
-    const folder = resolveRetainedCopyPath(input);
-    let entry: Awaited<ReturnType<typeof localWorkspaceSource.stat>>;
-    try { entry = await localWorkspaceSource.stat(folder); }
-    catch { return { kind: 'none' }; }
-    if (!entry.isDirectory()) return { kind: 'none' };
-    return { kind: 'copy', retainedCopy: await readRetainedCopyFact({ source: localWorkspaceSource, folder,
-        registry: input.registry, signal: input.signal }) };
 }
 
 type AgentCliRelease = Readonly<{ root: string; files: ReadonlyArray<string>; command: string }>;

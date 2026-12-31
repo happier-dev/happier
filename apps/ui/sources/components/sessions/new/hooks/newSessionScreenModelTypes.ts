@@ -128,7 +128,6 @@ export type NewSessionScreenModel =
         /** Sources for the setup shown in the plain New Session composer. */
         sessionStartComposerSources?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartComposerSourcesV1;
         /** Read-only retained-copy fact fetched for the selected own computer. */
-        retainedCopyLookup?: import('@/components/sessions/new/placement/sessionIsolationOutcome').SessionIsolationOutcomeInput['retainedCopyLookup'];
         /** Editable local draft context; presentation is supplied by the creation host. */
         spaceMembership?: SessionSpaceMembershipTargetV1 | null;
         setSpaceMembership?: (next: SessionSpaceMembershipTargetV1 | null) => void;
@@ -155,7 +154,6 @@ export type NewSessionScreenModel =
             projectFilesOverride?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
             projectFilesOutcome?: import('@/components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement').NewSessionProjectFilesOutcome;
             onProjectFilesChange?: (value: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1 | undefined) => void;
-            retainedCopyLookup?: import('@/components/sessions/new/placement/sessionIsolationOutcome').SessionIsolationOutcomeInput['retainedCopyLookup'];
             /** An explicit cloud preset chosen in the Machine picker: the outcome line names it instead of the Machine. */
             placementPreset?: Readonly<{ presetId: string; name?: string }> | null;
             /** Remote workspace checkout placement (Coder or SSH): the outcome line names the workspace or copy mode. */

@@ -9359,9 +9359,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         `Synchronise ${path} dans un sens vers une copie sur ${machine}`,
       outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
         `Synchronise ${path} dans les deux sens avec une copie sur ${machine}`,
-      outcomeExistingCopy: ({ path, machine }: { path: string; machine: string }) =>
-        `Continue dans votre copie de ${path} sur ${machine} ; vous vérifiez ce qui revient`,
-      existingCopyMayDiffer: 'Peut différer de la source',
     },
         reviewPresetToStart: ({ name }: { name: string }) => `Vérifiez ${name} pour démarrer la session`,
       terminalHostUnavailableTitle: "Hôte de terminal indisponible",

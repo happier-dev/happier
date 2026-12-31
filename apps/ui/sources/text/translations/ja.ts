@@ -9856,9 +9856,6 @@ localTailscale: {
         `${path} を ${machine} のコピーへ片方向同期します`,
       outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
         `${path} を ${machine} のコピーと双方向同期します`,
-      outcomeExistingCopy: ({ path, machine }: { path: string; machine: string }) =>
-        `${machine} にある ${path} のコピーで続けます。戻す変更は確認できます`,
-      existingCopyMayDiffer: '元のファイルと異なる場合があります',
     },
     terminalHostUnavailableTitle: "ターミナルホストを利用できません",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `このマシンで ${host} をインストールまたは更新してサーバーを再起動するか、別のターミナルホストを選択してください。下書きは保持されます。`,

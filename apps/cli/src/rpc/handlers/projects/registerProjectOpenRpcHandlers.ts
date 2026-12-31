@@ -7,7 +7,6 @@ import type { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/session
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { logger } from '@/ui/logger';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
-import { SessionRetainedCopyLookupRequestV1Schema, SessionRetainedCopyLookupResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyLookupV1';
 
 type RequesterPorts = Pick<Parameters<typeof registerSessionLifecycleRpcHandlers>[0], 'requesterSessionRuntime' | 'requesterBootstrapBoundary'>;
 
@@ -114,21 +113,5 @@ export function registerProjectOpenRpcHandlers(registrar: RpcHandlerRegistrar, i
       { ...input.runtime!, ...(signing ? { requesterMachineRpcSigning: signing } : {}) }, admitted)));
     if (!result.success) logger.warnLocalFile('[Project Open Sync RPC] Invalid settlement', { issues: result.error.issues });
     return result.success ? result.data : { kind: 'outcomeUnknown' };
-  });
-  registrar.registerHandler(RPC_METHODS.DAEMON_SESSION_CREATION_RETAINED_COPY_LOOKUP, async (raw: unknown, context) => {
-    const parsed = SessionRetainedCopyLookupRequestV1Schema.safeParse(raw);
-    if (!parsed.success || !input.runtime
-      || input.runtime.serverId !== input.serverId || input.runtime.machineId !== input.machineId
-      || parsed.data.requesterAccountId !== input.runtime.accountId || !input.runtime.readRetainedCopyPreview) {
-      return { kind: 'not_known' } as const;
-    }
-    try {
-      const result = await input.runtime.readRetainedCopyPreview({ ...parsed.data, signal: new AbortController().signal });
-      const settled = SessionRetainedCopyLookupResultV1Schema.safeParse(result);
-      return settled.success ? settled.data : { kind: 'not_known' } as const;
-    } catch (error) {
-      logger.debug('[Retained copy lookup] unavailable', { error });
-      return { kind: 'not_known' } as const;
-    }
   });
 }

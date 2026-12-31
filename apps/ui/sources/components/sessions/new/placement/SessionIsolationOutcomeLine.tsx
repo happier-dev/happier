@@ -3,8 +3,6 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 
-import type { SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
-
 import { resolveNewSessionOutcomeSlotStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -18,7 +16,6 @@ import { NewSessionLaunchApprovalNotice } from '../components/NewSessionLaunchAp
 import { bringsProjectFiles, ProjectFilesOutcomeChoice } from './ProjectFilesOutcomeChoice';
 import { RemoteWorkspaceAgentChoice } from './RemoteWorkspaceAgentChoice';
 import { RemoteWorkspaceProviderMark } from './RemoteWorkspaceProviderMark';
-import { describeRetainedCopy } from './remoteWorkspacePlacementPresentation';
 import type { SessionIsolationOutcome } from './sessionIsolationOutcome';
 
 export function SessionIsolationOutcomeLine(
@@ -43,8 +40,6 @@ export function SessionIsolationOutcomeLine(
       <SessionIsolationOutcomeContent {...props} outcome={outcome} />
       {outcome.copy ? <OutcomeRow testID={`${props.testID ?? 'session-isolation-outcome'}.copy`}
         glyph={outcome.copy.glyph} text={outcome.copy.text} link={null} /> : null}
-      {outcome.kind === 'remote' && outcome.existingCopy
-        ? <ExistingCopyRow testID={props.testID ?? 'session-isolation-outcome'} fact={outcome.existingCopy.fact} /> : null}
     </>
   ) : null;
   // Keep the Agent choice's clearance reserved for remote workspaces.
@@ -53,22 +48,6 @@ export function SessionIsolationOutcomeLine(
   return props.reserveSpace
     ? <View testID="session-isolation-outcome-slot" style={[styles.slot, remote ? styles.slotWithControl : null]}>{content}</View>
     : content;
-}
-
-/** The answer comes after the first paint: the longest sentence holds its place unseen, so the composer never moves. */
-function ExistingCopyRow(props: Readonly<{ testID: string; fact: SessionRetainedCopyFactV1 | null }>) {
-  return (
-    <View>
-      <View style={styles.placeholder} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        <OutcomeRow testID={`${props.testID}.place-for-copy`} glyph="copy" text={describeRetainedCopy({ localChangeCount: 999 })} link={null} />
-      </View>
-      {props.fact === null ? null : (
-        <View style={styles.overPlaceholder}>
-          <OutcomeRow testID={`${props.testID}.existing-copy`} glyph="copy" text={describeRetainedCopy(props.fact)} link={null} />
-        </View>
-      )}
-    </View>
-  );
 }
 
 function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof SessionIsolationOutcomeLine>, 'outcome'> & Readonly<{
@@ -91,7 +70,7 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
         agent={remote.agent} onSelect={remote.onSelectAgent} controllerAgent={remote.controllerAgent ?? 'unknown'} />
     ) : undefined;
     return <OutcomeRow testID={testID} glyph={description.glyph} mark={mark} lead={agentChoice} wrapsAfterLead
-      text={description.text} holdsPlaceFor={outcome.existingCopy?.otherOutcome} link={null} />;
+      text={description.text} link={null} />;
   }
   const sandboxRow = (projectFiles: typeof props.projectFiles, text: (syncsBothWays: boolean) => string,
     link: Readonly<{ label: string; onPress: () => void }> | null) => {
@@ -186,8 +165,6 @@ export function OutcomeRow(
      * the control and wraps there, so switching the choice never moves it beside or under the control.
      */
     wrapsAfterLead?: boolean;
-    /** What the sentence may still become: the taller of the two keeps the line's height, so a late answer moves nothing. */
-    holdsPlaceFor?: string;
     glyph: IconName;
     mark?: React.ReactNode;
     warning?: boolean;
@@ -195,7 +172,6 @@ export function OutcomeRow(
   }>,
 ) {
   const { theme } = useUnistyles();
-  const holds = props.holdsPlaceFor !== undefined;
   return (
     <View
       testID={props.testID}
@@ -210,18 +186,15 @@ export function OutcomeRow(
           sbx-outcome: sentence left, action right, on a phone too), so a narrow field (a workflow's Machine) never
           drops the sentence under a lone mark or the action onto a line of its own. */}
       <View style={styles.body}>
-        <View style={[styles.sentence, holds ? styles.sentenceHolding : null]}>
+        <View style={styles.sentence}>
           {props.lead}
           {/* After a verb phrase the sentence keeps one line (lab sbx-outcome phone). Alone it wraps whole: a status
               sentence (an offline Machine's) is never cut mid-sentence (WF-ACCEPT-1118B item 7). */}
-          <Text style={[props.warning ? styles.warning : styles.text, props.lead && props.wrapsAfterLead ? styles.ownLine : null,
-            holds ? styles.holding : null]}
+          <Text style={[props.warning ? styles.warning : styles.text, props.lead && props.wrapsAfterLead ? styles.ownLine : null]}
             {...(props.lead && !props.wrapsAfterLead ? { numberOfLines: 1 } : {})}
             {...(typeof props.text === 'string' ? { accessibilityLabel: props.text } : {})}>
             {props.text}
           </Text>
-          {holds ? <Text style={[styles.text, styles.holding, styles.held]} aria-hidden accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants">{props.holdsPlaceFor}</Text> : null}
         </View>
         {props.link ? (
           <View style={styles.link}>
@@ -242,8 +215,6 @@ export function OutcomeRow(
 const styles = StyleSheet.create((theme) => ({
   slot: resolveNewSessionOutcomeSlotStyle(theme),
   slotWithControl: { minHeight: COMPACT_SEGMENTED_TRACK_PX + theme.space.s8 },
-  placeholder: { opacity: 0 },
-  overPlaceholder: { position: 'absolute', top: 0, left: 0, right: 0 },
   row: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -273,10 +244,6 @@ const styles = StyleSheet.create((theme) => ({
   // A folder path has no spaces to wrap at: without the maximum it widens the line past a phone's edge.
   text: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1, maxWidth: '100%' },
   ownLine: { flexBasis: '100%' },
-  // Both sentences lie on the same line box, one over the other, and the taller one sets its height.
-  sentenceHolding: { flexGrow: 1, flexBasis: 0, flexWrap: 'nowrap', alignItems: 'flex-start', columnGap: 0 },
-  holding: { width: '100%', flexShrink: 0 },
-  held: { marginStart: '-100%', opacity: 0 },
   warning: {
     ...Typography.variant('meta'),
     color: theme.colors.state.warning.textForeground,

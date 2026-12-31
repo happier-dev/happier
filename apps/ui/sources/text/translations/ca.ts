@@ -9002,9 +9002,6 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         `Sincronitza ${path} en un sentit cap a una còpia a ${machine}`,
       outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
         `Sincronitza ${path} en tots dos sentits amb una còpia a ${machine}`,
-      outcomeExistingCopy: ({ path, machine }: { path: string; machine: string }) =>
-        `Continua a la teva còpia de ${path} a ${machine}; tu revises què torna`,
-      existingCopyMayDiffer: 'Pot diferir de l’origen',
     },
         ghCliBanner: { title: 'CLI de GitHub', install: 'Instal·la', update: 'Actualitza', reinstall: 'Reinstal·la' },
         ghCliInstallModal: { installTitle: 'Vols instal·lar el CLI de GitHub?', updateTitle: 'Vols actualitzar el CLI de GitHub?', reinstallTitle: 'Vols reinstal·lar el CLI de GitHub?', description: 'Després de confirmar-ho, s’instal·la la dependència opcional del CLI de GitHub que fan servir els fluxos de control de versions de GitHub.' },

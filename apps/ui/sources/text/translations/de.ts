@@ -9507,9 +9507,6 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           `Synchronisiert ${path} einseitig in eine Kopie auf ${machine}`,
         outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
           `Synchronisiert ${path} beidseitig mit einer Kopie auf ${machine}`,
-        outcomeExistingCopy: ({ path, machine }: { path: string; machine: string }) =>
-          `Macht in deiner Kopie von ${path} auf ${machine} weiter; du prüfst, was zurückkommt`,
-        existingCopyMayDiffer: 'Kann von der Quelle abweichen',
       },
       terminalHostUnavailableTitle: "Terminal-Host nicht verfügbar",
       terminalHostUnavailableBody: ({ host }: { host: string }) => `Installiere oder aktualisiere ${host} und starte dessen Server auf diesem Rechner neu, oder wähle einen anderen Terminal-Host. Dein Entwurf bleibt erhalten.`,

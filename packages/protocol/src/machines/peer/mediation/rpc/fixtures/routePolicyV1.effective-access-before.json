@@ -383,7 +383,6 @@
   ["daemon.sessionRunner.restart.confirmedBackground","use"],
   ["daemon.sessionRunner.restart.v2","use"],
   ["daemon.sessionCreation.directoryPreflight.v1","use"],
-  ["daemon.sessionCreation.retainedCopyLookup.v1","custodian_only"],
   ["spawn-happy-session","custodian_only"],
   ["spawn-happy-session.provider-safe.v1","custodian_only"],
   ["session.spawnNew","custodian_only"],

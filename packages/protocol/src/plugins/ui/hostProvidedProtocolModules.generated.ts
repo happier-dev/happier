@@ -3135,7 +3135,6 @@ import * as m3130 from '../../sessions/creation/sessionProjectFilesOpenV1.js';
 import * as m3131 from '../../sessions/creation/sessionProjectFilesSourceV1.js';
 import * as m3132 from '../../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
 import * as m3133 from '../../sessions/creation/sessionRequesterBootstrapV1.js';
-import * as m3134 from '../../sessions/creation/sessionRetainedCopyLookupV1.js';
 import * as m3135 from '../../sessions/creation/sessionRetainedCopyV1.js';
 import * as m3136 from '../../sessions/creation/sessionServerStartV1.js';
 import * as m3137 from '../../sessions/creation/sessionSetupBodyV1.js';
@@ -7173,7 +7172,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/sessions/creation/sessionProjectFilesSourceV1': async () => m3131,
     '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapSchemasV1': async () => m3132,
     '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1': async () => m3133,
-    '@happier-dev/protocol/sessions/creation/sessionRetainedCopyLookupV1': async () => m3134,
     '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1': async () => m3135,
     '@happier-dev/protocol/sessions/creation/sessionServerStartV1': async () => m3136,
     '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1': async () => m3137,

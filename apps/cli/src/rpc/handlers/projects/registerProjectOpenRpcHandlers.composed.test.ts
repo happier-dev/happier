@@ -11,6 +11,8 @@ import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows
 import { createProjectAccountSnapshotMutation, getActiveProjectAccountRowsSnapshot, readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import type { RpcHandlerContext } from '@/api/rpc/types';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc/errors';
 import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncTargetBootstrapPrepareV1Schema, WorkspaceSyncTargetBootstrapReleaseV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -222,18 +224,17 @@ function register(method: string = RPC_METHODS.PROJECTS_OPEN, runtime?: ProjectO
 }
 
 describe('Project Open RPC', () => {
-  it('serves only the installed requester retained-copy preview', async () => {
-    const readRetainedCopyPreview = vi.fn(async () => ({ kind: 'none' } as const));
-    const handler = register(RPC_METHODS.DAEMON_SESSION_CREATION_RETAINED_COPY_LOOKUP, {
-      serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine', accountId: 'account-a',
-      readCredentials: async () => null, readRetainedCopyPreview,
+  it('answers an older App’s retained-copy call with the ordinary missing-method response', async () => {
+    const target = { serverId: 'srv_test_home', machineId: 'machine' };
+    const rpc = new RpcHandlerManager({ scopePrefix: target.machineId, scopeKind: 'machine', encryptionMode: 'plain', logger: () => {} });
+    registerProjectOpenRpcHandlers(rpc, { ...target,
+      runtime: { ...target, serverHttpBaseUrl: 'https://home.example', accountId: 'account-a',
+        readCredentials: async () => null },
     });
-    const sourceWorkspace = { serverId: 'srv_test_home', machineId: 'source', workspaceId: 'project', rootPath: '/project' };
-    expect(await handler({ requesterAccountId: 'account-a', sourceWorkspace })).toEqual({ kind: 'none' });
-    expect(readRetainedCopyPreview).toHaveBeenCalledOnce();
-    expect(await handler({ requesterAccountId: 'other-account', sourceWorkspace })).toEqual({ kind: 'not_known' });
-    expect(await handler({ requesterAccountId: 'account-a', sourceWorkspace: { ...sourceWorkspace, rootPath: 7 } })).toEqual({ kind: 'not_known' });
-    expect(readRetainedCopyPreview).toHaveBeenCalledOnce();
+    const request = { requesterAccountId: 'account-a',
+      sourceWorkspace: { serverId: target.serverId, machineId: 'source', workspaceId: 'project', rootPath: '/project' } };
+    await expect(rpc.invokeLocal('daemon.sessionCreation.retainedCopyLookup.v1', request))
+      .resolves.toEqual({ error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
   });
 
   beforeEach(async () => {

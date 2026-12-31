@@ -9886,9 +9886,6 @@ const enNewSession = {
       `Syncs ${path} one way into a copy on ${machine}`,
     outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
       `Syncs ${path} both ways with a copy on ${machine}`,
-    outcomeExistingCopy: ({ path, machine }: { path: string; machine: string }) =>
-      `Continues in your copy of ${path} on ${machine}; you review what comes back`,
-    existingCopyMayDiffer: 'May differ from the source',
   },
   terminalHostUnavailableTitle: 'Terminal host unavailable',
   terminalHostUnavailableBody: ({ host }: { host: string }) =>

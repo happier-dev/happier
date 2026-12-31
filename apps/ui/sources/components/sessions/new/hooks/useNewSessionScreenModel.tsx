@@ -87,7 +87,6 @@ import { useNewSessionPlacementSessions } from '@/components/sessions/new/hooks/
 import { SameFolderWorktreeHint } from '@/components/sessions/new/components/SameFolderWorktreeHint';
 import { OutcomeRow } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
 import { readSelectedManagedProject, useNewSessionProjectFilesPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement';
-import { useNewSessionRetainedCopyLookup } from '@/components/sessions/new/hooks/screenModel/useNewSessionRetainedCopyLookup';
 import { useCurrentProjectedAgentCapabilities } from '@/agents/hooks/useCurrentProjectedAgentCapabilities';
 import { supportsAgentControllerWorkspace } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import { useNewSessionPlacementMachines } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementMachines';
@@ -3001,16 +3000,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         agentEnvironmentSelected: cloudSelected,
     });
     const { sessionPlacement } = projectFilesPlacement;
-    const retainedCopySource = readSessionPlacementProjectFilesV1(sessionPlacement).projectFilesSource;
-    const retainedCopySourceWorkspace = retainedCopySource && 'workspace' in retainedCopySource
-        ? retainedCopySource.workspace : null;
-    const retainedCopyLookup = useNewSessionRetainedCopyLookup({
-        machineId: selectedMachineId,
-        binding: temporaryComputerTargetBinding,
-        sourceWorkspace: retainedCopySourceWorkspace,
-        enabled: !cloudSelected && projectFilesPlacement.projectFilesOverride?.kind !== 'none'
-            && retainedCopySourceWorkspace !== null,
-    });
     const newSessionComposerFileScope = React.useMemo(() => cloudSelected ? null : resolveNewSessionFileSuggestionScope({
         targetServerId, selectedMachineId, selectedMachineHomeDir, selectedPath, sessionPlacement,
     }), [cloudSelected, selectedMachineHomeDir, selectedMachineId, selectedPath, sessionPlacement, targetServerId]);
@@ -6728,7 +6717,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineOnline: selectedMachineOnline,
     } : null, [cloudSelected, managedMachineSelection, modelSurfacePresented, previewCrew?.needs, previewCrewId, selectedMachineId,
         selectedMachineOnline, startingAgentId, startingAgentName, temporaryComputerTargetScope]);
-    return { sessionStartComposerSources, taskInputPlaceholder, projectSetup, startNeeds, retainedCopyLookup, ...buildNewSessionScreenVariantModel({
+    return { sessionStartComposerSources, taskInputPlaceholder, projectSetup, startNeeds, ...buildNewSessionScreenVariantModel({
         creationReview: { draft: effectiveCurrentAuthoringDraft, serverId: targetServerId ?? null, teamCredentialPresentation,
             inheritedConsequence: inheritedTeamVisibility?.notice },
         spaceMembership: organizationPlacementState.spaceMembership,
@@ -6748,7 +6737,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             projectFilesOverride: projectFilesPlacement.projectFilesOverride,
             projectFilesOutcome: projectFilesPlacement.projectFilesOutcome,
             onProjectFilesChange: projectFilesPlacement.onProjectFilesChange,
-            retainedCopyLookup,
             placementPreset: managedMachineSelection?.selection.kind === 'preset' ? { presetId: managedMachineSelection.selection.id,
                 name: readManagedMachineSelectionName(managedMachineSelection) } : null,
             remoteWorkspace: remoteWorkspacePlacement.outcome,

@@ -1,5 +1,3 @@
-import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
-import type { SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
 import type { AgentSessionCloudLaunchV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import type { AgentControllerWorkspaceSupport } from '@/agents/backendCatalog/currentAgentCapabilities';
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -95,16 +93,8 @@ export function formatRemoteWorkspaceChipLabel(input: Readonly<{
     return input.workspaceName?.trim() || null;
 }
 
-/** What an existing copy holds. Its freshness can't be proven, and its folder name is a digest nobody could read. */
-export function describeRetainedCopy(copy: Pick<SessionRetainedCopyFactV1, 'localChangeCount'>): string {
-    return joinHappierFacts(t('newSession.remoteWorkspaceWhere.existingCopyMayDiffer'),
-        copy.localChangeCount === null ? null : t('projects.localChanges.filesNotCommitted', { count: copy.localChangeCount }));
-}
-
 /** Consequence sentence and glyph for the closed outcome line under a remote workspace composer. */
-export function describeRemoteWorkspaceOutcome(input: RemoteWorkspaceOutcomeProps,
-    /** Copy once goes on in the copy the controller already holds. */
-    inExistingCopy = false): Readonly<{
+export function describeRemoteWorkspaceOutcome(input: RemoteWorkspaceOutcomeProps): Readonly<{
     text: string;
     glyph: IconName;
 }> | null {
@@ -157,9 +147,7 @@ export function describeRemoteWorkspaceOutcome(input: RemoteWorkspaceOutcomeProp
         };
     }
     return {
-        text: inExistingCopy
-            ? t('newSession.remoteWorkspaceWhere.outcomeExistingCopy', { path: input.rootPath, machine: input.controllerName })
-            : workspace
+        text: workspace
             ? t('newSession.remoteWorkspaceWhere.outcomeCopyOnce', {
                 path: input.rootPath,
                 workspace,
