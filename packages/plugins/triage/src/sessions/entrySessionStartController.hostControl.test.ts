@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PluginUiOpenNewSessionRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { createTriageEntrySessionStartController, type TriageStartHostV1, type TriageEntrySessionStartRequestV1 } from './entrySessionStartController.js';
 import { TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, TriageStartEntrySessionInputV1Schema } from '../actions/entrySessionProtocol.js';
 import { TriageRunConfiguredActionInputV1Schema } from '../actions/configuredActionRunProtocol.js';
@@ -82,11 +83,13 @@ describe('Session start host-control preparation', () => {
     });
 
     it.each([
-        { folders: 1, pageOwned: { title: 'Fix #7' }, placement: { directory: '/test/workspace-0' }, directoryIntent: undefined },
-        { folders: 2, pageOwned: { title: 'Fix #7', placeOpen: true }, placement: { directory: '/test/workspace-0' }, directoryIntent: undefined },
-        { folders: 0, pageOwned: { title: 'Fix #7', placeOpen: true }, placement: undefined, directoryIntent: { kind: 'managed' } },
-    ] as const)('says that the place is still open in the page\'s own field only when $folders folders leave it open', async ({ folders, pageOwned, placement, directoryIntent }) => {
-        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>().mockResolvedValue(undefined);
+        { folders: 1, pageOwned: { title: 'Fix #7' }, placement: { directory: '/test/workspace-0' }, query: 'saved' },
+        { folders: 2, pageOwned: { title: 'Fix #7', placeOpen: true }, placement: { directory: '/test/workspace-0' }, query: 'repository' },
+        { folders: 0, pageOwned: { title: 'Fix #7', placeOpen: true }, placement: undefined, query: 'repository' },
+    ] as const)('opens Fix with a valid checkout seed and scopes the picker when $folders folders leave the place open', async ({ folders, pageOwned, placement, query }) => {
+        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>(async seed => {
+            PluginUiOpenNewSessionRequestV1Schema.parse(seed);
+        });
         const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' } as const;
         const executeAction: TriageStartHostV1['executeAction'] = async (action) => {
             if (action === TRIAGE_PROJECTS_LIST_ACTION_ID_V1) return { items: Array.from({ length: folders }, (_, index) => ({
@@ -106,12 +109,15 @@ describe('Session start host-control preparation', () => {
                 ...request, entryRef: testkitEntryRef({ kindId: 'issue' }), repository, pageOwned: { title: 'Fix #7' },
                 action: applyTriageActionLaunchModeV1({ ...request.action, profileId: 'existing-checkout' }, 'review')!,
             });
-            await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
-            expect(openNewSession.mock.calls[0]?.[0].pageOwned).toEqual(pageOwned);
-            // Never the last folder used: it can belong to another repository.
+            await vi.waitFor(() => {
+                expect(openNewSession).toHaveBeenCalledOnce();
+                expect(owner.getSnapshot().phase).toEqual({ kind: 'idle' });
+            });
             const seed = openNewSession.mock.calls[0]?.[0];
+            expect(seed?.pageOwned).toEqual(pageOwned);
+            expect(seed?.checkoutIntent).toBe('reuseWorkspace');
             expect(seed?.placement).toEqual(placement && expect.objectContaining(placement));
-            expect(seed?.directoryIntent).toEqual(directoryIntent);
+            expect(seed?.projectQuery).toEqual(query === 'repository' ? { kind: query, repository } : { kind: query });
         } finally { owner.dispose(); }
     });
 

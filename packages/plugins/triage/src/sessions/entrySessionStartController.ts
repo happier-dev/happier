@@ -1230,11 +1230,14 @@ export function createTriageEntrySessionStartController(
                     placeOpen = launchDirectory === undefined,
                 ) => {
                     setPhase(CHOOSING);
-                    // When the place must be asked, the field offers one of this repository's own folders, or none:
-                    // its last folder can belong to another repository.
+                    // Suggest a reachable match without requiring the person to use it.
                     const asksRepositoryPlace = placementForDraft === null && placement?.kind === 'prefill'
                         && request.repository !== undefined && action.workspaceMode === 'repository';
                     const suggested = asksRepositoryPlace ? placement.candidates.find(candidate => candidate.reachable) : undefined;
+                    const draftProjectQuery = placeOpen && action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1
+                        && action.workspaceMode === 'repository' && request.repository !== undefined
+                        ? { kind: 'repository' as const, repository: request.repository }
+                        : projectQuery;
                     const composerIntent = composes || useTaskDefault ? taskIntent : undefined;
                     const taskComposer = composerIntent === 'fix' ? 'instructions' : composerIntent === 'ask' ? 'question' : undefined;
                     // The page's own field asks what should be done, so the shipped instruction doesn't answer it beforehand.
@@ -1257,8 +1260,7 @@ export function createTriageEntrySessionStartController(
                         ...(permissionMode === undefined ? {} : { permissionMode }),
                         checkoutIntent: checkout,
                         placement: suggested === undefined ? placementForDraft : readTriageActionExecutionPlacementV1({ kind: 'launch', candidate: suggested }),
-                        ...(asksRepositoryPlace && suggested === undefined ? { directoryIntent: { kind: 'managed' as const } } : {}),
-                        matchedCandidates: placementCandidates, projectQuery,
+                        matchedCandidates: placementCandidates, projectQuery: draftProjectQuery,
                         signal: selectionLifetime.signal,
                         isCurrent: () => !retired.current,
                     });
