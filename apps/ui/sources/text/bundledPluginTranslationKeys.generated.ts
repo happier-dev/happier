@@ -12112,11 +12112,15 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.handover.version'
     | 'plugins.triage.tasks.hideDone'
     | 'plugins.triage.tasks.hold.allow'
+    | 'plugins.triage.tasks.hold.allowNotice'
+    | 'plugins.triage.tasks.hold.allowNoticeFailed'
+    | 'plugins.triage.tasks.hold.notifyLead'
     | 'plugins.triage.tasks.hold.pause'
     | 'plugins.triage.tasks.hold.reason'
     | 'plugins.triage.tasks.hold.running'
     | 'plugins.triage.tasks.hold.shared'
     | 'plugins.triage.tasks.hold.startDisabled'
+    | 'plugins.triage.tasks.hold.theLead'
     | 'plugins.triage.tasks.hold.title'
     | 'plugins.triage.tasks.hold.with'
     | 'plugins.triage.tasks.hold.working.one'
@@ -12373,12 +12377,16 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.steps.asked'
     | 'plugins.triage.tasks.steps.askedYou'
     | 'plugins.triage.tasks.steps.done'
+    | 'plugins.triage.tasks.steps.doneBy'
     | 'plugins.triage.tasks.steps.earlier'
     | 'plugins.triage.tasks.steps.returned'
     | 'plugins.triage.tasks.steps.took'
     | 'plugins.triage.tasks.steps.wasAsked'
     | 'plugins.triage.tasks.steps.youAdded'
     | 'plugins.triage.tasks.steps.youAsked'
+    | 'plugins.triage.tasks.steps.youDone'
+    | 'plugins.triage.tasks.steps.youSaved'
+    | 'plugins.triage.tasks.steps.youSavedWith'
     | 'plugins.triage.tasks.steps.youTook'
     | 'plugins.triage.tasks.steps.youWereAsked'
     | 'plugins.triage.tasks.taskTitle'
@@ -24819,11 +24827,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.handover.version",
   "plugins.triage.tasks.hideDone",
   "plugins.triage.tasks.hold.allow",
+  "plugins.triage.tasks.hold.allowNotice",
+  "plugins.triage.tasks.hold.allowNoticeFailed",
+  "plugins.triage.tasks.hold.notifyLead",
   "plugins.triage.tasks.hold.pause",
   "plugins.triage.tasks.hold.reason",
   "plugins.triage.tasks.hold.running",
   "plugins.triage.tasks.hold.shared",
   "plugins.triage.tasks.hold.startDisabled",
+  "plugins.triage.tasks.hold.theLead",
   "plugins.triage.tasks.hold.title",
   "plugins.triage.tasks.hold.with",
   "plugins.triage.tasks.hold.working.one",
@@ -25080,12 +25092,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.steps.asked",
   "plugins.triage.tasks.steps.askedYou",
   "plugins.triage.tasks.steps.done",
+  "plugins.triage.tasks.steps.doneBy",
   "plugins.triage.tasks.steps.earlier",
   "plugins.triage.tasks.steps.returned",
   "plugins.triage.tasks.steps.took",
   "plugins.triage.tasks.steps.wasAsked",
   "plugins.triage.tasks.steps.youAdded",
   "plugins.triage.tasks.steps.youAsked",
+  "plugins.triage.tasks.steps.youDone",
+  "plugins.triage.tasks.steps.youSaved",
+  "plugins.triage.tasks.steps.youSavedWith",
   "plugins.triage.tasks.steps.youTook",
   "plugins.triage.tasks.steps.youWereAsked",
   "plugins.triage.tasks.taskTitle",
