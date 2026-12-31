@@ -73,7 +73,7 @@ describe('visitor round Actions at the Home', () => {
     });
     afterAll(async () => { await sqlite?.close(); });
 
-    it.each(['stop', 'legacy_cancel', 'newer_split', 'before_switch', 'keep', 'retry_stop', 'team_sign_in', 'machine_loss', 'paused_keep', 'own_machine', 'foreign_machine', 'before_deadline', 'after_deadline'] as const)(
+    it.each(['stop', 'legacy_cancel', 'newer_split', 'before_switch', 'keep', 'retry_stop', 'ends_during_stop', 'team_sign_in', 'machine_loss', 'paused_keep', 'own_machine', 'foreign_machine', 'before_deadline', 'after_deadline'] as const)(
         'keeps live serving consistent across the exact allocation (%s)', async scenario => {
         const openHome = async () => {
             const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -337,6 +337,23 @@ describe('visitor round Actions at the Home', () => {
                 expect(await visit('after-machine-loss-stop')).toMatchObject({ versionId: original.id });
                 return;
             }
+            if (scenario === 'ends_during_stop') {
+                const active = await pausedRun(round.stop, await createMachine(), true);
+                await createRoot(active.id);
+                // Its computer reports the end while the Home still writes the visitors' change.
+                await db.$executeRawUnsafe(`CREATE TRIGGER fixture_run_end AFTER UPDATE ON "DeploymentVersion" BEGIN
+                    UPDATE "AutomationRun" SET state = 'cancelled', revision = revision + 1 WHERE id = '${active.id}'; END`);
+                try {
+                    await expect(stopRun(active)).resolves.toMatchObject({
+                        run: { state: 'cancelled', availability: { cancel: false } }, onStop: { status: 'confirmed' },
+                    });
+                } finally {
+                    await db.$executeRawUnsafe('DROP TRIGGER fixture_run_end');
+                }
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: active.id }, select: { workflowOnStop: true } }))
+                    .toEqual({ workflowOnStop: null });
+                return;
+            }
             if (scenario === 'retry_stop') {
                 const unavailable = observeSqliteRequests({ before: request => {
                     if (request.model === 'DeploymentVersion' && request.action === 'updateMany') {
@@ -357,9 +374,13 @@ describe('visitor round Actions at the Home', () => {
                     headers: { authorization: `Bearer ${ownerToken}` }, payload: { operation: 'wait', runId: run.id } });
                 expect(reopened.statusCode, reopened.body).toBe(200);
                 expect(reopened.json()).toMatchObject({ run: { state: 'cancelled', availability: { cancel: true } } });
-                await expect(stopRun(run)).resolves.toMatchObject({
+                // An App that already holds the ended Run takes this answer only when it is newer.
+                const held = reopened.json().run.revision;
+                const confirmed = await stopRun(run);
+                expect(confirmed).toMatchObject({
                     run: { state: 'cancelled', availability: { cancel: false } }, onStop: { status: 'confirmed' },
                 });
+                expect(confirmed.run.revision).toBeGreaterThan(held);
                 expect((await list()).revision).toBe(running.revision + 1);
                 const retained = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { workflowOnStop: true } });
                 expect(retained.workflowOnStop).toBeNull();

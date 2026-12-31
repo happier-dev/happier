@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { BrokerDataViewSealedReadingV1Schema, projectBrokerDataViewReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
@@ -5498,6 +5499,25 @@ export async function settleStoppedWorkflowRunsOnMachineOffline(machineId: strin
     }
 }
 
+/** The Run may have ended while the Action ran. Only a newer address, recorded by a later step, stays. */
+async function clearWorkflowRunOnStopInTx(tx: Tx, { runId, accountId, onStop }: Readonly<{
+    runId: string; accountId: string; onStop: ReturnType<typeof readWorkflowRunOnStop>;
+}>) {
+    const current = await tx.automationRun.findFirst({ where: { id: runId, accountId }, select: { revision: true, state: true, workflowOnStop: true } });
+    if (!current || !isDeepStrictEqual(readWorkflowRunOnStop(current.workflowOnStop), onStop)) return null;
+    // An ended Run can't be stopped again from here on: readers of this revision have to see that. A running one says so with its end.
+    const ended = current.state === "cancelled";
+    const cleared = await tx.automationRun.updateMany({
+        where: { id: runId, accountId, revision: current.revision },
+        data: { workflowOnStop: prismaRuntime.DbNull, ...(ended ? { revision: { increment: 1 } } : {}) },
+    });
+    if (cleared.count !== 1 || !ended) return null;
+    const row = await tx.automationRun.findUniqueOrThrow({ where: { id: runId }, select: workflowRunSelect });
+    await markWorkflowRunChangedTx(tx, accountId, runId, undefined, false, { summaryChanged: true, attentionChanged: false },
+        { prefetchedRun: row as WorkflowRunFullRow, skipLifecycleAdmission: true });
+    return await projectRunInTx(tx, row as WorkflowRunProjectionRow, accountId);
+}
+
 /** Stop using the caller's existing Run edit authority. */
 export async function cancelWorkflowRun({
     accountId, runId, expectedRevision, authentication, stopAuthentication, lifecyclePoolSelections,
@@ -5510,7 +5530,7 @@ export async function cancelWorkflowRun({
         const onStop = readWorkflowRunOnStop(stopped.row.workflowOnStop);
         return { run: await projectRunInTx(tx, stopped.row, access.ownerAccountId,
             'invocationAttention' in stopped ? stopped.invocationAttention : undefined), intent: stopped.intent,
-            onStop, revision: stopped.row.revision, requesterAccountId: access.ownerAccountId };
+            onStop, requesterAccountId: access.ownerAccountId };
     }, workflowRunCancellationTransaction);
     const onStop = stopped.onStop ? await executeWorkflowRunOnStop(
         stopped.requesterAccountId, stopped.onStop, accountId === stopped.requesterAccountId ? stopAuthentication : undefined,
@@ -5518,14 +5538,9 @@ export async function cancelWorkflowRun({
     let run = stopped.run;
     if (stopped.onStop && (onStop?.status === 'confirmed' || (onStop?.status === 'refused' && stopped.intent === 'cancelled'))) {
         try {
-            // Recording a new address advances this revision in its admission transaction.
-            const cleared = await db.automationRun.updateMany({
-                where: { id: runId, accountId: stopped.requesterAccountId, revision: stopped.revision },
-                data: { workflowOnStop: prismaRuntime.DbNull },
-            });
-            if (cleared.count === 1 && run.state === "cancelled") run = { ...run, availability: deriveWorkflowRunAvailability({
-                state: run.state, workflowCustodyState: run.workflowCustodyState, hasExecution: run.availability.inspectExecution,
-            }) };
+            const settled = await inTx(tx => clearWorkflowRunOnStopInTx(tx, { runId, accountId: stopped.requesterAccountId,
+                onStop: stopped.onStop }), workflowRunCancellationTransaction);
+            if (settled) run = settled;
         } catch (error) {
             log({ module: 'workflows', runId, errorName: error instanceof Error ? error.name : 'unknown' });
         }
