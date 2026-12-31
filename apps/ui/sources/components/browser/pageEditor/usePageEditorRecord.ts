@@ -3,7 +3,7 @@ import { useReducer } from 'react';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { PageEditorSessionError, type PreparePageEditorDraft } from '@/sync/domains/browser/pageEdits/sessionBinding';
 import type { PageEditorRecord, PageEditorRecordDraft } from '@/sync/domains/browser/pageEdits/record';
-import type { PageEditorOperationResult, PageEditorPublishInput, PageEditorPublishState, PageEditorWhere } from '@/sync/domains/browser/pageEdits/types';
+import type { PageEditorOperationResult, PageEditorPublishInput, PageEditorPublishResult, PageEditorPublishState, PageEditorWhere } from '@/sync/domains/browser/pageEdits/types';
 import type { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
 
 export type PageEditorRecordBinding = Readonly<{ key: string; pageAddress: string; owner: PageEditorRecord }>;
@@ -109,18 +109,24 @@ export function usePageEditorRecord(source: DraftSource | undefined, binding: Pa
             publication: publication && { ...publication, where: draft.where, versions: publication.revision === revision ? draft.versions : null } } });
         return result;
     });
-    const publish = useEventCallback(async (input: PageEditorPublishInput): Promise<PageEditorOperationResult> => {
+    const publish = useEventCallback(async (input: PageEditorPublishInput): Promise<PageEditorPublishResult> => {
         if (!binding || !source) return unavailable;
         const { activeVersionId, versions } = source.getSnapshot();
         if (activeVersionId === 'today') return unavailable;
         const draft: PageEditorRecordDraft = { name: input.name, where, pageAddress: binding.pageAddress, versions };
+        if (input.compareWithToday) {
+            const result = await binding.owner.prepareComparison(current?.revision ?? null, draft, activeVersionId, input);
+            if (result.kind !== 'ok') return result;
+            return { kind: 'ok', comparison: { ...result.value, reopenStarted: () =>
+                isCurrent(source, binding.owner) ? reopen() : Promise.resolve({ kind: 'ok' }) } };
+        }
         const result = await binding.owner.publish(current?.revision ?? null, draft, activeVersionId, input);
         if (result.kind !== 'ok') return result;
         const { revision, publication } = result.value;
         if (isCurrent(source, binding.owner)) {
             hold(source, { record: { revision, name: input.name, draft, publication: publication ? { ...publication, versions, where } : null } });
         }
-        return input.compareWithToday ? { kind: 'ok', key: binding.key, revision } : { kind: 'ok' };
+        return { kind: 'ok' };
     });
     const turnOff = useEventCallback(async (): Promise<PageEditorOperationResult> => {
         if (!binding || !source || !current) return unavailable;

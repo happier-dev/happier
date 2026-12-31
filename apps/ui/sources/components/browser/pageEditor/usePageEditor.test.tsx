@@ -141,8 +141,8 @@ it('reopens the published private draft and preserves its publication when the s
         await act(async () => { hook.getCurrent().setWhere({ pattern: '/cart' }); });
         expect(hook.getCurrent().publishState).toMatchObject({ revision: 3, changedSince: true });
         await act(async () => {
-            await expect(hook.getCurrent().publish({ name: 'Checkout update', audience: 'share', share: 25, compareWithToday: true }))
-                .resolves.toEqual({ kind: 'ok', key: 'checkout-update', revision: 4 });
+            await expect(hook.getCurrent().publish({ name: 'Checkout update', audience: 'share', share: 25, compareWithToday: false }))
+                .resolves.toEqual({ kind: 'ok' });
         });
         expect(appliedShares).toEqual([25]);
     } finally { await hook.unmount(); }

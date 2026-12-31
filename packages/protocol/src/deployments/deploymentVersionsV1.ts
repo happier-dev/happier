@@ -247,13 +247,19 @@ const deploymentVersionOriginBinding = z.union([
     z.strictObject({ origin, deploymentId: identifier.describe('The active provider deployment reporting this built-in address.') }),
 ]);
 export type DeploymentVersionOriginBindingV1 = z.infer<typeof deploymentVersionOriginBinding>;
+const publicationFields = {
+    expectedRevision: revision.nullable(),
+    serving: DeploymentVersionPublicationV1Schema,
+    originDomains: z.array(deploymentVersionOriginBinding).optional(),
+    pageFiles: z.array(DeploymentPageVersionDraftV1Schema).optional(),
+};
+const startPublication = z.strictObject(publicationFields);
+export type DeploymentVersionStartPublicationV1 = z.infer<typeof startPublication>;
 export type DeploymentVersionSaveInputV1 = z.infer<typeof DeploymentVersionSaveInputV1Schema>;
 export const DeploymentVersionSaveActionInputV1Schema = z.object({
-    ...writeFields, expectedRevision: revision.nullable(), serving: DeploymentVersionPublicationV1Schema.optional(),
+    ...writeFields, ...publicationFields, serving: publicationFields.serving.optional(),
     content: contentRef.optional(), draft: DeploymentVersionDraftV1Schema.extend({ pageEditor: pageEditorActionDraft.optional() }).optional(),
-    originDomains: z.array(deploymentVersionOriginBinding).optional(),
     keepOnPurpose: z.boolean().optional(),
-    pageFiles: z.array(DeploymentPageVersionDraftV1Schema).optional(),
 }).strict().refine(value => !value.content || !value.draft, 'Use either a draft or an Artifact revision')
     .refine(value => !!(value.serving || value.content || value.draft || value.keepOnPurpose !== undefined), 'Supply published values, a preference or a private draft')
     .refine(value => !value.pageFiles || !!value.serving, 'Page files require a publication');
@@ -282,7 +288,11 @@ export const DeploymentVersionCountedResultsV1Schema = z.array(z.strictObject({
 export type DeploymentVersionCountedResultV1 = z.infer<typeof DeploymentVersionCountedResultsV1Schema>[number];
 export const DeploymentVersionStartInputV1Schema = z.object({
     ...writeFields, shares, ...testTiming, ruleId: identifier.optional(), counted: startCountedPlan.optional(),
-}).strict().refine(({ resultOnMs, endsAtMs }) => deploymentVersionOuterEndIsValidV1(resultOnMs, endsAtMs));
+    publication: startPublication.optional(),
+    content: contentRef.optional(),
+}).strict().refine(({ resultOnMs, endsAtMs }) => deploymentVersionOuterEndIsValidV1(resultOnMs, endsAtMs))
+    .refine(({ content, counted, publication }) => !content || (!counted && !!publication),
+        'Use a private content reference with an uncounted publication');
 export const DeploymentVersionPauseInputV1Schema = z.object({ ...writeFields, enrollmentPaused: z.boolean() }).strict();
 export const DeploymentVersionStopInputV1Schema = z.object({ ...writeFields, allocationRevision: revision.optional() }).strict();
 export const DeploymentVersionKeepInputV1Schema = z.object({ ...writeFields, versionId: identifier }).strict();

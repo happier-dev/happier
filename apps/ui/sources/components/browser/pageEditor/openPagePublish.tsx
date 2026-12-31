@@ -18,7 +18,7 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { shadowLevelStyle } from '@/shadowElevation';
-import type { PageEditor, PageEditorPublishInput, PageEditorWhere } from '@/sync/domains/browser/pageEdits/types';
+import type { PageEditor, PageEditorComparison, PageEditorPublishInput, PageEditorWhere } from '@/sync/domains/browser/pageEdits/types';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -53,7 +53,7 @@ type Props = Readonly<{
     /** Leads to where the Environment checks its addresses. */
     onCheckAddress: () => void;
     /** Comparing starts a test next: which shares, and what decides. */
-    onStartTest: (saved: Readonly<{ key: string; revision: number; share: number }>) => void;
+    onStartTest: (comparison: PageEditorComparison, share: number) => void;
     onClosed: () => void;
 }>;
 
@@ -105,7 +105,7 @@ function PublishSheet({ editor, pictures, path, address, name: givenName, flag, 
                 const text = presentPageEditorOperationFailure(result);
                 if (text) setNote({ text });
             }
-            else if (goesOn && result.key !== undefined) { onClose(); onStartTest({ key: result.key, revision: result.revision, share }); }
+            else if ('comparison' in result) { onClose(); onStartTest(result.comparison, share); }
             else { onClose(); if (result.key !== undefined) onPublished(result.key); }
         } finally { setBusy(false); }
     };

@@ -279,18 +279,48 @@ function settledCountedReading(reading: DeploymentVersionCountedResultV1, goal: 
     };
 }
 
+class DeploymentPublicationStartRefused extends Error {
+    constructor(readonly result: Extract<Awaited<ReturnType<typeof changeDeploymentVersionInTx>>, { error: string }>) {
+        super(result.error);
+    }
+}
+
 export async function changeDeploymentVersion(actor: string, authentication: DeploymentAuthentication, change: DeploymentVersionChange,
     signal = new AbortController().signal) {
     const pageFiles = new DeploymentWriteEffect<void>();
     const roundReading = new DeploymentWriteEffect<CountedRoundReading>();
     const nowMs = Date.now();
-    return pageFiles.run(() => inTx(tx => changeDeploymentVersionInTx(tx, actor, authentication, change, nowMs, pageFiles, roundReading, signal),
-        { isolationLevel: deploymentWriteIsolationLevel() }));
+    try {
+        return await pageFiles.run(() => inTx(async tx => {
+            const apply = (next: DeploymentVersionChange, deferPageFiles?: (write: () => void) => void) =>
+                changeDeploymentVersionInTx(tx, actor, authentication, next, nowMs, pageFiles, roundReading, signal, deferPageFiles);
+            if (change.kind !== 'start' || !change.input.publication) return apply(change);
+
+            const { environmentId, key, serverId, expectedRevision, publication, counted } = change.input;
+            if (expectedRevision !== (publication.expectedRevision ?? 0) + 1) return deploymentFailure('deployment_invalid');
+
+            let writeFiles: (() => void) | undefined;
+            const saved = await apply({ kind: 'save', input: {
+                environmentId, key, serverId, ...publication, content: counted?.content ?? change.input.content,
+            } }, write => { writeFiles = write; });
+            if ('error' in saved) throw new DeploymentPublicationStartRefused(saved);
+
+            const started = await apply(change);
+            if ('error' in started) throw new DeploymentPublicationStartRefused(started);
+            // Do not hand work to the external file store until both transitions have accepted.
+            writeFiles?.();
+            return started;
+        }, { isolationLevel: deploymentWriteIsolationLevel() }));
+    } catch (error) {
+        if (error instanceof DeploymentPublicationStartRefused) return error.result;
+        throw error;
+    }
 }
 
 export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authentication: DeploymentAuthentication,
     change: DeploymentVersionChange, nowMs = Date.now(), fileEffect = new DeploymentWriteEffect<void>(),
-    roundReading = new DeploymentWriteEffect<CountedRoundReading>(), signal = new AbortController().signal) {
+    roundReading = new DeploymentWriteEffect<CountedRoundReading>(), signal = new AbortController().signal,
+    deferPageFiles?: (write: () => void) => void) {
     const { serverId, environmentId, key, expectedRevision } = change.input;
     const publishesPage = change.kind === 'save' && change.input.serving?.versions.some(version => version.value.kind === 'page');
     if (publishesPage) {
@@ -380,8 +410,10 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
         preparedContent = prepared;
         if (pageFiles && (pageFiles.files.length || pageFiles.retained.length)) {
             const publication = pageFiles;
-            fileEffect.read(JSON.stringify([publication.files.map(file => file.filename), publication.retained]),
+            const write = () => fileEffect.read(JSON.stringify([publication.files.map(file => file.filename), publication.retained]),
                 () => storeDeploymentPageFiles(environmentId, publication));
+            if (deferPageFiles) deferPageFiles(write);
+            else write();
         }
     } else {
         if (!retained.success) return deploymentFailure('deployment_content_unavailable');
@@ -481,7 +513,8 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
             const activation = await admitHostedAnalyticsActivationInTx(tx, loaded.admission.owner, process.env);
             if (!activation.ok) return activation;
         }
-        if (requested.content) {
+        // A combined publication admits and attaches this same reference during Save.
+        if (requested.content && !(change.kind === 'start' && change.input.publication)) {
             const reference = { contentArtifactId: requested.content.artifactId,
                 contentHeaderVersion: requested.content.headerVersion, contentBodyVersion: requested.content.bodyVersion };
             const refusal = await admitDeploymentStoredContentInTx(tx, actor, loaded.admission.owner, reference, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1);

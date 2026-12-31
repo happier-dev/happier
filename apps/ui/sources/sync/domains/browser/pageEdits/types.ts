@@ -3,6 +3,7 @@ import type { DeploymentVersionDraftV1 } from '@happier-dev/protocol/deployments
 import type { DeploymentPageEditRevisionV1, DeploymentPagePartV1, DeploymentPageTargetV1 } from '@happier-dev/protocol/deployments/deploymentPageEditsV1';
 import type { DeploymentPageFileScope } from '@happier-dev/protocol/deployments/deploymentPageFileAddressesV1';
 import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
+import type { PageEditorPreparedComparison } from './record';
 import type { BrowserControlViewState } from '../control/state';
 
 export type PageEditorBrowserView = Pick<BrowserControlViewState,
@@ -152,6 +153,13 @@ export type PageEditorOperationResult =
     | Readonly<{ kind: 'changed'; failure?: ActionExecuteFailure }>
     | Readonly<{ kind: 'unavailable' }>;
 
+export type PageEditorComparison = PageEditorPreparedComparison & Readonly<{
+    reopenStarted: () => Promise<PageEditorOperationResult>;
+}>;
+export type PageEditorPublishResult = PageEditorOperationResult | Readonly<{
+    kind: 'ok'; key?: never; comparison: PageEditorComparison;
+}>;
+
 export type PageEditorResult = PageEditorOperationResult | Readonly<{ kind: 'differentPart' }>;
 export type PageEditorWriteReply = PageEditorResult | Readonly<{ kind: 'written'; text: string }>;
 
@@ -212,7 +220,7 @@ export type PageEditor = Readonly<{
     publishState: PageEditorPublishState;
     save: () => Promise<PageEditorOperationResult>;
     reopen: () => Promise<PageEditorOperationResult>;
-    publish: (input: PageEditorPublishInput) => Promise<PageEditorOperationResult>;
+    publish: (input: PageEditorPublishInput) => Promise<PageEditorPublishResult>;
     turnOff: () => Promise<PageEditorOperationResult>;
     tryEvent: (entryId: string) => Promise<PageEditorOperationResult>;
     say: (text: string) => Promise<Readonly<{ sessionId: string }>>;

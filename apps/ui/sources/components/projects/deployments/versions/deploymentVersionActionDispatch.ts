@@ -151,8 +151,13 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
             if (!prior.ok) return beforeWrite(prior.failure);
             return saveWithDraft({ environmentId, key, expectedRevision }, { ...privateCopy(prior.row), ...draft });
         },
-        async start({ counted, ...input }) {
-            if (!counted) return write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, input);
+        async start({ counted, privateDraft, ...input }) {
+            if (!counted) {
+                if (!input.publication || !privateDraft) return write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, input);
+                return withPrivateContent(input.environmentId, privateDraft, true, ({ content }) => content
+                    ? write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { ...input, content })
+                    : refusal('deployment_content_unavailable'));
+            }
             if (!lifetime?.isCurrent() || !context || !projectSourceId) return refusal('action_account_scope_changed');
             if ('ok' in counted.privateDraft) return beforeWrite(privateDraftFailure(counted.privateDraft));
             const { decision, comparison, measures } = counted.plan;

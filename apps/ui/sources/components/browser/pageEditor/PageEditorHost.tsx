@@ -7,8 +7,9 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
 import { buildDeploymentInsightsHref, deploymentInsightsPath } from '@/components/projects/deployments/deploymentInsightsNavigation';
 import { buildNewFlagStartHref } from '@/components/projects/deployments/versions/newChange/newFlagStart';
+import { projectDeploymentVersionReadRow } from '@/components/projects/deployments/versions/deploymentVersionReadRow';
 import { openTestStart } from '@/components/projects/deployments/versions/openTestStart';
-import { useDeploymentChanges, useDeploymentVersionActions } from '@/components/projects/deployments/versions/useDeploymentVersions';
+import { createDeploymentVersionActions } from '@/components/projects/deployments/versions/deploymentVersionActionDispatch';
 import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { useProjectPageBack } from '@/components/projects/detail/projectPageBack';
 import { useSideChatLauncherAway } from '@/components/sessions/sideChat/sideChatLauncherReserve';
@@ -18,7 +19,7 @@ import { useRetainedPresentationSlotVisible } from '@/components/ui/presentation
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { PageEditorSessionError } from '@/sync/domains/browser/pageEdits/sessionBinding';
-import type { PageEditorOperationResult, PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
+import type { PageEditorComparison, PageEditorOperationResult, PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
@@ -109,8 +110,7 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
     const { serverId } = lifetime.scope;
     const router = useRouter();
     const openApproval = (approvalId: string) => router.pushRetainingCurrent(buildApprovalHref(approvalId, serverId));
-    /** A saved comparison opens its start once the Environment has it. */
-    const [comparison, setComparison] = React.useState<Readonly<{ key: string; revision: number; share: number }> | null>(null);
+
     const path = readPath(request.address);
     const openFlag = (key: string) => router.pushRetainingCurrent(buildDeploymentInsightsHref({ serverId, projectSourceId, environmentId }, deploymentInsightsPath({ id: environmentId, projectSourceId }, 'flags', key)));
     const back = () => { close(); if (mode === 'look' && request.key) openFlag(request.key); };
@@ -124,10 +124,28 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
     useNativeBackLayerBackHandler(ownsBar, () => { back(); return true; });
     const top = alone && above > 0 ? <View style={[styles.edge, { height: above }]} /> : null;
     if (mode === 'look') return request.look ? <>{top}<PageLookBar editor={editor} look={request.look} phone={compact} address={address} onBack={back} /></> : null;
+    const startComparison = async ({ row, draft, publication, reopenStarted }: PageEditorComparison, share: number) => {
+        const actions = createDeploymentVersionActions(lifetime, projectSourceId);
+        const projected = projectDeploymentVersionReadRow(row, row.serving, draft);
+        const version = projected.environment;
+        const change = { key: row.key, title: projected.title, sentence: projected.sentence };
+        const [today, ...others] = version.choices;
+        const each = Math.floor(share / Math.max(1, others.length));
+        const shares = today ? [{ versionId: today.id, percent: 100 - each * others.length }, ...others.map(choice => ({ versionId: choice.id, percent: each }))] : undefined;
+        const result = await openTestStart({ change, version, counted: true, pageAddress: request.address, shares, onOpenApproval: openApproval,
+            onTurnOnInsights: () => router.pushRetainingCurrent(buildDeploymentInsightsHref({ serverId, projectSourceId, environmentId },
+                deploymentInsightsPath({ id: environmentId, projectSourceId }, 'enable'))),
+            numberSource: { lifetime, projectSourceId, demand: DEMAND },
+            actions: { start: ({ counted, ...input }) => actions.start({ ...input, publication,
+                ...(counted ? { counted: { ...counted, privateDraft: { ...draft, pageAddress: request.address } } } : { privateDraft: draft }),
+            }) },
+        });
+        if (result?.status === 'done') presentResult(await reopenStarted(), openApproval);
+    };
     const publish = () => void openPagePublish({
         editor, path, address: request.address, name: title?.trim() || path, flag: false,
         pictures: Promise.all([editor.picture('today'), editor.picture(editor.activeVersionId)]).then(([today, next]) => ({ today, next }), () => ({ today: null, next: null })),
-        publish: editor.publish, onOpenApproval: openApproval, onStartTest: setComparison,
+        publish: editor.publish, onOpenApproval: openApproval, onStartTest: (comparison, share) => { void startComparison(comparison, share); },
         onCheckAddress: () => router.pushRetainingCurrent(deploymentEnvironmentRoute({ serverId, projectSourceId, environmentId, tab: 'domains' })),
         onPublished: openFlag,
     });
@@ -135,39 +153,10 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
         {top}
         {compact ? <PageEditorPhoneBar editor={editor} mode={mode} address={address} onPublish={publish} onClose={close} />
             : <PageEditorRow editor={editor} mode={mode} onPublish={publish} onClose={close} />}
-        {comparison ? <StartComparison lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId} pageAddress={request.address} comparison={comparison} onOpenApproval={openApproval} onSettled={() => setComparison(null)} /> : null}
     </>;
 }
 
 const DEMAND = Object.freeze({ mounted: true, visible: true, focused: true });
-
-/** "Compare it with today's page" goes on to the ordinary start of a test: its shares, its length and what decides. */
-function StartComparison({ lifetime, projectSourceId, environmentId, pageAddress, comparison, onOpenApproval, onSettled }: Readonly<{
-    lifetime: ServerAccountScopeLifetime; projectSourceId: string; environmentId: string; pageAddress: string;
-    comparison: Readonly<{ key: string; revision: number; share: number }>;
-    onOpenApproval: (approvalId: string) => void;
-    onSettled: () => void;
-}>) {
-    const { items } = useDeploymentChanges(lifetime, { projectSourceId }, DEMAND);
-    const actions = useDeploymentVersionActions(lifetime, projectSourceId);
-    const router = useRouter();
-    const change = items.find((candidate) => candidate.key === comparison.key);
-    const version = change?.environments.find((candidate) => candidate.environmentId === environmentId && candidate.revision >= comparison.revision);
-    const open = useEventCallback(async () => {
-        if (!change || !version) return;
-        const [today, ...others] = version.choices;
-        const each = Math.floor(comparison.share / Math.max(1, others.length));
-        const shares = today ? [{ versionId: today.id, percent: 100 - each * others.length }, ...others.map((choice) => ({ versionId: choice.id, percent: each }))] : undefined;
-        await openTestStart({ change, version, actions, counted: true, pageAddress, shares, onOpenApproval,
-            onTurnOnInsights: () => router.pushRetainingCurrent(buildDeploymentInsightsHref({ serverId: lifetime.scope.serverId, projectSourceId, environmentId },
-                deploymentInsightsPath({ id: environmentId, projectSourceId }, 'enable'))),
-            numberSource: { lifetime, projectSourceId, demand: DEMAND } });
-        onSettled();
-    });
-    const found = version !== undefined;
-    React.useEffect(() => { if (found) void open(); }, [found, open]);
-    return null;
-}
 
 /** Over the page: the pressed part, the words to an agent, and why a page can't be changed here. */
 export function PageEditorOverPage({ slot }: Readonly<{ slot: PageEditorSlot }>) {

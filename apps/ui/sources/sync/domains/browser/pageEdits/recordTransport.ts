@@ -10,17 +10,19 @@ import {
 import {
     DeploymentVersionDraftV1Schema,
     deploymentVersionOriginalRuleV1,
+    deploymentVersionTargetsExistV1,
     projectDeploymentVersionAudiencesV1,
     type DeploymentVersionDraftV1,
     type DeploymentVersionReadableItemV1,
     type DeploymentVersionSaveInputV1,
+    type DeploymentVersionServingV1,
     type DeploymentVersionWriteResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import type { z } from 'zod';
 
 import {
-    createPageEditorRecord, type PageEditorAddressNotChecked, type PageEditorRecordDraft, type PageEditorRecordPorts, type PageEditorRecordSnapshot,
+    createPageEditorRecord, type PageEditorAddressNotChecked, type PageEditorPreparedComparison, type PageEditorRecordDraft, type PageEditorRecordPorts, type PageEditorRecordSnapshot,
 } from './record';
 
 type Target = Parameters<NonNullable<PageEditorRecordPorts['reopen']>>[0];
@@ -30,13 +32,16 @@ type DeploymentVersionDraftRefV1 = NonNullable<DeploymentVersionReadableItemV1['
 type WriteReceipt = z.infer<typeof DeploymentVersionWriteResultV1Schema>;
 type Serving = NonNullable<SaveInput['serving']>;
 type Audience = DeploymentVersionReadableItemV1['audience'];
-type AdmittedRow = Pick<DeploymentVersionReadableItemV1, 'revision' | 'content' | 'latestPublication' | 'serving' | 'audience'>;
+type EditorRowFields = 'revision' | 'content' | 'latestPublication' | 'serving' | 'audience';
+type AdmittedRow = Pick<DeploymentVersionReadableItemV1, EditorRowFields> & Partial<Omit<DeploymentVersionReadableItemV1, EditorRowFields>>;
+type ComparisonAddress = Pick<DeploymentVersionReadableItemV1, 'environmentName' | 'production'>;
 type StoredDraft = DeploymentVersionDraftV1 & { pageEditor: NonNullable<DeploymentVersionDraftV1['pageEditor']> };
 type Outcome<T> = ActionExecuteFailure | Readonly<{ ok: true; result: T | ActionApprovalRequestCreatedResult }>;
 
 /** The Environment's existing Actions and exact mode-aware Artifact owner, scoped to one Project. */
 export type AdmittedPageEditorVersionActions = Readonly<{
     read(input: Target, signal?: AbortSignal): Promise<Outcome<AdmittedRow | null>>;
+    readComparisonAddress?(): Promise<ActionExecuteFailure | Readonly<{ ok: true; result: ComparisonAddress }>>;
     prepareDraft(environmentId: string, draft: DeploymentVersionDraftV1): Promise<Outcome<Pick<SaveInput, 'draft' | 'content'>>>;
     openDraft(environmentId: string, ref: DeploymentVersionDraftRefV1, signal?: AbortSignal): Promise<DeploymentArtifactReadResultV1<DeploymentVersionDraftV1> | ActionExecuteFailure>;
     save(input: SaveInput): Promise<Outcome<WriteReceipt>>;
@@ -93,12 +98,16 @@ function pagePublication(audience: Audience, revision: number | undefined): Page
 }
 
 type OpenedDraft = {
-    revision: number;
+    row: AdmittedRow;
     publicationRevision: number | undefined;
-    serving: Serving | null;
-    audience: Audience;
     draft: StoredDraft;
 };
+function publicationServing(serving: Serving, current: Serving | null): Serving {
+    return !current && serving.rules.length === 0
+        ? { ...serving, rules: [deploymentVersionOriginalRuleV1(serving.originalVersionId)] }
+        : serving;
+}
+
 const changed = { ok: false, error: 'deployment_conflict', errorCode: 'deployment_conflict' } as const;
 
 export function createPageEditorRecordTransport(
@@ -112,17 +121,16 @@ export function createPageEditorRecordTransport(
         if (!read.ok) return read;
         const row = read.result;
         if (row === null || isApproval(row)) return { ok: true, result: row };
-        const { content, revision, latestPublication, serving, audience } = row;
+        const { content } = row;
         if (!content) return artifactFailure(deploymentArtifactReadFailureV1('missing'));
         const result = await actions.openDraft(input.environmentId, content, signal);
         if (!result.ok) return 'errorCode' in result ? result : artifactFailure(result);
         if (!result.content.pageEditor) return artifactFailure(deploymentArtifactReadFailureV1('content'));
-        return { ok: true, result: { revision, publicationRevision: latestPublication?.revision, serving, audience,
-            draft: { ...result.content, pageEditor: result.content.pageEditor } } };
+        return { ok: true, result: { row, publicationRevision: row.latestPublication?.revision, draft: { ...result.content, pageEditor: result.content.pageEditor } } };
     }
 
-    async function write(input: Parameters<NonNullable<PageEditorRecordPorts['save']>>[0], publish?: PublicationRequest) {
-        const { environmentId, key, expectedRevision, draft } = input;
+    async function prepareWrite(input: Parameters<NonNullable<PageEditorRecordPorts['save']>>[0], publish?: PublicationRequest) {
+        const { expectedRevision, draft } = input;
         // A read that failed is tried again here; a new change has nothing to read.
         const basis = opened?.ok ? opened : !opened && expectedRevision === null
             ? { ok: true as const, result: null }
@@ -130,19 +138,28 @@ export function createPageEditorRecordTransport(
         if (!basis.ok) return basis;
         const current = basis.result;
         if (current && isApproval(current)) return { ok: true as const, result: current };
-        if ((current?.revision ?? null) !== expectedRevision) return changed;
+        if ((current?.row.revision ?? null) !== expectedRevision) return changed;
 
         const merged = preparePrivateDraft(draft, current?.draft);
         const parsed = DeploymentVersionDraftV1Schema.safeParse(merged);
         if (!parsed.success) return { ok: false as const, error: 'invalid_parameters', errorCode: 'invalid_parameters' };
-        const currentServing = current?.serving ?? null;
+        const currentServing = current?.row.serving ?? null;
         const preparedPublication = publish && preparePublication
             ? await preparePublication(publish, currentServing) : { ok: true as const, result: null };
         if (!preparedPublication.ok) return preparedPublication;
         const publication = preparedPublication.result;
         if (publication && isApproval(publication)) return { ok: true as const, result: publication };
 
-        const prepared = await actions.prepareDraft(environmentId, parsed.data);
+        return { ok: true as const, result: { current, merged, draft: parsed.data, publication } };
+    }
+
+    async function write(input: Parameters<NonNullable<PageEditorRecordPorts['save']>>[0], publish?: PublicationRequest) {
+        const { environmentId, key, expectedRevision } = input;
+        const preparation = await prepareWrite(input, publish);
+        if (!preparation.ok) return preparation;
+        if (isApproval(preparation.result)) return { ok: true as const, result: preparation.result };
+        const { current, merged, draft, publication } = preparation.result;
+        const prepared = await actions.prepareDraft(environmentId, draft);
         if (!prepared.ok) return prepared;
         if (isApproval(prepared.result)) return { ok: true as const, result: prepared.result };
 
@@ -151,22 +168,39 @@ export function createPageEditorRecordTransport(
         if (isApproval(receipt.result)) return receipt;
 
         const { revision } = receipt.result;
-        let serving = currentServing;
-        let audience = current?.audience;
-        let publicationRevision = current?.publicationRevision;
-        if (publication) {
-            serving = publication.serving;
-            if (!currentServing && serving.rules.length === 0) {
-                serving = { ...serving, rules: [deploymentVersionOriginalRuleV1(serving.originalVersionId)] };
-            }
-            const groupNames = new Map(current?.audience?.groups.map(group => [group.id, group.name]));
-            audience = projectDeploymentVersionAudiencesV1(serving, groupNames).audience;
-            publicationRevision = revision;
-        }
-        opened = { ok: true, result: { revision, draft: merged, serving, audience, publicationRevision } };
+        const currentServing = current?.row.serving ?? null;
+        const serving = publication ? publicationServing(publication.serving, currentServing) : currentServing;
+        const groupNames = new Map(current?.row.audience?.groups.map(group => [group.id, group.name]));
+        const audience = publication && serving ? projectDeploymentVersionAudiencesV1(serving, groupNames).audience : current?.row.audience;
+        opened = { ok: true, result: { row: { ...current?.row, revision, serving, audience,
+            content: prepared.result.content ?? current?.row.content ?? null }, draft: merged,
+            publicationRevision: publication ? revision : current?.publicationRevision } };
         return publication
-            ? { ok: true as const, result: { ...receipt.result, publication: pagePublication(audience, publicationRevision) } }
+            ? { ok: true as const, result: { ...receipt.result, publication: pagePublication(audience, revision) } }
             : receipt;
+    }
+
+    async function prepareComparison(input: PublicationRequest) {
+        const prepared = await prepareWrite(input, input);
+        if (!prepared.ok) return prepared;
+        if (isApproval(prepared.result)) return { ok: true as const, result: prepared.result };
+        const { current, draft, publication } = prepared.result;
+        if (!publication || !actions.readComparisonAddress) return { ok: false as const, error: 'deployment_content_unavailable', errorCode: 'deployment_content_unavailable' };
+        const before = current?.row;
+        const address = before?.environmentName !== undefined && before.production !== undefined
+            ? { ok: true as const, result: { environmentName: before.environmentName, production: before.production } }
+            : await actions.readComparisonAddress();
+        if (!address.ok) return address;
+        const { key, environmentId, expectedRevision } = input;
+        const proposed = publicationServing(publication.serving, before?.serving ?? null);
+        const withTest: DeploymentVersionServingV1 = { ...proposed, test: before?.serving?.test ?? null };
+        const serving = withTest.test && !deploymentVersionTargetsExistV1(withTest) ? { ...proposed, test: null } : withTest;
+        const row = {
+            ...before, ...address.result, environmentId, key, mayChange: true, revision: (expectedRevision ?? 0) + 1,
+            changedAtMs: before?.changedAtMs ?? 0, lastAskedOnDay: before?.lastAskedOnDay ?? null,
+            content: before?.content ?? null, serving, audience: undefined, offFor: undefined,
+        } satisfies DeploymentVersionReadableItemV1;
+        return { ok: true as const, result: { row, draft, publication: { expectedRevision, ...publication } } satisfies PageEditorPreparedComparison };
     }
 
     const ports: PageEditorRecordPorts = {
@@ -179,14 +213,15 @@ export function createPageEditorRecordTransport(
             return {
                 ok: true,
                 result: {
-                    revision: row.revision,
-                    publication: pagePublication(row.audience, row.publicationRevision),
+                    revision: row.row.revision,
+                    publication: pagePublication(row.row.audience, row.publicationRevision),
                     draft: { ...row.draft.pageEditor, name: row.draft.title },
                 },
             };
         },
         save: input => write(input),
         ...(preparePublication ? { publish: (input: PublicationRequest) => write(input, input) } : {}),
+        ...(preparePublication && actions.readComparisonAddress ? { prepareComparison } : {}),
         turnOff: async input => {
             if (input.expectedRevision === null) return { ok: false, error: 'invalid_parameters', errorCode: 'invalid_parameters' };
             const receipt = await actions.turnOff({ ...input, expectedRevision: input.expectedRevision });

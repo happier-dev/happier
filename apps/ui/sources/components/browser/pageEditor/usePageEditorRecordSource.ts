@@ -67,6 +67,17 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
             if (!row && result.result.some(item => !item.mayChange)) return failed('deployment_access_denied');
             return ok(row ?? null);
         },
+        readComparisonAddress: async () => {
+            const controller = new AbortController();
+            const retirement = lifetime.onRetire(() => controller.abort());
+            try {
+                const result = await transport.readEnvironmentNames(scope, { environmentId }, { signal: controller.signal });
+                if (!result.ok) return { ...failed(result.failure.code), ...result.failure };
+                const row = result.value.items.find(item => item.id === environmentId);
+                return row ? ok({ environmentName: row.name, production: row.protection === 'production' })
+                    : failed('deployment_content_unavailable');
+            } finally { retirement.dispose(); }
+        },
         prepareDraft: async (_environmentId, draft) => {
             if (!lifetime.isCurrent()) return stale;
             const response = await execute(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId, sourceId: projectSourceId }, context);
