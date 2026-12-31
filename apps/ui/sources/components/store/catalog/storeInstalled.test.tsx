@@ -615,9 +615,10 @@ it.each(['account', 'unpublished', 'machine', 'project', 'offline'] as const)(
             scope, projectKey: view === 'project' ? 'review-project' : null,
             machine: view === 'machine' || view === 'offline' ? { serverIdentityId: scope.serverId, machineId: machine.id } : null,
         };
-        if (input.projectKey) await act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [{
+        const { projectKey } = input;
+        if (projectKey) await act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [{
             id: 'review-checkout', serverId: scope.serverId, machineId: machine.id, rootPath: '/work/review',
-            projectKey: input.projectKey, label: 'Review', createdAtMs: 1,
+            projectKey, label: 'Review', createdAtMs: 1,
         }] }));
         const hook = await renderHook(() => {
             const admitted = useInstalledScope(input);
