@@ -811,8 +811,8 @@ export async function listPendingMessages(
             const requestId = params.activationRequestId;
             const readRow = (reader: Pick<Tx, 'sessionPendingMessage'>) => reader.sessionPendingMessage.findUnique({
                 where: {
+                    // The request that wakes a Session may also be a message to one of its background Runs.
                     sessionId_localId: { sessionId, localId: requestId },
-                    targetExecutionRunId: null,
                     ...visibility,
                 },
                 select: { ...PENDING_MESSAGE_ROW_SELECT, session: { select: {
