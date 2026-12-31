@@ -22892,7 +22892,11 @@ A posted Task result names each document it brought back as a `reference` part o
 kind `happier.artifactEdition`. An earlier 0.3 App that doesn't know this kind shows a
 titled card that opens nothing; the words and the Task card stay readable. Update the
 0.3 App to open the document. When the Home is too old to copy the documents for the
-readers, the result is posted without them. No database step is required.
+readers, the automated result is posted without them. For a manual Return to Task, use
+an App and Home from the same 0.3 update. The App sends the chosen copy and grants
+with the reviewed post so the Home can commit them together. If the audience
+changes and the Home refuses the post, the saved copy stays private. No database
+step is required.
 
 ## A question with a set of photos (unreleased 0.3)
 

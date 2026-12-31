@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { DiscussionGuestPassOnSourceV1Schema } from './equality.js';
+import { DiscussionGuestPassOnSourceV1Schema, DiscussionReturnedEditionV1Schema } from './equality.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
@@ -294,6 +294,7 @@ const DiscussionTaskKeyWriteV1Schema = lazyZodSchema(() => z.strictObject({
 
 const DiscussionReviewedMessageWriteV1Schema = lazyZodSchema(() => z.safeExtend(DiscussionMessageWriteV1Schema, {
   reviewedAudience: z.optional(DiscussionReviewedAudienceV1Schema),
+  returnedEdition: z.optional(DiscussionReturnedEditionV1Schema),
 }));
 
 export const DiscussionPostRequestV1Schema = lazyZodSchema(() => z.safeExtend(DiscussionReviewedMessageWriteV1Schema, {
@@ -488,6 +489,7 @@ export type DiscussionCreateMutationRequestBodyInputV1 = Readonly<{
   firstMessage: Readonly<{
     localId: string;
     reviewedAudience?: DiscussionPostRequestV1['reviewedAudience'];
+    returnedEdition?: DiscussionPostRequestV1['returnedEdition'];
     requestEqualityEvidenceV1?: DiscussionE2eeEqualityEvidenceV1;
     content: StrictSessionStoredMessageContentEnvelope;
     authoredContent: DiscussionMessageContentV1;
@@ -500,6 +502,7 @@ export type DiscussionPostMutationRequestBodyInputV1 = Readonly<{
   kind: 'post';
   localId: string;
   reviewedAudience?: string;
+  returnedEdition?: DiscussionPostRequestV1['returnedEdition'];
   guestPassOnSource?: DiscussionPostRequestV1['guestPassOnSource'];
   requestEqualityEvidenceV1?: DiscussionE2eeEqualityEvidenceV1;
   content: StrictSessionStoredMessageContentEnvelope;
@@ -559,6 +562,7 @@ export function buildDiscussionMutationRequestBodyV1(
       firstMessage: {
         localId: input.firstMessage.localId,
         ...(input.firstMessage.reviewedAudience === undefined ? {} : { reviewedAudience: input.firstMessage.reviewedAudience }),
+        ...(input.firstMessage.returnedEdition === undefined ? {} : { returnedEdition: input.firstMessage.returnedEdition }),
         ...(input.firstMessage.requestEqualityEvidenceV1
           ? { requestEqualityEvidenceV1: input.firstMessage.requestEqualityEvidenceV1 }
           : {}),
@@ -577,6 +581,7 @@ export function buildDiscussionMutationRequestBodyV1(
     return DiscussionPostRequestV1Schema.parse({
       localId: input.localId,
       ...(input.reviewedAudience === undefined ? {} : { reviewedAudience: input.reviewedAudience }),
+      ...(input.returnedEdition === undefined ? {} : { returnedEdition: input.returnedEdition }),
       ...(input.guestPassOnSource === undefined ? {} : { guestPassOnSource: input.guestPassOnSource }),
       ...(input.requestEqualityEvidenceV1
         ? { requestEqualityEvidenceV1: input.requestEqualityEvidenceV1 }

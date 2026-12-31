@@ -844,6 +844,27 @@ describe('Discussion attachment byte transport', () => {
 });
 
 describe('Discussion UI Action adapter', () => {
+    it.each([
+        { ...context, surface: 'voice' as const },
+        { ...context, actionCaller: { kind: 'session' as const, sessionId: 'session-b', starterDepth: 0, turnDepth: 0 } },
+    ])('refuses a returned edition from $surface with caller $actionCaller', async caller => {
+        const transport = http('plain');
+        const execute = await adapter('plain', transport);
+        const returnedEdition = { artifactId: 'a90b9aa2-5596-470b-bacc-7745bc4ed6c4',
+            recipients: [{ kind: 'account' as const, accountId: 'account-b' }] };
+        expect(await execute({ actionId: 'discussion.create', context, input })).toMatchObject({ firstMessage: { content } });
+        const post = { discussionId: createdId, localId: 'ordinary-post', content };
+        expect(await execute({ actionId: 'discussion.post', context: caller, input: post })).toMatchObject({ message: { content } });
+        const denied = { ok: false, errorCode: 'discussion_post_denied' };
+        const editionPost = { ...post, localId: 'edition-post', returnedEdition };
+        const editionCreate = { ...input, creationLocalId: 'edition-create', firstMessage: { ...input.firstMessage, returnedEdition } };
+        const results = [
+            await execute({ actionId: 'discussion.post', context: caller, input: editionPost }),
+            await execute({ actionId: 'discussion.create', context: caller, input: editionCreate }),
+        ];
+        expect(results).toMatchObject([denied, denied]);
+    });
+
     it('returns portable references to plugins for an encrypted Design comment and its proposal', async () => {
         const homeId = 'srv_design_home';
         const transport = http('e2ee', false, false, homeId);

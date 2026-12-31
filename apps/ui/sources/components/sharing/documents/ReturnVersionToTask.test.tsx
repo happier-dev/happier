@@ -145,8 +145,14 @@ async function openSheet(tasks: readonly TaskRow[], people: Readonly<{
         if (url.pathname === '/v1/discussions' && method === 'POST') {
             const body = DiscussionCreateRequestV1Schema.parse(JSON.parse(String(init?.body)));
             if (home.refusesPost) return Response.json({ error: 'discussion_archived' }, { status: 409 });
-            const reviewed = (body.firstMessage as { reviewedAudience?: string }).reviewedAudience;
+            const reviewed = body.firstMessage.reviewedAudience;
             if (reviewed && reviewed !== receipt()) return Response.json({ error: 'discussion_audience_changed' }, { status: 409 });
+            if (body.firstMessage.returnedEdition) {
+                const { artifactId, recipients } = body.firstMessage.returnedEdition;
+                for (const principal of recipients) await store.boundary.handle(`/v1/artifacts/${artifactId}/access/grants`, {
+                    method: 'PUT', body: JSON.stringify({ artifactId, principal, accessLevel: 'view' }),
+                });
+            }
             home.postReceipts.push(reviewed);
             home.posts.push(JSON.stringify(body.firstMessage.content));
             home.copiesAtPost = store.boundary.list().length - 1;
@@ -161,6 +167,12 @@ async function openSheet(tasks: readonly TaskRow[], people: Readonly<{
                 const body = DiscussionPostRequestV1Schema.parse(JSON.parse(String(init?.body)));
                 if (body.reviewedAudience && body.reviewedAudience !== receipt()) {
                     return Response.json({ error: 'discussion_audience_changed' }, { status: 409 });
+                }
+                if (body.returnedEdition) {
+                    const { artifactId, recipients } = body.returnedEdition;
+                    for (const principal of recipients) await store.boundary.handle(`/v1/artifacts/${artifactId}/access/grants`, {
+                        method: 'PUT', body: JSON.stringify({ artifactId, principal, accessLevel: 'view' }),
+                    });
                 }
                 home.postReceipts.push(body.reviewedAudience);
                 home.posts.push(JSON.stringify(body.content));
@@ -260,8 +272,8 @@ it('keeps the field the person types in while the Task’s readers are still bei
     await screen.unmount();
 });
 
-it('says that the copy is shared already when only the post was refused, and finishes with that same copy', async () => {
-    const { home, screen, copies } = await openSheet([given]);
+it('keeps the copy private after Home refuses the post, and finishes with that same copy', async () => {
+    const { home, store, screen, copies } = await openSheet([given]);
     const submitLabel = () => screen.getTextContent(screen.findByTestId('document-share-submit')!);
     await waitForHomeGovernance(() => expect(screen.findByTestId('document-share:subject:task')).toBeTruthy());
     await screen.pressByTestIdAsync('document-share:subject:task');
@@ -271,10 +283,11 @@ it('says that the copy is shared already when only the post was refused, and fin
 
     home.refusesPost = true;
     await screen.pressByTestIdAsync('document-share-submit');
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('shareSheet.documents.version.shared')));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('shareSheet.documents.version.saved')));
     expect(screen.findByTestId('document-share:version-open')).toBeTruthy();
-    expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.readers', { names: 'Sarah and Mira', count: 2 }));
-    expect(screen.getTextContent()).not.toContain(t('shareSheet.folders.moveOut.gains'));
+    expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.willRead', { names: 'Sarah and Mira', count: 2 }));
+    expect(store.boundary.readGrants(copies()[0]!)).toEqual([]);
+    expect(home.posts).toEqual([]);
     expect(submitLabel()).toContain(t('common.retry'));
     expect(screen.getTextContent(screen.findByTestId('document-share-error')!)).toContain(t('sessionWork.cameBack.toTask.failed'));
     expect(copies()).toHaveLength(1);

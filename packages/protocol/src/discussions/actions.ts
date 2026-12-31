@@ -195,6 +195,7 @@ export const DiscussionCreateInputV1Schema = lazyZodSchema(() => z.strictObject(
   firstMessage: z.strictObject({
     localId: DiscussionActionLocalIdSchema,
     reviewedAudience: DiscussionPostRequestV1Schema.shape.reviewedAudience,
+    returnedEdition: DiscussionPostRequestV1Schema.shape.returnedEdition,
     content: DiscussionMessageContentV1Schema,
     mentionedAccountIds: z.optional(DiscussionMessageWriteV1Schema.shape.mentionedAccountIds),
     mentionedSessionIds: DiscussionMessageWriteV1Schema.shape.mentionedSessionIds,
@@ -217,6 +218,7 @@ export const DiscussionPostInputV1Schema = lazyZodSchema(() => z.strictObject({
   attachmentSources: z.optional(DiscussionAttachmentSourcesV1Schema),
   localId: DiscussionActionLocalIdSchema,
   reviewedAudience: DiscussionPostRequestV1Schema.shape.reviewedAudience,
+  returnedEdition: DiscussionPostRequestV1Schema.shape.returnedEdition,
   guestPassOnSource: DiscussionPostRequestV1Schema.shape.guestPassOnSource,
   content: DiscussionMessageContentV1Schema,
   mentionedAccountIds: z.optional(DiscussionMessageWriteV1Schema.shape.mentionedAccountIds),

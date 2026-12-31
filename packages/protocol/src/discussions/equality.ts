@@ -20,6 +20,8 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { DiscussionIdSchema, DiscussionMessageIdSchema } from './references.js';
 import type { DiscussionMessageV1 } from './models.js';
+import { ArtifactCreateIdV1Schema } from '../artifacts/artifactIdV1.js';
+import { PrincipalRefV1Schema } from '../teams/principal.js';
 
 export { DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1 };
 
@@ -55,6 +57,13 @@ export function deriveDiscussionMutationEqualityTagV1(params: Readonly<{
   });
 }
 
+/** The privately saved copy and the principals selected for access in the same Task post. */
+export const DiscussionReturnedEditionV1Schema = lazyZodSchema(() => z.strictObject({
+  artifactId: ArtifactCreateIdV1Schema,
+  recipients: z.array(PrincipalRefV1Schema),
+}));
+export type DiscussionReturnedEditionV1 = z.infer<typeof DiscussionReturnedEditionV1Schema>;
+
 export type DiscussionPostEqualityIntentV1 = Readonly<{
   content: DiscussionMessageContentV1;
   mentionedAccountIds: readonly string[];
@@ -62,6 +71,7 @@ export type DiscussionPostEqualityIntentV1 = Readonly<{
   replyTarget?: DiscussionReplyTargetV1;
   attachments?: readonly DiscussionAttachmentBindingV1[];
   guestPassOnSource?: DiscussionGuestPassOnSourceV1;
+  returnedEdition?: DiscussionReturnedEditionV1;
 }>;
 
 export type DiscussionCreateEqualityIntentV1 = Readonly<{
@@ -118,6 +128,7 @@ export function serializeDiscussionMutationEqualityIntentV1(
         localId: params.firstMessage.localId,
         content,
         ...normalizeAttachments(params.firstMessage.attachments),
+        ...(params.firstMessage.returnedEdition === undefined ? {} : { returnedEdition: params.firstMessage.returnedEdition }),
         mentionedAccountIds: normalizeMentionedIds(params.firstMessage.mentionedAccountIds),
         ...(params.firstMessage.mentionedSessionIds?.length ? { mentionedSessionIds: normalizeMentionedIds(params.firstMessage.mentionedSessionIds) } : {}),
         ...(replyTarget === undefined ? {} : { replyTarget }),
@@ -131,6 +142,7 @@ export function serializeDiscussionMutationEqualityIntentV1(
     content,
     ...(params.guestPassOnSource === undefined ? {} : { guestPassOnSource: DiscussionGuestPassOnSourceV1Schema.parse(params.guestPassOnSource) }),
     ...normalizeAttachments(params.attachments),
+    ...(params.returnedEdition === undefined ? {} : { returnedEdition: params.returnedEdition }),
     mentionedAccountIds: normalizeMentionedIds(params.mentionedAccountIds),
     ...(params.mentionedSessionIds?.length ? { mentionedSessionIds: normalizeMentionedIds(params.mentionedSessionIds) } : {}),
     ...(params.replyTarget === undefined ? {} : { replyTarget: DiscussionReplyTargetV1Schema.parse(params.replyTarget) }),

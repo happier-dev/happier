@@ -3,6 +3,7 @@ import * as privacyKit from "privacy-kit";
 import type { Prisma } from "@prisma/client";
 import { findOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
 import { hasFullGuestSignInAccessInTx } from '@/app/session/secretGrants/requesterSignInGrant';
+import type { DiscussionReturnedEditionV1 } from '@happier-dev/protocol/discussions/equality';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { DiscussionAnchorV1Schema, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { acquireArtifactPublicationLocksInTx, readArtifactCallerKeysInTx, resolveArtifactAccessBatchInTx, resolveArtifactAudiencesInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
@@ -17,7 +18,7 @@ import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accou
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { qualifySessionTeamAuthenticationsInTx, resolveQualifiedSessionTeamIdsByAccountInTx, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { projectCurrentResourceRecipientEnvelope, projectResourceRecipientEnvelope, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts,
-    resolveResourceGrantAudienceFromFacts, readResourceGrantPrincipalAudienceInTx, type ResourceGrantAccess, type ResourceGrantAccessFacts,
+    resolveResourceGrantAudienceFromFacts, readResourceGrantPrincipalAudienceInTx, readResourceGrantPrincipalsAudienceInTx, type ResourceGrantAccess, type ResourceGrantAccessFacts,
     type ResourceGrantStorageAdapter } from "@/app/teams/resourceGrantAccess";
 import type { Tx } from "@/storage/inTx";
 import { inReadSnapshot, TransactionReplayRequiredError } from '@/storage/inTx';
@@ -43,6 +44,7 @@ type DiscussionMutationAudienceInput = Readonly<{
     discussionId: string; actorAccountId?: string; additionalAccountIds?: readonly string[];
     additionalSessionIds?: readonly string[]; includeParticipantSessions?: boolean;
     additionalGrantPrincipal?: PrincipalRefV1;
+    returnedEdition?: DiscussionReturnedEditionV1;
     includeDiscussionPublication?: boolean;
     append?: Readonly<{ replyTarget?: DiscussionReplyTargetV1 }>;
 }>;
@@ -63,7 +65,8 @@ async function readDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMutat
         ...(input.append ? { anchorV1: true } : {}) } });
     const source = input.append ? await resolveDiscussionDocTargetInTx(tx, { discussionId: input.discussionId,
         replyTarget: input.append.replyTarget }) : null;
-    const artifactIds = source?.ok && source.value ? [source.value.ref.artifactId] : [];
+    const artifactIds = [...new Set([...(source?.ok && source.value ? [source.value.ref.artifactId] : []),
+        ...(input.returnedEdition ? [input.returnedEdition.artifactId] : [])])].sort();
     const anchor = input.append ? DiscussionAnchorV1Schema.safeParse(discussion?.anchorV1) : null;
     const sessionIds = [...new Set([
         ...await readDiscussionParticipantSessionIdsInTx(tx, input),
@@ -83,6 +86,9 @@ async function readDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMutat
         ...(input.actorAccountId ? [input.actorAccountId] : []),
         ...input.additionalAccountIds ?? [],
         ...publicationAudience,
+        ...(input.returnedEdition && input.actorAccountId ? await readResourceGrantPrincipalsAudienceInTx(tx, {
+            ownerAccountId: input.actorAccountId, principals: input.returnedEdition.recipients,
+        }) : []),
     ];
     if (artifactIds.length > 0) {
         const artifactAudiences = await resolveArtifactAudiencesInTx(tx, artifactIds);
@@ -116,7 +122,11 @@ async function fenceDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMuta
     // that intermediate lock, the post-parent check protects the same cohort.
     if (artifactIds.length > 0) await validateCapturedAudience();
     for (const artifactId of artifactIds) {
-        await acquireArtifactPublicationLocksInTx(tx, artifactId, audience.accountIds, { intent: 'content' });
+        await acquireArtifactPublicationLocksInTx(tx, artifactId, audience.accountIds, { intent: 'content',
+            ...(artifactId === input.returnedEdition?.artifactId && input.actorAccountId ? {
+                publicationGrants: { ownerAccountId: input.actorAccountId, principals: input.returnedEdition.recipients },
+            } : {}),
+        });
     }
     const provider = await lockDiscussionRowInTx(tx, input.discussionId);
     // An invite can commit while this attempt waits for the parent. Replay

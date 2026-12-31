@@ -2,7 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildDiscussionMutationRequestBodyV1, DiscussionCreateResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DISCUSSION_HTTP_PATHS_V1 } from '@happier-dev/protocol/discussions/api';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { buildReturnedTaskEditionPart, DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import {
     DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1Schema,
 } from '@happier-dev/protocol/discussions/participants';
@@ -98,12 +101,36 @@ describe('Task Discussion first comment', () => {
         expect(await getDiscussion({ discussionId, actorAccountId: member.id, authentication })).toEqual({ ok: false, error: 'discussion_not_found' });
     });
 
-    it.each(['plain', 'e2ee'] as const)('reviews the first %s Task post against current readers and replays its committed result', async mode => {
+    it.each(['plain', 'e2ee'] as const)('commits a reviewed %s Task return and its edition grants together, and rejoins the same result', async mode => {
         const account = () => mode === 'plain' ? db.account.create({ data: { encryptionMode: 'plain' } }) : createEnrolledE2eeFixtureAccount();
         const owner = await account();
         const editor = await account();
         const reader = await account();
         const laterReader = await account();
+        await db.userRelationship.createMany({ data: [owner.id, reader.id].map(toUserId =>
+            ({ fromUserId: editor.id, toUserId, status: 'friend' })) });
+        const newEdition = async () => {
+            const artifactId = crypto.randomUUID();
+            const key = mode === 'e2ee' ? tweetnacl.randomBytes(32) : undefined;
+            const envelope = key && await sealEnrolledRecipientKey(editor.id, key, 'artifact');
+            const encode = async (value: { title: string } | { body: string }) =>
+                key ? await sealSessionDataKeyBundleV0(value, key) : decodeBase64(encodePlainArtifactStoredContent(value));
+            const created = await createArtifact({ actorUserId: editor.id, artifactId,
+                header: await encode({ title: 'Selected edition' }), body: await encode({ body: 'Private copy' }),
+                dataEncryptionKey: decodeBase64(envelope?.encryptedDataKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER),
+                expectedOwnerContentPublicKeyFingerprint: envelope?.recipientContentPublicKeyFingerprint });
+            expect(created).toMatchObject({ ok: true });
+            return artifactId;
+        };
+        const artifactId = await newEdition();
+        const followUpArtifactId = await newEdition();
+        const grantsOf = (id: string) => db.artifactGrant.findMany({ where: { artifactId: id },
+            select: { accountId: true, accessLevel: true }, orderBy: { accessLevel: 'asc' } });
+        const ownerGrant = { accountId: owner.id, accessLevel: 'edit' };
+        const readerGrant = { accountId: reader.id, accessLevel: 'view' };
+        await db.artifactGrant.create({ data: { ...ownerGrant, artifactId, principalKind: 'account', createdByAccountId: editor.id } });
+        const recipients = [owner, reader].map(({ id }) => ({ kind: 'account' as const, accountId: id }));
+        const returnedEdition = { artifactId, recipients };
         await db.account.update({ where: { id: owner.id }, data: { name: 'Task owner' } });
         await db.account.update({ where: { id: reader.id }, data: { name: 'Task reader' } });
         const taskId = crypto.randomUUID();
@@ -125,13 +152,18 @@ describe('Task Discussion first comment', () => {
         await grant(editor.id, 'edit');
         const anchor = { kind: 'task' as const, entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, owner.id) } };
         const evidence = () => ({ kind: 'e2eeTag' as const, tag: createHash('sha256').update(crypto.randomUUID()).digest('base64url') });
-        const body = mode === 'plain' ? requestFor(anchor, readTodoResponsibleAccountIdV1(todo)) : buildDiscussionMutationRequestBodyV1({
+        const plain = requestFor(anchor, readTodoResponsibleAccountIdV1(todo));
+        const firstContent = DiscussionMessageContentV1Schema.parse(plain.firstMessage.content.t === 'plain' && plain.firstMessage.content.v);
+        const authoredReturn = { ...firstContent, parts: [...firstContent.parts, buildReturnedTaskEditionPart(artifactId)] };
+        const body = mode === 'plain' ? { ...plain,
+            firstMessage: { ...plain.firstMessage, content: { t: 'plain' as const, v: authoredReturn }, returnedEdition },
+        } : buildDiscussionMutationRequestBodyV1({
             kind: 'create', creationLocalId: crypto.randomUUID(), anchor,
             titleContent: { t: 'encrypted', c: 'opaque-title' },
             taskKey: { wrappedDiscussionKey: encodeBase64(tweetnacl.randomBytes(72)) },
             creationEqualityEvidenceV1: evidence(),
             firstMessage: { localId: crypto.randomUUID(), content: { t: 'encrypted', c: 'opaque-comment' },
-                authoredContent: { v: 1, parts: [{ t: 'text', text: 'Reviewed comment' }] },
+                authoredContent: authoredReturn, returnedEdition,
                 mentionedAccountIds: [], requestEqualityEvidenceV1: evidence() },
         });
         await withAuthenticatedTestApp(registerDiscussionRoutes, async app => {
@@ -158,6 +190,7 @@ describe('Task Discussion first comment', () => {
             const stale = await post(initial.reviewedAudience);
             expect(stale.statusCode, stale.body).toBe(409);
             expect(stale.json()).toEqual({ error: 'discussion_audience_changed' });
+            expect(await grantsOf(artifactId)).toEqual([ownerGrant]);
             expect(await db.discussion.count({ where: { ownerAccountId: owner.id } })).toBe(0);
             const current = await preview(initial.reviewedAudience);
             expect(current.matchesReviewedAudience).toBe(false);
@@ -169,6 +202,7 @@ describe('Task Discussion first comment', () => {
             const { discussion, firstMessage } = DiscussionCreateResponseV1Schema.parse(created.json());
             expect(discussion).toMatchObject({ ownerAccountId: owner.id, encryptionMode: mode, messageSeq: 1 });
             expect(firstMessage).toMatchObject({ authorAccountId: editor.id, seq: 1 });
+            expect(await grantsOf(artifactId)).toEqual([ownerGrant, readerGrant]);
             await db.discussionParticipant.create({ data: { discussionId: discussion.id,
                 participantSlotId: 'unreadable-participant', modelLaunch: {}, createdByAccountId: editor.id } });
             const roster = await app.inject({ method: 'GET', headers,
@@ -179,11 +213,13 @@ describe('Task Discussion first comment', () => {
             expect(existing.matchesReviewedAudience).toBe(true);
             expect(existing.namedReaders).toContainEqual({ accountId: reader.id, name: 'Task reader' });
             await grant(laterReader.id, 'view');
+            await db.artifactGrant.deleteMany({ where: { artifactId, accountId: reader.id } });
             const replay = await post(current.reviewedAudience);
             expect(replay.statusCode, replay.body).toBe(200);
             const result = DiscussionCreateResponseV1Schema.parse(replay.json());
             expect(result.discussion.id).toBe(discussion.id);
             expect(result.firstMessage.id).toBe(firstMessage.id);
+            expect(await grantsOf(artifactId)).toEqual([ownerGrant]);
             expect(await db.discussionMessage.count({ where: { discussionId: discussion.id } })).toBe(1);
             if (mode === 'plain') {
                 const readerHeaders = { 'x-test-user-id': reader.id };
@@ -201,12 +237,13 @@ describe('Task Discussion first comment', () => {
             }
 
             const localId = crypto.randomUUID();
-            const authoredContent = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Follow-up comment' }] };
+            const authoredContent = { v: 1 as const, parts: [buildReturnedTaskEditionPart(followUpArtifactId)] };
             const requestEqualityEvidenceV1 = mode === 'e2ee' ? evidence() : undefined;
-            const append = (reviewedAudience: string) => app.inject({ method: 'POST', headers,
+            const append = (reviewedAudience: string, selected = recipients) => app.inject({ method: 'POST', headers,
                 url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', discussion.id),
                 payload: buildDiscussionMutationRequestBodyV1({
                     kind: 'post', localId, reviewedAudience, requestEqualityEvidenceV1, authoredContent,
+                    returnedEdition: { artifactId: followUpArtifactId, recipients: selected },
                     content: mode === 'e2ee' ? { t: 'encrypted', c: 'opaque-follow-up' } : { t: 'plain', v: authoredContent },
                     mentionedAccountIds: [],
                 }),
@@ -214,13 +251,22 @@ describe('Task Discussion first comment', () => {
             const staleAppend = await append(current.reviewedAudience);
             expect(staleAppend.statusCode, staleAppend.body).toBe(409);
             expect(staleAppend.json()).toEqual({ error: 'discussion_audience_changed' });
+            expect(await grantsOf(followUpArtifactId)).toEqual([]);
             const refreshed = await preview(current.reviewedAudience);
             expect(refreshed.matchesReviewedAudience).toBe(false);
             expect(refreshed.hasUnnamedReaders).toBe(true);
+            const refusedGrant = await append(refreshed.reviewedAudience, [...recipients,
+                { kind: 'account', accountId: crypto.randomUUID() }]);
+            expect(refusedGrant.json()).toEqual({ error: 'discussion_subject_not_found' });
+            expect(await grantsOf(followUpArtifactId)).toEqual([]);
+            expect(await db.discussionMessage.count({ where: { discussionId: discussion.id } })).toBe(1);
             const appended = await append(refreshed.reviewedAudience);
             expect(appended.statusCode, appended.body).toBe(200);
             const followUp = DiscussionPostResponseV1Schema.parse(appended.json()).message;
             expect(followUp.seq).toBe(2);
+            expect(await grantsOf(followUpArtifactId)).toEqual(expect.arrayContaining([
+                { accountId: owner.id, accessLevel: 'view' }, readerGrant,
+            ]));
             const appendReplay = await append(refreshed.reviewedAudience);
             expect(appendReplay.statusCode, appendReplay.body).toBe(200);
             expect(DiscussionPostResponseV1Schema.parse(appendReplay.json()).message.id).toBe(followUp.id);

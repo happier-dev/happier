@@ -614,12 +614,14 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
         try {
             const assertCurrent = () => { signal?.throwIfAborted(); options.assertCurrent?.(); };
             assertCurrent();
+            const admitsReturnedEdition = context.surface === 'ui' && context.actionCaller?.kind !== 'session';
             // Plugin Actions compose portable references with other Account resources.
             const serverId = (context.surface === 'plugin' ? options.serverIdentityId : undefined) ?? options.scope.serverId;
             const envelope = { v: 1 as const, serverId };
             let taskThread: DiscussionSummaryV1 | null = null;
             if (actionId === 'discussion.get' || actionId === 'discussion.read' || actionId === 'discussion.post' || actionId === 'discussion.reply') {
                 const targeted = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+                if ('returnedEdition' in targeted && targeted.returnedEdition && !admitsReturnedEdition) return failure('discussion_post_denied');
                 if ('anchorTask' in targeted) {
                     const { anchorTask, ...operands } = targeted;
                     const readThread = () => readDiscussionTaskAnchorV1(anchorTask, options.scope.accountId,
@@ -729,6 +731,7 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
             let artifactOwnerAccountId: string | undefined;
             if (actionId === 'discussion.create') {
                 const args = withDiscussionCreationAnchorV1(DiscussionCreateInputV1Schema.parse(input));
+                if (args.firstMessage.returnedEdition && !admitsReturnedEdition) return failure('discussion_post_denied');
                 const internalTask = args.anchor?.kind === 'task' && isInternalTaskReferenceV1(args.anchor.entry) ? args.anchor.entry : null;
                 const account = internalTask ? null : await options.resolveCreationCrypto?.() ?? options;
                 if (!internalTask && !account?.accountMode) return failure('discussion_encryption_mode_mismatch');
@@ -822,13 +825,16 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                 body = buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId, replayOnly: args.replayOnly, titleContent: titleContent.content,
                     creationEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title,
                         anchor: args.anchor, participants,
-                        firstMessage: { localId: messageLocalId, content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget } })),
+                        firstMessage: { localId: messageLocalId, content, ...bindings, mentionedAccountIds, mentionedSessionIds,
+                            replyTarget: args.firstMessage.replyTarget, returnedEdition: args.firstMessage.returnedEdition } })),
                     anchor: args.anchor, participants, ...(sessionKeys.length > 0 ? { sessionKeys } : {}),
                     ...(taskKey ? { taskKey } : key.mode === 'e2ee' && ownerFingerprint ? { dataEncryptionKey: key.dataEncryptionKey,
                         expectedOwnerContentPublicKeyFingerprint: ownerFingerprint, recipientKeyEnvelopes: sourceRecipientKeyEnvelopes, artifactWrappedKey } : {}),
                     firstMessage: { localId: messageLocalId, content: messageContent.content, authoredContent: content, mentionedAccountIds, mentionedSessionIds,
                         replyTarget: args.firstMessage.replyTarget, reviewedAudience: args.firstMessage.reviewedAudience,
-                        requestEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget })) } });
+                        returnedEdition: args.firstMessage.returnedEdition,
+                        requestEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content, ...bindings,
+                            mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget, returnedEdition: args.firstMessage.returnedEdition })) } });
                 const references = readDiscussionAttachmentReferencesV1(content);
                 if (!args.replayOnly && references.length > 0) byteUpload = prepareDiscussionAttachmentUpload({ operation: 'create', body, references,
                     sources: options.attachmentSources ?? [], mode: key.mode,
@@ -847,9 +853,10 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                 const mentionedSessionIds = args.mentionedSessionIds ?? attention.mentionedSessionIds;
                 body = buildDiscussionMutationRequestBodyV1({ kind: 'post', localId: args.localId ?? randomUUID(), content: sealed.content,
                     authoredContent: content, reviewedAudience: args.reviewedAudience, guestPassOnSource: args.guestPassOnSource,
+                    returnedEdition: args.returnedEdition,
                     mentionedAccountIds, mentionedSessionIds, replyTarget: args.replyTarget,
                     requestEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.replyTarget,
-                        guestPassOnSource: args.guestPassOnSource })) });
+                        guestPassOnSource: args.guestPassOnSource, returnedEdition: args.returnedEdition })) });
                 const references = readDiscussionAttachmentReferencesV1(content);
                 // A reopened committed ask already owns its files. The Post
                 // owner still verifies the exact equality tag and bindings;

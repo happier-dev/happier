@@ -2359,33 +2359,68 @@ export async function setArtifactAccessGrantInTx(tx: Tx, input: ArtifactAccessGr
     const { access } = admission;
     if (!mayManageArtifactGrants(access, input.accessLevel)) return { ok: false, error: "artifact_access_forbidden" };
     if (!await mayManageDeploymentTargetLinkGrantsAsActorInTx(tx, input)) return { ok: false, error: "artifact_access_forbidden" };
-    const mutation = await readArtifactGrantMutationInTx(tx, input);
-    if (mutation.previous?.requiredByTeamPolicy && isResourceAccessLevelIncrease(input.accessLevel, 'edit')) {
-        return { ok: false, error: 'artifact_access_forbidden' };
-    }
-    const principalError = await validateResourceGrantPrincipalInTx(tx, { actorAccountId: input.actorAccountId,
-        ownerAccountId: access.ownerAccountId, principal: input.principal, hasExistingGrant: mutation.previous !== null });
-    if (principalError) return { ok: false, error: `artifact_${principalError}` };
-    const increasesAccess = isResourceAccessLevelIncrease(mutation.previous?.accessLevel ?? null, input.accessLevel);
-    if (increasesAccess && !await mayAdmitReviewExternalGrantInTx(tx, input)) {
-        return { ok: false, error: 'artifact_access_forbidden' };
-    }
+    const admitted = await admitArtifactGrantWriteInTx(tx, input, access.ownerAccountId);
+    if (!admitted.ok) return admitted;
+    const mutation = admitted.value;
     const changed = mutation.previous?.accessLevel !== input.accessLevel;
-    const previousAudience = changed ? await resolveArtifactAudienceInTx(tx, input.artifactId) : [];
-    if (changed) await mutation.upsert();
     if (changed) {
+        const previousAudience = await resolveArtifactAudienceInTx(tx, input.artifactId);
+        await mutation.upsert();
         // Only an edit grant can open a profile to someone else's writes. Any earlier one already stopped its keys.
         if (access.ownerAccountId !== null && decodeArtifactKindV1(admission.row.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1
             && hasResourceAccessLevelV1(input.accessLevel, 'edit')) {
             await withdrawBoundApiTokenGrantsInTx(tx, { accountId: access.ownerAccountId, profileId: input.artifactId, cause: 'shared', now: new Date() });
         }
-        const audience = await resolveArtifactAudienceInTx(tx, input.artifactId);
-        const recipients = await markAccountsChanged(tx, { accountIds: audience, kind: "artifact", entityId: input.artifactId });
-        await publishWorkflowActionIndexChangedInTx(tx, { workflowId: input.artifactId, recipients,
-            admittedAccountIds: audience, previousAccountIds: previousAudience });
+        await publishArtifactGrantChangeInTx(tx, input.artifactId, previousAudience);
     }
     const snapshot = await readArtifactGrantMutationSnapshotInTx(tx, admission, input, input.accessLevel);
     return { ok: true, value: { ...snapshot, changed } };
+}
+
+async function admitArtifactGrantWriteInTx(tx: Tx, input: Parameters<typeof setArtifactAccessGrantInTx>[1],
+    ownerAccountId: string | null, keepExisting?: true): Promise<AccessResult<Awaited<ReturnType<typeof readArtifactGrantMutationInTx>>>> {
+    const mutation = await readArtifactGrantMutationInTx(tx, input);
+    if (keepExisting && mutation.previous) return { ok: true, value: mutation };
+    if (mutation.previous?.requiredByTeamPolicy && isResourceAccessLevelIncrease(input.accessLevel, 'edit')) {
+        return { ok: false, error: 'artifact_access_forbidden' };
+    }
+    const principalError = await validateResourceGrantPrincipalInTx(tx, { actorAccountId: input.actorAccountId,
+        ownerAccountId, principal: input.principal, hasExistingGrant: mutation.previous !== null });
+    if (principalError) return { ok: false, error: `artifact_${principalError}` };
+    const increasesAccess = isResourceAccessLevelIncrease(mutation.previous?.accessLevel ?? null, input.accessLevel);
+    if (increasesAccess && !await mayAdmitReviewExternalGrantInTx(tx, input)) {
+        return { ok: false, error: 'artifact_access_forbidden' };
+    }
+    return { ok: true, value: mutation };
+}
+
+async function publishArtifactGrantChangeInTx(tx: Tx, artifactId: string, previousAudience: string[]) {
+    const audience = await resolveArtifactAudienceInTx(tx, artifactId);
+    const recipients = await markAccountsChanged(tx, { accountIds: audience, kind: 'artifact', entityId: artifactId });
+    await publishWorkflowActionIndexChangedInTx(tx, { workflowId: artifactId, recipients,
+        admittedAccountIds: audience, previousAccountIds: previousAudience });
+}
+
+/** With the Artifact and its prospective audience fenced by the publishing transaction. */
+export async function grantArtifactViewForPublicationInTx(tx: Tx, input: Readonly<{
+    artifactId: string; actorAccountId: string; authentication: SessionAccessAuthentication; recipients: readonly PrincipalRefV1[];
+}>): Promise<AccessResult<undefined>> {
+    const admission = await readArtifactGrantAdmissionInTx(tx, input, input.actorAccountId);
+    if (admission?.access.owner.kind !== 'account' || admission.access.level !== 'owner'
+        || !await mayManageDeploymentTargetLinkGrantsAsActorInTx(tx, input)) return { ok: false, error: 'artifact_access_forbidden' };
+    const byKey = new Map(input.recipients.map(principal => [artifactAudiencePrincipalKey(principal), principal]));
+    const writes: Array<() => Promise<unknown>> = [];
+    for (const principal of byKey.values()) {
+        const result = await admitArtifactGrantWriteInTx(tx, { ...input, principal, accessLevel: 'view' }, input.actorAccountId, true);
+        if (!result.ok) return result;
+        if (!result.value.previous) writes.push(result.value.upsert);
+    }
+    if (writes.length > 0) {
+        const previousAudience = await resolveArtifactAudienceInTx(tx, input.artifactId);
+        for (const write of writes) await write();
+        await publishArtifactGrantChangeInTx(tx, input.artifactId, previousAudience);
+    }
+    return { ok: true, value: undefined };
 }
 
 /**

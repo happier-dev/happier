@@ -88,14 +88,13 @@ function useTaskReaders(task: ReturnableTask | null, scope: ServerAccountScope):
     return task && read?.key === task.key ? read.readers : null;
 }
 
-/** `copied`: this version went out as its own document to the people in `given`, although it isn't on the Task yet: `saved` until all of them can open it. */
+/** A saved copy can be posted again after a refused return. */
 type Submission = Readonly<{
     localId: string;
     copyId: string;
     sent?: string;
     uncertainReceipt?: string;
-    copied?: 'saved' | 'shared';
-    given?: readonly string[];
+    copied?: 'saved';
 }>;
 const newSubmission = (): Submission => ({ localId: randomUUID(), copyId: randomUUID() });
 
@@ -138,9 +137,9 @@ export function ReturnVersionToTask(props: Readonly<{
         const replayReceipt = submission.sent === sent ? submission.uncertainReceipt : undefined;
         const reviewedAudience = replayReceipt ?? readyReceipt;
         if (reviewedAudience === undefined) return { failure: t('session.collaboration.discussion.reviewedAudience.unavailable') };
-        // The same words to the same people go on where they stopped; anything changed is a post of its own, with the copy that went out already.
+        // Reuse a private copy after a refusal. A changed submission gets its own copy if the earlier one may have gone out.
         const current: Submission = submission.sent === undefined || submission.sent === sent ? submission
-            : submission.copied ? { ...submission, localId: randomUUID(), uncertainReceipt: undefined } : newSubmission();
+            : submission.copied && !submission.uncertainReceipt ? { ...submission, localId: randomUUID(), uncertainReceipt: undefined } : newSubmission();
         setPending(true);
         setSubmission({ ...current, sent });
         try {
@@ -150,7 +149,7 @@ export function ReturnVersionToTask(props: Readonly<{
             if (result.kind === 'returned') { setReturned(result.edition); return undefined; }
             const { failure, postMayHaveReachedHome, copied } = result;
             setSubmission({ ...current, sent, uncertainReceipt: postMayHaveReachedHome ? reviewedAudience : undefined,
-                ...(copied ? { copied, given: people } : {}) });
+                ...(copied ? { copied } : {}) });
             if (postMayHaveReachedHome) return { failure: t('sessionWork.cameBack.toTask.unknown') };
             if (failure.errorCode === 'discussion_audience_changed') {
                 retryAudience();
@@ -180,8 +179,7 @@ export function ReturnVersionToTask(props: Readonly<{
         return [
             closed.length > 0 ? t('sessionWork.cameBack.toTask.cantOpen', facts(closed)) : null,
             able.length === 0 ? ownSession ? t('sessionWork.cameBack.toTask.ownBody') : null
-                : t(submission.copied === 'shared' && able.every(person => submission.given?.includes(person.key))
-                    ? 'sessionWork.cameBack.toTask.readers' : 'sessionWork.cameBack.toTask.willRead', facts(able)),
+                : t('sessionWork.cameBack.toTask.willRead', facts(able)),
             able.length > 0 ? sessionPrivate : null,
         ].filter(Boolean).join(' ');
     };
@@ -215,7 +213,7 @@ export function ReturnVersionToTask(props: Readonly<{
     </View>;
     return <ReviewedDocumentShareSheet testID="document-return" artifactId={submission.copyId} kind={props.kind}
         scope={scope} presentation="full" onRequestClose={props.onRequestClose}
-        reviewedSelection={{ onSubmit, version: { shown, toTask: { suggested: readers ?? NO_READERS, given: submission.given, open: submission.copied === 'shared', again: submission.copied !== undefined && !submission.uncertainReceipt,
+        reviewedSelection={{ onSubmit, version: { shown, toTask: { suggested: readers ?? NO_READERS, open: false, again: submission.copied !== undefined && !submission.uncertainReceipt,
             ready } } }} />;
 }
 

@@ -70,6 +70,8 @@ it.each([
     { mode: 'e2ee', binary: false, scenario: 'return committed during retry' },
     { mode: 'e2ee', binary: false, scenario: 'return conflict on retry' },
     { mode: 'e2ee', binary: false, scenario: 'return after a grant failure' },
+    { mode: 'plain', binary: false, scenario: 'return after audience expansion' },
+    { mode: 'e2ee', binary: false, scenario: 'return after audience expansion' },
     { mode: 'e2ee', binary: false, scenario: 'return with a long title' },
     { mode: 'e2ee', binary: false, scenario: 'return to completed Task' },
     { mode: 'e2ee', binary: false, scenario: 'return while paused' },
@@ -320,8 +322,12 @@ it.each([
             return Response.json({ discussions, nextCursor: null });
         }
         if (returning && path === '/v1/discussions' && method === 'POST') {
-            expect(envelopes.has(copyId)).toBe(true);
             const body = DiscussionCreateRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            if (scenario === 'return after audience expansion' && body.firstMessage.reviewedAudience === 'initial-readers') {
+                reviewedAudience = 'additional-reader';
+                return Response.json({ error: 'discussion_audience_changed' }, { status: 409 });
+            }
+            if (failGrant) return Response.json({ error: 'discussion_subject_ineligible' }, { status: 409 });
             if (pendingReturn) {
                 storedReturn = pendingReturn;
                 pendingReturn = undefined;
@@ -329,6 +335,14 @@ it.each([
                 return Response.json({ error: 'discussion_idempotency_conflict' }, { status: 409 });
             }
             if (storedReturn) throw new Error('Return already committed');
+            expect(body.firstMessage.returnedEdition?.artifactId).toBe(copyId);
+            expect(boundary.readGrants(copyId)).toEqual([]);
+            for (const principal of body.firstMessage.returnedEdition?.recipients ?? []) {
+                const response = await boundary.handle(`/v1/artifacts/${copyId}/access/grants`, {
+                    method: 'PUT', body: JSON.stringify({ artifactId: copyId, principal, accessLevel: 'view' }),
+                });
+                expect(response?.ok).toBe(true);
+            }
             const id = 'return-task-discussion';
             const message = { id: 'returned-message', discussionId: id, localId: body.firstMessage.localId,
                 seq: 1, authorAccountId: owner, accountActor: { v: 1, accountId: owner, profile: null },
@@ -400,7 +414,6 @@ it.each([
             }
             if (recipient && suffix === '/access/recipients' && requestAccount === owner) return Response.json(recipientCensus(row));
             if (recipient && suffix === '/access/key-envelopes' && requestAccount === owner) {
-                if (failGrant) return Response.json({ error: 'recipient_key_unavailable' }, { status: 409 });
                 const input = JSON.parse(String(init?.body)) as ArtifactRecipientKeyEnvelopeCommitInputV1;
                 const entry = input.recipientKeyEnvelopes.find(item => item.recipientAccountId === reader);
                 if (!entry || !boundary.readGrants(id).length) throw new Error('Expected a key envelope for the admitted recipient');
@@ -567,7 +580,10 @@ it.each([
         expect(starting.bodies.join()).not.toContain(sourceId);
     } else if (returning) {
         const { returnTaskEdition } = await import('@/sync/ops/discussions/returnTaskEdition');
-        const submission = { scope, task, edition, text: 'Ready to review.', recipients, localId: 'return-selected-edition', copyId,
+        const removedReader = 'edition-removed-reader';
+        const firstRecipients = scenario === 'return after audience expansion' && mode === 'e2ee'
+            ? [...recipients, { kind: 'account' as const, accountId: removedReader }] : recipients;
+        const submission = { scope, task, edition, text: 'Ready to review.', recipients: firstRecipients, localId: 'return-selected-edition', copyId,
             reviewedAudience };
         if (scenario === 'return and archived refusal') {
             reviewedAudience = 'additional-reader';
@@ -609,7 +625,8 @@ it.each([
             const replay = await attempt(true);
             expect(replay, JSON.stringify({ replay, requests: requests.slice(sinceCommit), stored: Boolean(storedReturn) })).toMatchObject({ kind: 'returned',
                 message: { id: 'returned-message', authorAccountId: owner }, edition: { artifactId: copyId, bodyVersion: 1 } });
-            expect(requests.slice(sinceCommit).filter(request => / (PUT \/v1\/tasks|POST \/v1\/(artifacts|discussions))/.test(request))).toEqual([]);
+            expect(requests.slice(sinceCommit).filter(request => / (PUT \/v1\/tasks|POST \/v1\/discussions|POST \/v1\/artifacts$|PUT \/v1\/artifacts\/.*\/access)/.test(request))).toEqual([]);
+            if (mode === 'e2ee') expect(envelopes.has(copyId)).toBe(true);
 
             archived = true;
             personAssignee = owner;
@@ -640,9 +657,17 @@ it.each([
             expect(requests.slice(beforeRetry).filter(request => request.includes('POST /v1/discussions'))).toEqual([]);
             expect(requests.filter(request => request.endsWith('POST /v1/artifacts'))).toHaveLength(1);
         } else {
+            if (scenario === 'return after audience expansion') {
+                expect(await attempt()).toMatchObject({ kind: 'refused', copied: 'saved', failure: { errorCode: 'discussion_audience_changed' } });
+                expect(boundary.readGrants(copyId)).toEqual([]);
+                expect(storedReturn).toBeUndefined();
+                expect(boundary.read(copyId)).toMatchObject({ bodyVersion: 1 });
+                submission.reviewedAudience = reviewedAudience;
+                submission.recipients = recipients;
+            }
             if (failGrant) {
                 const failedGrant = await attempt();
-                expect(failedGrant).toMatchObject({ kind: 'refused', failure: { errorCode: 'recipient_key_unavailable' },
+                expect(failedGrant).toMatchObject({ kind: 'refused', failure: { errorCode: 'discussion_subject_ineligible' },
                     postMayHaveReachedHome: false, copied: 'saved', edition: { artifactId: copyId, bodyVersion: 1 } });
                 expect(boundary.read(copyId)).toMatchObject({ bodyVersion: 1 });
                 expect(storedReturn).toBeUndefined();
@@ -650,6 +675,11 @@ it.each([
             }
             const result = await attempt();
             expect(result, JSON.stringify(requests)).toMatchObject({ kind: 'returned', edition: { artifactId: copyId, bodyVersion: 1 } });
+            if (scenario === 'return after audience expansion' && mode === 'e2ee') {
+                const { readItemShareAdmissions } = await import('@/sync/ops/teams/shareRecordTransport');
+                const admits = (await readItemShareAdmissions(scope, 'artifact'))(copyId);
+                expect([reader, removedReader].filter(accountId => admits(accountId))).toEqual([reader]);
+            }
             expect(taskState, JSON.stringify(requests)).toBe(scenario === 'return to completed Task' ? 'completed'
                 : scenario === 'return with a review conflict' ? 'started' : 'ready_for_review');
             if (scenario === 'return with a review conflict') {

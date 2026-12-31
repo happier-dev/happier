@@ -6,10 +6,10 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { DiscussionMessageContentV1Schema, DiscussionProducerV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema, isDiscussionArtifactEditProposalContentV1, isDiscussionCanvasNodeCommentV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, type DiscussionProducerV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionMessageContentV1Schema, DiscussionProducerV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema, isDiscussionArtifactEditProposalContentV1, isDiscussionCanvasNodeCommentV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, readDiscussionReturnedEditions, type DiscussionProducerV1 } from '@happier-dev/protocol/discussions/content';
 import type { BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { DiscussionCreateRequestV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionDetailsResponseV1, type DiscussionPostRequestV1, type DiscussionPostDefaultResponderResponseV1 } from '@happier-dev/protocol/discussions/api';
-import { serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
+import { serializeDiscussionMutationEqualityIntentV1, type DiscussionReturnedEditionV1 } from '@happier-dev/protocol/discussions/equality';
 import { discussionAllowsDefaultResponderV1 } from '@happier-dev/protocol/discussions/settings';
 import { discussionParticipantCanAnswerReplyV1, discussionParticipantCanAnswerV1 } from '@happier-dev/protocol/discussions/participants';
 import { isDiscussionNobodyLocalId } from '@happier-dev/protocol/discussions/references';
@@ -23,7 +23,8 @@ import { evaluateCurrentResourceContextForSessionsInTx, type ResourceContextStor
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import { deleteDiscussionMessageReactionsInTx } from '@/app/expressions/deleteMessageReactions';
-import { acquireArtifactPublicationLocksInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
+import { acquireArtifactPublicationLocksInTx, grantArtifactViewForPublicationInTx, resolveArtifactAudienceInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
+import { readResourceGrantPrincipalsAudienceInTx } from '@/app/teams/resourceGrantAccess';
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { admitGuestReviewPassOnSourceInTx } from '@/app/share/publicArtifactReviewSource';
 import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccounts, readDiscussionSessionScopeInTx, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
@@ -98,7 +99,7 @@ function messageIntent(mode: StorageMode, request: DiscussionPostRequestV1): Int
     return { ...base, docEditProposal, canvasComment, plainAttachmentReferences: readDiscussionAttachmentReferencesV1(content.data),
         mentionedAccountIds: [...new Set([...ids, ...mentions.mentionedAccountIds])], evidence: { kind: 'plainDigest', digest: computeSessionMutationEqualityPlainDigestV1(
         serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content: content.data, mentionedAccountIds: ids, mentionedSessionIds: sessionIds,
-            attachments: request.attachments, guestPassOnSource: request.guestPassOnSource,
+            attachments: request.attachments, guestPassOnSource: request.guestPassOnSource, returnedEdition: request.returnedEdition,
             ...(request.replyTarget ? { replyTarget: request.replyTarget } : {}) }),
     ) } };
 }
@@ -115,7 +116,7 @@ function creationEvidence(mode: StorageMode, request: DiscussionCreateRequestV1)
         ...(request.anchor ? { anchor: request.anchor } : {}), ...(request.participants ? { participants: request.participants } : {}),
         firstMessage: { localId: request.firstMessage.localId, content: content.data, mentionedAccountIds: request.firstMessage.mentionedAccountIds,
             mentionedSessionIds: request.firstMessage.mentionedSessionIds,
-            attachments: request.firstMessage.attachments,
+            attachments: request.firstMessage.attachments, returnedEdition: request.firstMessage.returnedEdition,
             ...(request.firstMessage.replyTarget ? { replyTarget: request.firstMessage.replyTarget } : {}) },
     })) };
 }
@@ -301,23 +302,33 @@ async function readDiscussionCreationAdmissionInTx(tx: Tx, input: DiscussionCrea
     ].filter((id): id is string => typeof id === 'string');
     const source = discussionArtifactSource(request.firstMessage.replyTarget);
     const sourceAudienceAccountIds = await readDiscussionDocSourceAuthorityAccountIdsInTx(tx, source);
+    const { returnedEdition } = request.firstMessage;
+    const editionAccounts = returnedEdition ? [
+        ...await resolveArtifactAudienceInTx(tx, returnedEdition.artifactId),
+        ...await readResourceGrantPrincipalsAudienceInTx(tx, { ownerAccountId: input.actorAccountId, principals: returnedEdition.recipients }),
+    ] : [];
     const task = request.anchor?.kind === 'task' && isInternalTaskReferenceV1(request.anchor.entry)
         ? await resolveTaskAnchorInTx(tx, { ...input, ref: request.anchor.entry, includeAudience: true, includeKey: true }) : undefined;
     const admissionAccountIds = [input.actorAccountId,
         ...(request.participants ?? []).flatMap(participant => participant.kind === 'account' ? [participant.accountId] : []),
         ...(task?.ok ? task.value.audienceAccountIds ?? [] : []),
-        ...sourceAudienceAccountIds];
+        ...sourceAudienceAccountIds, ...editionAccounts];
     const admissionAudience = await readSessionAccountCursorAudienceInTx(tx, admissionSessionIds, admissionAccountIds);
     return { admissionAudience, admissionSessionIds, admissionAccountIds, sourceAudienceAccountIds, task,
-        artifactId: source?.ref.artifactId ?? null };
+        artifactId: source?.ref.artifactId ?? null, returnedEdition, actorAccountId: input.actorAccountId };
 }
 
 async function fenceDiscussionCreationAdmissionInTx(tx: Tx,
-    { admissionAudience, admissionSessionIds, admissionAccountIds, artifactId }: Awaited<ReturnType<typeof readDiscussionCreationAdmissionInTx>>) {
+    { admissionAudience, admissionSessionIds, admissionAccountIds, artifactId, returnedEdition, actorAccountId }: Awaited<ReturnType<typeof readDiscussionCreationAdmissionInTx>>) {
     await fenceSessionAccountCursorAudienceInTx(tx, admissionAudience, admissionSessionIds, admissionAccountIds, {
-        intent: artifactId ? await resolveArtifactPublicationAdmissionIntent(tx) : 'content',
+        intent: artifactId || returnedEdition ? await resolveArtifactPublicationAdmissionIntent(tx) : 'content',
     });
-    if (artifactId) await acquireArtifactPublicationLocksInTx(tx, artifactId, admissionAudience.accountIds, { intent: 'content' });
+    const artifactIds = [...new Set([...(artifactId ? [artifactId] : []), ...(returnedEdition ? [returnedEdition.artifactId] : [])])].sort();
+    for (const id of artifactIds) {
+        await acquireArtifactPublicationLocksInTx(tx, id, admissionAudience.accountIds, { intent: 'content',
+            ...(id === returnedEdition?.artifactId ? { publicationGrants: { ownerAccountId: actorAccountId, principals: returnedEdition.recipients } } : {}),
+        });
+    }
 }
 
 /** Both transports fence the complete cohort before reading publisher or domain authority. */
@@ -332,6 +343,28 @@ export async function prepareDiscussionCreationMutationAccounts(input: Discussio
 
 type PreparedDiscussionCreationAdmission = Awaited<ReturnType<typeof readDiscussionCreationAdmissionInTx>>;
 
+function admitsReturnedEditionRequest(input: Actor & { producer?: DiscussionProducerV1 }, request: DiscussionPostRequestV1) {
+    if (!request.returnedEdition) return true;
+    const { authentication } = input;
+    if (authentication.authority !== 'present_user' || input.producer || authentication.signedSession
+        || authentication.sessionRuntimePrincipal || authentication.sentByEmbedVisitor
+        || authentication.apiTokenGrant || authentication.admittedApiTokenGrant || request.reviewedAudience === undefined
+        || request.attachments?.length || request.replyTarget) return false;
+    if (request.content.t === 'encrypted') return true;
+    const content = DiscussionMessageContentV1Schema.safeParse(request.content.v);
+    return content.success && readDiscussionReturnedEditions(content.data).some(edition => edition.artifactId === request.returnedEdition?.artifactId);
+}
+
+async function grantReturnedEditionInTx(tx: Tx, actor: Actor, edition: DiscussionReturnedEditionV1) {
+    const result = await grantArtifactViewForPublicationInTx(tx, { ...actor, ...edition });
+    if (result.ok) return null;
+    switch (result.error) {
+        case 'artifact_subject_not_found': return 'discussion_subject_not_found';
+        case 'artifact_subject_ineligible': return 'discussion_subject_ineligible';
+        default: return 'discussion_post_denied';
+    }
+}
+
 /** Creates the resource and first post atomically; retry identity belongs to the creator, not an anchor. */
 export async function createDiscussionInTx(
     tx: Tx,
@@ -341,7 +374,8 @@ export async function createDiscussionInTx(
     const parsed = DiscussionCreateRequestV1Schema.safeParse(input.request);
     if (!parsed.success) return discussionFailure('discussion_invalid_content');
     let request = parsed.data;
-    const reviewedAudience = request.firstMessage.reviewedAudience;
+    const { reviewedAudience, returnedEdition } = request.firstMessage;
+    if (!admitsReturnedEditionRequest(input, request.firstMessage)) return discussionFailure('discussion_post_denied');
     if (reviewedAudience !== undefined && (request.anchor?.kind !== 'task' || !isInternalTaskReferenceV1(request.anchor.entry))) {
         return discussionFailure('discussion_invalid_content');
     }
@@ -609,6 +643,10 @@ export async function createDiscussionInTx(
         input.actorAccountId, reviewedAudience, addressed.value.addressedSessionIds)) {
         throw new DiscussionCreationRejectedError('discussion_audience_changed');
     }
+    if (returnedEdition) {
+        const refusal = await grantReturnedEditionInTx(tx, input, returnedEdition);
+        if (refusal) throw new DiscussionCreationRejectedError(refusal);
+    }
     const first = await insertMessageInTx(tx, { discussionId: row.id, actorAccountId: input.actorAccountId, seq: 1,
         intent, producer, at: now, ...addressed.value });
     await bindDiscussionAttachmentsInTx(tx, first.id, input.preparedAttachments);
@@ -856,6 +894,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     if (input.draftReview?.taskReturn && (!parsed.success || !('reviewedAudience' in parsed.data)
         || typeof parsed.data.reviewedAudience !== 'string')) return discussionFailure('discussion_post_denied');
     if (!parsed.success) return discussionFailure('discussion_invalid_content');
+    if (!admitsReturnedEditionRequest(input, parsed.data)) return discussionFailure('discussion_post_denied');
     const returned = input.replyReturn === undefined ? undefined : SessionMessageDiscussionReplyReturnV1Schema.safeParse(input.replyReturn);
     const runtime = input.authentication.sessionRuntimePrincipal;
     const candidateProducer = input.producer ?? (runtime ? { v: 1 as const, kind: 'agent' as const, sessionId: runtime.sessionId } : undefined);
@@ -979,7 +1018,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     if (context.access.level === 'view') return discussionFailure('discussion_publication_read_only');
     if (discussion.archivedAt) return discussionFailure('discussion_archived');
     if (context.plainReplyBlockedByItemMode) return discussionFailure('discussion_encryption_mode_mismatch');
-    const { guestPassOnSource, reviewedAudience } = parsed.data;
+    const { guestPassOnSource, reviewedAudience, returnedEdition } = parsed.data;
     if (guestPassOnSource && (discussion.publicReviewArtifactId !== null || producer || intent.replyTarget
         || intent.mentionedAccountIds.length || intent.mentionedSessionIds.length || intent.docEditProposal || intent.canvasComment)) {
         return discussionFailure('discussion_post_denied');
@@ -1026,6 +1065,11 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     }
     const at = new Date();
     const anchor = DiscussionAnchorV1Schema.safeParse(discussion.anchorV1);
+    if (returnedEdition) {
+        if (!isManagedTaskDiscussionId(discussion.id)) return discussionFailure('discussion_post_denied');
+        const refusal = await grantReturnedEditionInTx(tx, input, returnedEdition);
+        if (refusal) return discussionFailure(refusal);
+    }
     const newDocRoot = intent.replyTarget?.kind === 'doc_passage' && anchor.success && anchor.data.kind === 'doc'
         && intent.replyTarget.doc.ref.artifactId === anchor.data.doc.ref.artifactId;
     const allocated = await tx.discussion.update({ where: { id: discussion.id }, data: { messageSeq: { increment: 1 }, lastMessageAt: at,
@@ -1069,6 +1113,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
 
 function discussionPostMutationAudience(input: Parameters<typeof postPreparedDiscussionMessageInTx>[1]) {
     return { ...input, includeParticipantSessions: true, append: { replyTarget: input.request.replyTarget },
+        returnedEdition: input.request.returnedEdition,
         additionalSessionIds: [input.producer?.kind === 'agent' ? input.producer.sessionId : undefined, input.authentication.sessionRuntimePrincipal?.sessionId,
             ...(input.request.mentionedSessionIds ?? [])].filter((id): id is string => typeof id === 'string') };
 }

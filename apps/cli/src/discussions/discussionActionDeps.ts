@@ -733,6 +733,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       }
       if (actionId === 'discussion.create') {
         const args = withDiscussionCreationAnchorV1(DiscussionCreateInputV1Schema.parse(parsed.data));
+        if (args.firstMessage.returnedEdition) return failure('discussion_post_denied');
         const participants = args.participants === undefined ? undefined : DiscussionInitialParticipantsV1Schema.parse(args.participants);
         const localId = workflowCanvas ? deriveWorkflowCanvasDiscussionLocalIdV1(workflowCanvas.creation.source)
           : args.firstMessage.localId ?? omittedLocalId('first_message');
@@ -965,6 +966,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       }
       if (isPost) {
         const args = DiscussionPostInputV1Schema.parse(actionInput);
+        if (args.returnedEdition) return failure('discussion_post_denied');
         const key = ownKey ?? await openKeyForWrite(taskThread ?? await getSummary(args.discussionId));
         const mentions = readDiscussionMentionedParticipantIdsV1(args.content);
         const intent = { content: args.content, mentionedAccountIds: args.mentionedAccountIds ?? mentions.mentionedAccountIds,

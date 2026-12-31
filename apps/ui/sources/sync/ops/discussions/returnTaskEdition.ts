@@ -11,6 +11,8 @@ import { DiscussionCreateResultV1Schema, DiscussionPostActionInputV1Schema, Disc
 import { buildReturnedTaskEditionPart, readDiscussionReturnedEditions } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { addSharePrincipalV1, itemShareRecordUnavailableV1 } from '@happier-dev/protocol/teams/itemSharePressV1';
+import { editItemShareV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { readTodoResponsibleAccountIdV1, resolveTodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
@@ -22,6 +24,8 @@ import { createArtifactEditionShare, type EditionOpened } from '@/components/sha
 import { readShareRecipientReadiness } from '@/components/sharing/readShareRecipientReadiness';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { EditionReadersWithoutKeyError, TaskReturnEditionShareError, type RefusedReader } from './taskReturnEditionShareError';
 
@@ -35,7 +39,7 @@ type ReturnFailure = Readonly<{
     postMayHaveReachedHome: boolean;
 }> & (
     | Readonly<{ copied?: never; edition?: never }>
-    | Readonly<{ copied: 'saved' | 'shared'; edition: Edition }>
+    | Readonly<{ copied: 'saved'; edition: Edition }>
 );
 type ReturnResult =
     | Readonly<{ kind: 'returned'; message: DiscussionOpenedMessageV1; edition: Edition }>
@@ -201,7 +205,7 @@ async function sendEditionMessage(input: EditionMessage & Readonly<{
     post: DiscussionPostActionInput;
     retry: boolean;
     /** What has to stand before the message can name it; not run for a message that is there already. */
-    prepare: () => Promise<ActionExecuteFailure | undefined>;
+    prepare?: () => Promise<ActionExecuteFailure | undefined>;
 }>, signal?: AbortSignal): Promise<SentEdition> {
     const { post, localId } = input;
     const context = editionContext(input.scope, signal);
@@ -216,7 +220,7 @@ async function sendEditionMessage(input: EditionMessage & Readonly<{
             if (saved) return acknowledgeEdition(input, saved);
         } else if (read.errorCode !== 'discussion_not_found') return notSent(read, true);
     }
-    const unprepared = await input.prepare();
+    const unprepared = await input.prepare?.();
     if (unprepared) return notSent(unprepared);
     const sent = readSentEdition(await execute('discussion.post', post, context), input, result => DiscussionPostResultV1Schema.safeParse(result).data?.message);
     // The first request may have committed after the lookup. The next one finds it.
@@ -310,13 +314,15 @@ export async function returnTaskEdition(input: ReturnInput, signal?: AbortSignal
     const context = editionContext(scope, signal);
     const anchorTask = taskReturnAnchor(task);
     const post = DiscussionPostActionInputV1Schema.safeParse({
-        anchorTask, localId, reviewedAudience: input.reviewedAudience, content: { v: 1, parts: [
+        anchorTask, localId, reviewedAudience: input.reviewedAudience,
+        returnedEdition: { artifactId: copyId, recipients: input.recipients },
+        content: { v: 1, parts: [
             { t: 'text', text: input.text.normalize('NFC') },
             buildReturnedTaskEditionPart(copyId, edition.shown.title ?? undefined),
         ] },
     });
     const copy: Edition = { artifactId: copyId, bodyVersion: RETURN_BODY_VERSION };
-    let copied: 'saved' | 'shared' | undefined = input.retry ? 'shared' : undefined;
+    let copied: 'saved' | undefined = input.retry ? 'saved' : undefined;
     let postMayHaveReachedHome = input.retry === true;
     function failed(failure: ActionExecuteFailure): ReturnFailure {
         const kind = postMayHaveReachedHome || isActionOutcomeUnknownErrorCodeV1(failure.errorCode) ? 'unknown' : 'refused';
@@ -343,39 +349,69 @@ export async function returnTaskEdition(input: ReturnInput, signal?: AbortSignal
             || state === 'ready_for_review' || todo.version === undefined) return;
         await execute(INTERNAL_TASK_TRANSITION_ACTION_ID_V1, { ...task, state: 'ready_for_review', expectedVersion: todo.version }, context);
     };
+    let shareAccount: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
     try {
-        const sent = await sendEditionMessage({ scope, post: post.data, localId, copyId, retry: input.retry === true, prepare: async () => {
-            // After a lookup miss the original post may still commit. Let the Home settle the replay.
-            if (input.retry) return undefined;
+        if (!input.retry) {
             const read = await execute(INTERNAL_TASK_READ_ACTION_ID_V1, task, context);
-            if (!read.ok) return read;
+            if (!read.ok) return failed(read);
             const current = InternalTaskReadOutputSchema.parse(read.result);
-            if (current.status !== 'applied') return refusal('reason' in current ? current.reason : 'task_storage_unavailable');
-            if (readTodoResponsibleAccountIdV1(current.todo) !== scope.accountId) return refusal('task_not_responsible');
+            if (current.status !== 'applied') return refused('reason' in current ? current.reason : 'task_storage_unavailable');
+            if (readTodoResponsibleAccountIdV1(current.todo) !== scope.accountId) return refused('task_not_responsible');
 
             const readers = await readTaskReturnAudience(scope, task, signal, input.reviewedAudience);
             if (readers.kind === 'failed') {
-                return { ok: false, errorCode: readers.errorCode, error: readers.errorCode, effectAttempted: false,
-                    requestId: readers.requestId, failureCause: readers.failureCause };
+                return failed({ ok: false, errorCode: readers.errorCode, error: readers.errorCode, effectAttempted: false,
+                    requestId: readers.requestId, failureCause: readers.failureCause });
             }
             const matches = readers.kind === 'succeeded' ? readers.value.audiencePreview?.matchesReviewedAudience : undefined;
-            if (matches === false) return refusal('discussion_audience_changed');
-            if (matches !== true) return refusal('discussion_publication_context_unavailable');
+            if (matches === false) return refused('discussion_audience_changed');
+            if (matches !== true) return refused('discussion_publication_context_unavailable');
 
-            const shared = await createArtifactEditionShare({ ...edition, copyId, scope })
-                .share({ recipients: input.recipients, signedInLink: false }, signal);
-            copied = shared.kind === 'shared' ? 'shared' : shared.copied ? 'saved' : undefined;
-            return shared.kind === 'shared' ? undefined : shared.failure;
-        } }, signal);
-        if (sent.kind === 'sent') {
-            // The published return is already durable. A refused or interrupted transition does not undo it.
-            await setReadyForReview(sent.message).catch(() => undefined);
-            return { kind: 'returned', message: sent.message, edition: copy };
+            const saved = await createArtifactEditionShare({ ...edition, copyId, scope })
+                .share({ recipients: [], signedInLink: false }, signal);
+            copied = saved.kind === 'shared' || saved.copied ? 'saved' : undefined;
+            if (saved.kind !== 'shared') return failed(saved.failure);
         }
-        postMayHaveReachedHome = sent.postMayHaveReachedHome;
-        return failed(sent.failure);
+
+        // Open the owner's record before sending. Only an acknowledged post can add readers to it.
+        let record: Awaited<ReturnType<typeof openItemShareRecord>> | undefined;
+        if (input.recipients.length > 0) {
+            try {
+                shareAccount = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+                record = await openItemShareRecord(shareAccount, 'artifact', signal);
+                if (record.mode === 'needs_key') return failed(itemShareRecordUnavailableV1());
+                if (record.mode === 'e2ee') await record.store.read();
+            } catch {
+                return failed(itemShareRecordUnavailableV1());
+            }
+        }
+
+        const sent = await sendEditionMessage({ scope, post: post.data, localId, copyId, retry: input.retry === true }, signal);
+        if (sent.kind === 'failed') {
+            postMayHaveReachedHome = sent.postMayHaveReachedHome;
+            return failed(sent.failure);
+        }
+
+        if (record?.mode === 'e2ee') {
+            try {
+                await record.store.edit(document => editItemShareV1(document, copyId, entry =>
+                    input.recipients.reduce((current, principal) => addSharePrincipalV1(principal)(current), entry)));
+            } catch {
+                // Retry the same post if its readers could not be recorded.
+                postMayHaveReachedHome = true;
+                return failed(itemShareRecordUnavailableV1());
+            }
+        }
+        // The published return is already durable. A refused or interrupted transition does not undo it.
+        await Promise.all([
+            record?.mode === 'e2ee' ? shareAccount?.fetchArtifact(copyId, { fresh: true, ownerOnly: true, signal }).catch(() => undefined) : undefined,
+            setReadyForReview(sent.message).catch(() => undefined),
+        ]);
+        return { kind: 'returned', message: sent.message, edition: copy };
     } catch (error) {
         const cause = parseActionExecuteFailure(error);
         return cause ? failed(cause) : refused(signal?.aborted ? 'canceled' : 'action_not_admitted');
+    } finally {
+        shareAccount?.dispose();
     }
 }
