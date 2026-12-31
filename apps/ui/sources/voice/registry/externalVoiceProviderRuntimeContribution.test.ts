@@ -340,10 +340,7 @@ function createHostFixture(input: Readonly<{
   readProviderConfig?: () => unknown;
   readProviderConversationState?: BundledRealtimeProviderRuntimeHost['readProviderConversationState'];
   writeProviderConversationState?: BundledRealtimeProviderRuntimeHost['writeProviderConversationState'];
-  canPersistProviderConversationState?: (input: Readonly<{
-    providerId: string;
-    conversationSessionId: string;
-  }>) => boolean;
+  resolveProviderConversationAccountLifetime?: BundledRealtimeProviderRuntimeHost['resolveProviderConversationAccountLifetime'];
 }>): BundledRealtimeProviderRuntimeHost {
   const selectedProviderId = input.selectedProviderId ?? providerId;
   let snapshot: VoiceSessionSnapshot = Object.freeze({
@@ -439,7 +436,11 @@ function createHostFixture(input: Readonly<{
       targetSessionAddress: requestedTargetSessionAddress,
     }),
     resolveConversationSessionId: () => 'conversation-session-1',
-    canPersistProviderConversationState: input.canPersistProviderConversationState ?? (() => true),
+    resolveProviderConversationAccountLifetime: input.resolveProviderConversationAccountLifetime ?? (() => ({
+      scope: { serverId: 'server-a', accountId: 'account-a' },
+      isCurrent: () => true,
+      onRetire: () => ({ dispose() {} }),
+    })),
     readProviderConversationState: input.readProviderConversationState ?? (async () => null),
     writeProviderConversationState: input.writeProviderConversationState ?? (async () => {}),
     acquireDirectMediaConversation: ({ controlSessionId }) => ({
@@ -1652,7 +1653,9 @@ describe('external Voice provider host composition', () => {
     })).resolves.toMatchObject({ kind: 'prepared' });
 
     expect(readProviderConversationState).not.toHaveBeenCalled();
-    expect(writeProviderConversationState.mock.calls.map(([input]) => input)).toEqual([
+    expect(writeProviderConversationState.mock.calls.map(([{ providerId, conversationSessionId, state }]) => ({
+      providerId, conversationSessionId, state,
+    }))).toEqual([
       {
         providerId,
         conversationSessionId: 'conversation-session-1',
@@ -1677,12 +1680,12 @@ describe('external Voice provider host composition', () => {
       decodeControl: () => [],
       encodeTurnControl: () => null,
     };
-    const canPersistProviderConversationState = vi.fn(() => false);
+    const resolveProviderConversationAccountLifetime = vi.fn(() => null);
     const protocol = createExternalProtocol(
       createHostFixture({
         transcriptEvents: [],
         lifecycleEvents: [],
-        canPersistProviderConversationState,
+        resolveProviderConversationAccountLifetime,
         readProviderConversationState,
         writeProviderConversationState,
       }),
@@ -1701,7 +1704,7 @@ describe('external Voice provider host composition', () => {
       signal: new AbortController().signal,
     });
 
-    expect(canPersistProviderConversationState).toHaveBeenCalledWith({
+    expect(resolveProviderConversationAccountLifetime).toHaveBeenCalledWith({
       providerId,
       conversationSessionId: 'conversation-session-1',
     });

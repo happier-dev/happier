@@ -576,6 +576,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       })),
       releaseDirectMediaConversation: vi.fn(),
       resolveConversationSessionId: vi.fn((controlSessionId: string) => controlSessionId),
+      resolveProviderConversationAccountLifetime: () => null,
       applyTargetSelection: vi.fn(),
       acquireAudioMode,
       openLevelWriter,
@@ -1638,6 +1639,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       captureRetiringDirectMediaTranscriptDrain,
       releaseRetiringDirectMediaTranscriptDrain: vi.fn(),
       resolveConversationSessionId: vi.fn(() => resolvedConversationSessionId),
+      resolveProviderConversationAccountLifetime: () => null,
       applyTargetSelection: vi.fn(),
       acquireAudioMode: vi.fn(async () => ({ release: releaseAudioMode })),
       projectTranscript: vi.fn(({ event }: Readonly<{ event: unknown }>) => {
@@ -2817,6 +2819,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       }),
       releaseDirectMediaConversation,
       resolveConversationSessionId: vi.fn(() => resolvedConversationSessionId),
+      resolveProviderConversationAccountLifetime: () => null,
       applyTargetSelection: vi.fn(async () => undefined),
       acquireAudioMode: vi.fn(async () => ({ release: releaseAudioMode })),
       projectTranscript,

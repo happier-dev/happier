@@ -1,3 +1,4 @@
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { VoiceProviderConversationReference, VoiceProviderConversationState } from '@/voice/persistence/voiceProviderConversationMetadata';
 import type {
   ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -253,10 +254,10 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
     drain: BundledRetiringDirectMediaTranscriptDrain,
   ): void;
   resolveConversationSessionId(controlSessionId: string, adapterId: string): string | null;
-  canPersistProviderConversationState?(input: Readonly<{
+  resolveProviderConversationAccountLifetime(input: Readonly<{
     providerId: string;
     conversationSessionId: string;
-  }>): boolean;
+  }>): ServerAccountScopeLifetime | null;
   resolveAgentRealtimeVoiceConversationBinding?(input: Readonly<{
     conversationSelection?: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection;
     onConversationSelection?: (selection: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection) => void;
@@ -271,10 +272,12 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
   readProviderConversationState?(input: Readonly<{
     providerId: string;
     conversationSessionId: string;
+    accountLifetime: ServerAccountScopeLifetime;
   }>): Promise<VoiceProviderConversationState | null>;
   writeProviderConversationState?(input: Readonly<{
     providerId: string;
     conversationSessionId: string;
+    accountLifetime: ServerAccountScopeLifetime;
     state: VoiceProviderConversationReference | null;
   }>): Promise<void>;
   forgetProviderConversationState?(input: Readonly<{

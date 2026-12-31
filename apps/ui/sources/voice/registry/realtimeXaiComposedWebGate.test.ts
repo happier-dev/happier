@@ -918,24 +918,22 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(new URL(FakeWebSocket.instances[1]!.url).searchParams.get(
         'conversation_id',
       )).toBe('conv-durable');
-      expect(composed.hostLease.host.canPersistProviderConversationState?.({
-        providerId: 'happier.voice.openai/realtime-openai',
-        conversationSessionId: XAI_HISTORY_SESSION_ID,
-      })).toBe(false);
+      const providerOwner = { providerId: 'happier.voice.xai/realtime-grok', conversationSessionId: XAI_HISTORY_SESSION_ID };
+      const resolveLifetime = composed.hostLease.host.resolveProviderConversationAccountLifetime;
+      expect(resolveLifetime({ ...providerOwner, providerId: 'happier.voice.openai/realtime-openai' })).toBeNull();
+      const accountLifetime = resolveLifetime(providerOwner);
+      if (!accountLifetime) throw new Error('Expected conversation Account');
 
       await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
-      expect(composed.hostLease.host.canPersistProviderConversationState?.({
-        providerId: 'happier.voice.xai/realtime-grok',
-        conversationSessionId: XAI_HISTORY_SESSION_ID,
-      })).toBe(false);
+      expect(resolveLifetime(providerOwner)).toBeNull();
       const writeProviderConversationState =
         composed.hostLease.host.writeProviderConversationState;
       if (!writeProviderConversationState) {
         throw new Error('provider conversation persistence host missing');
       }
       await expect(writeProviderConversationState({
-        providerId: 'happier.voice.xai/realtime-grok',
-        conversationSessionId: XAI_HISTORY_SESSION_ID,
+        ...providerOwner,
+        accountLifetime,
         state: { conversationId: 'stale-after-stop' },
       })).rejects.toThrow('voice_provider_conversation_persistence_unavailable');
       expect(readVoiceProviderConversationMetadata(

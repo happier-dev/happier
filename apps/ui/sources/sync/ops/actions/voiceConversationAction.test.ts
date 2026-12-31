@@ -132,7 +132,7 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     receive: (payload: SocketRpcRequestPayload) => Promise<unknown>;
 }>, scopeDefault?: VoiceAssistantScope, followBoundary?: (request: Readonly<{
     method: string; url: URL; body: unknown;
-}>) => Response | undefined) {
+}>) => Response | undefined, replayMode?: 'plain' | 'e2ee') {
     // Account settings persistence outlives a mounted fixture. Distinct external
     // Home inputs keep each case's versioned bootstrap independent.
     const fixtureOrdinal = ++homeFixtureOrdinal;
@@ -147,7 +147,7 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'voice-action-account', encryptionMode: 'plain' });
     const browser = installVoiceWebRtcBrowserBoundary({ onCreatePeer(peer) {
         // Browser readiness belongs to each actual newly constructed SDK peer.
-        peer.setRemoteDescription.mockImplementation(async () => { peer.channel.open(); });
+        if (!replayMode) peer.setRemoteDescription.mockImplementation(async () => { peer.channel.open(); });
     } });
     const browserLocks = installWebLockManagerMock();
     const deviceStorage = installLocalStorageMock();
@@ -194,10 +194,40 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
         }, { serverUrl: voiceHomeUrl, token: createServedHomeAccountToken('voice-action-account', true) });
         runtimeCleanup.push(async () => { socketBoundary.dispose(); });
     }
+    const replayAccountId = 'voice-target-account';
+    const replaySecret = new Uint8Array(32).fill(24);
+    const replayHomeIdentity = `srv_s313_replay_${fixtureOrdinal}`;
+    const replayMessages = new Map<string, unknown>();
+    const { createSealingLegacyAccountEncryptionCurrentnessFixture } =
+        await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { VOICE_TRANSCRIPT_MEMORY_KV_KEY } = await import('@happier-dev/protocol/account/accountJsonKv');
+    const { createUiAccountKvCipher } = await import('@/sync/encryption/accountKvCipher');
+    const { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } =
+        await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+    const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
+    const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+    const material = { type: 'legacy' as const, secret: replaySecret };
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const targetCurrentness = replayMode === 'e2ee' ? await createSealingLegacyAccountEncryptionCurrentnessFixture({
+        secret: replaySecret, homeId: replayHomeIdentity, accountId: replayAccountId,
+    }) : undefined;
+    const targetEpochRow = replayMode ? { key: VOICE_TRANSCRIPT_MEMORY_KV_KEY, version: 1,
+        value: await createUiAccountKvCipher(replayMode, replayMode === 'e2ee' ? material : null, { writePolicy })
+            .seal({ v: 1, epoch: 7 }),
+    } : undefined;
     const home = await serveActionHomes({ homes: [
         ...['explicit', 'focused', 'competing'].map(key => ({ key,
             serverUrl: `https://voice-action-${key}-${fixtureOrdinal}.example.test`, accountId: 'voice-action-account',
-            currentAccount: true, settings: servedSettings })),
+            currentAccount: true, settings: servedSettings,
+            ...(replayMode && key === 'explicit' ? {
+                accountMode: replayMode, accountId: replayAccountId,
+                ...(targetCurrentness ? {
+                    settings: undefined, serverIdentityId: replayHomeIdentity, encryptionCurrentness: () => targetCurrentness,
+                    credentials: { token: createServedHomeAccountToken(replayAccountId, true),
+                        secret: Buffer.from(replaySecret).toString('base64url') },
+                } : {}),
+            } : {}),
+        })),
         { key: 'voice', serverUrl: voiceHomeUrl,
             ...(originDaemon ? { serverIdentityId: `srv_voice_action_requester_${fixtureOrdinal}` } : {}),
             accountId: 'voice-action-account', currentAccount: true, settings: servedSettings },
@@ -222,8 +252,25 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
                 if (hold) { hold.entered.resolve(undefined); await hold.released.promise; }
                 return Response.json(features);
             }
-            if (/^\/v[123]\/sessions\/[^/]+\/messages$/.test(request.path) && request.method === 'GET')
-                return Response.json({ messages: [], hasMore: false });
+            if (request.home === 'explicit' && replayMode === 'e2ee') {
+                if (request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+                    return Response.json({ status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+                        key, revision: 1, content: key === 'voice' ? sealPromptLibraryContentV1({
+                            record: emptyPromptLibraryRecordV1('voice'), mode: 'e2ee', material, writePolicy,
+                        }) : null,
+                    })) });
+                }
+                if (request.path === PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/list') {
+                    return Response.json({ status: 'listed', coverage: 'complete', rows: [] });
+                }
+            }
+            if (targetEpochRow && request.path === '/v1/kv/bulk') {
+                return Response.json({ values: request.home === 'explicit' ? [targetEpochRow] : [] });
+            }
+            if (/^\/v[123]\/sessions\/[^/]+\/messages$/.test(request.path) && request.method === 'GET') {
+                const row = request.path.endsWith('/explicit-session/messages') ? replayMessages.get(request.home) : undefined;
+                return Response.json({ messages: row ? [row] : [], hasMore: false });
+            }
             if (/^\/v2\/sessions\/[^/]+\/pending$/.test(request.path) && request.method === 'POST') {
                 const { localId, requestedAction } = request.body as Readonly<{ localId: string; requestedAction: unknown }>;
                 return Response.json({ requestedAction, pending: { localId, deliveryStatus: { status: 'external_handoff' } } });
@@ -250,7 +297,11 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     const deviceKey = await resolveDeviceLocalSettingsSecretsKey(accountScope);
     if (!deviceKey) throw new Error('Voice Action fixture could not initialize device-local secret custody');
     // This is a real post-bootstrap Settings transition, not a repeated v1 echo.
-    for (const key of Object.keys(home.homes)) home.replaceAccountSettings(key, { settings: selected.settings, version: 2 });
+    for (const key of Object.keys(home.homes)) {
+        if (key !== 'explicit' || replayMode !== 'e2ee') {
+            home.replaceAccountSettings(key, { settings: selected.settings, version: 2 });
+        }
+    }
     const sealedSettings = sealSecretsDeep(selected.settings, deviceKey);
     storage.getState().applySettingsForScope(accountScope, sealedSettings, 2);
     expect(storage.getState().settingsVersion).toBe(2);
@@ -259,7 +310,7 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     assertNoUnsealedSettingsSecretValues(storage.getState().settings);
     for (const value of Object.values(home.homes)) primeServerFeaturesSnapshot({ serverId: value.id, snapshot: { status: 'ready', features } });
     storage.setState({ sessions: Object.fromEntries(Object.entries(sessionIdsByHome).flatMap(([key, ids]) => ids.map(id => [id, createSessionFixture({ id, serverId: home.homes[key]!.id,
-            encryptionMode: 'plain', active: false, metadata: { path: '/voice', host: 'test',
+            encryptionMode: key === 'explicit' && replayMode === 'e2ee' ? 'e2ee' : 'plain', active: false, metadata: { path: '/voice', host: 'test',
                 ...(id === 'session-original' && originMachine ? { machineId: originMachine.id } : {}),
                 ...(id === 'voice-action-history' ? buildVoiceTranscriptHistorySessionMetadata() : {}) } })] as const))) });
     const metadata = storage.getState().sessions['voice-action-history']!.metadata;
@@ -339,7 +390,7 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     let spokenResponseId: string | null = null;
     return { lifecycle, expectedAttempt, invoke, serverId, providerId: entry.providerId, artifacts, homeRequests: home.httpRequests,
         providerRequests: () => providerFetch.mock.calls.map(([url]) => new URL(String(url)).pathname),
-        peers: browser.peers, micTracks: browser.micTracks,
+        peers: browser.peers, micTracks: browser.micTracks, peerCreated: browser.peerCreated, replayMessages, replaySecret,
         sessionsByHome,
         releaseActivation: () => activationRelease.resolve(undefined),
         publishReadyAdapter,
@@ -660,6 +711,101 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
         } finally { await lifecycle.dispose(); }
     });
+    it.each(['plain', 'e2ee'] as const)('uses the selected Account for conversation continuity (%s)', async mode => {
+        const { lifecycle, explicitServerId, homeRequests, sessionsByHome, peerCreated, replayMessages, replaySecret } =
+            await createHarness(false, true, false, undefined, undefined, undefined, mode);
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { computeSessionKeyDigestV1, openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } =
+            await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { getRandomBytes } = await import('@/platform/cryptoRandom');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { readVoiceReplayStretch } = await import('@/voice/persistence/voiceProviderConversationMetadata');
+        const { deriveCanonicalVoiceTranscriptEntryId } = await import('@/voice/transcript/canonicalProjector');
+        const id = 'explicit-session';
+        const dataKey = new Uint8Array(32).fill(21);
+        const material = { type: 'legacy' as const, secret: replaySecret };
+        const targetHome = sessionsByHome.get('explicit')!;
+        const activeHome = sessionsByHome.get('voice')!;
+        const metadata = { path: '/test', host: 'test' };
+        const record = createPlainSessionCurrentProjectionRecordFixture({ id, metadataVersion: 1, metadata });
+        activeHome.replaceSession(id, record);
+        const encoder = await Encryption.create(replaySecret);
+        encoder.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+        await encoder.initializeSessions(new Map([[id, dataKey]]), { serverId: explicitServerId });
+        const cipher = encoder.getSessionEncryption(id)!;
+        const owner = createSessionOwnerMetadataV1({ metadata });
+        if (!owner.ok) throw new Error('Expected owner metadata');
+        targetHome.replaceSession(id, mode === 'plain' ? record : {
+            ...record,
+            encryptionMode: 'e2ee',
+            metadata: await cipher.encryptRaw(projectSessionSharedMetadataV1({ metadata, agentState: null })),
+            dataEncryptionKey: encodeBase64(await encoder.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })),
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                material,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                ownerMetadata: { ...owner.ownerMetadata, sessionId: id, sessionKeyDigest: computeSessionKeyDigestV1(id, dataKey) },
+                randomBytes: getRandomBytes,
+            }),
+        });
+
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+        const target = { kind: 'session' as const, sessionAddress: { serverId: explicitServerId, sessionId: id } };
+        const open = async (index: number) => {
+            const result = executor.execute('ui.voice_global.start', { target, expectedAttempt: null }, context);
+            const peer = await Promise.race([peerCreated(index), result.then(value => { throw new Error(JSON.stringify(value)); })]);
+            await peer.remoteDescriptionSet;
+            return { peer, result };
+        };
+        const transcriptAccounts = () => homeRequests.filter(request => request.path.endsWith('/explicit-session/messages'))
+            .map(request => request.accountId);
+        const readStretch = async (attemptCount: number) => vi.waitFor(async () => {
+            const response = targetHome.handle('https://fixture.test/v2/sessions/' + id)!;
+            const { session } = await response.json();
+            const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope: session.ownerMetadata,
+                ...(mode === 'e2ee' ? { material } : {}) });
+            if (!opened.ok) throw new Error(opened.reason);
+            const stretch = readVoiceReplayStretch(opened.ownerMetadata.system);
+            expect(stretch).toMatchObject({ transcriptEpoch: 7 });
+            expect(stretch?.attemptIds).toHaveLength(attemptCount);
+            return stretch!;
+        });
+
+        try {
+            const first = await open(0);
+            first.peer.channel.open();
+            expect(await first.result).toMatchObject({ ok: true, result: { status: 'completed' } });
+            expect(transcriptAccounts()).toContain('voice-target-account');
+            expect(transcriptAccounts()).not.toContain('voice-action-account');
+            const retained = await readStretch(1);
+            for (const [home, word] of [['voice', 'willow'], ['explicit', 'robin']] as const) {
+                const body = { role: 'user', content: { type: 'text', text: word }, meta: { happier: {
+                    conversationTurnOriginV1: { v: 1, channel: 'realtime_conversation', modality: 'voice',
+                        source: { pluginId: 'happier.voice.openai', contributionId: 'realtime-openai' } },
+                } } };
+                replayMessages.set(home, { id: 'retained-words', seq: retained.afterSeq + 1, createdAt: 1,
+                    localId: deriveCanonicalVoiceTranscriptEntryId({ attemptIdentity: retained.attemptIds[0]!, role: 'user', itemId: 'retained' }),
+                    content: mode === 'e2ee' && home === 'explicit' ? { t: 'encrypted', c: await cipher.encryptRaw(body) } : { t: 'plain', v: body },
+                });
+            }
+            await lifecycle.stop(lifecycle.getSnapshot().sessionId!);
+            const second = await open(1);
+            await readStretch(2);
+            second.peer.channel.open();
+            expect(await second.result).toMatchObject({ ok: true, result: { status: 'completed' } });
+            const frames = second.peer.channel.sent.map(frame => JSON.parse(String(frame)));
+            expect(frames).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'conversation.item.create',
+                item: expect.objectContaining({ content: [expect.objectContaining({ text: 'robin' })] }),
+            })]));
+            expect(JSON.stringify(frames)).not.toContain('willow');
+            expect(new Set(transcriptAccounts())).toEqual(new Set(['voice-target-account']));
+            expect(activeHome.writes).not.toContain(id);
+            expect(targetHome.writes).toContain(id);
+        } finally { await lifecycle.dispose(); }
+    });
+
     it('exposes a sanitized public attempt projection without opening media', async () => {
         const { lifecycle, invoke } = await createHarness(false);
         try {
