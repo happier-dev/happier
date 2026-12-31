@@ -20,6 +20,8 @@ import { spawnTestProcess } from '@/testkit/process/spawn';
 const cliEntry = new URL('../index.ts', import.meta.url).href;
 const sourceLoader = fileURLToPath(new URL('../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
 const runFile = promisify(execFile);
+// Each case starts the CLI from source: up to 80 s on a busy worker. The limits only stop a hang.
+const CASE_TIMEOUT_MS = 330_000;
 
 async function snapshotFolder(folder: string): Promise<unknown> {
   const entries = await readdir(folder, { withFileTypes: true });
@@ -150,7 +152,7 @@ async function withAlphaFixture(run: (fixture: {
           ({ stdout: output } = await runFile(process.execPath, [
             '--conditions=happier-source', '--import', sourceLoader, entry,
             'plugins', 'install', pluginPath, '--json',
-          ], { env: { ...env, TSX_TSCONFIG_PATH: resolveCliTsxTsconfigPath() }, timeout: 110_000 }));
+          ], { env: { ...env, TSX_TSCONFIG_PATH: resolveCliTsxTsconfigPath() }, timeout: 300_000 }));
         } catch (error) {
           if (!error || typeof error !== 'object' || !('stdout' in error) || !('stderr' in error)) throw error;
           output = String(error.stdout);
@@ -215,10 +217,10 @@ it('an alpha started inside a 0.2 Session leaves the 0.2 service running', async
       await exited;
     }
   });
-}, 120_000);
+}, CASE_TIMEOUT_MS);
 
 it('routes an install from an alpha Session to its own alpha service and Home', async () => {
   await withAlphaFixture(async ({ home, folder, port, install }) => {
     await install(sessionEnvironment(home, folder, 'alpha', 'alpha-home', port));
   });
-}, 120_000);
+}, CASE_TIMEOUT_MS);
