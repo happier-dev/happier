@@ -18,7 +18,7 @@ import { SOCIAL_ACTIONS } from './actionIds.js';
 import { executeHostedScheduledPost } from './scheduled.js';
 import { provider } from './posting.js';
 import { countSocialNeedsYou, projectSocialCampaigns, projectSocialPublished, projectSocialQueue } from './ui/model.js';
-import type { HistoryRow } from './ui/surfaceData.js';
+import { scheduledRowOperand, type HistoryRow } from './ui/surfaceData.js';
 import { account, harness, photo, project, scheduledCause, schedulePost } from './scheduled.test-support.js';
 
 const cloudCredential = { resourceId: 'social-secret', revision: 1 };
@@ -172,6 +172,67 @@ it.each([true, false])('resumes the same interrupted group edit with copy change
     expect(fixture.automations.get(selected!.automationId)?.triggers[0]?.revision).toBe(1);
 });
 
+it.each(['selected', 'sibling'] as const)(
+    'reopens and edits a group after the %s projection fails following trigger activation', async failedProjection => {
+        const fixture = harness();
+        const actions = social.actions;
+        const peer = { ...account, accountId: 'bob' };
+        const scheduled = await actions[SOCIAL_ACTIONS.schedule].run({
+            project, scheduledAt: 2000, targets: [
+                { account, parts: [{ text: 'Original copy' }] },
+                { account: peer, parts: [{ text: 'Sibling copy' }] },
+            ],
+        }, fixture.context(1000));
+        if (!('targets' in scheduled)) throw new Error('Expected the group schedule');
+        const [selected, sibling] = scheduled.targets.map(target => target.outcome);
+        const { scheduledPostId, automationId } = selected!;
+        const read = async () => {
+            const result = await actions[SOCIAL_ACTIONS.scheduledList].run({}, fixture.context(1500));
+            if (result === null || typeof result !== 'object' || !('items' in result) || !Array.isArray(result.items)) {
+                throw new Error('Expected the scheduled list');
+            }
+            return result.items as (HistoryRow & { revision: number })[];
+        };
+        const save = async (text: string) => {
+            const row = (await read()).find(row => row.id === scheduledPostId)!;
+            return actions[SOCIAL_ACTIONS.scheduledUpdate].run({
+                scheduledPostId, account: row.account, expectedRevision: row.revision, parts: [{ text }],
+            }, fixture.context(1500));
+        };
+        const trigger = () => fixture.automations.get(automationId)!.triggers[0]!;
+        const original = (await read()).find(row => row.id === scheduledPostId)!;
+        fixture.collection.put.mockImplementationOnce(fixture.store.put).mockImplementationOnce(fixture.store.put);
+        if (failedProjection === 'sibling') fixture.collection.put.mockImplementationOnce(fixture.store.put);
+        fixture.collection.put.mockRejectedValueOnce(new PluginError({ code: 'outcome_unknown' }));
+
+        await expect(save('Approved copy')).rejects.toMatchObject({ code: 'outcome_unknown' });
+        expect(trigger().revision).toBe(1);
+        expect(await read()).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: scheduledPostId, revision: expect.any(Number), parts: [{ text: 'Approved copy' }] }),
+            expect.objectContaining({ id: sibling!.scheduledPostId, parts: [{ text: 'Sibling copy' }] }),
+        ]));
+        expect((await read()).find(row => row.id === scheduledPostId)!.revision).toBeGreaterThan(original.revision);
+        await expect(save('Approved copy')).resolves.toMatchObject({ scheduledPostId });
+        await expect(save('New copy')).resolves.toMatchObject({ scheduledPostId });
+        expect(await read()).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: scheduledPostId, parts: [{ text: 'New copy' }] }),
+            expect.objectContaining({ id: sibling!.scheduledPostId, parts: [{ text: 'Sibling copy' }] }),
+        ]));
+
+        const fire = actions[SOCIAL_ACTIONS.scheduledPublish];
+        const inputs = fire.inputSchema.parse(fixture.automations.get(automationId)!.inputs);
+        for (let attempt = 0; attempt < 2; attempt++) {
+            await expect(fire.run(inputs, fixture.context(2000, true, trigger().revision, 2000)))
+                .resolves.toMatchObject({ targets: [
+                    { scheduledPostId, outcome: { status: 'published' } },
+                    { scheduledPostId: sibling!.scheduledPostId, outcome: { status: 'published' } },
+                ] });
+        }
+        expect(fixture.calls.map(request => JSON.parse(Buffer.from(request.body!).toString()).text).sort())
+            .toEqual(['New copy', 'Sibling copy']);
+    },
+);
+
 it('keeps the approved publication key when somebody edits a scheduled post', async () => {
     const fixture = harness();
     const host = await fixture.actionHost();
@@ -200,6 +261,35 @@ it('keeps the approved publication key when somebody edits a scheduled post', as
         clock.mockRestore();
         await host.dispose();
     }
+});
+
+it('replays saved grouped outcomes without resending the settled prefix', async () => {
+    const fixture = harness();
+    const other = { ...account, accountId: 'bob' };
+    const scheduled = await social.actions[SOCIAL_ACTIONS.schedule].run({ project, scheduledAt: 2000, targets: [
+        { account, parts: [{ text: 'Alice copy' }, { text: 'Alice second' }] },
+        { account: other, parts: [{ text: 'Bob copy' }, { text: 'Bob second' }] },
+    ] }, fixture.context(1000));
+    if (!('targets' in scheduled)) throw new Error('Expected the group schedule');
+    const [alice, bob] = scheduled.targets.map(target => target.outcome);
+    const partial = { status: 'partial' as const, posts: [{ id: 'alice-first', url: 'https://x.com/alice/status/first' }],
+        failedIndex: 1, cause: { code: 'rate_limited' } };
+    const unknown = { status: 'outcome_unknown' as const, posts: [{ id: 'bob-first', url: 'https://x.com/bob/status/first' }],
+        failedIndex: 1, profileUrl: 'https://x.com/bob' };
+    for (const [row, outcome] of [[alice, partial], [bob, unknown]] as const) {
+        const saved = await fixture.store.get(row!.scheduledPostId);
+        if (!saved) throw new Error('Expected the scheduled row');
+        await fixture.store.put({ ...saved.value, outcome,
+            approvedDrafts: saved.value.approvedDrafts?.map(draft => ({ ...draft, outcome })) }, { expectedRevision: saved.revision });
+    }
+    const [automation] = [...fixture.automations.values()];
+    const fire = social.actions[SOCIAL_ACTIONS.scheduledPublish];
+    const result = await fire.run(fire.inputSchema.parse(automation!.inputs), fixture.context(2000, true, 0, 2000));
+    expect(result).toMatchObject({ targets: [
+        { outcome: { status: 'partial', posts: partial.posts, failedIndex: 1 } },
+        { outcome: { status: 'outcome_unknown', posts: unknown.posts, failedIndex: 1 } },
+    ] });
+    expect(fixture.calls).toHaveLength(0);
 });
 
 it('admits one Automation, retaining the exact approved Site and key per destination through a scheduled edit', async () => {
@@ -734,6 +824,78 @@ describe('Social scheduled publication', () => {
             parts: [{ text: 'Wrong scope' }],
         }, fixture.context(1000))).rejects.toMatchObject({ code: 'connected_account_not_authorized' });
     });
+    it('reopens a composer Team row for its author to move, edit, continue and reconcile', async () => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+        const teamId = 'team-1';
+        const firstPost = { id: 'first', url: 'https://x.com/alice/status/first' };
+        const first = { text: 'First post' };
+        const second = { text: 'Second post' };
+        try {
+            const scheduled = await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+                project, siteId: 'site-1', teamId, scheduledAt: 2000,
+                targets: [{ account, cloudCredential, parts: [first, second] }],
+            }, fixture.context(1000)) as { targets: { outcome: { scheduledPostId: string; automationId: string } }[] };
+            const { scheduledPostId, automationId } = scheduled.targets[0]!.outcome;
+            const reopen = async () => {
+                const { items } = await host.invokeAction(SOCIAL_ACTIONS.scheduledList, { cursor: 'cloud:' }, fixture.context(1500)) as {
+                    items: (HistoryRow & { revision: number })[];
+                };
+                const row = items.find(row => row.id === scheduledPostId)!;
+                expect(row.teamId).toBe(teamId);
+                return { row, input: { ...scheduledRowOperand(row), scheduledPostId: row.id } };
+            };
+
+            clock.mockReturnValue(1500);
+            const { row: original, input } = await reopen();
+            const move = { ...input, expectedRevision: original.revision, scheduledAt: 3000 };
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, move, fixture.context(1500)))
+                .resolves.toMatchObject({ scheduledPostId, scheduledAt: 3000 });
+            const { row: moved } = await reopen();
+            const edited = { text: 'Edited second post' };
+            const edit = { ...input, expectedRevision: moved.revision, parts: [first, edited] };
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, { ...edit, teamId: 'other-team' }, fixture.context(1500)))
+                .rejects.toMatchObject({ code: 'connected_account_not_authorized' });
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, {
+                ...edit, account: { teamId: 'other-team', selection: {
+                    source: 'team_resource', resourceId: 'other-resource', deliveryMode: 'direct', disclosedMember: account,
+                } },
+            }, fixture.context(1500))).rejects.toMatchObject({ code: 'connected_account_not_authorized' });
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, edit, fixture.context(1500)))
+                .resolves.toMatchObject({ scheduledPostId, scheduledAt: 3000 });
+            const { row: revised } = await reopen();
+            expect(revised.parts).toEqual(edit.parts);
+
+            // Model the Home worker's partial and uncertain results at its storage boundary.
+            const saved = fixture.cloudPosts.get(scheduledPostId)!;
+            const partial = { status: 'partial', posts: [firstPost], failedIndex: 1, cause: { code: 'provider_rejected' } };
+            fixture.cloudPosts.set(scheduledPostId, { ...saved, value: { ...saved.value, outcome: partial } });
+            const { input: continuation } = await reopen();
+            await expect(host.invokeAction(SOCIAL_ACTIONS.publish, {
+                ...continuation, parts: [edited], startIndex: 1, contentHash: revised.contentHash!,
+            }, fixture.context(1500))).resolves.toMatchObject({ runId: 'manual-run' });
+            expect(fixture.trigger).toHaveBeenCalledWith('workflow.trigger.run_now', expect.objectContaining({
+                automationId, scheduledSocialPostId: scheduledPostId,
+                scheduledSocialDraftRevision: saved.value.activeDraftRevision,
+            }), expect.anything());
+
+            const unknown = { status: 'outcome_unknown', posts: [firstPost], failedIndex: 1 };
+            const drafts = saved.value.approvedDrafts!.map(draft =>
+                draft.triggerRevision === saved.value.activeDraftRevision ? { ...draft, outcome: unknown } : draft);
+            fixture.cloudPosts.set(scheduledPostId, { ...saved, value: { ...saved.value, approvedDrafts: drafts } });
+            const { input: reconciliation } = await reopen();
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledReconcile, {
+                ...reconciliation, resolution: { status: 'failed' },
+            }, fixture.context(1500))).resolves.toMatchObject({ status: 'failed', code: 'verified_unsent', posts: [firstPost] });
+            fixture.changePerson();
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, {
+                ...input, scheduledAt: 4000,
+            }, fixture.context(1500))).rejects.toMatchObject({ code: 'scheduled_post_not_found' });
+            expect(fixture.calls).toHaveLength(0);
+        } finally { clock.mockRestore(); await host.dispose(); }
+    });
+
     it('refuses Cloud scheduling when a workspace attachment has no pinned Artifact', async () => {
         const fixture = harness();
         await expect(social.actions['post-schedule'].run({ account, project, siteId: 'site-1', cloudCredential,
@@ -1754,6 +1916,27 @@ describe('Social scheduled publication', () => {
         }
         expect(await read()).toMatchObject({ status: 'published' });
         expect((await fixture.store.get(scheduledPostId))?.value.outcome).toEqual(await read());
+    });
+
+    it('preserves the first publication time when a scheduled thread continues or reconciles', async () => {
+        for (const mode of ['continue', 'reconcile'] as const) {
+            const fixture = harness();
+            const { scheduledPostId } = await schedulePost(fixture, [{ text: 'First' }, { text: 'Second' }]);
+            const saved = (await fixture.store.get(scheduledPostId))!;
+            const first = { id: 'first', url: 'https://x.com/alice/status/first' };
+            const outcome = mode === 'continue'
+                ? { status: 'partial' as const, publishedAt: 2000, posts: [first], failedIndex: 1, cause: { code: 'rate_limited' } }
+                : { status: 'outcome_unknown' as const, publishedAt: 2000, posts: [first], failedIndex: 1, profileUrl: 'https://x.com/alice' };
+            await fixture.store.put({ ...saved.value, outcome }, { expectedRevision: saved.revision });
+            if (mode === 'continue') {
+                await social.actions[SOCIAL_ACTIONS.publish].run({ scheduledPostId, account, startIndex: 1,
+                    parts: [{ text: 'Second' }] }, fixture.context(3000));
+            } else {
+                await social.actions[SOCIAL_ACTIONS.scheduledReconcile].run({ scheduledPostId, account,
+                    resolution: { status: 'published', posts: [first, { id: 'second', url: 'https://x.com/alice/status/second' }] } }, fixture.context(3000));
+            }
+            expect((await fixture.store.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published', publishedAt: 2000 });
+        }
     });
 
     it('acknowledges the exact inverse of a mounted copy edit and refuses a stale Undo', async () => {

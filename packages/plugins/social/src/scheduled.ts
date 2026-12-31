@@ -28,7 +28,7 @@ export { cancelScheduled } from './scheduleState.js';
 import { nativeProvider } from './providerRegistry.js';
 
 import { selectedRowAccount, selectedTeamId } from './accountSelection.js';
-import { publishInput, updateInput, type ComposeScheduleInput, type SingleScheduleInput, type TargetFailure } from './scheduleInputs.js';
+import { publishInput, scheduledTeamOperand, updateInput, type ComposeScheduleInput, type SingleScheduleInput, type TargetFailure } from './scheduleInputs.js';
 export { publishInput, scheduleInput, updateInput } from './scheduleInputs.js';
 import { currentPublication, participatesInScheduleMove, readPublicationPress, runCloudPublication, savePreparedSchedule, updateScheduleDraft, withSecondaryFailure } from './scheduleAuthoring.js';
 export { canEditFailedScheduledPost, publishScheduled, PUBLISH_SCHEDULED, scheduledWorkflow } from './scheduleAuthoring.js';
@@ -44,7 +44,7 @@ export const nextSlotInput = defineProtocolObject({
     notBefore: timestamp.optional(),
 }, closed);
 export const reconcileInput = defineProtocolObject({
-    scheduledPostId: text, ...providerOperand,
+    scheduledPostId: text, ...providerOperand, ...scheduledTeamOperand,
     resolution: defineProtocolUnion([
         defineProtocolObject({ status: defineProtocolLiteral('outcome_unknown') }, closed),
         defineProtocolObject({ status: defineProtocolLiteral('published'), posts: postRefs }, closed),
@@ -207,6 +207,7 @@ async function sendSaved(
     const { signal, invokedAtMs, store } = execution;
     const initialOutcome = selectedScheduledOutcome(row, draftRevision);
     const resume = retainedScheduledPublication(initialOutcome);
+    const publicationAt = recordedPublicationTime(initialOutcome) ?? invokedAtMs;
     let stored = row;
     let revision = saved.revision;
     const writeOutcome = async (outcome: JsonValue) => {
@@ -256,7 +257,7 @@ async function sendSaved(
                 recovered = posts.length === publication.parts.length ? { status: 'published', posts }
                     : { status: 'partial', posts, failedIndex: posts.length, cause: { code: 'verified_unsent' } };
             }
-            return await recordPublication(recovered, invokedAtMs, writeOutcome);
+            return await recordPublication(recovered, publicationAt, writeOutcome);
         }
         const remaining = publication.parts.slice(previous.length);
         requireMediaDigest(remaining, publication.contentHash ?? expectedHash);
@@ -275,7 +276,7 @@ async function sendSaved(
                 });
             },
         });
-        return await recordPublication(outcome, invokedAtMs, writeOutcome);
+        return await recordPublication(outcome, publicationAt, writeOutcome);
     } catch (error) {
         if (!isPluginError(error) || signal.aborted || (resume && error.code !== 'verified_unsent')) throw error;
         const { path } = asObject(error.details);
@@ -293,11 +294,13 @@ async function sendSaved(
 
 /** What one account of a group already settled to; a failure is thrown as the group's typed cause. */
 function readSettledOutcome(value: ReturnType<typeof selectedScheduledOutcome>) {
-    const outcome = asObject(value);
-    if (outcome.status === 'published') return { status: 'published' as const, posts: recordedPosts(outcome) };
-    if (outcome.status === 'failed') throw refusal(typeof outcome.code === 'string' ? outcome.code : 'action_failed');
-    if (outcome.status === 'partial') throw refusal('social_partial');
-    if (outcome.status === 'outcome_unknown' && !retainedScheduledPublication(value)) throw refusal('cloud_effect_outcome_unknown');
+    if (value === null || typeof value !== 'object' || !('status' in value)) return undefined;
+    const { status } = value;
+    if (status === 'published') return { status, posts: recordedPosts(value) };
+    if (status === 'failed') throw refusal(typeof value.code === 'string' ? value.code : 'action_failed');
+    if (status === 'partial' || (status === 'outcome_unknown' && !retainedScheduledPublication(value))) {
+        return { ...value, status, posts: recordedPosts(value) };
+    }
     return undefined;
 }
 
@@ -429,7 +432,7 @@ export async function reconcile(request: ReturnType<typeof reconcileInput.parse>
         if (resolution.posts.length !== row.parts.length || previous.some((post, index) => post.id !== resolution.posts[index]?.id)) {
             throw refusal('scheduled_parts_mismatch');
         }
-        outcome = { ...resolution, publishedAt: context.invokedAtMs };
+        outcome = { ...resolution, publishedAt: recordedPublicationTime(row.outcome) ?? context.invokedAtMs };
     } else if (resolution.status === 'failed') {
         // A provider can confirm late. Keep the known prefix and close the retry path for this row.
         outcome = { status: 'failed', code: 'verified_unsent', posts: previous, failedIndex: previous.length };

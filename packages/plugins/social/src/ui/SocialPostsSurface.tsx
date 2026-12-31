@@ -21,7 +21,7 @@ import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SOCIAL_POSTS_TABS, SocialPostsPage, type SocialPostsTab } from './posts/SocialPostsPage.js';
 import { recordedPublicationTime, scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
 import {
-  DESIGN_HOME_SURFACE, GROWTH_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readPublishedReplies, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialDrafts, useSocialRead,
+  DESIGN_HOME_SURFACE, GROWTH_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readPublishedReplies, readRepliesInbox, readSeoSites, scheduledRowOperand, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialDrafts, useSocialRead,
   type HistoryRow, type RepliesInboxPage,
 } from './surfaceData.js';
 
@@ -73,7 +73,7 @@ function ScheduledPostContext({ hostApi, row, reload, undo }: Readonly<{
 }>) {
   const t = usePluginTranslation();
   const { active } = usePluginSurfaceActivity();
-  const { id, account, revision, outcome } = row;
+  const { id, revision, outcome } = row;
   const label = t('plugins.social.detail.scheduledPost', 'Scheduled post');
   const editLabel = t('plugins.social.action.edit', 'Edit post…');
   const [receipt, setReceipt] = useState<ScheduledCopyReceipt | null>(null);
@@ -86,9 +86,9 @@ function ScheduledPostContext({ hostApi, row, reload, undo }: Readonly<{
       title: editLabel,
       actionInputKeys: ['parts'],
       command: { kind: 'executeAction', action: SOCIAL_ACTIONS.scheduledUpdate,
-        input: { ...providerOperand(account), scheduledPostId: id, expectedRevision: revision } },
+        input: { ...scheduledRowOperand(row), scheduledPostId: id, expectedRevision: revision } },
     }] } : {}),
-  }), [account, active, editLabel, hostApi, id, label, outcome, revision, watchedHost]);
+  }), [active, editLabel, hostApi, id, label, outcome, revision, row, watchedHost]);
   usePublishCurrentUiContext(hostApi, enrichment);
   useEffect(() => {
     if (!active) return;
@@ -361,7 +361,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       return;
     }
     const result = await publish.execute({
-      ...providerOperand(row.account), parts, scheduledPostId: row.id, ...(start ? { startIndex: start } : {}),
+      ...scheduledRowOperand(row), parts, scheduledPostId: row.id, ...(start ? { startIndex: start } : {}),
       ...(row.contentHash === undefined ? {} : { contentHash: row.contentHash }),
     });
     if (result.status === 'success' || result.status === 'error') reloadHistory();
@@ -522,7 +522,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       return <ScheduledPostContext key={row.id} hostApi={hostApi} row={row} reload={reloadHistory}
         undo={async receipt => {
           const result = await update.execute({
-            ...providerOperand(row.account), scheduledPostId: row.id,
+            ...scheduledRowOperand(row), scheduledPostId: row.id,
             expectedRevision: receipt.revision, parts: receipt.inverseParts,
           });
           if (result.status !== 'success' || isPluginActionApprovalRequestCreated(result.result)) return false;
@@ -648,7 +648,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           await openDetailAgent(`Prepare the content digest for these exact parts, then update the scheduled post for my approval: ${JSON.stringify(draftInput(patch.parts))}`, post);
           return false;
         }
-        const result = await update.execute({ ...providerOperand(row.account), scheduledPostId: row.id,
+        const result = await update.execute({ ...scheduledRowOperand(row), scheduledPostId: row.id,
           ...(patch.expectedRevision === undefined ? {} : { expectedRevision: patch.expectedRevision }),
           ...(patch.parts === undefined ? {} : { parts: draftInput(patch.parts) }),
           ...(patch.scheduledAt === undefined ? {} : { scheduledAt: patch.scheduledAt }),
@@ -663,7 +663,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       reconcile: async (post, resolution) => {
         const row = rowsById.get(post.id);
         if (!row) return false;
-        const result = await reconcile.execute({ ...providerOperand(row.account), scheduledPostId: row.id, resolution });
+        const result = await reconcile.execute({ ...scheduledRowOperand(row), scheduledPostId: row.id, resolution });
         if (result.status === 'success' || result.status === 'error') reloadHistory();
         return result.status === 'success';
       },

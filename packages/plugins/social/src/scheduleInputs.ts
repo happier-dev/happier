@@ -16,20 +16,21 @@ const singleScheduleInput = defineProtocolObject({
     ...scheduleFields, ...retainedProviderOperand, parts, contentHash: sha256.optional(),
     cloudCredential: cloudCredential.optional(),
 }, closed);
+export const scheduledTeamOperand = { teamId: text.optional() };
 const composeScheduleInput = defineProtocolObject({
-    ...scheduleFields, teamId: text.optional(),
+    ...scheduleFields, ...scheduledTeamOperand,
     targets: defineProtocolArray(composeTarget({ parts, contentHash: sha256.optional(), publicToken: text.optional(),
         cloudCredential: cloudCredential.optional() }), { minItems: 1 }),
 }, closed);
 export const scheduleInput = defineProtocolUnion([singleScheduleInput, composeScheduleInput]);
 
 export const updateInput = defineProtocolObject({
-    scheduledPostId: text, ...retainedProviderOperand, parts: parts.optional(),
+    scheduledPostId: text, ...retainedProviderOperand, ...scheduledTeamOperand, parts: parts.optional(),
     expectedRevision: timestamp.optional(),
     ...campaignFields, scheduledAt: timestamp.optional(), contentHash: sha256.optional(), cloudCredential: cloudCredential.optional(),
 }, closed);
 const publishSingleInput = defineProtocolObject({
-    ...providerOperand, parts, ...campaignFields, contentHash: sha256.optional(), scheduledPostId: text.optional(), startIndex: timestamp.optional(),
+    ...providerOperand, ...scheduledTeamOperand, parts, ...campaignFields, contentHash: sha256.optional(), scheduledPostId: text.optional(), startIndex: timestamp.optional(),
 }, closed);
 export const publishInput = defineProtocolUnion([publishSingleInput, publishComposeInput]);
 export type SingleScheduleInput = ReturnType<typeof singleScheduleInput.parse>;

@@ -48,12 +48,12 @@ export function harness(respond: (request: HttpRequest) => unknown = () => ({ da
         if (id.startsWith('growth.social.post.')) {
             const input = getActionSpec(id).inputSchema.parse(raw) as { scheduledPostId?: string; expectedRevision?: number };
             if (id === 'growth.social.post.list') {
-                const rows = [...cloudPosts.values()];
+                const rows = requester === 'owner' ? [...cloudPosts.values()] : [];
                 _options?.cloudSocialPost?.openedPage?.({ rows });
                 return { count: rows.length };
             }
             const scheduledPostId = input.scheduledPostId!;
-            const current = cloudPosts.get(scheduledPostId);
+            const current = requester === 'owner' ? cloudPosts.get(scheduledPostId) : undefined;
             if (id === 'growth.social.post.get') {
                 _options?.cloudSocialPost?.opened?.(current ?? null);
                 return current ? { found: true, revision: current.revision } : { found: false };

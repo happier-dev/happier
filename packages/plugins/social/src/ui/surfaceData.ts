@@ -45,6 +45,7 @@ type Automation = PluginActionResultById['workflow.trigger.list']['sets'][number
 export type HistoryRow = Readonly<{
   id: string;
   account: Readonly<{ service: ReturnType<typeof socialRef>; accountId: string }>;
+  teamId?: string;
   scheduledAt: number;
   parts: readonly SocialPartFacts[];
   outcome: SocialOutcome | null;
@@ -55,6 +56,10 @@ export type HistoryRow = Readonly<{
   keywordListIds?: readonly string[];
   publicToken?: string;
 }>;
+
+export function scheduledRowOperand({ account, teamId }: Pick<HistoryRow, 'account' | 'teamId'>): ProviderOperand & Readonly<{ teamId?: string }> {
+  return { ...providerOperand(account), ...(teamId === undefined ? {} : { teamId }) };
+}
 
 function readScheduledPage(host: PluginUiHostApi, input: Record<string, JsonValue>, signal: AbortSignal) {
   return readSavedPosts(host, SOCIAL_ACTIONS.scheduledList, input, signal);
