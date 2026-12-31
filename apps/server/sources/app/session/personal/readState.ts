@@ -1,6 +1,7 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { isSessionPersonallyTrackedV1 } from '@happier-dev/protocol/sessions/personal/tracking';
 import { clearFulfilledAccountSessionFollowOnceBatchInTx } from '@/app/session/follow/accountFollowService';
+import type { TurnTerminalStatusV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectViewerReadStateV1, type ViewerReadStateV1 } from '@happier-dev/protocol/sessions';
 import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -46,6 +47,7 @@ import {
 import { markAccountChangesForSessionAccounts } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 
 import {
+    isActiveFollowRow,
     listActivelyFollowingAccountIdsInTx,
     projectSessionFollowFacts,
     resolveSessionFollowFactsInTx,
@@ -53,7 +55,7 @@ import {
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import {
     createSessionPersonalProjectionSelect,
-    loadSessionLatestFailureSequencesInTx,
+    loadSessionTurnEndSequencesInTx,
     projectAdmittedSessionViewersInTx,
     type SessionPersonalProjectionRow,
 } from "./projection";
@@ -1102,8 +1104,30 @@ async function publishViewerReadAdvancesInTx(tx: Tx, accountId: string, advanced
         { teamSharedResourcesAffect: false });
 }
 
-/** Advance tracked step cursors to their committed failure anchors for this viewer. */
-export async function acknowledgeRunStepFailuresInTx(tx: Tx, params: Readonly<{
+/** The Sessions with an input row after their named position; one set query on the role index. */
+async function loadSessionsWithInputAfterInTx(tx: Pick<Tx, "sessionMessage">,
+    positions: readonly Readonly<{ sessionId: string; seq: Readonly<{ gt: number }> }>[]): Promise<ReadonlySet<string>> {
+    const ids = new Set<string>();
+    // An input to a background Run (a sidechain) doesn't continue the Session.
+    // Two binds per position plus the role and Prisma's OFFSET bind.
+    for (const chunk of portableQueryChunks({ values: positions, bindingsPerValue: 2, fixedBindings: 2 })) {
+        const rows = await tx.sessionMessage.findMany({ where: { sidechainId: null, messageRole: "user", OR: [...chunk] },
+            distinct: ["sessionId"], select: { sessionId: true } });
+        for (const row of rows) ids.add(row.sessionId);
+    }
+    return ids;
+}
+
+/** How the last turn of a step the Run's failure notice speaks for can have ended. */
+const ENDED_TURN_STATUSES: readonly TurnTerminalStatusV1[] = ["completed", "cancelled", "failed"];
+
+/**
+ * Whoever saw a Run's failure has seen its steps too: advance this viewer's cursor on every step whose last turn
+ * ended by then. A failed step is read up to that end. Any other is read whole, because a normal turn still gets its
+ * ready event and stop notice after its end; it stays unread when the person follows it, or when somebody has
+ * written in it since, also before their turn starts.
+ */
+export async function acknowledgeEndedRunStepsInTx(tx: Tx, params: Readonly<{
     accountId: string;
     runId: string;
     failedAt: Date;
@@ -1112,27 +1136,34 @@ export async function acknowledgeRunStepFailuresInTx(tx: Tx, params: Readonly<{
     const { accountId, runId, failedAt, authentication } = params;
     const steps = await tx.session.findMany({
         where: { accountId, originKind: "run_step", originRunId: runId,
-            latestTurnStatus: "failed", latestTurnStatusObservedAt: { lte: BigInt(failedAt.getTime()) } },
+            latestTurnStatus: { in: [...ENDED_TURN_STATUSES] }, latestTurnStatusObservedAt: { lte: BigInt(failedAt.getTime()) } },
         select: {
             ...buildSessionAccessProjectionSelect(accountId, { withoutTeamMemberships: true }),
             latestTurnId: true, latestTurnStatus: true,
             accountReadStates: { where: { accountId }, select: { lastViewedSessionSeq: true } },
+            accountFollows: { where: { accountId }, select: { following: true, hasPersistentFollow: true, notifyOnce: true } },
         },
     });
     const access = await resolveSessionAccessForRowsInTx(tx, {
         accountId, authentication, capability: "readTranscript",
     }, steps);
-    const readableSteps = steps.filter(step => access.get(step.id)?.status === "allowed" && step.accountReadStates.length > 0);
-    const sequences = await loadSessionLatestFailureSequencesInTx(tx, readableSteps);
+    const readableSteps = steps.filter(step => access.get(step.id)?.status === "allowed" && step.accountReadStates.length > 0
+        && (step.latestTurnStatus === "failed" || !step.accountFollows.some(isActiveFollowRow)));
+    const sequences = await loadSessionTurnEndSequencesInTx(tx, readableSteps.flatMap(step =>
+        step.latestTurnId ? [{ sessionId: step.id, turnId: step.latestTurnId }] : []), ENDED_TURN_STATUSES);
+    const continuedIds = await loadSessionsWithInputAfterInTx(tx, readableSteps.flatMap(step => {
+        const endSeq = sequences.get(step.id);
+        return step.latestTurnStatus === "failed" || endSeq === undefined ? [] : [{ sessionId: step.id, seq: { gt: endSeq } }];
+    }));
     const toAdvance: ViewerReadAdvance[] = [];
     for (const step of readableSteps) {
-        const failureSeq = sequences.get(step.id);
+        const endSeq = sequences.get(step.id);
         const visibleSeq = resolveVisibleSessionSeq(step);
-        if (failureSeq === undefined || failureSeq > visibleSeq) continue;
+        if (endSeq === undefined || endSeq > visibleSeq || continuedIds.has(step.id)) continue;
         const resolved = resolveSessionReadCursorOperation({
             sessionSeq: visibleSeq,
             currentLastViewedSessionSeq: step.accountReadStates[0]!.lastViewedSessionSeq,
-            operation: { kind: "advance", lastViewedSessionSeq: failureSeq },
+            operation: { kind: "advance", lastViewedSessionSeq: step.latestTurnStatus === "failed" ? endSeq : visibleSeq },
         });
         if (resolved.didChange && resolved.nextLastViewedSessionSeq !== null) {
             toAdvance.push({ sessionId: step.id, nextCursor: resolved.nextLastViewedSessionSeq, clearUnread: resolved.readState === "read" });

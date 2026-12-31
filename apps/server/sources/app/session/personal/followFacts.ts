@@ -38,7 +38,7 @@ export async function resolveSessionFollowFactsInTx(
 
 /** An active Follow: a persistent Follow or an armed one-shot. `isActiveFollowRow` is the same rule per row. */
 const ACTIVE_FOLLOW_WHERE = [{ following: true, hasPersistentFollow: true }, { notifyOnce: { not: null } }];
-function isActiveFollowRow(row: Readonly<{ following: boolean; hasPersistentFollow: boolean; notifyOnce: string | null }>): boolean {
+export function isActiveFollowRow(row: Readonly<{ following: boolean; hasPersistentFollow: boolean; notifyOnce: string | null }>): boolean {
     return row.following && row.hasPersistentFollow || row.notifyOnce !== null;
 }
 

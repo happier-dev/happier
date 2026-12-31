@@ -60,6 +60,7 @@ import { createDiscussion } from '@/app/discussions/mutations';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { canReadFollowSourceInTx, canReadFollowSourcesInTx } from '@/app/session/follow/followSourceAdmission';
+import { loadSessionViewerProjection } from '@/app/session/personal/projection';
 import { inviteDiscussionParticipant } from '@/app/discussions/accessService';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -838,6 +839,108 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         expect(await db.accountChange.findMany({
             where: { kind: 'session', entityId: { in: [covered, later, unrelated] } }, select: { accountId: true, entityId: true },
         })).toEqual([{ accountId: f.owner.id, entityId: covered }]);
+    });
+
+    describe('the ended steps of a Run whose failure was seen', () => {
+        const failedAt = new Date('2026-10-23T10:00:00.000Z');
+        const failRun = (runId: string) => db.automationRun.update({ where: { id: runId },
+            data: { state: 'failed', revision: 2, startedAt: failedAt, finishedAt: failedAt } });
+        const endedStep = async (accountId: string, originRunId: string,
+            options: Readonly<{ status?: 'completed' | 'cancelled' | 'failed'; observedAt?: number; notifyOnce?: string; following?: boolean; inputAfter?: 'session' | 'background Run' }> = {}) => {
+            const { status = 'completed', observedAt = failedAt.getTime() - 1_000, notifyOnce, following, inputAfter } = options;
+            const step = await db.session.create({ data: {
+                accountId, tag: crypto.randomUUID(), originKind: 'run_step', originRunId, metadata: 'opaque',
+                // As a real turn leaves it: its own output ends at 3, then come the ready event and the stop notice.
+                seq: inputAfter ? 6 : 5, latestReadyEventSeq: 4, latestReadyEventAt: new Date(observedAt),
+                latestTurnId: 'last-turn', latestTurnStatus: status, latestTurnStatusObservedAt: BigInt(observedAt),
+                accountReadStates: { create: { accountId, lastViewedSessionSeq: 0 } },
+                turns: { create: { turnId: 'last-turn', status, startedAt: BigInt(observedAt - 1), updatedAt: BigInt(observedAt),
+                    transcriptAnchorsJson: JSON.stringify({ endSeqInclusive: 3 }) } },
+            } });
+            if (inputAfter) await db.sessionMessage.create({ data: { sessionId: step.id, seq: 6, localId: crypto.randomUUID(),
+                messageRole: 'user', content: { t: 'encrypted', c: 'next input' },
+                sidechainId: inputAfter === 'background Run' ? 'background-run' : null } });
+            if (following || notifyOnce) await db.accountSessionFollow.create({ data: { accountId, sessionId: step.id,
+                following: following === true, hasPersistentFollow: following === true, notifyOnce: notifyOnce ?? null } });
+            return step.id;
+        };
+        const cursor = async (accountId: string, sessionId: string) => (await db.accountSessionReadState.findUniqueOrThrow({
+            where: { accountId_sessionId: { accountId, sessionId } }, select: { lastViewedSessionSeq: true } })).lastViewedSessionSeq;
+        const unread = async (accountId: string, sessionId: string) => (await loadSessionViewerProjection({ accountId, sessionId,
+            authentication: createPresentUserSessionAccessAuthentication() }))?.attention.needsAttention;
+        const seeFailure = (accountId: string, runId: string) => withAuthenticatedTestApp(
+            app => registerWorkflowRunStorageRoutes(app), async app => {
+                const response = await app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
+                    headers: { 'x-test-user-id': accountId },
+                    payload: { operation: 'read_state.set', runId, revision: 2, failedAt: failedAt.toISOString() } });
+                expect(response.statusCode, response.body).toBe(200);
+            });
+
+        it('are read for whoever saw it, however they ended, and for nobody else', async () => {
+            const f = await fixture();
+            await failRun(f.runId);
+            const otherRun = await fixture(false, undefined, 'account', f.owner.id);
+            const completed = await endedStep(f.owner.id, f.runId);
+            const cancelled = await endedStep(f.owner.id, f.runId, { status: 'cancelled' });
+            const ranInBackground = await endedStep(f.owner.id, f.runId, { inputAfter: 'background Run' });
+            const continuedLater = await endedStep(f.owner.id, f.runId, { observedAt: failedAt.getTime() + 1 });
+            const ofAnotherRun = await endedStep(f.owner.id, otherRun.runId);
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: completed,
+                createdByAccountId: f.owner.id, accountId: f.viewer.id, accessLevel: 'view' } });
+            await db.accountSessionReadState.create({ data: { accountId: f.viewer.id, sessionId: completed, lastViewedSessionSeq: 1 } });
+            expect(await unread(f.owner.id, completed)).toBe(true);
+            await seeFailure(f.owner.id, f.runId);
+            expect(await unread(f.owner.id, completed)).toBe(false);
+            expect(await unread(f.owner.id, cancelled)).toBe(false);
+            expect(await unread(f.owner.id, ranInBackground)).toBe(false);
+            expect(await cursor(f.owner.id, continuedLater)).toBe(0);
+            expect(await cursor(f.owner.id, ofAnotherRun)).toBe(0);
+            expect(await cursor(f.viewer.id, completed)).toBe(1);
+        });
+
+        it('stay unread when somebody continued them, also while the new turn has not started', async () => {
+            const f = await fixture();
+            await failRun(f.runId);
+            const running = await endedStep(f.owner.id, f.runId);
+            await db.session.update({ where: { id: running }, data: { seq: 6, latestTurnId: 'next-turn', latestTurnStatus: 'in_progress',
+                latestTurnStatusObservedAt: BigInt(failedAt.getTime() - 500) } });
+            const endedAfterFailure = await endedStep(f.owner.id, f.runId, { observedAt: failedAt.getTime() + 1 });
+            const written = await endedStep(f.owner.id, f.runId, { inputAfter: 'session' });
+            await seeFailure(f.owner.id, f.runId);
+            expect(await cursor(f.owner.id, running)).toBe(0);
+            expect(await unread(f.owner.id, endedAfterFailure)).toBe(true);
+            expect(await cursor(f.owner.id, written)).toBe(0);
+            expect(await unread(f.owner.id, written)).toBe(true);
+        });
+
+        it('stay unread when the person follows that step, unless the step failed', async () => {
+            const f = await fixture();
+            await failRun(f.runId);
+            const followed = await endedStep(f.owner.id, f.runId, { following: true });
+            const tellMeOnce = await endedStep(f.owner.id, f.runId, { notifyOnce: 'armed' });
+            const followedFailure = await endedStep(f.owner.id, f.runId, { following: true, status: 'failed' });
+            await seeFailure(f.owner.id, f.runId);
+            expect(await cursor(f.owner.id, followed)).toBe(0);
+            expect(await cursor(f.owner.id, tellMeOnce)).toBe(0);
+            expect(await cursor(f.owner.id, followedFailure)).toBe(3);
+        });
+
+        it('are read with as many queries for twelve steps as for one', async () => {
+            const requestsFor = async (count: number) => {
+                const f = await fixture();
+                await failRun(f.runId);
+                const steps: string[] = [];
+                for (let index = 0; index < count; index += 1) steps.push(await endedStep(f.owner.id, f.runId));
+                const requests: string[] = [];
+                const stop = observeSqliteRequests({ before: request => { requests.push(`${request.model ?? 'raw'}.${request.action}`); } });
+                try { await seeFailure(f.owner.id, f.runId); } finally { stop(); }
+                for (const step of steps) expect(await unread(f.owner.id, step)).toBe(false);
+                return requests;
+            };
+            const one = await requestsFor(1);
+            expect(one.filter(request => request === 'SessionTurn.findMany')).toHaveLength(1);
+            expect(await requestsFor(12)).toEqual(one);
+        });
     });
 
     it('admits a Workflow Discussion destination only at its committed frontier with current grants, keys and Session disclosure', async () => {

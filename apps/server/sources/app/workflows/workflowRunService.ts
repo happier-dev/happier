@@ -65,7 +65,7 @@ import { type WorkflowRunWaitConditionV1 } from '@happier-dev/protocol/workflows
 import { admitWorkflowRunExecutionInTx, resolveWorkflowRunAdmissionRecipientAccountIdsInTx, resolveWorkflowRunAdmissionVisibilityInTx, storeWorkflowRunInitialKeyEnvelopesInTx, assertWorkflowDiscussionAdmissionInTx, workflowInvocationObservationRunWhere, workflowRunConsentSourceSelect, readWorkflowRunConsentFor } from "./workflowRunAccess";
 import { isWorkerLeaseExpired, workerLeaseActiveWhere, workerLeaseExpiredWhere } from "@/app/workers/workerLeaseContract";
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
-import { acknowledgeRunStepFailuresInTx } from "@/app/session/personal/readState";
+import { acknowledgeEndedRunStepsInTx } from "@/app/session/personal/readState";
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { SessionManagedCreationV1Schema, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { WorkflowRunUpdateKindV1 } from '@happier-dev/protocol/activity/webhookPayload';
@@ -1998,7 +1998,7 @@ export async function setWorkflowRunReadState(params: Readonly<{ accountId: stri
             data: { attentionSeenFailureAt: readAt, updatedAt: row.updatedAt },
         });
         if (changed.count !== 1) throw new WorkflowRunServiceError('currentness_conflict');
-        await acknowledgeRunStepFailuresInTx(tx, {
+        await acknowledgeEndedRunStepsInTx(tx, {
             accountId: params.accountId, runId: params.runId, failedAt,
             authentication: params.authentication ?? backgroundDeliveryAuthentication(),
         });

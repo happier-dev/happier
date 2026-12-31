@@ -1,6 +1,7 @@
 import { SessionRuntimeScheduledWakeSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Prisma } from "@prisma/client";
+import type { TurnTerminalStatusV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { isSessionPersonallyTrackedV1 } from '@happier-dev/protocol/sessions/personal/tracking';
 import { projectViewerReadStateV1, resolveSessionPersonalRelevanceV1 } from '@happier-dev/protocol/sessions';
 import { resolveSessionEffectiveNotificationV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
@@ -179,16 +180,26 @@ export async function loadSessionLatestFailureSequencesInTx(
 ): Promise<ReadonlyMap<string, number>> {
     const failures = rows.flatMap(row => !observedSequences?.has(row.id) && row.latestTurnStatus === "failed" && row.latestTurnId
         ? [{ sessionId: row.id, turnId: row.latestTurnId }] : []);
-    const sequences = new Map<string, number>();
+    const sequences = await loadSessionTurnEndSequencesInTx(tx, failures, ["failed"]);
     for (const row of rows) {
         const observed = observedSequences?.get(row.id);
         if (typeof observed === "number") sequences.set(row.id, observed);
     }
-    // Two identity binds per pair plus status and Prisma's OFFSET bind; the existing
+    return sequences;
+}
+
+/** Where the named turns end in their transcripts, read as one set. A turn in another status has no entry. */
+export async function loadSessionTurnEndSequencesInTx(
+    tx: Pick<Tx, "sessionTurn">,
+    ends: readonly Readonly<{ sessionId: string; turnId: string }>[],
+    statuses: readonly TurnTerminalStatusV1[],
+): Promise<Map<string, number>> {
+    const sequences = new Map<string, number>();
+    // Two identity binds per pair plus the statuses and Prisma's OFFSET bind; the existing
     // portable provider boundary owns chunking, never a Session-history limit.
-    for (const chunk of portableQueryChunks({ values: failures, bindingsPerValue: 2, fixedBindings: 2 })) {
+    for (const chunk of portableQueryChunks({ values: ends, bindingsPerValue: 2, fixedBindings: statuses.length + 1 })) {
         const turns = await tx.sessionTurn.findMany({
-            where: { status: "failed", OR: [...chunk] },
+            where: { status: statuses.length === 1 ? statuses[0]! : { in: [...statuses] }, OR: [...chunk] },
             select: { sessionId: true, transcriptAnchorsJson: true },
         });
         for (const turn of turns) {
