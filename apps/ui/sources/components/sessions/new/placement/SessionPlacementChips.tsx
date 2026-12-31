@@ -8,6 +8,7 @@ import {
 } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import {
   AgentInputFolderChip,
+  formatProjectFolderChipLabel,
   type AgentInputFolderChipState,
 } from '@/components/sessions/agentInput/definitions/AgentInputFolderChip';
 import { createMachineActionChip } from '@/components/sessions/agentInput/definitions/createMachineActionChip';
@@ -247,6 +248,7 @@ export function SessionPlacementChips(
   props: SessionPlacementChoiceProps & Readonly<{
     /** Opens either picker from elsewhere (a "Choose where it runs" action, an agent's command). */
     handleRef?: React.Ref<SessionPlacementChipsHandle>;
+    projectFolder?: Extract<AgentInputFolderChipState, { kind: 'project_folder' }>;
     presentation?: 'chips' | 'fields';
     /** `chips`: the host row's look; `bordered` where the row's other chips are bordered (an editor header). */
     chipVariant?: 'composer' | 'bordered';
@@ -331,11 +333,11 @@ export function SessionPlacementChips(
       : broughtFolder ? { kind: 'folder', path: broughtFolder } : { kind: 'none' }
     : !machineKnown
     ? { kind: 'machine_required' }
-    : path ? { kind: 'folder', path: formatPathRelativeToHome(path, folderHome) } : { kind: 'none' };
+    : path ? { kind: 'folder', path: formatPathRelativeToHome(path, folderHome) } : props.projectFolder ?? { kind: 'none' };
   const folderLabel = props.cloudCode ? broughtRepository ?? broughtFolder ?? t('newSession.folder.noFolder')
     : !machineKnown ? t('newSession.folder.chooseMachineFirst')
     : path ? formatPathRelativeToHome(path, folderHome, { homeLabel: t('workspacePresentation.homeFolder') })
-      : t('newSession.folder.noFolder');
+      : props.projectFolder ? formatProjectFolderChipLabel(props.projectFolder) : t('newSession.folder.noFolder');
   const machineChoosable = props.onSelectMachine !== undefined;
   const close = React.useCallback(() => setOpen(null), []);
   React.useImperativeHandle(props.handleRef, () => ({ open: (picker) => setOpen(picker), close }), [close]);
@@ -357,7 +359,7 @@ export function SessionPlacementChips(
         {props.renderChip({ field: 'machine', title: t('newSession.wizardSection.machine'), value: machineLabel,
           placeholder: t('agentInput.runOn'), anchorRef: machineAnchor, open: open === 'machine', disabled: !machineChoosable,
           onPress: () => setOpen(open === 'machine' ? null : 'machine'), testID: 'agent-input-machine-chip' })}
-        {props.renderChip({ field: 'folder', title: codeTitle, value: props.cloudCode ? folderLabel : machineKnown && path ? folderLabel : null,
+        {props.renderChip({ field: 'folder', title: codeTitle, value: props.cloudCode || (machineKnown && (path || props.projectFolder)) ? folderLabel : null,
           placeholder: folderLabel, anchorRef: folderAnchor, open: open === 'folder', disabled: !canChooseCode,
           onPress: () => setOpen(open === 'folder' ? null : 'folder'), testID: 'agent-input-path-chip' })}
         {outcomeLine === null ? null : <View style={styles.inlineOutcome}>{outcomeLine}</View>}
@@ -435,7 +437,7 @@ export function SessionPlacementChips(
           label: codeTitle,
           valueLabel: folderLabel,
           icon: <PlacementIcon name="folder" />,
-          muted: props.cloudCode ? !props.cloudCode.selected : !machineKnown || !path,
+          muted: props.cloudCode ? !props.cloudCode.selected : !machineKnown || (!path && !props.projectFolder),
           disabled: !canChooseCode,
           open: open === 'folder',
           onOpenChange: (next) => setOpen(next ? 'folder' : null),

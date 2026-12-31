@@ -5,7 +5,7 @@ import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdent
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { MENTION_KIND_V1, readMentionRefOpaqueForKindV1 } from '../runtime/input/mentionRefV1.js';
-import { ManagedSessionDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
+import { SessionNonPathDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
 
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -466,7 +466,7 @@ export const WorkflowConversationSelectionSchema = lazyZodSchema(() => z.discrim
   z.strictObject({
     kind: z.literal('fresh'),
     /** Allocated by the target Session owner from this invocation's creation key. */
-    directory: z.optional(ManagedSessionDirectoryIntentV1Schema),
+    directory: z.optional(SessionNonPathDirectoryIntentV1Schema),
   }),
   z.strictObject({ kind: z.literal('origin_session') }),
   z.strictObject({ kind: z.literal('input'), name: WorkflowInputNameSchema }),

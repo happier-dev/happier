@@ -277,6 +277,17 @@ function stepOptions(step: SelectionListStep, sectionId: string) {
 }
 
 describe('workflow project target control', () => {
+    it('shows the saved container project folder in the editable and read-only placement', async () => {
+        const { t } = await import('@/text');
+        const target = { machineId: 'machine-1', directory: { kind: 'devcontainerWorkspace' as const } };
+        const label = t('newSession.folder.containerProjectFolder');
+        for (const props of [{}, { onChange: vi.fn() }]) {
+            const screen = await renderControl({ ...props, target, part: 'folder' });
+            expect(screen.getTextContent()).toContain(label);
+            await screen.unmount();
+        }
+    });
+
     it.each([false, true])('selects the requester workspace for member placement (shared %s)', async isShared => {
         const memberMachine = createMachineFixture({ ...MACHINES[1], isShared,
             access: { custodian: { accountId: isShared ? 'custodian-account' : 'account-a', displayName: 'Machine owner' },
@@ -1147,5 +1158,21 @@ describe('workflow where summary', () => {
         expect(await place('/Users/me/project', '/Users/me')).toBe('Mac Studio · ~/project');
         expect(await place('/Users/me/', '/Users/me')).toBe('Mac Studio · workspacePresentation.homeFolder');
         expect(await place('~\\')).toBe('Mac Studio · workspacePresentation.homeFolder');
+    });
+
+    it('labels a container project folder separately from managed no-folder', async () => {
+        const { useWorkflowPlace } = await import('./WorkflowProjectTargetControl');
+        const container = await renderHook(() => useWorkflowPlace({
+            target: { machineId: 'machine-1', directory: { kind: 'devcontainerWorkspace' } },
+            machineName: 'Dev Container',
+        }));
+        expect(container.getCurrent().summary).toBe('Dev Container · newSession.folder.containerProjectFolder');
+        await container.unmount();
+        const managed = await renderHook(() => useWorkflowPlace({
+            target: { machineId: 'machine-1', directory: { kind: 'managed' } },
+            machineName: 'Managed Machine',
+        }));
+        expect(managed.getCurrent().summary).toBe('Managed Machine · newSession.folder.noFolder');
+        await managed.unmount();
     });
 });

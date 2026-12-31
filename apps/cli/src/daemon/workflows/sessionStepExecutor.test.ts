@@ -4890,6 +4890,41 @@ describe('workflow Session step executor', () => {
       sessionCreationCorrespondence: expect.objectContaining({ recipe: expect.objectContaining({ organization: organizationPlacement }) }) })]);
   });
 
+  it('runs a Workflow in the devcontainer project folder selected by its New Session conversation', async () => {
+    const launches = installSessionCreationTransport();
+    const credentials = { token: 'token', encryption: null };
+    const create = createProductionFreshWorkflowSessionConversation({
+      credentials, serverId: 'server-1', machineId: 'machine-1', workDepth: 0, originRunId: 'run-container',
+      machineAdmissionTransport: vi.fn(),
+    }, undefined, undefined, () => ({ status: 'ready', metadataVersion: 1, metadata: {
+      devcontainerChild: { relation: { managedMachineId: 'managed-1', managedMachineKind: 'devcontainer', parentMachineId: 'machine-1' },
+        observation: { nativeResourceId: 'resource-1', user: 'user', workspaceFolder: '/workspace/project',
+          storage: { kind: 'child', childPath: '/workspace/project' } } },
+    } }));
+    const agentTarget = { kind: 'agent' as const,
+      identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, blocks: [conversationPreparation.step],
+      defaults: { agentTarget, conversation: { kind: 'fresh', directory: { kind: 'devcontainerWorkspace' } } },
+    });
+    const owner = createProductionWorkflowConversationOwner({
+      machineId: 'machine-1', createFreshConversation: create,
+      resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null,
+      resolveExistingSessionConversation: async () => null,
+    });
+    const step = {
+      ...conversationPreparation,
+      runId: 'run-container',
+      execution: definition.defaults,
+      workspace: { machineId: 'machine-1', directory: '/host/fallback', checkoutRootPath: '/host/fallback' },
+      input: { text: 'Work', values: [], references: [], attachments: [] },
+    } satisfies Parameters<WorkflowStepExecutor>[0];
+    await expect(owner.materialize(await owner.prepare(step), step)).resolves.toMatchObject({ sessionId: 'new-session' });
+    expect(launches).toHaveLength(1);
+    expect(launches[0]).toMatchObject({ directory: '/workspace/project' });
+  });
+
   it('launches the Workflow step with its admitted Preset and Automation after edits (Presets F7/F10/F17)', async () => {
     const launches = installSessionCreationTransport();
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };

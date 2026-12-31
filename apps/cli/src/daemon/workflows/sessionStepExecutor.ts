@@ -31,7 +31,7 @@ import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSes
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { CreateSpawnedSessionParams } from '@/session/services/createSpawnedSession';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
-import type { ManagedSessionDirectoryIntentV1, SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
+import type { SessionDirectoryIntentV1, SessionNonPathDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { createSessionCreationSpawnNonce } from '@/session/shared/spawnNonce';
 import {
   createWorkflowStepAccountSettingsScope,
@@ -188,7 +188,7 @@ type MaterializedWorkflowSessionConversation = Omit<WorkflowSessionConversation,
 
 export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
   selection: Omit<Parameters<WorkflowStepExecutor>[0]['execution'], 'conversation' | 'workspace'>;
-  directory?: ManagedSessionDirectoryIntentV1;
+  directory?: SessionNonPathDirectoryIntentV1;
   launch?: SessionSpawnNewSelectionV2;
   workspace: WorkflowWorkspaceDescriptorV1;
   creationKey: string;
@@ -276,7 +276,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
 }>): CreateFreshWorkflowSessionConversation {
   const isCurrentHome = (serverId: string) => serverId === deps.serverId || serverId === deps.serverIdentityId
     || isServerProfileHomeIdentity(deps.serverId, serverId);
-  return async ({ selection: authoredSelection, directory: managedDirectory, launch, workspace, creationKey, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startedBy, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
+  return async ({ selection: authoredSelection, directory: authoredDirectory, launch, workspace, creationKey, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startedBy, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     if (workspace.machineId !== deps.machineId) {
       throw new WorkflowSessionCompositionError('target_unavailable');
@@ -571,7 +571,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     }), roleId: frozenRole.roleId };
     const approvalProfileId = selection.approvalProfileId;
     signal?.throwIfAborted();
-    const directory: SessionDirectoryIntentV1 = managedDirectory ?? { kind: 'path', path: workspace.directory };
+    const directory: SessionDirectoryIntentV1 = authoredDirectory ?? { kind: 'path', path: workspace.directory };
     const request: CreateSpawnedSessionParams = {
       credentials: deps.credentials,
       serverId: deps.serverId,

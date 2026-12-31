@@ -110,6 +110,13 @@ describe('workflow project target', () => {
         expect(setWorkflowProjectSessionPlacement(shown, placement)).toEqual({ ...project, sessionPlacement: placement });
         expect(setWorkflowProjectSessionPlacement(shown, undefined)).toBe(shown);
     });
+    it('reopens a saved Workflow with its container project folder intent', () => {
+        const project = { machineId: 'machine-1', directory: '~' };
+        expect(readWorkflowAuthoringTarget(project, { kind: 'fresh', directory: { kind: 'devcontainerWorkspace' } }))
+            .toEqual({ machineId: 'machine-1', directory: { kind: 'devcontainerWorkspace' } });
+        expect(readWorkflowAuthoringTarget(project, { kind: 'fresh', directory: { kind: 'managed' } }))
+            .toEqual({ machineId: 'machine-1', directory: { kind: 'managed' } });
+    });
     it('drops a binding the edited directory no longer names', () => {
         const next = setWorkflowProjectDirectory({
             ...context,

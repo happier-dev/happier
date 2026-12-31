@@ -19,6 +19,7 @@ export function createAdmittedWorkflowSessionHost(
   /** This Machine's own registered installation, as its daemon holds it. */
   sessionCreationInstallation?: Parameters<typeof runObservedWorkflowSessionStartup>[1]['sessionCreationInstallation'],
   cleanupOnFailure: () => Promise<void> = async () => {},
+  readMachineMetadataSnapshot?: Parameters<typeof runObservedWorkflowSessionStartup>[1]['readMachineMetadataSnapshot'],
 ) {
   const scope = { accountId: readAccountIdFromToken(deps.credentials.token) ?? 'account-1', machineId: deps.machineId };
   const operations = createHostActionOperationRuntime({ machineId: deps.machineId,
@@ -39,7 +40,7 @@ export function createAdmittedWorkflowSessionHost(
     sessionStartup: deps.sessionStartup ?? ((input: Parameters<WorkflowSessionStartup>[0]) => runObservedWorkflowSessionStartup(input, {
       serverId: deps.serverId, machineId: deps.machineId, observeExecution: operations.observeExecution, rpcContext: {},
       ...(sessionCreationInstallation ? { sessionCreationInstallation } : {}),
-      readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+      readMachineMetadataSnapshot: readMachineMetadataSnapshot ?? (() => ({ status: 'ready', metadataVersion: 1, metadata: {} })),
       transport: () => ({ spawn: (request, options) => callExactMachineRpc({ credentials: deps.credentials,
         machineId: deps.machineId, method: RPC_METHODS.SPAWN_HAPPY_SESSION, request, ...options }),
         resolveSpawnSessionByNonce: async (spawnNonce, options) => normalizeSpawnSessionNonceResolution(await callExactMachineRpc({ credentials: deps.credentials,
@@ -58,8 +59,10 @@ export function createAdmittedFreshWorkflowSessionConversation(
   deps: Parameters<typeof createProductionFreshWorkflowSessionConversation>[0],
   sessionCreationInstallation?: Parameters<typeof createAdmittedWorkflowSessionHost>[1],
   cleanupOnFailure?: Parameters<typeof createAdmittedWorkflowSessionHost>[2],
+  readMachineMetadataSnapshot?: Parameters<typeof createAdmittedWorkflowSessionHost>[3],
 ): ReturnType<typeof createProductionFreshWorkflowSessionConversation> {
-  const create = createProductionFreshWorkflowSessionConversation({ ...deps, ...createAdmittedWorkflowSessionHost(deps, sessionCreationInstallation, cleanupOnFailure) });
+  const create = createProductionFreshWorkflowSessionConversation({ ...deps,
+    ...createAdmittedWorkflowSessionHost(deps, sessionCreationInstallation, cleanupOnFailure, readMachineMetadataSnapshot) });
   return input => create({ ...input,
     startupAuthorization: input.startupAuthorization ?? { principal: { kind: 'host' }, admittedPermissionCeiling: 'yolo' },
     origin: { kind: 'direct', ...input.origin,

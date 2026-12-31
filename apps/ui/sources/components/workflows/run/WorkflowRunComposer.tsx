@@ -134,6 +134,7 @@ import type { WorkflowRunNowRequest, WorkflowRunNowRetainedRequest } from './use
 import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
+import { isWorkflowTriggerProject, readWorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { WorkflowRunComputerLine } from '../presentation/WorkflowRunComputerLine';
 import { readWorkflowRunPresetPlacement } from '../presentation/workflowRunComputer';
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
@@ -498,6 +499,10 @@ export function WorkflowRunComposer(
   // One Where: the composer's chip already says it and changes it; the review row stands in only without one.
   const presented = useLayoutPresentationActive();
   const startPlacement = props.startPlacement;
+  const projectTarget = startPlacement?.target;
+  const conversation = reviewedDefinition?.defaults.conversation;
+  const startPlacementTarget = React.useMemo(() => projectTarget && isWorkflowTriggerProject(projectTarget)
+    ? readWorkflowAuthoringTarget(projectTarget, conversation) : projectTarget, [projectTarget, conversation]);
   const placementRefusal = retained === null && startPlacement?.onChange !== undefined
     && props.startProblem?.startRecovery === 'choose_own_machine' ? props.startProblem : null;
   const canChooseOwnMachine = placementRefusal !== null;
@@ -505,7 +510,7 @@ export function WorkflowRunComposer(
   const scopedPlacementMachines = useMachineListForServer(startPlacement?.accountLifetime?.scope.serverId ?? props.serverId ?? '',
     hasWhereChip && startPlacement?.onChange !== undefined && startPlacement.machines === undefined, presented);
   const onStartPlacementRecovered = props.onStartPlacementRecovered;
-  const startPlace = useWorkflowPlace({ target: startPlacement?.pool ?? startPlacement?.target,
+  const startPlace = useWorkflowPlace({ target: startPlacement?.pool ?? startPlacementTarget,
     machineName: startPlacement?.machineName ?? scopedMachineName, machineHomeDir: startPlacement?.machineHomeDir });
   // The files are read from their own computer when the Run starts, so its being away is said before the press.
   const copyTarget = startPlacement?.pool ?? startPlacement?.target;
@@ -519,11 +524,12 @@ export function WorkflowRunComposer(
   const runsOnMachineId = retained === null && !canChooseOwnMachine && copyPlacement?.kind !== 'preset' && copyPlacement?.kind !== 'pool'
     ? copyTarget?.machineId ?? reviewedMachineId : null;
   const placeMachineLabel = startPlace.machineName;
-  const placeFolderLabel = startPlace.code?.label ?? null;
+  const placeFolderLabel = startPlace.folderLabel;
   const startPlacementChips = React.useMemo(() => {
     if (!startPlacement) return [];
     const chips = createWorkflowStartPlacementChips({
       ...startPlacement,
+      target: startPlacementTarget,
       machineName: startPlacement.machineName ?? scopedMachineName,
       placeLabels: { machine: placeMachineLabel, folder: placeFolderLabel },
       machines: startPlacement.machines ?? scopedPlacementMachines ?? undefined,
@@ -542,8 +548,8 @@ export function WorkflowRunComposer(
       } : {}),
     });
     return canChooseOwnMachine ? chips.filter(chip => chip.key === WORKFLOW_START_WHERE_CHIP_KEY) : chips;
-  }, [startPlacement, canChooseOwnMachine, onStartPlacementRecovered, placeFolderLabel, placeMachineLabel, scopedMachineName, scopedPlacementMachines]);
-  const whereSummary = useWorkflowPlace({ target: reviewedProject,
+  }, [startPlacement, startPlacementTarget, canChooseOwnMachine, onStartPlacementRecovered, placeFolderLabel, placeMachineLabel, scopedMachineName, scopedPlacementMachines]);
+  const whereSummary = useWorkflowPlace({ target: readWorkflowAuthoringTarget(reviewedProject, conversation),
     machineName: suppliedMachineName ?? scopedMachineName, machineHomeDir: props.machineHomeDir }).summary
     ?? t('workflows.page.inspector.whereMissing');
   const reviewedExecutionTarget = retained ? retained.input.executionTarget : props.executionTarget;

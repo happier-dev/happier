@@ -1,5 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it } from 'vitest';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { createWorkflowAuthoringComposerCustody } from '@/components/sessions/authoring/authoringComposerCustody';
 import { composerStructuredMentionsFromReferences } from '@/components/sessions/composer/composerScopeAdapters';
@@ -11,6 +12,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from './workflowAuthoring';
 import { consumeWorkflowEditorDraftSeed } from './workflowEditorDraftSeed';
+import { followWorkflowPlaceChoice, readWorkflowAuthoringTarget, toWorkflowTriggerProject } from './workflowProjectTarget';
 
 import {
     buildNewSessionAutomationHandoffSeed,
@@ -84,6 +86,28 @@ afterEach(() => {
 });
 
 describe('New Session → Automation handoff', () => {
+    it.each(['devcontainerWorkspace', 'managed'] as const)('saves, reopens and edits the %s folder choice', directoryKind => {
+        const seed = readySeed({
+            draftId: 'handoff-folder',
+            authoring: authoringDraft({ directory: '', directoryKind }),
+            automation: automationDraft,
+        });
+        const saved = validateWorkflowEditorDraft(seed.draft);
+        expect(saved.issues).toEqual([]);
+        const stored = JSON.stringify({ project: seed.project, definition: saved.normalizedDefinition });
+        const { project, definition } = JSON.parse(stored);
+        const reopened = buildWorkflowEditorDraftFromDefinition({
+            draftId: 'reopened-workflow', name: seed.name, definition: WorkflowDefinitionV1Schema.parse(definition),
+        });
+        const target = readWorkflowAuthoringTarget(project, reopened.defaults.conversation);
+        expect(target).toEqual({ machineId: 'machine-1', directory: { kind: directoryKind } });
+        if (!target) throw new Error('Expected the saved Workflow place');
+        expect(followWorkflowPlaceChoice(reopened, toWorkflowTriggerProject(target)).defaults.conversation)
+            .toEqual({ kind: 'fresh', directory: { kind: directoryKind } });
+        const edited = followWorkflowPlaceChoice(reopened, { machineId: 'machine-1', directory: '/chosen' });
+        expect(validateWorkflowEditorDraft(edited).normalizedDefinition?.defaults?.conversation).toEqual({ kind: 'fresh' });
+    });
+
     it('reopens the saved Workflow with the composed prompt, selections and nested Project placement', () => {
         const organizationPlacement = { folderId: 'project-b-nested', tagIds: ['tag-b'] };
         const seed = readySeed({

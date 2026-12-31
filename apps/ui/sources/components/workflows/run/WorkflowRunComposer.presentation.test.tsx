@@ -142,6 +142,18 @@ it('says the saved cloud computer in the machine and folder chips, not the own c
     expect(shown('where-folder')).toContain(t('newSession.folder.noFolder'));
 });
 
+it('names the container project folder in the Run composer', async () => {
+    const definition = createWorkflowDefinitionFixture({
+        defaults: { conversation: { kind: 'fresh', directory: { kind: 'devcontainerWorkspace' } } },
+    });
+    const screen = await renderScreen(<WorkflowRunComposer inputs={[]} values={{}}
+        onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}}
+        definition={definition}
+        startPlacement={{ machineName: 'Dev Container', testID: 'where', testIDPrefix: 'where',
+            target: { machineId: 'container', directory: '~' } }} />);
+    expect(screen.findByTestId('where-folder')?.props.accessibilityLabel).toContain(t('newSession.folder.containerProjectFolder'));
+});
+
 it.each([true, false])('names the computer the files are copied from only while it is offline, and still starts (online=%s)', async (online) => {
     const serverId = getActiveServerSnapshot().serverId;
     const source = createAnsweredMachineFixture({ id: 'studio', active: online, activeAt: online ? Date.now() : 1,

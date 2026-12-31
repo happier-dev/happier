@@ -600,6 +600,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
       const { prepareSessionCreationTarget } = await import('@/session/creation/prepareSessionCreationTarget');
       return await prepareSessionCreationTarget({
         request,
+        readMachineMetadataSnapshot: invocationStorage.getStore()?.readMachineMetadataSnapshot,
         signal: options?.signal ?? invocationStorage.getStore()!.operationSignal,
       });
     },

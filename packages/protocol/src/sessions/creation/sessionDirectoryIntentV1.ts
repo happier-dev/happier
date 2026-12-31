@@ -15,11 +15,16 @@ export const SessionDirectoryIntentKindV1Schema = lazyZodSchema(() => z.enum(dir
 export const ManagedSessionDirectoryIntentV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal(directoryIntentKinds.managed) }));
 export type ManagedSessionDirectoryIntentV1 = z.infer<typeof ManagedSessionDirectoryIntentV1Schema>;
 
+export const SessionNonPathDirectoryIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ManagedSessionDirectoryIntentV1Schema,
+  z.strictObject({ kind: z.literal(directoryIntentKinds.devcontainerWorkspace) }),
+]));
+export type SessionNonPathDirectoryIntentV1 = z.infer<typeof SessionNonPathDirectoryIntentV1Schema>;
+
 /** Execution placement intent; the receiving machine resolves non-path choices. */
 export const SessionDirectoryIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal(directoryIntentKinds.path), path: SessionDirectoryPathIntentV1Schema }),
-  ManagedSessionDirectoryIntentV1Schema,
-  z.strictObject({ kind: z.literal(directoryIntentKinds.devcontainerWorkspace) }),
+  SessionNonPathDirectoryIntentV1Schema,
 ]));
 export type SessionDirectoryIntentV1 = z.infer<typeof SessionDirectoryIntentV1Schema>;
 

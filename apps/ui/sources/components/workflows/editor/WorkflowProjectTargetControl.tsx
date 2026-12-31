@@ -10,6 +10,7 @@ import type { SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happie
 
 import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import { SessionPlacementChips, useSessionPlacementPopovers, type SessionPlacementChipsHandle, type SessionPlacementChipTrigger, type SessionPlacementChoiceProps } from '@/components/sessions/new/placement/SessionPlacementChips';
+import { formatProjectFolderChipLabel } from '@/components/sessions/agentInput/definitions/AgentInputFolderChip';
 import type { CloudCodePickerProps } from '@/components/sessions/new/components/CloudCodeSelectionContent';
 import { readBundledConfiguredSandboxType } from '@/components/machines/security/isolation/machineIsolationSummary';
 import type { ConfiguredSandboxSelection } from '@/components/sessions/new/placement/configuredSandboxMachineChoices';
@@ -146,8 +147,10 @@ export function useWorkflowPlace(params: Readonly<{
     machineHomeDir?: string | null;
 }>): Readonly<{
     machineName: string | null;
-    /** `null`: the work has no folder or repository. */
+    /** A concrete folder or repository, when one is saved. */
     code: Readonly<{ kind: 'repository' | 'directory'; value: string; label: string }> | null;
+    folderLabel: string | null;
+    projectFolder: Readonly<{ kind: 'project_folder' }> | undefined;
     summary: string | null;
     /** The saved cloud computer chosen here, once it is read. */
     preset: OpenedManagedMachinePresetV1 | null;
@@ -174,13 +177,17 @@ export function useWorkflowPlace(params: Readonly<{
         : directory ? { kind: 'directory' as const, value: directory, label: formatPathRelativeToHome(directory, machineHomeDir, {
             homeLabel: t('workspacePresentation.homeFolder'),
         }) } : null;
+    const projectFolder = target && typeof target.directory !== 'string' && target.directory.kind === 'devcontainerWorkspace'
+        ? { kind: 'project_folder' as const } : undefined;
+    const folderLabel = code?.label ?? (projectFolder ? formatProjectFolderChipLabel(projectFolder) : null);
+    const shownFolder = folderLabel ?? (target && (made || typeof target.directory !== 'string') ? t('newSession.folder.noFolder') : null);
     const summary = !target || machineName === null ? null : [
         machineName,
-        ...(code ? [code.label] : made || typeof target.directory !== 'string' ? [t('newSession.folder.noFolder')] : []),
+        ...(shownFolder === null ? [] : [shownFolder]),
         ...(configuredSandbox ? [held?.name ?? readBundledConfiguredSandboxType(configuredSandbox)
             ?? t('homeSettings.choices.sandbox')] : []),
     ].join(' · ');
-    return { machineName, code, summary, preset: preset ? held : null, presetLoading: preset !== null && held === null && heldLoading };
+    return { machineName, code, folderLabel, projectFolder, summary, preset: preset ? held : null, presetLoading: preset !== null && held === null && heldLoading };
 }
 
 export type WorkflowWhereRowRenderer = (row: 'machine' | 'folder' | 'workspace', label: string, control: React.ReactNode) => React.ReactNode;
@@ -299,6 +306,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
             machineEditable={props.machineEditable}
             machineName={props.pool ? place.machineName : props.machineName}
             machineHomeDir={machineHomeDir ?? null}
+            projectFolder={place.projectFolder}
             onChange={props.onChange}
             testIDPrefix={testIDPrefix}
             {...(props.part === undefined ? {} : { part: props.part })}
@@ -372,7 +380,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
                 </Text>)}
                 {target === undefined || target === null ? null : props.renderRow('folder', t('newSession.wizardSection.folder'),
                     <Text testID={`${testIDPrefix}-project-directory-readonly`} style={place.code?.kind === 'directory' ? [styles.value, styles.path] : styles.value}>
-                        {place.code?.label ?? t('newSession.folder.noFolder')}
+                        {place.folderLabel ?? t('newSession.folder.noFolder')}
                     </Text>)}
                 {props.workspace === undefined ? null : props.renderRow('workspace', t('workflows.workspace.title'),
                     <Text testID={`${testIDPrefix}-workspace-readonly`} style={styles.value}>{workflowWorkspaceFieldLabel(props.workspace.value)}</Text>)}
@@ -391,7 +399,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
             {props.renderChip?.({ field: 'machine', title: t('newSession.wizardSection.machine'), value: place.machineName,
                 placeholder: t('workflows.editor.targetNotChosen'), anchorRef: React.createRef<View>(), open: false, disabled: true, onPress: noop,
                 testID: `${testIDPrefix}-machine` })}
-            {props.renderChip?.({ field: 'folder', title: t('newSession.wizardSection.folder'), value: place.code?.label ?? null,
+            {props.renderChip?.({ field: 'folder', title: t('newSession.wizardSection.folder'), value: place.folderLabel,
                 placeholder: t('newSession.folder.noFolder'), anchorRef: React.createRef<View>(), open: false, disabled: true, onPress: noop,
                 testID: `${testIDPrefix}-project-directory-readonly` })}
         </>;
@@ -405,7 +413,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
                     <Text testID={`${testIDPrefix}-project-directory-readonly`} style={styles.fixed} numberOfLines={2}>
                         {target === undefined || target === null ? t('newSession.folder.chooseMachineFirst')
                             : place.code ? <Text style={place.code.kind === 'directory' ? styles.fixedPath : undefined}>{place.code.label}</Text>
-                                : t('newSession.folder.noFolder')}
+                                : place.folderLabel ?? t('newSession.folder.noFolder')}
                     </Text>
                 ) : (
                     // A fixed place is a fact of the start, said in one quiet line (lab flRun: the
@@ -418,7 +426,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
                         {target === undefined || target === null ? null : <>
                             {' \u00B7 '}
                             <Text testID={`${testIDPrefix}-project-directory-readonly`} style={place.code?.kind === 'directory' ? styles.fixedPath : undefined}>
-                                {place.code?.label ?? t('newSession.folder.noFolder')}
+                                {place.folderLabel ?? t('newSession.folder.noFolder')}
                             </Text>
                         </>}
                     </Text>
@@ -683,6 +691,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
 /** The Machine and folder (New Session's), then the checkout picker, with the workflow rules. */
 function WorkflowWhereChips(props: WorkflowWhereOrPoolInput & Readonly<{
     handleRef: React.Ref<SessionPlacementChipsHandle>;
+    projectFolder?: Parameters<typeof SessionPlacementChips>[0]['projectFolder'];
     currentUiContextCommandScope?: string;
     testIDPrefix: string;
     presentation?: 'chips' | 'fields';
@@ -727,6 +736,7 @@ function WorkflowWhereChips(props: WorkflowWhereOrPoolInput & Readonly<{
     return (
         <SessionPlacementChips
             {...choice}
+            projectFolder={props.projectFolder}
             // The open picker reads this Home's Pools itself, beside its Machines.
             {...(props.onChangePool === undefined && props.machinePoolPurpose === undefined ? {} : {
                 machinePoolChoice: { groups: NO_POOL_GROUPS,
