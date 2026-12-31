@@ -12309,6 +12309,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.progress.paused'
     | 'plugins.triage.tasks.progress.subtask'
     | 'plugins.triage.tasks.progress.subtasks'
+    | 'plugins.triage.tasks.progress.subtasks.one'
     | 'plugins.triage.tasks.properties'
     | 'plugins.triage.tasks.ready.hidden.one'
     | 'plugins.triage.tasks.ready.hidden.other'
@@ -25045,6 +25046,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.progress.paused",
   "plugins.triage.tasks.progress.subtask",
   "plugins.triage.tasks.progress.subtasks",
+  "plugins.triage.tasks.progress.subtasks.one",
   "plugins.triage.tasks.properties",
   "plugins.triage.tasks.ready.hidden.one",
   "plugins.triage.tasks.ready.hidden.other",

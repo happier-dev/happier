@@ -12297,6 +12297,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.progress.paused": "一時停止中",
   "plugins.triage.tasks.progress.subtask": "サブタスク",
   "plugins.triage.tasks.progress.subtasks": "サブタスク {total} 件",
+  "plugins.triage.tasks.progress.subtasks.one": "サブタスク 1 件",
   "plugins.triage.tasks.properties": "タスクのプロパティ",
   "plugins.triage.tasks.ready.hidden.one": "準備未完了 {count} 件: {reasons}",
   "plugins.triage.tasks.ready.hidden.other": "準備未完了 {count} 件: {reasons}",

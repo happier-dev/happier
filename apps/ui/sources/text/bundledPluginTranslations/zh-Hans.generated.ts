@@ -12297,6 +12297,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.progress.paused": "已暂停",
   "plugins.triage.tasks.progress.subtask": "子任务",
   "plugins.triage.tasks.progress.subtasks": "{total} 个子任务",
+  "plugins.triage.tasks.progress.subtasks.one": "1 个子任务",
   "plugins.triage.tasks.properties": "任务属性",
   "plugins.triage.tasks.ready.hidden.one": "{count} 个未就绪：{reasons}",
   "plugins.triage.tasks.ready.hidden.other": "{count} 个未就绪：{reasons}",

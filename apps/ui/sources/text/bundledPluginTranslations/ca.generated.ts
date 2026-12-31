@@ -12297,6 +12297,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.progress.paused": "En pausa",
   "plugins.triage.tasks.progress.subtask": "Subtasca",
   "plugins.triage.tasks.progress.subtasks": "{total} subtasques",
+  "plugins.triage.tasks.progress.subtasks.one": "1 subtasca",
   "plugins.triage.tasks.properties": "Propietats de la tasca",
   "plugins.triage.tasks.ready.hidden.one": "{count} no a punt: {reasons}",
   "plugins.triage.tasks.ready.hidden.other": "{count} no a punt: {reasons}",
