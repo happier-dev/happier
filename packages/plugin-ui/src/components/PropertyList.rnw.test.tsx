@@ -123,7 +123,10 @@ describe('public PropertyList', () => {
       await act(async () => { rows()[0]!.click(); });
       expect(commits).toEqual([kind === 'choice' ? 'team:2' : ['member:3', 'team:2']]);
       if (kind === 'choice') {
-        await act(async () => { typeInto(search()!, ''); });
+        expect(search(), 'one choice is the whole answer').toBeNull();
+        await act(async () => { trigger().click(); });
+        expect(search()?.value, 'the next opening starts with every choice').toBe('');
+        expect(rows()).toHaveLength(3);
         const clear = Array.from(mount.container.querySelectorAll<HTMLElement>('[role="menuitem"]'))
           .find(row => row.textContent === 'Unassigned');
         expect(clear).toBeDefined();
@@ -131,7 +134,7 @@ describe('public PropertyList', () => {
         expect(commits).toEqual(['team:2', null]);
       }
       const settledCommits = [...commits];
-      await act(async () => { trigger().click(); });
+      if (kind === 'choices') await act(async () => { trigger().click(); });
       expect(search()).toBeNull();
       await act(async () => { trigger().click(); });
       expect(search()?.value).toBe('');
@@ -222,7 +225,7 @@ describe('public PropertyList', () => {
     } finally { mount.unmount(); }
   });
 
-  it('retains a search through a pending source write and shows its refused settlement', async () => {
+  it('closes a single-choice picker with the press and still shows its refused settlement', async () => {
     let finish!: (result: unknown) => void;
     let commits = 0;
     function PendingAssignee() {
@@ -246,10 +249,47 @@ describe('public PropertyList', () => {
       await act(async () => { typeInto(mount.container.querySelector<HTMLInputElement>('[data-testid="props.assignee.value.search"]')!, 'Ada'); });
       await act(async () => { mount.container.querySelector<HTMLElement>('[role="menuitemradio"]')!.click(); });
       expect(mount.container.querySelector('[data-testid="props.assignee.value"]')?.getAttribute('aria-disabled')).toBe('true');
+      expect(mount.container.querySelector('[data-testid="props.assignee.value.search"]')).toBeNull();
       await act(async () => { finish({ status: 'refused', reason: 'task_conflict' }); });
-      expect(mount.container.querySelector<HTMLInputElement>('[data-testid="props.assignee.value.search"]')?.value).toBe('Ada');
+      expect(mount.container.querySelector('[data-testid="props.assignee.value.search"]')).toBeNull();
       expect(mount.container.textContent).toContain('not applied');
       expect(commits).toBe(1);
+    } finally { mount.unmount(); }
+  });
+
+  it('closes a single-choice pill before its owner disables it for a pending write', async () => {
+    let finish!: (result: unknown) => void;
+    function PendingAssigneePill() {
+      const [busy, setBusy] = useState(false);
+      return <PluginUi.PropertyList presentation="pills" testID="props" items={[{
+        id: 'assignee', label: 'Assignee', value: 'Grace Hopper', busy,
+        editor: { kind: 'choice', value: 'member:3', searchable: true,
+          choices: [{ id: 'member:1', label: 'Ada Lovelace' }, { id: 'member:3', label: 'Grace Hopper' }],
+          onCommit: async () => {
+            setBusy(true);
+            const result = await new Promise(resolve => { finish = resolve; });
+            setBusy(false);
+            return result;
+          } },
+      }]} />;
+    }
+    const mount = mountWithPopoverHost(<PendingAssigneePill />);
+    try {
+      const pill = () => mount.container.querySelector<HTMLElement>('[data-testid="props.assignee.value"]')!;
+      await act(async () => { pill().click(); });
+      await act(async () => { mount.container.querySelector<HTMLElement>('[role="menuitemradio"]')!.click(); });
+      expect(mount.container.querySelector('[data-testid="props.assignee.value.search"]')).toBeNull();
+      await act(async () => { finish({ status: 'refused', reason: 'task_conflict' }); });
+      expect(mount.container.querySelector('[data-testid="props.assignee.value.search"]')).toBeNull();
+      expect(mount.container.textContent).toContain('not applied');
+      await act(async () => { pill().click(); });
+      const clear = Array.from(mount.container.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+        .find(row => row.textContent === 'Clear');
+      expect(clear).toBeDefined();
+      await act(async () => { clear!.click(); });
+      expect(mount.container.querySelector('[data-testid="props.assignee.value.search"]')).toBeNull();
+      await act(async () => { finish({ status: 'refused', reason: 'task_conflict' }); });
+      expect(mount.container.querySelector('[data-testid="props.assignee.value.search"]')).toBeNull();
     } finally { mount.unmount(); }
   });
 

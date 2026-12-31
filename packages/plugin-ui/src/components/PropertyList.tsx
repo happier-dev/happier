@@ -834,15 +834,16 @@ function PropertyChoiceMenu(
             ?? translate('happier.plugin-ui.propertyList.unavailable', 'This list couldn\u2019t be loaded'), disabled: true },
           ...(directory.retry === undefined ? [] : [{ id: DIRECTORY_RETRY_ID, label: translate('happier.plugin-ui.propertyList.retry', 'Try again'), keepMenuOpen: true }])];
     const continuation = directory?.continuation;
+    // One choice is the whole answer: the menu closes with it. Several choices keep it open.
     return [
       ...readPropertyChoices(editor.choices).map((choice): MenuItem => ({
         ...propertyChoiceMenuItem(choice),
         ...(multiple
           ? { kind: 'checkbox' as const, checked: chosen.has(choice.id) }
-          : { kind: 'radio' as const, radioGroupId, keepMenuOpen: true }),
+          : { kind: 'radio' as const, radioGroupId }),
       })),
       ...(clearable && !multiple
-        ? [{ id: CLEAR_ID, label: clearLabel ?? translate('happier.plugin-ui.propertyList.clear', 'Clear'), keepMenuOpen: true }]
+        ? [{ id: CLEAR_ID, label: clearLabel ?? translate('happier.plugin-ui.propertyList.clear', 'Clear') }]
         : []),
       ...directoryItems,
       ...(continuation === undefined ? [] : [{ id: DIRECTORY_CONTINUE_ID, label: continuation.label,
