@@ -12533,7 +12533,14 @@ parsed input only when the declaration points to an Artifact on the call's Home.
 The Home still enforces edit access on the write. The Session's rows live in one private Account
 Artifact of kind `approval_session_consents.v1`, bound to the Session by the
 server-gated `approvalSessionId`. The body is `{ v, kind, sessionId, rows }`, and
-each row is `{ actionId, audience, scope?, mode: 'allowed' | 'ask_first' }`.
+each row is `{ actionId, audience, scope?, mode: 'allowed' | 'ask_first', instruction? }`.
+An instruction belongs to a scoped Allow for one plugin target. For a customer
+conversation answer, the Session owner saves the confirmed instruction and the
+exact conversation Allow in the same row. A Session Allow for a customer answer
+requires that complete row. Choosing Ask first replaces it with the Action's Ask
+row in the same write.
+The same saved instruction is used for coding and Voice prompts and the Session's
+Instructions view.
 `actionId` is the policy identity (`profileActionId ?? actionId`), never a carrier
 such as `action.invoke`. Nothing is stored per remembered call, and an approval
 record is never written for one.

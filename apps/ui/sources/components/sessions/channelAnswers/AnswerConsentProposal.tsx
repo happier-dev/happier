@@ -41,7 +41,7 @@ export function AnswerConsentCard({ ready, press, ...props }: ProposalProps & Re
         try {
             const result = await press({ mode, requestId: props.request.id, requestCreatedAt: props.request.createdAt });
             if (result.ok) props.onAnswered(mode === 'allowed' ? 'allowed' : 'keep_asking');
-            else setFailed(describeFailure(mode, result.stage));
+            else setFailed(describeFailure(result.stage));
         } finally {
             setBusy(null);
         }
@@ -70,10 +70,8 @@ export function AnswerConsentCard({ ready, press, ...props }: ProposalProps & Re
 }
 
 /** What didn't work, and what of it is saved already; the same press tries again. */
-function describeFailure(mode: SessionAnswerConsentChoice['mode'], stage: 'consent' | 'instructions' | 'answer'): string {
-    if (stage === 'answer') return t('channelAnswer.questionOpen');
-    if (stage === 'consent') return t('channelAnswer.failed');
-    return t(mode === 'allowed' ? 'channelAnswer.sentenceMissing' : 'channelAnswer.sentenceStays');
+function describeFailure(stage: 'consent' | 'answer'): string {
+    return stage === 'answer' ? t('channelAnswer.questionOpen') : t('channelAnswer.failed');
 }
 
 /** What the person answered. An old record may no longer hold the sentence. */

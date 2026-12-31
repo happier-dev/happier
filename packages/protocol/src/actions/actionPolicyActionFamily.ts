@@ -1,3 +1,4 @@
+import { SessionAnswerConsentSentenceV1Schema } from '../sessions/context/sessionInstructionsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApprovalProfileIdV1Schema } from './approvalProfileIdV1.js';
@@ -62,7 +63,9 @@ export const ActionPolicyInputSchemas = {
   'actions.policy.get': lazyZodSchema(() => z.union([selectedTarget, z.strictObject({ profiles: z.literal(true) }), sessionList])),
   'actions.policy.set': lazyZodSchema(() => z.union([z.strictObject({ ...target, mode }),
     z.strictObject({ ...scopedTarget, mode: z.enum(['allowed', 'ask_first', 'default']) }),
-    z.strictObject({ ...sessionTarget, mode: sessionMode }), sessionMove, changed, profileChange])),
+    z.strictObject({ ...sessionTarget, mode: sessionMode, instruction: z.optional(SessionAnswerConsentSentenceV1Schema) })
+      .check(z.refine(input => input.instruction === undefined || input.mode === 'allowed' && input.scope?.kind === 'plugin_target')),
+    sessionMove, changed, profileChange])),
   'actions.policy.reset': selectedTarget,
 } as const;
 export const ActionPolicyOutputSchemas = {

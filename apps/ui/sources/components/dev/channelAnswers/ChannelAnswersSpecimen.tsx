@@ -30,9 +30,9 @@ const REQUEST = { id: 'dev-proposal', createdAt: 1 };
 
 const LETTERS = Object.values(CHANNEL_ANSWER_REQUESTS).flat();
 
-const bot = (allowed: boolean) => createSessionFixture({ id: 'dev-channel-answers', metadata: {
+const bot = () => createSessionFixture({ id: 'dev-channel-answers', metadata: {
     path: '/Users/nora/shop', host: 'studio', summary: { text: 'Customer help', updatedAt: 1 },
-    bot: { v: 1, kind: 'bot' }, ...(allowed ? { work: { answerConsentSentence: SENTENCE } } : null),
+    bot: { v: 1, kind: 'bot' },
 } });
 
 function Letter(props: Readonly<{ request: (typeof LETTERS)[number] }>) {
@@ -58,7 +58,7 @@ function ByItself() {
         allowedBy={SENTENCE} text={DELIVERY} sent={{ at: SENT_AT }} {...useAskFirst(true, 'channel-answer.ask-first')} />;
 }
 
-function Proposal(props: Readonly<{ owned: boolean; unnamed?: boolean; long?: boolean; fails?: 'instructions' | 'answer' }>) {
+function Proposal(props: Readonly<{ owned: boolean; unnamed?: boolean; long?: boolean; fails?: 'consent' | 'answer' }>) {
     const [answer, setAnswer] = React.useState<boolean | null>(null);
     return answer === null ? (
         <AnswerConsentCard proposal={props.unnamed ? UNNAMED : props.long ? LONG : PROPOSAL} request={REQUEST} owned={props.owned} disabled={false} ready
@@ -73,7 +73,7 @@ function Info(props: Readonly<{ allowed: boolean }>) {
     return (
         <ItemGroup title={t('sessionPages.info.setupTitle')} description={t('sessionPages.info.setupDescription')}>
             <WorkSectionPlacementProvider value="setup"><WorkSectionSetupDisclosureProvider value={OPEN}>
-                <SessionInstructionsBody session={bot(askFirst.allowed)} serverId="dev-home"
+                <SessionInstructionsBody session={bot()} serverId="dev-home" answerConsentInstruction={askFirst.allowed ? SENTENCE : null}
                     source={{ status: 'none', ref: null, document: null, stale: false, retry: async () => {} }} />
                 <BotAnswersContent {...askFirst} name="Customer help" />
             </WorkSectionSetupDisclosureProvider></WorkSectionPlacementProvider>
@@ -92,7 +92,7 @@ export function ChannelAnswersSpecimen() {
             <View style={styles.stage} testID="channel-answers-specimen">
                 <ItemList>
                     <View style={styles.column}>
-                        {params.scene === 'proposal' ? <><Proposal owned /><Proposal owned long /><Proposal owned unnamed /><Proposal owned fails="instructions" /><Proposal owned={false} />
+                        {params.scene === 'proposal' ? <><Proposal owned /><Proposal owned long /><Proposal owned unnamed /><Proposal owned fails="consent" /><Proposal owned={false} />
                             <AnswerConsentSettled allowed sentence={SENTENCE} /><AnswerConsentSettled allowed={false} sentence={SENTENCE} /></>
                             : params.scene === 'info' ? <><Info allowed /><Info allowed={false} /></>
                             : <><Pair />{LETTERS.map((request, index) => <Letter key={index} request={request} />)}</>}

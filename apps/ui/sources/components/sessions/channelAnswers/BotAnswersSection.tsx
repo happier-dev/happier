@@ -9,12 +9,12 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
-import { readAnswerInstructions } from './channelAnswerModel';
+import { answersOutside as readAnswersOutside } from './channelAnswerModel';
 import { useAnswersAskFirst } from './useAnswersAskFirst';
 
 /** A Bot that answers people outside: whether it asks before an answer goes out, and who decides the exceptions. */
 export function BotAnswersSection(props: Readonly<{ session: Session; serverId: string }>) {
-    const { answersOutside } = React.useMemo(() => readAnswerInstructions(readSessionOwnerMetadataView(props.session)), [props.session]);
+    const answersOutside = React.useMemo(() => readAnswersOutside(readSessionOwnerMetadataView(props.session)), [props.session]);
     return answersOutside ? <HowItAnswers {...props} /> : null;
 }
 

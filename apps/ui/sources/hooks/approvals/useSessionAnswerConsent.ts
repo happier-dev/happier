@@ -11,7 +11,6 @@ import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/server
 import { serverFetch } from '@/sync/http/client';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
 import { executeSessionApprovalConsentRow } from './useSessionApprovalConsents';
 
 type ConsentQuestionIdentity = Readonly<{ requestId: string; requestCreatedAt: number }>;
@@ -25,7 +24,7 @@ type ConsentMode = SessionAnswerConsentChoice['mode'];
 export type SessionAnswerConsentResult =
     | Readonly<{ ok: true; mode: ConsentMode; sentence: string | null }>
     | Readonly<{ ok: false; stage: 'consent'; failure: ActionExecuteFailure }>
-    | Readonly<{ ok: false; stage: 'instructions' | 'answer'; mode: ConsentMode; failure: ActionExecuteFailure }>;
+    | Readonly<{ ok: false; stage: 'answer'; mode: ConsentMode; failure: ActionExecuteFailure }>;
 
 function consentFailure(errorCode: string): SessionAnswerConsentResult {
     return { ok: false, stage: 'consent', failure: { ok: false, errorCode, error: errorCode, effectAttempted: false } };
@@ -67,7 +66,8 @@ export function useSessionAnswerConsent(target: SessionAddress) {
             question = 'question' in proposal ? proposal.question : undefined;
             const row = await executeSessionApprovalConsentRow(executeCaptured, account, sessionId, {
                 actionId: SEND_CHANNEL_ANSWER_ACTION_REF, audience: 'agent', mode: choice.mode,
-                ...('scope' in proposal && proposal.scope ? { scope: proposal.scope } : {}),
+                ...('scope' in proposal && proposal.scope && proposal.sentence !== null
+                    ? { scope: proposal.scope, instruction: proposal.sentence } : {}),
             });
             if (!row.ok) return { ok: false, stage: 'consent', failure: row };
             if (ActionApprovalRequestCreatedResultSchema.safeParse(row.result).success) return consentFailure('approval_request_created');
@@ -75,8 +75,6 @@ export function useSessionAnswerConsent(target: SessionAddress) {
             if (error instanceof SessionSnapshotReadError && !error.cause) return consentFailure(error.errorCode);
             return { ok: false, stage: 'consent', failure: { ok: false, ...normalizeActionExecutorThrownError(error) } };
         }
-        const saved = await sessionInstructionsActions.setAnswerConsentSentence(sessionId, sentence, account);
-        if (!saved.ok) return { ok: false, stage: 'instructions', mode: choice.mode, failure: saved };
         if (question) {
             const answer = await executeCaptured(account, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, {
                 sessionId, ...question, answerConsentOutcome: choice.mode === 'allowed' ? 'allowed' : 'keep_asking',

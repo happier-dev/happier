@@ -320,7 +320,7 @@ export type InvokeTargetActionParams = Readonly<{
     isApprovalRequiredByActionSettings?: (manifestDefault: boolean, input?: unknown,
         environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1, isReadOnly?: boolean,
         targetApprovalScope?: ActionArtifactApprovalScopeV1 | ActionPluginTargetApprovalScopeV1) => boolean | NonNullable<ActionApprovalRoutingDecision['deciderRequirement']> | 'answeredBySavedAllow'
-        | { allowedInSession: true; answeredBySavedAllow?: true };
+        | { allowedInSession: true; answeredBySavedAllow?: true; instruction?: string };
     resolveEnvironmentApprovalScope?: ActionExecutorDeps['resolveEnvironmentApprovalScope'];
     /** Present only when the daemon operation runner already owns this invocation. */
     operationProgress?: TargetActionOperationProgressPort;
@@ -1382,6 +1382,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             let operationOwnerUpdate = invocation.operationOwnerUpdate;
             let sharedSaveAdmission: PluginSharedSaveAdmission | undefined;
             let approvedCollections: PluginInvocationServicesSeed['approvedCollections'];
+            let sessionConsentInstruction: string | undefined;
             let actionPreparation = invocation.approvedActionPreparation;
             const lifetime = createPluginInvocationLifetime(AbortSignal.any([
                 registryController.signal,
@@ -1820,6 +1821,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         || environmentAdmission?.targetApproval?.databaseAgentLevel === 'readWriteAsk'
                         || ownRuleUnread && approvalByActionSettings !== false && approvalByActionSettings !== 'answeredBySavedAllow'
                             && typeof approvalByActionSettings !== 'object';
+                    sessionConsentInstruction = typeof approvalByActionSettings === 'object'
+                        ? approvalByActionSettings.instruction : undefined;
                     // The data has to be asked for. The person's saved Allow may answer it, through their App.
                     if (invocation.askedForSavedData && approvalByActionSettings !== 'person') approvalByActionSettings = true;
                     return Object.freeze({
@@ -1939,7 +1942,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         designBuildScope,
                         actionPreparation,
                         args.allowedInSession && current.invocation.qualifiedId === SEND_CHANNEL_ANSWER_ACTION_REF
-                            ? invocation.approvalContext?.sessionAnswerConsentSentence ?? undefined : undefined,
+                            ? sessionConsentInstruction : undefined,
                     );
                 },
                 ...(params.redactDiagnosticText

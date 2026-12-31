@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { buildSessionApprovalConsentsHeaderV1, setSessionApprovalConsentRowV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
+import { refreshDemandedSessionApprovalConsents } from '@/settings/profiles/sessionApprovalConsentsCatalog';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import type { PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
@@ -88,9 +91,40 @@ describe('resolveCliVoicePromptStackBlocks', () => {
 
   it('uses the owner’s accepted answer sentence in Voice Instructions until withdrawn', async () => {
     const answerConsentSentence = 'Send accepted answers into the support conversation.';
-    const sources = { accountEntries: [], profileEntries: [], projectEntries: [] };
-    const accepted = await resolveCliVoicePromptPreparation({ ...sources, sessionMetadata: { work: { answerConsentSentence } } });
-    const withdrawn = await resolveCliVoicePromptPreparation({ ...sources, sessionMetadata: { work: {} } });
+    const sessionId = 'outward-voice';
+    const accountId = 'outward-owner';
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+    const header = buildSessionApprovalConsentsHeaderV1(sessionId);
+    const target = { actionId: SEND_CHANNEL_ANSWER_ACTION_REF, audience: 'agent' } as const;
+    let rows = setSessionApprovalConsentRowV1([], {
+      ...target, scope: { kind: 'plugin_target', targetKey: 'parcel-conversation' },
+      mode: 'allowed', instruction: answerConsentSentence,
+    });
+    const artifact = {
+      id: 'outward-consent', ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(header),
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    };
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), [artifact]) };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      if (path === '/v1/features') return { status: 200, data: {} };
+      throw new Error(`Unexpected Voice consent GET ${path}`);
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      expect(new URL(String(url)).pathname).toBe('/v1/artifacts/read');
+      return artifactReadResponse(body, id => id === artifact.id ? {
+        ...artifact, body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, ...header, rows }) }),
+      } : null);
+    });
+    const prepare = () => resolveCliVoicePromptPreparation({
+      credentials, sessionId, sessionMetadata: { work: {} }, accountEntries: [], profileEntries: [], projectEntries: [],
+    });
+    const accepted = await prepare();
+    rows = setSessionApprovalConsentRowV1(rows, { ...target, mode: 'ask_first' });
+    await refreshDemandedSessionApprovalConsents({ credentials });
+    const withdrawn = await prepare();
     expect(accepted.systemAppendBlocks).toContain(answerConsentSentence);
     expect(withdrawn.systemAppendBlocks).not.toContain(answerConsentSentence);
   });
@@ -237,6 +271,7 @@ describe('resolveCliVoicePromptStackBlocks', () => {
         currentnessReads++;
         return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       }
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
       const id = path.slice('/v2/sessions/'.length);
       sessionReads.push(id);
       if (id === 'denied-target') return { status: 404, data: {} };
@@ -310,8 +345,15 @@ describe('resolveCliVoicePromptStackBlocks', () => {
         } });
         const hidden = buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true });
         const targetReads: string[] = [];
+        const consentReads: URL[] = [];
         vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
           const parsed = new URL(String(url));
+          if (parsed.pathname === '/v1/artifacts') {
+            consentReads.push(parsed);
+            expect(options?.headers?.Authorization).toBe(relationship === 'foreign'
+              ? 'Bearer target-home-reader' : 'Bearer control-home-reader');
+            return { status: 200, data: artifactListResponse(String(url), []) };
+          }
           const target = parsed.pathname === '/v2/sessions/exact-target'
             || options?.headers?.Authorization === 'Bearer target-home-reader';
           if (target) targetReads.push(String(url));
@@ -342,6 +384,9 @@ describe('resolveCliVoicePromptStackBlocks', () => {
         expect(targetReads).toEqual(relationship === 'foreign'
           ? ['http://127.0.0.1:43127/v1/account/encryption/currentness', 'http://127.0.0.1:43127/v2/sessions/exact-target']
           : ['https://control.example.test/v2/sessions/exact-target']);
+        expect(consentReads.map(read => [read.origin, read.searchParams.get('approvalSessionIds')])).toEqual([
+          [relationship === 'foreign' ? 'http://127.0.0.1:43127' : 'https://control.example.test', '["exact-target"]'],
+        ]);
         expect((await readSettings()).activeServerId).toBe(settings.activeServerId);
       });
     } finally {

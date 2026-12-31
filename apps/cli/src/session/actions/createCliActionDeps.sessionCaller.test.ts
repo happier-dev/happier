@@ -150,8 +150,7 @@ describe('daemon Account Action Session caller context', () => {
       const deps = createCliActionDeps(fixture.params);
       expect(await deps.readActionApprovalProfileId?.({ surface: 'agent', defaultSessionId: fixture.sessionId,
         actionCaller: { kind: 'session', sessionId: fixture.sessionId, starterDepth: 2, turnDepth: 3 },
-      })).toEqual({ approvalProfileId: 'builtin:apply-safe', approvalProfileTeamOrGroupDerived: true,
-        sessionAnswerConsentSentence: null });
+      })).toEqual({ approvalProfileId: 'builtin:apply-safe', approvalProfileTeamOrGroupDerived: true });
     } finally { fixture.cleanup(); }
   });
   it('refuses the next Action after a guest Session switches to an approval profile it did not bring', async () => {
@@ -263,7 +262,6 @@ describe('daemon Account Action Session caller context', () => {
         actionCaller: { kind: 'session' as const, sessionId: fixture.sessionId, starterDepth: 2, turnDepth: 3 } };
       expect(await deps.readActionApprovalProfileId?.(caller)).toEqual({
         approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, approvalProfileTeamOrGroupDerived: false,
-        sessionAnswerConsentSentence: null,
       });
       expect(tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode: mode, rawSession: row }))
         .toMatchObject({ approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID });
@@ -303,13 +301,11 @@ describe('daemon Account Action Session caller context', () => {
       ]);
       expect(await deps.readActionApprovalProfileId?.(caller)).toEqual({
         approvalProfileId: null, approvalProfileTeamOrGroupDerived: false,
-        sessionAnswerConsentSentence: null,
       });
       // Machine defaults select a root's creation profile; an existing Session keeps its captured choice.
       const machineDefaults = normalizeActionsSettingsV1({ v: 1, machineApprovalProfiles: { [fixture.metadata.machineId]: 'careful' } });
       expect(await deps.readActionApprovalProfileId?.({ ...caller, actionsSettings: machineDefaults })).toEqual({
         approvalProfileId: null, approvalProfileTeamOrGroupDerived: false,
-        sessionAnswerConsentSentence: null,
       });
       expect(await executor.execute('session.approval_profile.set', { ...input, expectedMetadataRevision: 6 }, context))
         .toMatchObject({ ok: true, result: { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, version: 7 } });

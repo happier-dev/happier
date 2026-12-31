@@ -20,7 +20,6 @@ export type Labels = Readonly<{
     askFirst: string;
     takenBack: string;
     askFirstFailed: string;
-    sentenceStays: string;
     notSent: string;
     kept: string;
     conversationChanged: string;
@@ -36,7 +35,6 @@ export type Labels = Readonly<{
     allowed: string;
     keptAsking: string;
     failed: string;
-    sentenceMissing: string;
     ownerOnly: string;
     whatItDoes: string;
     howItWorks: string;
@@ -68,7 +66,6 @@ export const channelAnswerTranslations = {
         askFirst: "Ask me first",
         takenBack: "You took that back. I ask you first again.",
         askFirstFailed: "That couldn't be changed. Answers may still go out by themselves.",
-        sentenceStays: "It asks you first again, but the sentence is still in What it does. Try again to remove it.",
         notSent: "Not sent",
         kept: "You kept it here.",
         conversationChanged: "The conversation changed in the meantime, so this didn't go out. Ask for a new answer.",
@@ -82,7 +79,6 @@ export const channelAnswerTranslations = {
         allowed: "You let these go out by themselves:",
         keptAsking: "I keep asking you before I send anything",
         failed: "That couldn't be saved, so nothing changed. Try again.",
-        sentenceMissing: "Answers may go out by themselves now, but the sentence isn't in What it does yet. Try again.",
         ownerOnly: "Only the owner of this Bot can allow this.",
         whatItDoes: "What it does",
         howItWorks: "How it works",

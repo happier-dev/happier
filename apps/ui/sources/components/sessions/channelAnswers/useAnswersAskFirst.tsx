@@ -22,7 +22,7 @@ export function useAnswersAskFirstState(input: Readonly<{
 }>) {
     const { allowed, ready, press } = input;
     const [busy, setBusy] = React.useState(false);
-    const [stage, setStage] = React.useState<'done' | 'consent' | 'instructions' | 'answer' | null>(null);
+    const [stage, setStage] = React.useState<'done' | 'consent' | 'answer' | null>(null);
     const askFirst = async () => {
         setBusy(true);
         try {
@@ -36,9 +36,8 @@ export function useAnswersAskFirstState(input: Readonly<{
         allowed,
         /** What the press did, or what of it didn't work. */
         said: stage === null ? null : stage === 'done' || stage === 'answer' ? t('channelAnswer.takenBack')
-            : stage === 'consent' ? t('channelAnswer.askFirstFailed') : t('channelAnswer.sentenceStays'),
-        // A sentence that couldn't be removed keeps the press, although nothing goes out by itself any more.
-        button: ready && (allowed ? stage !== 'done' : stage === 'instructions') ? (
+            : t('channelAnswer.askFirstFailed'),
+        button: ready && allowed && stage !== 'done' ? (
             <RoundButton testID={input.testID} size="small" display="inverted" title={t('channelAnswer.askFirst')}
                 loading={busy} disabled={busy} onPress={() => { void askFirst(); }} />
         ) : null,

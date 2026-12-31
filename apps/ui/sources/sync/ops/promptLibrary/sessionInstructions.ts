@@ -1,9 +1,6 @@
-import { writeSessionAnswerConsentSentenceV1 } from '@happier-dev/protocol/sessions/context/sessionInstructionsV1';
-import { readSessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { PROMPT_DOCUMENT_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/prompts';
 import { SessionInstructionsSetInputV1Schema } from '@happier-dev/protocol/actions/sessionStateFieldActions';
-import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -94,18 +91,4 @@ async function createAndAttach(target: SessionInstructionsTarget, draft: Session
     return { result, createdRef: ref, draft };
 }
 
-/** The present owner already saved the policy row and supplies the same captured Account for this separate effect. */
-async function setAnswerConsentSentence(sessionId: string, sentence: string | null, accountLifetime: ServerAccountScopeLifetime):
-    Promise<Readonly<{ ok: true }> | ActionExecuteFailure> {
-    try {
-        const { sync } = await import('@/sync/sync');
-        await sync.patchSessionMetadataWithRetry(sessionId, metadata => writeSessionAnswerConsentSentenceV1(metadata, sentence), { accountLifetime });
-        return { ok: true };
-    } catch (error) {
-        const errorCode = readSessionMetadataMutationFailureCodeV1(error);
-        return { ok: false, errorCode, error: errorCode };
-    }
-}
-
-/** Session Instructions owns the Library attachment and the Session-only consent sentence. */
-export const sessionInstructionsActions = { set, create, createAndAttach, setAnswerConsentSentence };
+export const sessionInstructionsActions = { set, create, createAndAttach };

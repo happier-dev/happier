@@ -5,10 +5,10 @@ import {
     SendChannelAnswerResultV1Schema,
 } from '@happier-dev/channels-protocol/v1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
-import type { SessionApprovalConsentRowV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
+import { readSessionApprovalConsentInstructionV1, type SessionApprovalConsentRowV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { readSessionInstructionsV1 } from '@happier-dev/protocol/sessions/context/sessionInstructionsV1';
+import { readSessionConversationReplyDirectionV1 } from '@happier-dev/protocol/sessions/context/sessionInstructionsV1';
 import type { Message, ToolCall } from '@happier-dev/session-core/messages';
 
 import {
@@ -101,14 +101,13 @@ export function readAnswerSentByItself(tool: ToolCall): string | null {
 
 /** The person's Allow for this Session still stands. */
 export function allowsAnswersWithoutAsking(rows: readonly SessionApprovalConsentRowV1[]): boolean {
-    return rows.some(row => row.actionId === SEND_CHANNEL_ANSWER_ACTION_REF && row.audience === 'agent' && row.mode === 'allowed');
+    return readAnswerConsentInstruction(rows) !== null;
 }
 
-/** The sentence the person allowed, and whether this Session answers somebody outside at all. */
-export function readAnswerInstructions(metadata: unknown): Readonly<{ sentence: string | null; answersOutside: boolean }> {
-    const entries = readSessionInstructionsV1(metadata);
-    return {
-        sentence: entries.find(entry => entry.id === 'session.answer_consent_instructions')?.text ?? null,
-        answersOutside: entries.length > 0,
-    };
+export function readAnswerConsentInstruction(rows: readonly SessionApprovalConsentRowV1[]): string | null {
+    return readSessionApprovalConsentInstructionV1(rows, SEND_CHANNEL_ANSWER_ACTION_REF, 'agent');
+}
+
+export function answersOutside(metadata: unknown): boolean {
+    return readSessionConversationReplyDirectionV1(metadata) !== null;
 }

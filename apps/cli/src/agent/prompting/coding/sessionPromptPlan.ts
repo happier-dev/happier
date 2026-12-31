@@ -18,6 +18,7 @@ import type { SessionSkillPlanV1 } from '@happier-dev/protocol/prompts/library/s
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { resolvePluginPromptAssetBlocks, resolvePluginToolPromptContributions, resolvePluginToolPromptContributionsThroughRuntimeRegistry } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { readSessionChannelAnswerInstruction } from '@/settings/profiles/sessionApprovalConsentsCatalog';
 import { resolveEffectiveCodingPromptPlan } from './resolveEffectiveCodingPrompt';
 import { resolveSessionProjectComputeGuidance } from './resolveProjectComputeGuidance';
 import { prepareSessionPromptStackInputs } from './sessionPromptStack';
@@ -303,7 +304,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       try { return Promise.resolve(params.resolveRoleContext?.(signal)); }
       catch (error) { return Promise.reject(error); }
     })();
-    const [promptPreparation, stackPreparation, projectPreparation, roleContext, librarySourcesPreparation] = await Promise.allSettled([
+    const [promptPreparation, stackPreparation, projectPreparation, roleContext, librarySourcesPreparation, answerInstruction] = await Promise.allSettled([
       (async () => {
         const resolvedExcludePluginIds = excludePluginIdsPromise ? await excludePluginIdsPromise : excludePluginIds;
         signal.throwIfAborted();
@@ -348,6 +349,8 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       admittedProjectPrompt,
       roleContextPreparation,
       admittedLibrarySources,
+      readSessionChannelAnswerInstruction(params.session.sessionId, accountWithheld ? undefined : operationContext?.credentials ?? params.opts.credentials,
+        signal, operationContext?.serverHttpBaseUrl),
     ]);
     // Do not leave an independent source read running after a failed IPC reply.
     if (promptPreparation.status === 'rejected') throw promptPreparation.reason;
@@ -355,6 +358,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     if (projectPreparation.status === 'rejected') throw projectPreparation.reason;
     if (roleContext.status === 'rejected') throw roleContext.reason;
     if (librarySourcesPreparation.status === 'rejected') throw librarySourcesPreparation.reason;
+    if (answerInstruction.status === 'rejected') throw answerInstruction.reason;
     const projectPrompt = projectPreparation.value;
     const librarySources = librarySourcesPreparation.value;
     const promptContributions = promptPreparation.value;
@@ -394,6 +398,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
         ...librarySources.inheritedBlocks, ...projectPrompt?.blocks ?? [], ...librarySources.sessionBlocks,
       ] } : {}),
       sessionMetadata,
+      answerConsentInstruction: answerInstruction.value,
       sessionTitled: readPlanTitleBasis(sessionMetadata),
       compositionScope,
       signal,

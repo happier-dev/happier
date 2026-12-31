@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
-import { SessionApprovalConsentRowV1Schema } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
+import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1, SessionApprovalConsentRowV1Schema } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { t } from '@/text';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
@@ -24,7 +24,7 @@ const { AskUserQuestionView } = await import('@/components/tools/renderers/workf
 const { storage } = await import('@/sync/domains/state/storageStore');
 afterEach(standardCleanup);
 
-function SessionView(props: Readonly<{ agentState: Parameters<typeof createTestSessionTranscriptSource>[0]['agentState']; tool: Parameters<typeof makeToolCall>[0]; serverId: string }>) {
+function SessionView(props: Readonly<{ agentState: NonNullable<Parameters<typeof createTestSessionTranscriptSource>[0]>['agentState']; tool: Parameters<typeof makeToolCall>[0]; serverId: string }>) {
     return <AppPaneProvider><AskUserQuestionView {...makeToolViewProps(makeToolCall(props.tool), { sessionId, serverId: props.serverId, messageId: 'proposal' })} /></AppPaneProvider>;
 }
 
@@ -54,15 +54,14 @@ async function openConsent(ownsSession: boolean) {
     metadata.replaceSession(sessionId, SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(session).session));
     const readBatch = createSessionReadBatchFetchBoundary(async (input, init) => metadata.handle(input, init) ?? undefined);
     const accountId = ownsSession ? 'session-owner' : 'conversation-recipient';
-    const modesAtMetadataWrite: unknown[] = [];
-    let rejectPolicyWrite = false;
+    let rejectedPolicyWritePath: string | null = null;
     const home = await createSecretSettingsTestHarness({
         accountId, serverUrl, token: createServedHomeAccountToken(accountId, true),
         async handleRequest(path, init) {
-            if (path === '/v1/artifacts' && init?.method === 'POST' && rejectPolicyWrite) {
+            if (path === rejectedPolicyWritePath && init?.method === 'POST') {
+                rejectedPolicyWritePath = null;
                 return Response.json({ error: 'forbidden' }, { status: 403 });
             }
-            if (path === detailPath && init?.method === 'PATCH') modesAtMetadataWrite.push(readRows());
             if (path === '/v2/sessions/read-batch') return (await readBatch(new URL(path, serverUrl).href, init)) ?? null;
             return metadata.handle(new URL(path, serverUrl), init);
         },
@@ -77,8 +76,11 @@ async function openConsent(ownsSession: boolean) {
     const hook = await renderHook(() => useSessionAnswerConsent({ serverId: home.scope.serverId, sessionId }));
     await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
     return {
-        home, session, metadata, readRows, modesAtMetadataWrite,
-        rejectPolicyWrite: () => { rejectPolicyWrite = true; },
+        home, session, metadata, readRows,
+        rejectPolicyWrite() {
+            const consent = home.artifacts.list().find(row => row.kindHint === SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1);
+            rejectedPolicyWritePath = consent ? `/v1/artifacts/${encodeURIComponent(consent.id)}` : '/v1/artifacts';
+        },
         press: hook.getCurrent().press,
         async readOwnerMetadata() {
             const response = await metadata.handle(new URL(detailPath, serverUrl))!.json();
@@ -98,28 +100,29 @@ it('refuses the same-conversation recipient’s Allow before either write', asyn
     expect(opened.metadata.writes).toEqual([]);
 });
 
-it('writes exact consent before Instructions, reports partial writes, and revokes only its sentence', async () => {
+it('writes and withdraws the exact consent and instruction together', async () => {
     const opened = await openConsent(true);
-    const row = { actionId: SEND_CHANNEL_ANSWER_ACTION_REF, audience: 'agent', mode: 'allowed', scope } as const;
+    const row = { actionId: SEND_CHANNEL_ANSWER_ACTION_REF, audience: 'agent', mode: 'allowed', scope, instruction: sentence } as const;
     expect(await opened.press({ ...allowed, requestCreatedAt: requestCreatedAt + 1 }))
         .toMatchObject({ ok: false, stage: 'consent', failure: { errorCode: 'permission_request_not_found', effectAttempted: false } });
     expect(opened.readRows()).toEqual([]);
     expect(opened.metadata.writes).toEqual([]);
 
-    opened.metadata.rejectNextPatch(sessionId);
-    expect(await opened.press(allowed)).toMatchObject({ ok: false, stage: 'instructions', mode: 'allowed',
-        failure: { errorCode: 'session_metadata_update_failed' } });
-    expect(opened.readRows()).toEqual([row]);
-    expect(opened.modesAtMetadataWrite).toEqual([[row]]);
-    expect((await opened.readOwnerMetadata())?.work).not.toHaveProperty('answerConsentSentence');
+    opened.rejectPolicyWrite();
+    expect(await opened.press(allowed)).toMatchObject({ ok: false, stage: 'consent' });
+    expect(opened.readRows()).toEqual([]);
 
-    // The Daemon transport is disconnected. The consent and Instructions writes have both succeeded.
+    // A disconnected Daemon leaves only the question unsettled.
     expect(await opened.press(allowed)).toMatchObject({ ok: false, stage: 'answer', mode: 'allowed' });
-    expect((await opened.readOwnerMetadata())?.work).toMatchObject({ answerConsentSentence: sentence });
+    expect(opened.readRows()).toEqual([row]);
+
+    opened.rejectPolicyWrite();
+    expect(await opened.press({ mode: 'ask_first' })).toMatchObject({ ok: false, stage: 'consent' });
+    expect(opened.readRows()).toEqual([row]);
 
     expect(await opened.press({ mode: 'ask_first' })).toEqual({ ok: true, mode: 'ask_first', sentence: null });
     const askFirst = { actionId: SEND_CHANNEL_ANSWER_ACTION_REF, audience: 'agent', mode: 'ask_first' };
-    expect(opened.modesAtMetadataWrite).toEqual([[row], [row], [askFirst]]);
+    expect(opened.metadata.writes).toEqual([]);
     expect(opened.readRows()).toEqual([askFirst]);
     const work = (await opened.readOwnerMetadata())?.work;
     expect(work).toMatchObject({ memoryEnabled: false });
@@ -137,7 +140,7 @@ it('does not attempt Instructions when the policy row fails to write', async () 
 });
 
 it.each([
-    { button: 'answer-consent.allow', row: { mode: 'allowed', scope }, outcome: 'allowed', says: 'answer-consent.allowed' },
+    { button: 'answer-consent.allow', row: { mode: 'allowed', scope, instruction: sentence }, outcome: 'allowed', says: 'answer-consent.allowed' },
     { button: 'answer-consent.keep-asking', row: { mode: 'ask_first' }, outcome: 'keep_asking', says: 'answer-consent.kept' },
 ] as const)('answers a proposal without a question with $button, says what is saved, and shows $outcome after a reload', async ({ button, row, outcome, says }) => {
     const opened = await openConsent(true);
@@ -158,7 +161,7 @@ it.each([
     // The Daemon is disconnected here: the choice is saved, and only the question is still open.
     await vi.waitFor(() => expect(screen.findByTestId('answer-consent.failed')?.props.children).toBe(t('channelAnswer.questionOpen')));
     expect(opened.readRows()).toEqual([{ actionId: SEND_CHANNEL_ANSWER_ACTION_REF, audience: 'agent', ...row }]);
-    expect((await opened.readOwnerMetadata())?.work?.answerConsentSentence).toBe(outcome === 'allowed' ? sentence : undefined);
+    expect((await opened.readOwnerMetadata())?.work).not.toHaveProperty('answerConsentSentence');
     expect(screen.findByTestId(says)).toBeNull();
 
     const reloaded = await render({ requests: {}, completedRequests: { [requestId]: { ...request, status: 'approved', completedAt: 200, answerConsentOutcome: outcome } } },

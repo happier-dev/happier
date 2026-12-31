@@ -1,4 +1,3 @@
-import { readSessionAnswerConsentSentenceV1 } from '@happier-dev/protocol/sessions/context/sessionInstructionsV1';
 import { requesterCheckoutUnavailable } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { carriesNonLocalRequesterAuthority, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { realpath } from 'node:fs/promises';
@@ -1895,8 +1894,6 @@ export function createCliActionDeps(params: CliActionDepsParams,
       return {
         approvalProfileId,
         approvalProfileTeamOrGroupDerived: caller.metadata.approvalProfileTeamOrGroupDerived === true,
-        sessionAnswerConsentSentence: context.actionCaller?.kind === 'session'
-          ? readSessionAnswerConsentSentenceV1(caller.metadata) : null,
       };
     },
     readApprovalProfile: async (id, context) => {

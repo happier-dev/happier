@@ -242,9 +242,10 @@ describe('registered Channels composed journeys through real CLI Session admissi
       defaultSessionId: sessionId, serverId: 'server-external', serverIdentityId: 'srv_home', runtimeAccountId: 'account-1',
       executionRunTargetMachineId: 'machine-local',
     };
-    const applyMode = (mode: 'allowed' | 'ask_first', scope?: NonNullable<TargetActionApprovalRequestV1['approvalPreparation']>['sessionConsentScope']) => executor.execute('actions.policy.set', {
+    const applyMode = (mode: 'allowed' | 'ask_first', scope?: NonNullable<TargetActionApprovalRequestV1['approvalPreparation']>['sessionConsentScope'], instruction?: string) => executor.execute('actions.policy.set', {
       actionId: SEND_CHANNEL_ANSWER_ACTION_REF, audience: 'agent', session: { sessionId }, mode,
       ...(scope ? { scope } : {}),
+      ...(instruction === undefined ? {} : { instruction }),
     }, person);
     const approve = (artifactId: string, text: string, context = person) =>
       executor.execute('approval.request.decide', { artifactId, decision: 'approve', narrowedInput: { text } }, context);
@@ -374,6 +375,14 @@ describe('registered Channels composed journeys through real CLI Session admissi
       await fixture.outward();
       expect(fixture.delivered).toHaveLength(1);
       expect(await applyMode('allowed', sessionConsentScope)).toMatchObject({ ok: true, result: { mode: 'allowed' } });
+      expect(await ask('customer-missing-instruction', 'An answer without a confirmed instruction.')).toMatchObject({
+        ok: true, result: { kind: 'approval_request_created' },
+      });
+      await fixture.outward();
+      expect(fixture.delivered).toHaveLength(1);
+      const confirmed = Object.values(session.getAgentStateSnapshot()?.requests ?? {})[0]?.questionV1?.proposal;
+      if (!confirmed?.scope) throw new Error('Missing durable customer answer proposal');
+      expect(await applyMode('allowed', confirmed.scope, confirmed.sentence)).toMatchObject({ ok: true, result: { mode: 'allowed' } });
       const mcp = new McpServer({ name: 'channels-consent', version: '1' });
       const client = new Client({ name: 'channels-consent-client', version: '1' });
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -392,7 +401,7 @@ describe('registered Channels composed journeys through real CLI Session admissi
           actionId: SEND_CHANNEL_ANSWER_ACTION_REF, input: { text: 'The parcel has shipped.' },
         } });
         expect(automatic, JSON.stringify(automatic)).toMatchObject({
-          ok: true, result: { kind: 'accepted', custodyId: expect.any(String) }, allowedInSession: true,
+          ok: true, result: { kind: 'accepted', custodyId: expect.any(String), answer: { consentSentence: confirmed.sentence } }, allowedInSession: true,
         });
         expect(rendered.isError).toBe(false);
         if (!automatic?.ok || !Array.isArray(rendered.content)) throw new Error('Expected accepted reply custody');
@@ -412,17 +421,19 @@ describe('registered Channels composed journeys through real CLI Session admissi
       });
       expect(wrongSession).toMatchObject({ ok: false, errorCode: 'channels_session_answer_binding_unavailable' });
       expect(await applyMode('ask_first')).toMatchObject({ ok: true, result: { mode: 'ask_first' } });
+      expect((await loadSessionApprovalConsentsV1(consentStore, sessionId))?.rows)
+        .toEqual([{ actionId: SEND_CHANNEL_ANSWER_ACTION_REF, audience: 'agent', mode: 'ask_first' }]);
       const next = await ask('customer-3', 'The parcel has arrived.');
-      expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'answer-approval-2' } });
+      expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'answer-approval-3' } });
       const binding = await fixture.state.get('binding-1');
       if (!binding) throw new Error('Missing linked conversation');
       await fixture.state.put({ ...binding.value, payload: { ...record(binding.value.payload), endpoint: { ...endpoint, id: 'other-mailbox' } } },
         { expectedRevision: binding.revision });
-      const refused = await approve('answer-approval-2', 'The parcel arrived today.');
+      const refused = await approve('answer-approval-3', 'The parcel arrived today.');
       expect(refused, JSON.stringify(refused)).toMatchObject({
         ok: false, errorCode: 'channels_session_answer_binding_changed',
       });
-      expect(await read('answer-approval-2')).toMatchObject({
+      expect(await read('answer-approval-3')).toMatchObject({
         status: 'failed', execution: { ok: false, errorCode: 'channels_session_answer_binding_changed' },
       });
       await fixture.outward();
@@ -432,7 +443,7 @@ describe('registered Channels composed journeys through real CLI Session admissi
       if (!currentBinding) throw new Error('Missing current conversation');
       await fixture.state.put({ ...currentBinding.value, payload: { ...record(currentBinding.value.payload), endpoint } },
         { expectedRevision: currentBinding.revision });
-      expect(await applyMode('allowed', sessionConsentScope)).toMatchObject({ ok: true, result: { mode: 'allowed' } });
+      expect(await applyMode('allowed', confirmed.scope, confirmed.sentence)).toMatchObject({ ok: true, result: { mode: 'allowed' } });
       const secondBindingId = 'binding-2';
       await fixture.state.put({ ...currentBinding.value, id: secondBindingId, 'binding-id': secondBindingId,
         payload: { ...record(currentBinding.value.payload), endpoint: { ...endpoint, id: 'another-customer' } },

@@ -1710,7 +1710,6 @@ export type ActionExecutorContext = Readonly<{
   /** Creation provenance of the inherited profile; private host context, never authored Action input. */
   approvalProfileTeamOrGroupDerived?: boolean;
   /** Wording from the calling Session metadata for the sent answer receipt. */
-  sessionAnswerConsentSentence?: string | null;
   /**
    * The calling Session's own "allow for this Session" rows, bound once by the executor at
    * admission from `readSessionApprovalConsents`. Any caller-supplied value is replaced.
@@ -2203,7 +2202,6 @@ export type ActionExecutorDeps = Readonly<{
   readActionApprovalProfileId?: (context: ActionExecutorContext) => Promise<undefined | Readonly<{
     approvalProfileId: string | null;
     approvalProfileTeamOrGroupDerived: boolean;
-    sessionAnswerConsentSentence?: string | null;
   }> | ActionExecuteFailure>;
   /**
    * The caller Session's consent rows: only for a host-stamped Session caller that is this host's

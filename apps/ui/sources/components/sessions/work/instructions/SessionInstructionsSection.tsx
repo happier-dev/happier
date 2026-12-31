@@ -23,7 +23,8 @@ import { normalizeActionsSettings } from '@/components/settings/actions/normaliz
 import { promptCollectionItemHref } from '@/components/settings/prompts/collection/promptCollectionModel';
 import { isStaleSessionIntent, SessionIntentConflictLine } from '@/components/sessions/work/SessionIntentConflictLine';
 import { WorkSection, WorkSectionBlock, WorkSectionEmptyLine } from '@/components/sessions/work/WorkSection';
-import { readAnswerInstructions } from '@/components/sessions/channelAnswers/channelAnswerModel';
+import { useSessionApprovalConsents } from '@/hooks/approvals/useSessionApprovalConsents';
+import { readAnswerConsentInstruction } from '@/components/sessions/channelAnswers/channelAnswerModel';
 import { Icon } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -123,6 +124,9 @@ export const SessionInstructionsSection = React.memo(
   ) {
     const { session, serverId } = props;
     const access = resolveSessionInstructionsAccess(session);
+    const isBot = readSessionBotV1(session.metadata?.bot)?.kind === 'bot';
+    const consent = useSessionApprovalConsents(isBot && access === 'readable' ? { sessionId: session.id, serverId } : null);
+    const answerConsentInstruction = consent.state.status === 'ready' ? readAnswerConsentInstruction(consent.state.rows) : null;
     const ownerMetadata = React.useMemo(
       () => readSessionOwnerMetadataView(session),
       [session],
@@ -139,6 +143,7 @@ export const SessionInstructionsSection = React.memo(
         session={session}
         serverId={serverId}
         source={source}
+        answerConsentInstruction={answerConsentInstruction}
       />
     );
   },
@@ -149,6 +154,7 @@ export const SessionInstructionsBody = React.memo(function SessionInstructionsBo
     session: Session;
     serverId: string;
     source: SessionInstructionsSource;
+    answerConsentInstruction?: string | null;
   }>,
 ) {
   const styles = stylesheet;
@@ -270,8 +276,7 @@ export const SessionInstructionsBody = React.memo(function SessionInstructionsBo
   // A Bot's Instructions are what it does, together with what the person let it answer without asking.
   const isBot = readSessionBotV1(session.metadata?.bot)?.kind === 'bot';
   const title = t(isBot ? 'channelAnswer.whatItDoes' : 'sessionInstructions.title');
-  const answersSentence = React.useMemo(() => isBot
-    ? readAnswerInstructions(readSessionOwnerMetadataView(session)).sentence : null, [isBot, session]);
+  const answersSentence = isBot ? props.answerConsentInstruction : null;
   const answers = answersSentence ? (
     <WorkSectionBlock>
       <Text testID="session-work-instructions.answers" variant="reading" style={styles.answersSentence}>{answersSentence}</Text>

@@ -37,6 +37,7 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
+import { readSessionChannelAnswerInstruction } from '@/settings/profiles/sessionApprovalConsentsCatalog';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createRoleSourceReader } from '@/session/roles/roleSources';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
@@ -93,7 +94,9 @@ async function observePreparation<T>(step: PromptPreparationStep, read: () => Pr
   catch (error) { recordPromptPreparationFailure(step, error); throw error; }
 }
 
-type PreparedCliVoicePromptStackInput = CliVoicePromptStackInput & Pick<SessionProjectPromptStackInput, 'admittedProjectKey'>;
+type PreparedCliVoicePromptStackInput = CliVoicePromptStackInput
+  & Pick<SessionProjectPromptStackInput, 'admittedProjectKey'>
+  & Readonly<{ foreignHomeUrl?: string }>;
 
 async function withPreparedVoiceTarget<T>(
   request: CliVoicePromptStackInput | undefined,
@@ -180,6 +183,7 @@ async function withPreparedVoiceTarget<T>(
   const prepareBinding = async (binding: ReturnType<typeof readTargetBinding> | null) => {
     let target = control;
     let args = carrierInput;
+    let foreignHomeUrl: string | undefined;
     let targetId = controlSessionId;
     if (binding?.targetSessionId === null) {
       return await runPreparation({ ...args, sessionId: null, sessionMetadata: undefined, profileId: null,
@@ -197,7 +201,8 @@ async function withPreparedVoiceTarget<T>(
         const home = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: binding.targetServerId });
         const targetCredentials = home.profileId ? await readStoredCredentialsForServerId(home.profileId) : null;
         if (!targetCredentials) throw unavailable('target.home');
-        args = { ...args, credentials: targetCredentials, serverId: binding.targetServerId, serverUrl: home.applicationUrl,
+        foreignHomeUrl = home.applicationUrl;
+        args = { ...args, credentials: targetCredentials, serverId: binding.targetServerId, serverUrl: foreignHomeUrl,
           serverFeaturesSnapshot: undefined };
       }
       target = await read(targetId, args);
@@ -230,7 +235,7 @@ async function withPreparedVoiceTarget<T>(
       roleContext = await observePreparation('role', () => operation ? runWithServerHttpBaseUrl(operation.serverHttpBaseUrl, readRole) : readRole());
     }
     const accountId = readAccountIdFromToken(args.credentials!.token) ?? args.scope?.accountId;
-    return await runPreparation({ ...args, sessionId: targetId, sessionMetadata: metadata, roleContext,
+    return await runPreparation({ ...args, sessionId: targetId, sessionMetadata: metadata, roleContext, foreignHomeUrl,
       admittedProjectKey: readSessionProjectKeyProjection(target.rawSession),
       // The shared part names no computer or folder, and this caller's own belong to another Session: no Project then.
       ...(target.isSharedPart && targetId !== input.sessionId ? { projectEntries: [] } : {}),
@@ -301,9 +306,12 @@ async function resolveBlocks(input?: PreparedCliVoicePromptStackInput) {
   }
   const args = preparedInput;
   const admittedRoleEntries = args?.roleContext?.role ? projectRoleInstructionStackV1(args.roleContext.role.instructions) : undefined;
+  const answerConsentInstruction = await readSessionChannelAnswerInstruction(
+    args?.sessionId, args?.credentials, args?.signal, args?.operationContext?.serverHttpBaseUrl ?? args?.foreignHomeUrl,
+  );
   const withSessionContext = (result: Awaited<ReturnType<typeof resolveCliPromptStackSystemAppendBlocks>>) => {
     const role = args?.roleContext ? renderSessionRoleBlockV1({ ...args.roleContext, modality: 'voice' }) : '';
-    const sessionBlocks = readSessionInstructionsV1(args?.sessionMetadata).map(block => block.text);
+    const sessionBlocks = readSessionInstructionsV1(args?.sessionMetadata, answerConsentInstruction).map(block => block.text);
     if (role) sessionBlocks.push(role);
     return sessionBlocks.length ? { ...result, blocks: [...result.blocks, ...sessionBlocks] } : result;
   };

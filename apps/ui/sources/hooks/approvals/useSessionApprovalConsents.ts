@@ -78,6 +78,7 @@ export function executeSessionApprovalConsentRow(
     session: { sessionId },
     ...(change.scope ? { scope: change.scope } : {}),
     mode: change.mode,
+    ...(change.instruction === undefined ? {} : { instruction: change.instruction }),
   }, { retainEffectResult: true });
 }
 

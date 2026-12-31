@@ -1,3 +1,5 @@
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { readSessionApprovalConsentRowV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPluginModuleFailureCause } from '@/plugins/runtime/moduleFailure';
 import { ACTION_IDS, ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -757,6 +759,19 @@ export async function executeContributedAction(params: Readonly<{
           context.workflowApprovalProfileSource = undefined;
           context.sessionApprovalConsents = undefined;
         }
+        // Customer sends use the scoped instruction and the allowance from the same stored row.
+        let instruction: string | undefined;
+        if (contributedActionSettingsId === SEND_CHANNEL_ANSWER_ACTION_REF && context.sessionApprovalConsents) {
+          const consents = context.sessionApprovalConsents;
+          const rows = consents.rows.filter(row => row.actionId !== SEND_CHANNEL_ANSWER_ACTION_REF
+            || row.mode !== 'allowed' || row.audience !== 'agent' || row.instruction !== undefined && row.scope?.kind === 'plugin_target');
+          context.sessionApprovalConsents = { ...consents, rows };
+          if (context.surface === 'agent' && targetApprovalScope?.kind === 'plugin_target') {
+            instruction = readSessionApprovalConsentRowV1(rows, {
+              actionId: SEND_CHANNEL_ANSWER_ACTION_REF, audience: 'agent', scope: targetApprovalScope,
+            })?.instruction;
+          }
+        }
         const routing = resolveActionApprovalRouting({ actionId: ACTION_INVOKE_ACTION_ID_V1, profileActionId: contributedActionSettingsId,
           contributedActionWrites,
           spec: getActionSpec(ACTION_INVOKE_ACTION_ID_V1), settings: accountActionsSettings,
@@ -774,7 +789,7 @@ export async function executeContributedAction(params: Readonly<{
         const pluginAsk = (ownPressChild || guestAgentChild) && readExplicitActionApprovalPreferenceV1(contributedActionSettingsId,
           includeOriginProfile ? profiledActionsSettings : accountActionsSettings,
           { ...context, surface: 'plugin' }, environmentAdmission?.scope ?? targetApprovalScope) === true;
-        return { routing, required: routing.deciderRequirement ?? (routing.required || routing.uiConfirmationRequired === true || pluginAsk) };
+        return { routing, instruction, required: routing.deciderRequirement ?? (routing.required || routing.uiConfirmationRequired === true || pluginAsk) };
       }
     : undefined;
 
@@ -1436,7 +1451,8 @@ export async function executeContributedAction(params: Readonly<{
             approvalProfileSource = approval.routing.approvalProfileSource;
             if (approval.required) return approval.required;
             const { allowedInSession, answeredBySavedAllow } = approval.routing;
-            return allowedInSession ? { allowedInSession, ...(answeredBySavedAllow ? { answeredBySavedAllow } : {}) }
+            return allowedInSession ? { allowedInSession, ...(answeredBySavedAllow ? { answeredBySavedAllow } : {}),
+              ...(approval.instruction === undefined ? {} : { instruction: approval.instruction }) }
               : answeredBySavedAllow ? 'answeredBySavedAllow' : false;
           },
         } : {}),
