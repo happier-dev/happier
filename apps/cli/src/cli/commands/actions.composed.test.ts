@@ -48,6 +48,11 @@ import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_RECOVERY_SENTENCES_V1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
+import { deploymentVersionWriteHttpPathV1 } from '@happier-dev/protocol/actions/specs/deploymentVersions';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
@@ -622,6 +627,74 @@ function contributedActionDefinition() {
     },
   } as const;
 }
+
+it('explains an unchecked deployment address when Home refuses to save a version', async () => {
+  const actionId = DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1;
+  const serverId = 'version-home';
+  const homeId = 'srv_version_home';
+  const serverUrl = 'https://version-home.example';
+  const environmentId = 'staging';
+  const key = 'offer';
+  const requestId = 'version-save';
+  const reason = DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1;
+  const errorCode = 'deployment_access_denied';
+  const refusal = { ok: false, error: errorCode, errorCode, details: { reason } };
+  const storedCredentials = credentials('stored_session');
+  await seedTestServerProfile({ id: serverId, homeId, serverUrl });
+  const home = Fastify();
+  let response: 'saved' | 'unchecked' | 'denied' = 'saved';
+  home.post(deploymentVersionWriteHttpPathV1(actionId), async (_request, reply) => {
+    if (response === 'saved') return { environmentId, key, revision: 1 };
+    return reply.code(403).send(response === 'unchecked' ? refusal : { ok: false, error: errorCode });
+  });
+  const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: serverUrl });
+  onTestFinished(async () => { restoreHttp(); await home.close(); });
+  const transport = finiteDeploymentTransport(async () => { throw new Error('Expected only the Environment read'); });
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['cli'] } }),
+    resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(transport),
+    homeDomainAction: createAccountServerActionDeps({
+      token: storedCredentials.token, credentials: storedCredentials, serverId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl,
+    }).homeDomainAction,
+  });
+  const deps = {
+    readCredentialsForServerIdFn: async () => storedCredentials,
+    createExecutorFn: () => ({ ...executor, resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); } }),
+  };
+  const argv = ['invoke', actionId, '--server-id', serverId, '--request-id', requestId, '--input-json', JSON.stringify({
+    serverId: homeId, environmentId, key, expectedRevision: null,
+    serving: { versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } }],
+      originalVersionId: 'a', rules: [], allowedOrigins: ['https://visitors.example.test'] },
+    originDomains: [{ origin: 'https://visitors.example.test', domainId: 'test-domain' }],
+  })];
+  const output = captureStdoutJsonOutput<unknown>();
+  const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+  await handleActionsCommand([...argv, '--json'], deps);
+  expect(output.json(), output.chunks.join('')).toMatchObject({ ok: true, data: { environmentId, key, revision: 1 } });
+
+  response = 'unchecked';
+  output.chunks.length = 0;
+  await handleActionsCommand([...argv, '--json'], deps);
+  expect(output.chunks.join('')).toBe(JSON.stringify({
+    v: 1, ok: false, kind: 'actions_invoke',
+    error: { code: errorCode, requestId, message: errorCode, details: refusal, effectAttempted: false },
+  }) + '\n');
+  expect(process.exitCode).toBe(1);
+
+  stderr.mockClear();
+  await handleActionsCommand(argv, deps);
+  const terminal = stderr.mock.calls.flat().join(' ');
+  expect(process.exitCode).toBe(1);
+  expect(terminal).toContain('No effect attempted');
+  expect(terminal).toContain(DEPLOYMENT_RECOVERY_SENTENCES_V1[reason].remedy);
+
+  response = 'denied';
+  stderr.mockClear();
+  await handleActionsCommand(argv, deps);
+  expect(stderr.mock.calls.flat().join(' ')).toContain(DEPLOYMENT_RECOVERY_SENTENCES_V1[errorCode].remedy);
+});
 
 describe('actions root command', () => {
   it.each([false, true])('reads a settled forwarded approval without collecting it again (yes: %s)', async yes => {

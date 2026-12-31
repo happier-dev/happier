@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol';
+import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
@@ -7,6 +8,7 @@ import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actio
 import { LocalServiceEstablishmentFailureV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { readDeploymentTemplateInstantiationPartialV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
@@ -151,7 +153,19 @@ export function formatCliActionFailureText(
     : deployment?.dataAdoption
       ? [`${terminalField(deployment.dataAdoption.receipt.projectName ?? 'The database project')} was created. Open the copy in the Happier app and choose the database to connect.`]
       : [];
-  return [summary, diagnostics, recovery, ...databaseRecovery].filter(Boolean).join('\n');
+  const { details } = projected;
+  // Home refusals can carry their recovery facts inside the retained response.
+  const deploymentDetails = isRecord(details) && details.ok === false && details.error === projected.code
+    && isRecord(details.details) ? details.details : details;
+  const deploymentRemedy = ACTION_ID_FAMILIES_V1.deployments.some(id => id === options?.actionId)
+    ? readDeploymentRefusalRecoveryV1(projected.code, deploymentDetails, undefined, cause)?.remedy
+    : undefined;
+  const deploymentRecovery = deploymentRemedy ? terminalField(deploymentRemedy) : undefined;
+  return [
+    summary, diagnostics, recovery, ...databaseRecovery,
+    deploymentRecovery && !summary.includes(deploymentRecovery) && !databaseRecovery.includes(deploymentRecovery)
+      ? deploymentRecovery : null,
+  ].filter(Boolean).join('\n');
 }
 
 /** Every thrown Action failure consumes the Protocol owner's typed carrier. */
