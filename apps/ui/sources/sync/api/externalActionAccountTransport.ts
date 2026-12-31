@@ -26,7 +26,6 @@ import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { LOCAL_SERVICE_START_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import type { HomeCloudModelsListSelection } from '@happier-dev/protocol/actions/specs/agentCatalog';
 import { readActionOperationTerminalResultV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -73,7 +72,7 @@ import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credent
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readMachineActionAnswerV1 } from '@happier-dev/protocol/actions/executor/readMachineActionAnswerV1';
-import { getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, requestsRestrictedAttachedReviewStartV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, isActionAboutSessionV1, readDirectMachineRunOrReviewKindV1, bringsPersonSignInToFullMachineV1, requestsRestrictedAttachedReviewStartV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
@@ -1665,14 +1664,6 @@ export async function executeAccountHomeCloudAction(params: AccountHomeCloudActi
     }
 }
 
-function isExactDetachedRunOrReview(actionId: string, input: unknown, target: ExternalActionEncryptionBindingV2['target'], machineId: string | undefined) {
-    return target.kind === 'machine' && target.machineId === machineId
-        && (isScopedDetachedRunActionIdV1(actionId) || actionId === REVIEW_START_ACTION_ID_V1
-            || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && readRecord(readRecord(input).target).kind === 'detached'
-            || actionId === SESSION_DELETE_ACTION_ID_V1 && typeof readRecord(input).runId === 'string')
-        && !isActionAboutSessionV1({ actionId, input, target });
-}
-
 async function readWorkflowOriginSelection(account: LazyActionAccountContext, sessionId: string, machineId: string,
     signal?: AbortSignal): Promise<WorkflowRunOriginSelectionV1 | undefined> {
     return withActionAccountRequestSignal(account, signal, async ownedSignal => {
@@ -1841,7 +1832,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     // Home inventory selects framing. Its execution authorization and verified installation control handover.
     const scopedDetachedCandidate = custody?.sessionStart === 'scoped'
         && (!foreignGuest || custody.accessClass !== 'full' || params.startsWithoutSignIn === true)
-        && isExactDetachedRunOrReview(binding.actionId, requestedInput, binding.target, receivingMachineId);
+        && binding.target.kind === 'machine' && binding.target.machineId === receivingMachineId
+        && readDirectMachineRunOrReviewKindV1({ actionId: binding.actionId, input: requestedInput, target: binding.target }) !== undefined;
     const scopedDetachedRunCandidate = scopedDetachedCandidate && isScopedDetachedRunActionIdV1(binding.actionId);
     const scopedReviewCandidate = scopedDetachedCandidate && binding.actionId === REVIEW_START_ACTION_ID_V1;
     const plainScopedReview = scopedReviewCandidate && custody.accountMode === 'plain';
@@ -3221,8 +3213,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 : isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined);
         const installedControllerSession = readSessionTargetForInstalledControllerCodecV1(root) !== undefined;
         const managedControllerCodec = usesManagedControllerExternalActionCodecV1(root);
-        const detachedWork = signedForeign && root.accountEncryptionMode === 'e2ee' && root.target.kind === 'machine'
-            && isExactDetachedRunOrReview(root.actionId, requestedInput, root.target, root.machineId);
+        const scopedRunWork = signedForeign && root.accountEncryptionMode === 'e2ee' && root.target.kind === 'machine'
+            && root.target.machineId === root.machineId
+            && (readDirectMachineRunOrReviewKindV1({ actionId: root.actionId, input: requestedInput, target: root.target }) !== undefined
+                || isAttachedExecutionRunStartV1(root.actionId, requestedInput));
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
         const plainScopedBackgroundStart = custody?.accountMode === 'plain' && isPlainRestrictedBackgroundStartBindingV1(root);
         const needsRecipient = plainDetachedNeedsRecipient || Boolean(plainWorkflowSignIns?.accounts.length);
@@ -3286,14 +3280,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const refused = await attachRequesterPolicy(true, restrictedDeploymentCarrier);
                 if (refused) return refused;
             }
-            const startsScopedWork = detachedWork && root.actionId === EXECUTION_RUN_START_ACTION_ID_V1
-                || encryptedReviewStart && readRecord(readRecord(params.input).target).kind === 'detached'
+            const startsScopedWork = scopedRunWork && root.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+                || encryptedReviewStart && (root.restrictedTarget || readRecord(readRecord(params.input).target).kind === 'detached')
                 || restrictedWorkflowBirth !== undefined
                 || encryptedRestrictedSpawn && signedForeign && account.credentialAuthorityKind === 'account'
                     && invocation?.authority === 'present_user' && invocation.caller.kind === 'host';
             let scopedWorkKeys: Uint8Array[] = [];
             try {
-                if ((startsScopedWork || detachedWork)
+                if ((startsScopedWork || scopedRunWork)
                     && root.accountEncryptionMode === 'e2ee' && signedForeign && root.target.kind === 'machine') {
                     const { encryption } = await account.resolveAccountEncryption(params.signal);
                     scopedWorkKeys = await encryption?.readScopedWorkProofKeys({ homeId: root.serverIdentityId,
@@ -3474,9 +3468,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         ? await readMachineSetupRequesterPreset(account, binding.actionId, params.input, params.signal) : undefined;
                     if (machineSetupPreset && 'ok' in machineSetupPreset) return machineSetupPreset;
                     const syncRows = await prepareSyncRows(signedForeign || Boolean(sharedCopySource));
-                    const startsScopedWork = detachedWork && root.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+                    const startsScopedWork = scopedRunWork && root.actionId === EXECUTION_RUN_START_ACTION_ID_V1
                         || workflowRunBirth !== undefined;
-                    const scopedWorkEncryption = (startsScopedWork || detachedWork) && signedForeign
+                    const scopedWorkEncryption = (startsScopedWork || scopedRunWork) && signedForeign
                         ? (await account.resolveAccountEncryption(params.signal)).encryption : null;
                     const scopedWorkKeys = await scopedWorkEncryption?.readScopedWorkProofKeys({ homeId: root.serverIdentityId,
                         accountId: root.accountId, installationId: root.installationId }, params.signal, !startsScopedWork && workProof.includeHistory) ?? [];
@@ -4143,14 +4137,15 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             managedAdmission: projectExternalActionManagedAdmissionV1(params.actionId, params.input) });
     const pressedWorkflow = params.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !workflowPlacement?.retainedRoot;
     const reviewedWorkflow = pressedWorkflow ? params.workflowRequesterDisclosure : undefined;
-    const detachedRunOrReview = !scopedController && isExactDetachedRunOrReview(params.actionId, params.input, target, params.machineId);
+    const directMachineRunOrReview = !scopedController && target.kind === 'machine' && target.machineId === params.machineId
+        && readDirectMachineRunOrReviewKindV1({ actionId: params.actionId, input: params.input, target }) !== undefined;
     const needsAccessClass = directSpawn || actsOnSession || pressedWorkflow || teamPickerRead !== undefined
         || (requestedShellTarget !== undefined && isSessionShellTargetV1(params.actionId, requestedShellTarget));
     const isDeploymentCarrierRead = backupHistoryCarrier !== undefined || isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadScope);
     let row = currentOwnRow ?? homeRead?.row ?? null;
     const machineAccess = row?.access;
     if (machineAccess && row?.accessClass === undefined
-        && (detachedRunOrReview || (machineAccess.custodian.accountId === account.accountId ? isDeploymentCarrierRead || pressedWorkflow : needsAccessClass))
+        && (directMachineRunOrReview || (machineAccess.custodian.accountId === account.accountId ? isDeploymentCarrierRead || pressedWorkflow : needsAccessClass))
         && getCachedServerFeaturesSnapshot({ serverId: account.serverId })?.status !== 'ready') {
         const features = await withActionAccountRequestSignal(account, params.signal, signal =>
             getServerFeaturesSnapshot({ serverId: account.serverId, signal }));
@@ -4243,8 +4238,10 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         && requestsRestrictedAttachedReviewStartV1({ actionId: params.actionId, input: params.input, accessClass: custody.accessClass,
             accountEncryptionMode: (workflowMode ??= await account.resolveAccountMode(params.signal)),
             credential: account.credentialAuthorityKind, authority: params.authority ?? params.invocation?.authority, caller, surface });
+    const restrictedRunOrReview = requestedRestrictedAttachedReview || directMachineRunOrReview && custody?.sessionStart === 'scoped'
+        && (!foreignCustody || custody.accessClass !== 'full' || params.startsWithoutSignIn === true);
     // This Action would carry the person's sign-in, and that Machine runs their Sessions without it.
-    if (actsOnSession && !reviewCountSession && !requestedRestrictedAttachedReview && foreignCustody && custody.sessionStart === 'scoped'
+    if (actsOnSession && !reviewCountSession && !restrictedRunOrReview && foreignCustody && custody.sessionStart === 'scoped'
         && !(target.kind === 'session' && isRetainedSessionTranscriptActionIdV1(params.actionId)
             && !projectExternalSessionCloudActionScopeV1(params.actionId, params.input))
         && !(custody.accessClass === 'restricted' && isSessionShellTargetV1(params.actionId, target))
@@ -4257,8 +4254,6 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const restrictedSpawn = params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
         && (custody?.sessionStart === 'scoped' || params.startsWithoutSignIn === true);
     const restrictedWorkflow = pressedWorkflow && custody?.accessClass === 'restricted' && custody.sessionStart === 'scoped';
-    const restrictedRunOrReview = requestedRestrictedAttachedReview || detachedRunOrReview && custody?.sessionStart === 'scoped'
-        && (!foreignCustody || custody.accessClass !== 'full' || params.startsWithoutSignIn === true);
     // Another person's Machine receives a Session only through the handoff Home signed, also from one of this person's own.
     const handoffTargetId = foreignCustody ? undefined : params.handoffAdmission?.targetMachineId;
     const handoffTargetOwnerId = handoffTargetId && !readCurrentOwnActionMachine(account, handoffTargetId)

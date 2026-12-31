@@ -43,6 +43,7 @@ import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
+import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 import { enrollProjectDaemonHome, startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { CLAUDE_ACCOUNT_SERVICE as SERVICE, connectClaudeAccountForReconnect, connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
@@ -133,7 +134,7 @@ async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: nu
 
 /** An encrypted guest with their own AI account, and somebody else's computer they may use fully. */
 async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-user-text' | 'review-json', workspaceDir?: string,
-  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true; providers?: true; receiverQuietPolicy?: true }>) {
+  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true; providers?: true; approveInstallationWithRecoveryKey?: true; existingTerminal?: true; receiverQuietPolicy?: true }>) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   onTestFinished(installBundledPluginUiDeclarationsForTests([await readClaudeSignInDeclaration()]));
@@ -143,6 +144,7 @@ async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-us
   const releaseProviderReceipt = join(testDir, 'release-provider-receipt');
   const reviewFailurePath = /^\/v1\/reviews(?:\/|$)/u;
   const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
+    ...(guestJourney?.existingTerminal ? { daemonAuthentication: 'existing-terminal' } : {}),
     ...(guestJourney?.mode ? {
       advertiseRequestObservationEndpoint: true,
       requestObservation: {
@@ -208,8 +210,11 @@ syncBuiltinESMExports();
     policyEnv = { NODE_OPTIONS: [fixture.sourceOptions, '--import', pathToFileURL(preload).href].join(' '),
       TEST_MACHINE_POLICY_DOCUMENT: policyDocument };
   }
-  const machine = await fixture.enrollDaemon(owner, { ...(workspaceDir ? { workspaceDir } : {}),
-    env: { HAPPIER_CLAUDE_PATH: agent.executablePath, ...policyEnv } });
+  // Pairing from the owner's recovery-key device signs the proof required for scoped encrypted Runs.
+  const approver = guestJourney?.approveInstallationWithRecoveryKey
+    ? { ...owner, uiCredentials: buildTestAccountCliAuthCredentials({ auth: owner.auth, mode: 'legacy' }) }
+    : owner;
+  const machine = await fixture.enrollDaemon(approver, { ...(workspaceDir ? { workspaceDir } : {}), env: { HAPPIER_CLAUDE_PATH: agent.executablePath, ...policyEnv } });
   if (guest !== owner) {
     await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
       principal: { kind: 'account', accountId: accountIdOf(guest) } });
@@ -374,7 +379,7 @@ it.each(['e2ee', 'plain', 'access changes'] as const)('queues a completed Follow
 });
 
 it.each(['e2ee', 'plain'] as const)('reopens the guest’s retained Run from the App and CLI after its Session stops (%s)', async mode => {
-  const shared = await shareComputer('echo-user-text', undefined, { mode });
+  const shared = await shareComputer('echo-user-text', undefined, { mode, ...(mode === 'e2ee' ? { approveInstallationWithRecoveryKey: true } : {}) });
   const { fixture, owner, guest, machine, testDir } = shared;
   const other = await fixture.createAccount('different-run-reader', { encryptionMode: mode === 'plain' ? mode : undefined });
   expect(new Set([accountIdOf(owner), accountIdOf(guest), accountIdOf(other)]).size).toBe(3);
@@ -447,6 +452,55 @@ it.each(['e2ee', 'plain'] as const)('reopens the guest’s retained Run from the
   const absent = await lookup(`run_${randomUUID()}`);
   expect.soft(existing).toMatchObject({ ok: false, errorCode: 'access_denied' });
   expect.soft(absent).toMatchObject({ ok: false, errorCode: 'access_denied' });
+}, 600_000);
+
+it('reads the owner’s retained Run on their own scoped computer', async () => {
+  const shared = await shareComputer('echo-user-text', undefined, { mode: 'plain', ownComputer: true, existingTerminal: true });
+  const { fixture, owner, machine } = shared;
+  const { dispatchOriginalAccountAction } = await import('../../../../apps/cli/src/api/externalActionExecutionAuthorization');
+  const dispatchOwner = (actionId: ActionId, input: unknown) => dispatchOriginalAccountAction({
+    actionId, input, requestId: randomUUID(), credentials: owner.credentials,
+    target: { kind: 'machine', machineId: machine.target.machineId }, authority: 'present_user',
+    serverHttpBaseUrl: fixture.actionServerApiUrl, serverIdentityId: fixture.serverId,
+  });
+  const { start, act } = guestCalls(dispatchOwner, shared);
+  const sessionId = await start();
+  const launchOrigin = { kind: 'session', sessionId, draftCorrelationId: randomUUID() } as const;
+  const run = await act('execution.run.start', {
+    sessionId, intent: 'delegate', backendTarget: agentTarget,
+    instructions: 'Reply ready in the retained Run.',
+    permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+    launchOrigin,
+  });
+  const { ExecutionRunStartResponseSchema } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
+  const { runId } = ExecutionRunStartResponseSchema.parse(run);
+  await act('session.stop', { sessionId });
+  await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, sessionId)).active,
+    { context: 'the owner’s Session stopped' });
+
+  // Exercise an already retained Run after the fixture's installation becomes Restricted.
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'));
+  try {
+    expect(Number(db.prepare("UPDATE Machine SET accessClass = 'restricted' WHERE id = ? AND accountId = ?")
+      .run(machine.target.machineId, accountIdOf(owner)).changes)).toBe(1);
+  } finally { db.close(); }
+  const { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } = await import('@happier-dev/protocol/machines/machineAccessV1');
+  const { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } =
+    await import('@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1');
+  const access = await fetchJson<unknown>(new URL(`/v1/machines/${encodeURIComponent(machine.target.machineId)}`, fixture.server.baseUrl).href,
+    { headers: { Authorization: `Bearer ${owner.auth.token}`, [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1',
+      [ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER]: String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) } });
+  expect(access).toMatchObject({ status: 200, data: { machine: { access: { sessionStart: 'scoped' } } } });
+
+  for (const [actionId, input, result] of [
+    ['execution.run.get', { sessionId, runId }, { run: { runId } }],
+    ['execution.run.list', { sessionId }, { runs: [expect.objectContaining({ runId })] }],
+    ['execution.run.wait', { sessionId, runId }, { result: { run: { runId } } }],
+  ] as const) {
+    const response = await dispatchOwner(actionId, input);
+    expect.soft(response, actionId).toMatchObject({ ok: true, result });
+  }
 }, 600_000);
 
 it.each(['full', 'restricted'] as const)('sends an encrypted guest message from their paired CLI with %s computer access', async accessClass => {

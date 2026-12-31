@@ -1810,7 +1810,7 @@ it('lets an own Workflow read, send to and stop its keyed Run on another Account
       ? { run: { runId: input.runId, status: 'running' } }
       : actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
         ? { ok: false, errorCode: 'execution_run_not_allowed' } : { ok: true, status: 'cancelled' };
-    expect(result).toMatchObject({ ok: true, result: expected });
+    expect(result, `${actionId}: ${result.ok ? 'ok' : result.errorCode}`).toMatchObject({ ok: true, result: expected });
   }
   expect(manager.get(input.runId)?.status).toBe('cancelled');
 });

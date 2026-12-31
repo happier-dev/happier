@@ -335,6 +335,7 @@ type RunInvocation = Pick<ExecutionRunRpcActionContext, 'projectLaunchContext' |
   requesterQualification?: RunRequesterQualification;
   /** The Discussion key this Session's daemon left for exactly this Review request. */
   heldReviewRunKey?: HeldReviewRunKey;
+  admittedSessionRunWorkKey?: string;
   heldStartEnvironment?: RunStartEnvironmentV1;
   admittedGuestStart?: boolean;
   brokeredSessionRequesterAccountId?: string;
@@ -882,6 +883,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         : admittedRequester ? { admittedAccountId: admittedRequester.admittedAccountId,
           admittedWithoutAccount: admittedRequester.admittedWithoutAccount } : readRunAdmission(sessionId, caller,
           attachedRequesterAuthorization ?? actionOptions?.externalActionExecutionAuthorization);
+      const scopedWorkIngress = readScopedWorkIngress(caller);
+      const attachedWorkIngress = readRetainedVerifiedExternalActionRequester(attachedRequesterAuthorization) ?? scopedWorkIngress;
+      const requesterAccountId = runAdmission.admittedAccountId ?? requesterWorkAttributionV1?.accountId;
+      const attachedWorkKey = requesterAccountId && attachedWorkIngress?.authorization.binding.accountId === requesterAccountId
+        ? attachedWorkIngress.guestWorkKey : undefined;
       const requestedBy = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
       const turnRequester = typeof requestedBy === 'object' ? requestedBy.requester : undefined;
       const hostHomeId = params.context.readHomeServerIdentityId?.() ?? params.context.serverId;
@@ -1241,8 +1247,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ...(workflowObservationSink ? { workflowObservationSink } : {}),
         // Explicitly replace any passthrough request field with host-only proof.
         guestWorkKey: sessionId === null
-          ? claimedWorkflow ? claimedWorkflow.key : admittedRequester?.guestWorkKey ?? readScopedWorkIngress(caller)?.guestWorkKey
-          : undefined,
+          ? claimedWorkflow ? claimedWorkflow.key : admittedRequester?.guestWorkKey ?? scopedWorkIngress?.guestWorkKey
+          : admittedRequester?.guestWorkKey ?? invocation?.admittedSessionRunWorkKey ?? attachedWorkKey,
         workerUpdateParentRunId: sessionId !== null ? callingRunId : undefined,
         workflowRunId: (claimedWorkflow ? caller?.executionRunWorkflowRunId : undefined) ?? actionOptions?.workflowRunId,
         ...(admittedDetachedWorkflowAgentRun ? {
@@ -2377,6 +2383,7 @@ export function createExecutionRunRpcActionExecutor(
           protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment, appliedSessionSelection, admittedGuestStart, brokeredSessionRequesterAccountId,
           admittedRestrictedStart: admittedRestrictedStart ? restrictedStart : undefined,
           admittedScopedReviewAccountId: admittedScopedReview ? starter.accountId : undefined,
+          admittedSessionRunWorkKey: admittedGuestStart ? starter.guestWorkKey : undefined,
         });
       const executor = context.actionAutomationPort
         ? createActionExecutor({ ...deps, actionAutomations: context.actionAutomationPort }) : defaultExecutor;

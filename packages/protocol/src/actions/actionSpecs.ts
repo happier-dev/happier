@@ -173,6 +173,7 @@ import {
   ACTION_IDS,
   ActionIdSchema,
   PLUGIN_DEV_LOOP_ACTION_IDS_V1,
+  REVIEW_NEW_ROUND_ACTION_ID_V1,
   REVIEW_START_ACTION_ID_V1,
   isKeptRunContinuationActionIdV1,
   type ActionId,
@@ -181,6 +182,8 @@ import {
   isCurrentUiContextActionId,
   isReviewAgentRunActionIdV1,
   isBackgroundRunRequestV1,
+  isExecutionRunObservationActionIdV1,
+  isScopedDetachedRunActionIdV1,
   isRuntimeActionIdV1,
   isSessionPreparationRootActionIdV1,
   isWorkflowRunActionIdV1,
@@ -2343,6 +2346,17 @@ export function isActionAboutSessionV1(request: Readonly<{
   const named = field?.split('.').reduce<unknown>((value, key) =>
     value !== null && typeof value === 'object' ? Reflect.get(value, key) : undefined, request.input);
   return typeof named === 'string' || Array.isArray(named) || named !== null && typeof named === 'object';
+}
+
+/** An exact Machine route may read its retained Runs with the Session as a record selector. */
+export function readDirectMachineRunOrReviewKindV1(request: Parameters<typeof isActionAboutSessionV1>[0]):
+  'detached' | 'attached_run_observation' | undefined {
+  const { actionId, input, target } = request;
+  if (target?.kind !== 'machine' || !(isScopedDetachedRunActionIdV1(actionId) || actionId === REVIEW_START_ACTION_ID_V1
+    || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && readRecord(readRecord(input).target).kind === 'detached'
+    || actionId === SESSION_DELETE_ACTION_ID_V1 && typeof readRecord(input).runId === 'string')) return undefined;
+  if (!isActionAboutSessionV1(request)) return 'detached';
+  return isExecutionRunObservationActionIdV1(actionId) ? 'attached_run_observation' : undefined;
 }
 
 type SessionMachineRequester = Readonly<{

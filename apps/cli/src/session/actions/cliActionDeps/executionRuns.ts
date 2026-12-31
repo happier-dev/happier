@@ -288,7 +288,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       ...(binding.restrictedTarget ? {
         actionRequestId: typeof reviewerId === 'string' ? `${binding.requestId}:review:${reviewerId}` : binding.requestId,
       } : {}),
-      admittedSessionRunStarter: { sessionId, accountId: binding.accountId },
+      admittedSessionRunStarter: { sessionId, accountId: binding.accountId,
+        guestWorkKey: readRetainedVerifiedExternalActionRequester(authorization)?.guestWorkKey },
       admittedReview: { authorization: { v, token, binding,
         ...(binding.restrictedReviewStartCodec && requesterAccountContext ? { requesterAccountContext } : {}) },
         serverId: requesterHttpProjection.serverId, serverHttpBaseUrl: requesterHttpProjection.serverHttpBaseUrl },
@@ -384,6 +385,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     if (!isHiddenGuestSession(code) || (!review && code !== 'encryption_material_unavailable')) return null;
     if (!review && !isAdmittedForSessionHere(sessionId, opts)) return null;
     const binding = opts?.externalActionExecutionAuthorization?.binding;
+    const guestWorkKey = method === SESSION_RPC_METHODS.EXECUTION_RUN_START
+      ? readRetainedVerifiedExternalActionRequester(opts?.externalActionExecutionAuthorization)?.guestWorkKey : undefined;
     const waitsForAdmittedStart = method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT
       && binding?.actionId === EXECUTION_RUN_START_ACTION_ID_V1;
     const admitted: LocalSessionRpcActionContext | undefined = review ?? (binding && isKeptRunContinuationActionIdV1(binding.actionId)
@@ -391,7 +394,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...projectExecutionRunContext(opts),
         ...((method === SESSION_RPC_METHODS.EXECUTION_RUN_START || waitsForAdmittedStart)
           && binding && isAdmittedGuestRunStart(opts)
-          ? { admittedSessionRunStarter: { sessionId, accountId: binding.accountId } } : {}),
+          ? { admittedSessionRunStarter: { sessionId, accountId: binding.accountId, guestWorkKey } } : {}),
       });
     const route = admitted && resolveLocalSessionRpcRoute({ sessionId, method, request, token: params.token,
       ...executionRunAuthorityCeiling(opts), localActionContext: admitted });
@@ -923,10 +926,14 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
   };
   const admittedRetainedRunScope = (sessionId: string, opts?: ExecutionRunActionTransportOptions) => {
     const context = opts?.runtimeAccountContext;
-    const binding = context?.verifiedExternalActionRequester?.authorization.binding;
+    const authorization = context?.verifiedExternalActionRequester?.authorization;
+    const binding = authorization?.binding;
     if (context?.externalActionTarget?.kind !== 'machine' || binding?.target?.kind !== 'machine'
-      || binding.accountId === binding.custodianAccountId) return null;
-    return { sessionId, requesterAccountId: binding.accountId, signal: opts?.signal };
+      || context.externalActionTarget.machineId !== binding.target.machineId
+      || binding.machineId !== binding.target.machineId || binding.accountId === binding.custodianAccountId) return null;
+    const ingress = readRetainedVerifiedExternalActionRequester(authorization);
+    return { sessionId, requesterAccountId: binding.accountId, signal: opts?.signal,
+      scopedWorkProof: ingress?.scopedWorkProof ?? null, allowKeyless: binding.accountEncryptionMode === 'plain' };
   };
   const dispatchInactiveRunRead = async (
     actionId: typeof EXECUTION_RUN_GET_ACTION_ID_V1 | typeof EXECUTION_RUN_LIST_ACTION_ID_V1 | typeof EXECUTION_RUN_WAIT_ACTION_ID_V1,

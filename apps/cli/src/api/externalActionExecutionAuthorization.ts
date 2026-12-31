@@ -13,7 +13,6 @@ import { deliverExternalActionRequest } from './deliverExternalActionRequest';
 import { reportDefaultAccountUse, reportRequesterMachineUse } from './machine/requesterMachineNotice';
 export { deliverExternalActionRequest } from './deliverExternalActionRequest';
 import { EXECUTION_RUN_LIST_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isExecutionRunStartActionIdV1, isProjectCheckoutRemovalActionIdV1, isProjectSessionDefaultsPreparationReadActionIdV1, isReviewAgentRunActionIdV1, isScopedDetachedRunActionIdV1, isWorkflowRunContentReadActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
-import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
 import { PROJECT_DEFINITION_ACTION_IDS, isRequesterProjectDefinitionActionIdV1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -25,7 +24,7 @@ import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal'
 import { INTERNAL_TASK_LIST_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartRunsV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { projectRunStartEnvironmentSelectorV1, sealWorkflowStartEnvironmentsV1, withWorkflowRunPermissionDefaultsV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -60,7 +59,7 @@ import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1,
 import { openRunStartChoicesReceiptV1, prepareBorrowedReviewRoundModelV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1, type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, isFullEncryptedGuestAttachedRunStartV1, requestsRestrictedAttachedReviewStartV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, readDirectMachineRunOrReviewKindV1, bringsPersonSignInToFullMachineV1, isFullEncryptedGuestAttachedRunStartV1, requestsRestrictedAttachedReviewStartV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -1313,14 +1312,6 @@ export function requiresDetachedRunLaunchRequester(actionId: string, input: unkn
     && (typeof sessionId !== 'string' || sessionId.trim().length === 0);
 }
 
-function isExactDetachedMachineAction(actionId: string, input: unknown, target?: ExternalActionTargetV1,
-  context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>): boolean {
-  return target?.kind === 'machine' && (isScopedDetachedRunActionIdV1(actionId) || actionId === REVIEW_START_ACTION_ID_V1
-      || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && readRecord(readRecord(input).target).kind === 'detached'
-      || actionId === SESSION_DELETE_ACTION_ID_V1 && typeof readRecord(input).runId === 'string')
-    && !isActionAboutSessionV1({ actionId, input, target, caller: context?.actionCaller, surface: context?.surface });
-}
-
 export function requiresOriginalAccountMachineActionProof(actionId: string, input?: unknown,
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface' | 'externalActionTarget'>, placement?: OriginalActionPlacement,
   target = context?.externalActionTarget): boolean {
@@ -1328,7 +1319,7 @@ export function requiresOriginalAccountMachineActionProof(actionId: string, inpu
   // Without a Machine, the existing Account path can still read quota for a Plain lender.
   if (target?.kind === 'machine' && (projectExternalActionTeamQuotaResourceIdV1(actionId, input) !== undefined
     || readExactProviderRestartMachineId(actionId, input) !== undefined)) return true;
-  if (isExactDetachedMachineAction(actionId, input, target, context)) return true;
+  if (readDirectMachineRunOrReviewKindV1({ actionId, input, target, caller: context?.actionCaller, surface: context?.surface })) return true;
   const action = ActionIdSchema.safeParse(actionId);
   const spec = action.success ? getActionSpec(action.data) : null;
   if (actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1) {
@@ -1848,9 +1839,12 @@ async function prepareOriginalAccountAction(
         actionCaller: input.invocation.caller, surface: input.invocation.surface,
       }), undefined, input.target);
   const workflow = input.installedWorkflow;
-  const exactDetachedMachineAction = isExactDetachedMachineAction(input.actionId, input.input, input.target,
-    workflow?.context ?? { actionCaller: input.invocation?.caller, surface: input.invocation?.surface ?? 'cli' });
-  const directDetachedMachineAction = !workflow && exactDetachedMachineAction;
+  const machineRunOrReviewKind = readDirectMachineRunOrReviewKindV1({
+    actionId: input.actionId, input: input.input, target: input.target,
+    caller: workflow?.context.actionCaller ?? input.invocation?.caller,
+    surface: workflow?.context.surface ?? input.invocation?.surface ?? 'cli',
+  });
+  const directMachineRunOrReview = !workflow && machineRunOrReviewKind !== undefined;
   const workflowCaller = workflow?.context.actionCaller;
   const workflowAuthorization = workflowCaller?.kind === 'workflowRun' && !readWorkflowRunRequesterStartV1(workflowCaller.authorization)
     ? workflowCaller.authorization.externalActionExecutionAuthorization : undefined;
@@ -2014,7 +2008,7 @@ async function prepareOriginalAccountAction(
     if (!await isCurrent()) return fail('target_unavailable', 'dispatch.machine_inventory.currentness');
     const own = machines.find(row => row.id === machineId);
     if (input.foreignTargetOnly === 'run_content'
-      && (!own?.access || own.access.custodian.accountId === accountId && !directDetachedMachineAction)) return null;
+      && (!own?.access || own.access.custodian.accountId === accountId && !directMachineRunOrReview)) return null;
     const ordinary = readAuthTokenProvenance(claims, { allowLegacyHome: true });
     if (pendingSessionResume) {
       if (!own?.access || !accountId) return fail('target_unavailable', 'dispatch.machine_inventory');
@@ -2431,7 +2425,7 @@ async function prepareOriginalAccountAction(
   if (input.copiesSession && !encryptedRestrictedSpawn) return fail('target_unavailable');
   // Full grants can bring a sign-in for a Run even when ordinary Session starts are scoped.
   const detachedMachine = installedRead.status === 'fulfilled' ? installedRead.value : undefined;
-  const scopedDetachedMachineAction = directDetachedMachineAction && !scopedController && detachedMachine?.access?.sessionStart === 'scoped'
+  const scopedDetachedMachineAction = directMachineRunOrReview && !scopedController && detachedMachine?.access?.sessionStart === 'scoped'
     && (!foreign || detachedMachine.accessClass !== 'full' || input.startsWithoutSignIn === true);
   const scopedDetachedRun = scopedDetachedMachineAction && isScopedDetachedRunActionIdV1(input.actionId);
   const scopedReview = scopedDetachedMachineAction && input.actionId === REVIEW_START_ACTION_ID_V1;
@@ -2464,13 +2458,15 @@ async function prepareOriginalAccountAction(
     && startsSessionRunOnPersonsAccountV1(input.actionId, input.input);
   const resumesRun = foreign && !workflow && input.foreignTargetOnly === 'run_content'
     && isKeptRunContinuationActionIdV1(input.actionId) && readRecord(input.input).resume === true;
-  const provesDetachedWork = foreign && exactDetachedMachineAction && mode.mode === 'e2ee'
+  const provesScopedRunWork = foreign && mode.mode === 'e2ee'
+    && (machineRunOrReviewKind !== undefined
+      || !workflow && input.target.kind === 'machine' && isAttachedExecutionRunStartV1(input.actionId, input.input))
     && readOwnContentRoot(input.credentials)?.accountId === accountId;
-  const readsPlainRequester = foreign && directDetachedMachineAction && !scopedController
+  const readsPlainRequester = foreign && directMachineRunOrReview && !scopedController
     && detachedMachine?.accessClass === 'full' && !input.startsWithoutSignIn
     && mode.mode === 'plain' && input.actionId === EXECUTION_RUN_START_ACTION_ID_V1;
   if (input.foreignTargetOnly === 'run_content' && !scopedDetachedMachineAction && !reviewRun && !namedFollowUp && !bringsAccount
-    && !resumesRun && !requesterRunTeamCredential && !provesDetachedWork && !readsPlainRequester) return null;
+    && !resumesRun && !requesterRunTeamCredential && !provesScopedRunWork && !readsPlainRequester) return null;
   // Writing into a Review takes this Account's own key; a paired or limited sign-in doesn't hold it.
   if ((encryptedReview || reviewRun || fullAttachedRun) && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
   if (reviewRun && !reviewDiscussionId) return { ...fail('review_record_unavailable'),
@@ -2806,7 +2802,7 @@ async function prepareOriginalAccountAction(
     }
   }
   let borrowedRunModel: Awaited<ReturnType<typeof import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts').prepareCliBorrowedBackgroundRunModel>> | undefined;
-  if ((foreign || scopedDetachedRun) && directDetachedMachineAction && !scopedController
+  if ((foreign || scopedDetachedRun) && !workflow && machineRunOrReviewKind === 'detached' && !scopedController
     && !input.executeOnRequester && !requesterRunTeamCredential && !automationCeiling
     && input.credentials.credentialProvenance !== 'api_token' && receiverMachineId && actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
     try {
@@ -2842,7 +2838,7 @@ async function prepareOriginalAccountAction(
   const round = reviewRun?.kind === 'new_round' ? ReviewNewRoundInputV1Schema.safeParse(input.input) : undefined;
   const detachedReviewRound = round?.success && 'target' in round.data && round.data.target.kind === 'detached' ? round.data : undefined;
   let roundStart: { contentRoot: Uint8Array; selection: NonNullable<ReturnType<typeof readReviewRoundStartSelectionV1>> } | undefined;
-  if (detachedReviewRound && directDetachedMachineAction && detachedMachine?.accessClass === 'full'
+  if (detachedReviewRound && !workflow && machineRunOrReviewKind === 'detached' && detachedMachine?.accessClass === 'full'
     && receiverMachineId && input.serverIdentityId && accountId && !scopedController
     && !input.executeOnRequester && !automationCeiling && !input.managedContinuation && !input.scopedSessionSource
     && !input.invocation?.reviewedParent && input.credentials.credentialProvenance !== 'api_token') {
@@ -3656,11 +3652,12 @@ async function prepareOriginalAccountAction(
         } else if (controllerCodecMaterial) {
           const recipient = startRecipient ?? await readAuthorizationRecipientV1(minted.authorization);
           if (!recipient || authorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.controller_codec');
-          const startsScopedWork = provesDetachedWork && actionId === EXECUTION_RUN_START_ACTION_ID_V1
-            || encryptedReview && readRecord(readRecord(input.input).target).kind === 'detached'
+          const startsScopedWork = provesScopedRunWork && actionId === EXECUTION_RUN_START_ACTION_ID_V1
+            || encryptedReview && (requestedRestrictedAttachedReview
+              || readRecord(readRecord(input.input).target).kind === 'detached')
             || restrictedWorkflowBirth !== undefined
             || encryptedRestrictedSpawn && signedForeign && invocation?.authority === 'present_user' && invocation.caller.kind === 'host';
-          const scopedWorkKeys = startsScopedWork || provesDetachedWork
+          const scopedWorkKeys = startsScopedWork || provesScopedRunWork
             ? await readDetachedWorkKeys(input.credentials, root, !startsScopedWork && workProof.includeHistory) : [];
           if (!startsScopedWork) workProof.includedCurrentKey = scopedWorkKeys.length > 0;
           try {
@@ -3750,9 +3747,9 @@ async function prepareOriginalAccountAction(
             }
             const executorKeyPin = signedForeign ? undefined : await readOwnSignInPin(root.machineId, installedPublication);
             const syncRows = signedForeign || sharedCopySource ? await prepareSyncRows(signal) : undefined;
-            const startsScopedWork = provesDetachedWork && actionId === EXECUTION_RUN_START_ACTION_ID_V1
+            const startsScopedWork = provesScopedRunWork && actionId === EXECUTION_RUN_START_ACTION_ID_V1
               || workflowRunBirth !== undefined;
-            const scopedWorkKeys = startsScopedWork || provesDetachedWork
+            const scopedWorkKeys = startsScopedWork || provesScopedRunWork
               ? await readDetachedWorkKeys(input.credentials, root, !startsScopedWork && workProof.includeHistory) : [];
             if (!startsScopedWork) workProof.includedCurrentKey = scopedWorkKeys.length > 0;
             try {

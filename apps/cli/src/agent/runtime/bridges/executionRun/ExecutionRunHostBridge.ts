@@ -69,10 +69,7 @@ import { buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/ba
 import { parseBackendTargetKeyV2, readBackendTargetRefV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunApprovalProfileSetInputSchema, ExecutionRunScmDiffSummaryInputV1Schema, SessionTitleTaskInputV1Schema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { verifyScopedWorkProofsV1, matchesAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
-import type { DetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { decodeBase64 as decodeWorkProofKey } from '@happier-dev/protocol/crypto/base64';
-import { createAccountKeyProofRequiredFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { createRunSignInRequiredFailure, matchesScopedWorkProof, type DetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseExecutionRunStartOutsideCallerGrantV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -3407,7 +3404,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const accountId = options.protectedObservationAccountId;
     if (accountId !== undefined && !isExecutionRunInRequesterAccountScope(run, accountId ?? undefined)) return null;
     if (!this.matchesScopedWorkProof(run, options.scopedWorkProof)) {
-      throw createActionExecuteFailureError({ ...createAccountKeyProofRequiredFailure(), error: "This Run needs your own sign-in." });
+      throw createActionExecuteFailureError(createRunSignInRequiredFailure());
     }
     return run;
   }
@@ -3416,18 +3413,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     checkedKeys?: Map<string, boolean>): boolean {
     const key = run.guestWorkKey;
     if (!key || proof === undefined) return true;
-    if (!proof) return false;
-    if ('key' in proof) return proof.key !== undefined && matchesAccountKeyProofV1(proof.key, key);
-    const checked = checkedKeys?.get(key);
-    if (checked !== undefined) return checked;
-    const bytes = decodeWorkProofKey(key);
-    try {
-      const match = verifyScopedWorkProofsV1({ ...proof, key: bytes });
-      checkedKeys?.set(key, match);
-      return match;
-    } finally {
-      bytes.fill(0);
-    }
+    return matchesScopedWorkProof(key, proof, checkedKeys);
   }
 
   readAdmittedDetachedTranscript(

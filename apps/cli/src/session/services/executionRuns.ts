@@ -9,11 +9,13 @@ import { ActionFailureCauseV1Schema, type ActionExecuteFailure } from '@happier-
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { ScopedWorkProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
+import { createRunSignInRequiredFailure, matchesScopedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { listExecutionRunMarkers, readExecutionRunMarker, reconcileRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
 import { projectExecutionRunGetResponse, projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
@@ -228,15 +230,28 @@ function requesterMarkerScope(requesterAccountId: string | undefined) {
     return requesterAccountId === undefined ? undefined : { requesterAccountId };
 }
 
-async function listRetainedExecutionRuns(sessionId: string, requesterAccountId?: string): Promise<readonly ExecutionRunPublicState[]> {
+type RetainedRunObservationSignIn = Readonly<{
+    scopedWorkProof?: ScopedWorkProofV1 | null;
+    allowKeyless?: boolean;
+}>;
+
+function allowsRetainedRunObservation(
+    record: Readonly<{ guestWorkKey?: string }>,
+    { scopedWorkProof, allowKeyless }: RetainedRunObservationSignIn,
+    checkedKeys: Map<string, boolean>,
+): boolean {
+    if (scopedWorkProof === undefined) return true;
+    return record.guestWorkKey ? matchesScopedWorkProof(record.guestWorkKey, scopedWorkProof, checkedKeys) : allowKeyless === true;
+}
+
+async function listRetainedExecutionRunRecords(sessionId: string, requesterAccountId?: string) {
     const restingRuns = new Set<string>();
     return (await reconcileRetainedExecutionRunRecords({
         nowMs: Date.now(),
         ...(requesterAccountId !== undefined ? { scope: { sessionId, requesterAccountId } } : {}),
         onRestingWithoutHost: (record) => { restingRuns.add(record.state.runId); },
     }))
-        .filter(({ state }) => state.sessionId === sessionId && (state.status !== 'running' || restingRuns.has(state.runId)))
-        .map((record) => projectExecutionRunPublicState(record.state));
+        .filter(({ state }) => state.sessionId === sessionId && (state.status !== 'running' || restingRuns.has(state.runId)));
 }
 
 type RetainedExecutionRunRequest = Pick<ExecutionRunGetRequest,
@@ -249,7 +264,11 @@ function refuseRetainedExecutionRunObservation(request: RetainedExecutionRunRequ
 }
 
 async function getRetainedExecutionRun(
-    params: Readonly<{ sessionId: string; request: RetainedExecutionRunRequest; requesterAccountId?: string }>,
+    params: RetainedRunObservationSignIn & Readonly<{
+        sessionId: string;
+        request: RetainedExecutionRunRequest;
+        requesterAccountId?: string;
+    }>,
 ): Promise<ExecutionRunServiceResult<ExecutionRunGetResponse>> {
     const { sessionId, requesterAccountId } = params;
     const reconciliation = {
@@ -264,6 +283,12 @@ async function getRetainedExecutionRun(
     if (record === 'unavailable') return requesterAccountId === undefined
         ? { ok: false, code: 'execution_run_target_unavailable' } : executionRunNotFound();
     if (!record || record.state.sessionId !== params.sessionId) return executionRunNotFound();
+    const checkedKeys = new Map<string, boolean>();
+    if (!allowsRetainedRunObservation(record, params, checkedKeys)) {
+        const refusal = createRunSignInRequiredFailure();
+        return { ok: false, code: refusal.errorCode, message: refusal.error,
+            effectAttempted: refusal.effectAttempted, failureCause: refusal.failureCause };
+    }
     if (record.state.status === 'running' && !restingWithoutHost) return { ok: false, code: 'execution_run_target_unavailable' };
     const data = await projectExecutionRunGetResponse(record.state, { ...params.request, includeStartEnvironmentReceipt: true }, {
         projectPublicState: projectExecutionRunPublicState,
@@ -273,6 +298,7 @@ async function getRetainedExecutionRun(
             if (!original) return null;
             const records = await reconcileRetainedExecutionRunRecords(reconciliation);
             return readEffectiveReviewFindings(run, new Map(records
+                .filter(candidate => allowsRetainedRunObservation(candidate, params, checkedKeys))
                 .map((candidate) => [candidate.state.runId, candidate.state])), original);
         },
     });
@@ -280,7 +306,7 @@ async function getRetainedExecutionRun(
 }
 
 /** The installed Action can inspect retained state for its admitted requester. */
-export async function readRetainedAttachedExecutionRun(params: Readonly<{
+export async function readRetainedAttachedExecutionRun(params: RetainedRunObservationSignIn & Readonly<{
     sessionId: string;
     request: RetainedExecutionRunRequest;
     requesterAccountId: string;
@@ -292,16 +318,26 @@ export async function readRetainedAttachedExecutionRun(params: Readonly<{
     return retained;
 }
 
-export async function listRetainedAttachedExecutionRuns(params: Readonly<{
+export async function listRetainedAttachedExecutionRuns(params: RetainedRunObservationSignIn & Readonly<{
     sessionId: string;
     requesterAccountId: string;
     request: ExecutionRunListRequest;
     signal?: AbortSignal;
 }>): Promise<ExecutionRunServiceResult<ExecutionRunListResponse>> {
     params.signal?.throwIfAborted();
-    const runs = await listRetainedExecutionRuns(params.sessionId, params.requesterAccountId);
+    const records = await listRetainedExecutionRunRecords(params.sessionId, params.requesterAccountId);
     params.signal?.throwIfAborted();
-    return { ok: true, data: { runs: applyExecutionRunListRequest(runs, params.request) } };
+    const checkedKeys = new Map<string, boolean>();
+    let runsOmittedForProof = 0;
+    const visible = applyExecutionRunListRequest(records.map(record => ({
+        ...projectExecutionRunPublicState(record.state), guestWorkKey: record.guestWorkKey,
+    })), params.request, run => {
+        if (allowsRetainedRunObservation(run, params, checkedKeys)) return true;
+        if (run.guestWorkKey) runsOmittedForProof++;
+        return false;
+    });
+    const runs = visible.map(({ guestWorkKey: _guestWorkKey, ...run }) => run);
+    return { ok: true, data: { runs, ...(runsOmittedForProof ? { runsOmittedForProof } : {}) } };
 }
 
 async function getMarkerBackedExecutionRun(params: Readonly<{ sessionId: string; runId: string; requesterAccountId?: string }>): Promise<ExecutionRunPublicState | null> {
@@ -387,7 +423,8 @@ async function buildExecutionRunListFallbackRuns(
     const [markerOutcome, transcriptOutcome, retainedOutcome] = await Promise.allSettled([
         listMarkerBackedExecutionRuns(params),
         tryListTranscriptBackedExecutionRuns(params),
-        listRetainedExecutionRuns(params.sessionId, params.requesterAccountId),
+        listRetainedExecutionRunRecords(params.sessionId, params.requesterAccountId)
+            .then(records => records.map(record => projectExecutionRunPublicState(record.state))),
     ]);
     if (markerOutcome.status === 'rejected') throw markerOutcome.reason;
     if (retainedOutcome.status === 'rejected') throw retainedOutcome.reason;
