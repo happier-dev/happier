@@ -1,4 +1,4 @@
-import { createActionExecutor } from '@happier-dev/protocol';
+import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol';
 import { INBOX_GET_ACTION_ID_V1, INBOX_NOTICE_DISMISS_ACTION_ID_V1, INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import { createCliInboxReadAction } from '@/session/actions/inboxActions';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -50,8 +50,11 @@ it('returns the same private suggestion facts through the Agent Inbox Action', a
   await store.writeNotice(noticeInput);
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
     appShellAction: createCliInboxReadAction({ store, accountId: 'owner', serverId: 'home' }) });
-  const context = { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'agent-session' },
-    serverId: 'home', authority: 'account_automation', runtimeAccountId: 'owner', expectedAccountId: 'owner' } as const;
+  const context: ActionExecutorContext = {
+    surface: 'agent',
+    actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+    serverId: 'home', authority: 'account_automation', runtimeAccountId: 'owner', expectedAccountId: 'owner',
+  };
   expect(await executor.execute(INBOX_GET_ACTION_ID_V1, {}, context)).toMatchObject({
     ok: true, result: { items: [{ title: 'Review regression', suggestion: {
       itemTitle: 'Review regression', sessionTitle: 'Incident response',

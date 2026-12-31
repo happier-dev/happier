@@ -5263,12 +5263,17 @@ describe('WorkflowRunScreen', () => {
         });
     });
 
-    it.each<Readonly<{ cause: string; why: string; reader: Pick<Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'step' }>, 'document' | 'input'> }>>([
+    it.each([
         { cause: 'a missing file', why: 'repeatResult.reuse.fileGone', reader: { document: { text: '@november.csv', attachments: [], references: [{
-            kind: MENTION_KIND_V1.artifact, ref: buildMentionRefForKindV1(MENTION_KIND_V1.artifact, 'november'), token: '@november.csv' }] } } },
-        { cause: 'a step that reads the left-out one', why: 'repeatResult.reuse.stepNeedsLeftOut', reader: { document: { text: 'Read the answer' },
+            kind: MENTION_KIND_V1.artifact, ref: buildMentionRefForKindV1(MENTION_KIND_V1.artifact, 'november'), token: '@november.csv' }] }, input: [] } },
+        { cause: 'a step that reads the left-out one', why: 'repeatResult.reuse.stepNeedsLeftOut', reader: {
+            document: { text: 'Read the answer', references: [], attachments: [] },
             input: [{ kind: 'result', producer: { blockId: 'publish', scope: { kind: 'current' } }, path: [] }] } },
-    ])('names shared repeat effects when $cause prevents a private start', async ({ why, reader }) => {
+    ] satisfies Array<{
+        cause: string;
+        why: string;
+        reader: Pick<Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'step' }>, 'document' | 'input'>;
+    }>)('names shared repeat effects when $cause prevents a private start', async ({ why, reader }) => {
         const effect = 'Post the report to the club';
         const definition = createWorkflowDefinitionFixture({
             inputs: [{ name: 'brief', valueType: 'string', required: true }],
@@ -5278,7 +5283,7 @@ describe('WorkflowRunScreen', () => {
                         title: { kind: 'literal', value: 'Shared report' },
                         firstMessage: { kind: 'literal', value: { content: { v: 1, parts: [{ t: 'text', text: 'Finished' }] } } },
                     } },
-                { kind: 'step', id: 'read-file', input: [], result: { kind: 'text' }, ...reader },
+                { kind: 'step', id: 'read-file', result: { kind: 'text' }, ...reader },
             ],
         });
         const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'succeeded',
@@ -5400,22 +5405,22 @@ describe('WorkflowRunScreen', () => {
         serveNewestEditions([['ads-january', 'ads-january.csv', 6], ['ads-now', 'ads-now.csv', 2]]);
         const then = { startDate: '2025-01-01', endDate: '2025-01-31' };
         const now = requireDefined(previousCalendarMonth(Date.now(), 'UTC'), 'Expected the month before this one');
-        const definition = {
+        const definition = createWorkflowDefinitionFixture({
             ...DEFINITION,
             inputs: [
-                { name: 'period', valueType: 'json' as const, required: true, defaultFrom: { kind: 'previous_calendar_month' as const, timeZone: 'UTC' } },
-                { name: 'file', valueType: 'string' as const, required: true },
-                { name: 'edition', valueType: 'json' as const, required: true },
+                { name: 'period', valueType: 'json', required: true, defaultFrom: { kind: 'previous_calendar_month', timeZone: 'UTC' } },
+                { name: 'file', valueType: 'string', required: true },
+                { name: 'edition', valueType: 'json', required: true },
             ],
-            blocks: [...DEFINITION.blocks, { kind: 'step' as const, id: 'read-orders', document: { text: '@shop/orders.csv', attachments: [], references: [{
-                kind: MENTION_KIND_V1.file, ref: buildMentionRefForKindV1(MENTION_KIND_V1.file, 'shop/orders.csv'), token: '@shop/orders.csv' }] } },
-            { kind: 'action' as const, id: 'read-ads', name: 'Read the ads file', actionId: ARTIFACT_GET_ACTION_ID_V1,
-                input: { artifactId: { kind: 'input' as const, name: 'file' }, revision: { kind: 'input' as const, name: 'edition' } } },
-            { kind: 'step' as const, id: 'compare', name: 'Compare the costs', document: { text: 'Compare them' },
-                input: [{ kind: 'result' as const, producer: { blockId: 'read-ads', scope: { kind: 'current' as const } }, path: [] }] }],
-        };
+            blocks: [...DEFINITION.blocks, { kind: 'step', id: 'read-orders', document: { text: '@shop/orders.csv', attachments: [], references: [{
+                kind: MENTION_KIND_V1.file, ref: buildMentionRefForKindV1(MENTION_KIND_V1.file, 'shop/orders.csv'), token: '@shop/orders.csv' }] }, input: [], result: { kind: 'text' } },
+            { kind: 'action', id: 'read-ads', name: 'Read the ads file', actionId: ARTIFACT_GET_ACTION_ID_V1,
+                input: { artifactId: { kind: 'input', name: 'file' }, revision: { kind: 'input', name: 'edition' } } },
+            { kind: 'step', id: 'compare', name: 'Compare the costs', document: { text: 'Compare them', references: [], attachments: [] },
+                input: [{ kind: 'result', producer: { blockId: 'read-ads', scope: { kind: 'current' } }, path: [] }], result: { kind: 'text' } }],
+        });
         const admitted = await materializeWorkflowAcceptedSnapshotV1({
-            definition: createWorkflowDefinitionFixture(definition),
+            definition,
             admission: { kind: 'user' },
             ingressContext: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
             effects: {

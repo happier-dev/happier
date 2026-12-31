@@ -3,7 +3,7 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
-import { materializeWorkflowAcceptedSnapshotV1, preparePrivateWorkflowRunStartV1 } from '@happier-dev/protocol/workflows';
+import { materializeWorkflowAcceptedSnapshotV1, preparePrivateWorkflowRunStartV1, WorkflowRunAcceptedContextV1Schema } from '@happier-dev/protocol/workflows';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { CREW_UPDATE_ACTION_ID_V1, CREW_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
@@ -3917,7 +3917,13 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     };
     const accepted = await materializeWorkflowAcceptedSnapshotV1(original);
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
-    const review = preparePrivateWorkflowRunStartV1({ definition: accepted.snapshot.authoredDefinition, acceptedContext: accepted.snapshot });
+    const { authoredDefinition, startedBy, source, inputs, machineId, executionTarget,
+      workspaceTarget, materializedLeaves, frozenChildren } = accepted.snapshot;
+    const acceptedContext = WorkflowRunAcceptedContextV1Schema.parse({
+      startedBy, source, inputs, machineId, executionTarget, workspaceTarget, materializedLeaves, frozenChildren,
+      origin: { kind: 'direct' },
+    });
+    const review = preparePrivateWorkflowRunStartV1({ definition: authoredDefinition, acceptedContext });
     expect(review).toMatchObject({ kind: 'ready', omittedBlockIds: ['publish'],
       prepared: { source: { frozenChildren: { [childRef]: { blocks: [{ id: 'read-november' }, { id: 'check' }] } } } } });
     if (review.kind !== 'ready' || !review.acceptedFileEditions[0]) throw new Error('expected retained edition review');
@@ -3941,7 +3947,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     });
     expect(requests.splice(0)).toEqual(['/v1/artifacts/shared', '/v1/artifacts/shared/revisions/1']);
     const replacement = preparePrivateWorkflowRunStartV1({
-      definition: accepted.snapshot.authoredDefinition, acceptedContext: accepted.snapshot,
+      definition: authoredDefinition, acceptedContext,
       artifactReplacements: { [sourceKey]: { [blockId]: chosen } },
     });
     if (replacement.kind !== 'ready') throw new Error('expected replaced edition review');
