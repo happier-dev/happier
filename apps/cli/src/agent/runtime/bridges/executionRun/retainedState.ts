@@ -87,6 +87,7 @@ const RetainedRunStateSchema = z.strictObject({
     tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
     actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
     workPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),
+    workLimitedBySender: z.optional(z.literal(true)),
     modelId: z.optional(z.string()), modelSelection: z.optional(PersonalSessionModelRefSchema),
     teamCredentialModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
     sessionConfigOptionOverrides: z.optional(AcpConfigOptionOverridesV1Schema),

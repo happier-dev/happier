@@ -65,6 +65,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     actionRequestId?: string;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     effectiveCallerPermissionMode?: string;
+    senderLimits?: import('../executionRunHostRuntime').ExecutionRunNativeInputContext['senderLimits'];
     workflowObservationSink?: ExecutionRunWorkflowObservationSink;
   }>;
   interruptedInputIds?: readonly string[];
@@ -184,10 +185,11 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       : { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
   };
 
-  const { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode } = args.params;
-  const inputContext = causalPermissionAuthority || actionRequestAttributionV1 || effectiveCallerPermissionMode !== undefined
+  const { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode, senderLimits } = args.params;
+  const inputContext = causalPermissionAuthority || actionRequestAttributionV1 || senderLimits || effectiveCallerPermissionMode !== undefined
     ? { ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
         ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+        ...(senderLimits ? { senderLimits } : {}),
         ...(effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode } : {}) }
     : undefined;
   const dispatchTarget = { runs: args.runs, runId: args.runId, backend: ctrl2.backend };

@@ -6,6 +6,7 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { createHelperQuietDeadline, type HelperQuietEvidence } from '@/agent/runtime/session/activity/helperQuietDeadline';
 import { composeExecutionRunQuietWorkerUpdate } from './executionRunWorkerUpdate';
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -606,6 +607,7 @@ type ExecutionRunTurnInput = Readonly<{
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   actionRequestId?: string;
   effectiveCallerPermissionMode?: string;
+  senderLimits?: ExecutionRunNativeInputContext['senderLimits'];
   signal?: AbortSignal;
   permissionRequestStore?: ExecutionRunPermissionRequestStore;
   workflowObservationSink?: ExecutionRunWorkflowObservationSink;
@@ -617,7 +619,6 @@ type ExecutionRunTurnInput = Readonly<{
     input: ExecutionRunAdmittedPendingInputV1;
     acceptance: Promise<DurableProviderInputAcceptanceV1>;
     observe: (outcome: SessionProviderInputOutcome) => void;
-    senderLimits?: ExecutionRunNativeInputContext['senderLimits'];
   }>;
 }>;
 type InterruptedInputContinuation = 'resume' | 'restart_input';
@@ -4412,7 +4413,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           } : undefined;
           this.takenWorkerUpdateWakes.add(input.localId);
           try {
-            await this.enqueueExecutionRunReturn(session.enqueueSessionUserMessageWithDisposition.bind(session), route.recipient.runId, route.delivery, input, returnedAnswer);
+            await this.enqueueExecutionRunReturn(session.enqueueSessionUserMessageWithDisposition.bind(session), route.recipient.runId, route.delivery, input, returnedAnswer, source);
           } finally {
             this.takenWorkerUpdateWakes.delete(input.localId);
           }
@@ -4469,15 +4470,34 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ?? run.nativeRequester?.requester.accountId ?? run.launch?.actionRequestAttributionV1?.requester?.accountId;
   }
 
+  /** A Run goes on with its own work after a helper reports. Another person's, an outside or a limited request to the helper keeps the helper's limit. */
+  private readReturnPermissionCeiling(runId: string, input: RetainedExecutionRunWorkerUpdate, source: ExecutionRunState | undefined) {
+    // A message to the helper may be admitted for more than the helper itself may do.
+    const helper = source && input.causalPermissionAuthority
+      ? narrowWorkAuthority(input.causalPermissionAuthority, source.permissionMode) : input.causalPermissionAuthority;
+    const run = this.runs.get(runId);
+    const asked = input.actionRequestAttributionV1;
+    const started = run?.launch?.actionRequestAttributionV1;
+    // Two requests from people Home can't name are the same person's only when they are the same request.
+    if (!run || !source || source.launch?.workLimitedBySender || asked?.requester?.accountId !== started?.requester?.accountId
+      || (asked?.fromAnotherPerson || started?.fromAnotherPerson) && asked?.requestRef !== started?.requestRef) {
+      return helper?.admittedPermissionCeiling;
+    }
+    const own = readExecutionRunWorkAuthority(run, run.launch?.workPermissionAuthority);
+    return isDeepStrictEqual(withWorkSource(own, helper?.sourceAuthority), own)
+      ? own.admittedPermissionCeiling : helper?.admittedPermissionCeiling;
+  }
+
   private async enqueueExecutionRunReturn(
     enqueue: NonNullable<NonNullable<ExecutionRunHostBridge['sessionInteractionHost']>['session']['enqueueSessionUserMessageWithDisposition']>,
     runId: string,
     requestedAction: PendingMessageRequestedActionV1,
     input: RetainedExecutionRunWorkerUpdate,
     returnedAnswer: SessionInputReturnedAnswerV1 | undefined,
+    source: ExecutionRunState | undefined,
   ): Promise<void> {
     const admission = buildTrustedHostSessionInputAdmissionV1(null, input.actionRequestAttributionV1,
-      input.causalPermissionAuthority?.admittedPermissionCeiling);
+      this.readReturnPermissionCeiling(runId, input, source));
     const result = await enqueue({
       localId: input.localId,
       text: renderWorkerUpdatePromptBlockV1(input.update),
@@ -5757,7 +5777,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ...(resumedRun.profileSourceCustody ? { profileSourceCustody: resumedRun.profileSourceCustody } : {}),
             resumeHandle: resumedRun.resumeHandle,
           },
-          initialSenderLimits: params.pendingInput?.senderLimits,
+          initialSenderLimits: params.senderLimits,
           initialInputAdmission: {
             requestLocalId: params.requestLocalId,
             resolve: resolveAdmission,
@@ -6210,13 +6230,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return run ? refuseExecutionRunInputOutsideTokenLimits(run, input.inputAdmissionReceipt) : null;
   }
 
-  /** Only the Run's verified starter uses its permission for direct input. */
+  /** The Run's verified starter uses its permission for direct input. A helper's returned answer goes on with the Run's own work. */
   private readRunStarterPermissionCeiling(
     runId: string,
     request: SessionInputRequest,
     receipt: SessionInputAdmissionReceiptV1,
   ) {
     const run = this.runs.get(runId);
+    // Home verified that this computer returned the answer. The request itself still names the lower limit.
+    const returned = receipt.issuer === 'authenticatedMachine' ? receipt.startedWorkReturn : undefined;
+    if (run && returned?.kind === 'execution_run' && returned.sessionId === run.sessionId) {
+      return readExecutionRunWorkAuthority(run, run.launch?.workPermissionAuthority).admittedPermissionCeiling;
+    }
     if (!run?.personStarterAccountId
       || (receipt.issuer !== 'authenticatedAccount' && receipt.issuer !== 'authenticatedMachine')
       || receipt.verifiedPresentUser !== true || receipt.sessionRelationship !== 'owner'
@@ -6331,8 +6356,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ...(structuredInput ? { structuredInput } : {}),
             ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
             requestedBy: input.actionRequestAttributionV1 ?? 'not_named',
-            pendingInput: { input, acceptance, observe: outcome => observe(outcome),
-              senderLimits: input.inputAdmissionReceipt?.callerInputConstraints },
+            senderLimits: input.inputAdmissionReceipt?.callerInputConstraints,
+            pendingInput: { input, acceptance, observe: outcome => observe(outcome) },
           });
           if (!result.ok) return { status: 'rejected_before_effect',
             reason: result.errorCode === 'session_input_cancelled' ? 'host_retired_before_dispatch' : 'provider_unavailable_before_acceptance',

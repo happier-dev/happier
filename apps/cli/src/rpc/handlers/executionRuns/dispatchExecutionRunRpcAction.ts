@@ -1493,6 +1493,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ...(actionOptions?.effectiveCallerPermissionMode !== undefined
           ? { effectiveCallerPermissionMode: actionOptions.effectiveCallerPermissionMode }
           : {}),
+        ...(caller?.callerInputConstraints ? { senderLimits: caller.callerInputConstraints } : {}),
         ...(actionOptions?.signal ? { signal: actionOptions.signal } : {}),
         ...(permissionRequestStore ? { permissionRequestStore } : {}),
         ...(workflowObservationSink ? { workflowObservationSink } : {}),

@@ -12,7 +12,7 @@ import { deriveSessionInputActionRequestAttributionV1, readAccountChangeRefusalV
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createNativeAgentSessionOperations, type NativeAgentNewTurnAdmissionWitness } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { SESSION_MCP_BEARER_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
@@ -170,7 +170,7 @@ const openSessionAgent = async ({ session, directory, credentials, agentIdentity
 /** Every Run's Agent does this with the tools it was given, then finishes. */
 const serveRunAgents = (
   fixture: Fixture,
-  work: (tools: Client, opened: AgentSessionOpenRequest, context: AgentSessionRuntimeContext) => Promise<void>,
+  work: (tools: Client, opened: AgentSessionOpenRequest, context: AgentSessionRuntimeContext, turn: Readonly<{ wokenByHelper: boolean }>) => Promise<void>,
   answer: object = { summary: 'Done.', deliverables: [] },
 ) => {
   const failures: unknown[] = [];
@@ -191,7 +191,7 @@ const serveRunAgents = (
           if (!bridge || !('command' in bridge)) throw new Error(`Missing Run tools: ${JSON.stringify(opened.mcpServers)}`);
           const tools = await connectSessionMcpClient({ ...await readSessionMcpContextFromEnvironment(bridge.env ?? {}),
             bearerToken: bridge.env?.[SESSION_MCP_BEARER_ENV] });
-          try { await work(tools.client, opened, context); }
+          try { await work(tools.client, opened, context, { wokenByHelper: request.input.text?.includes('<worker_update>') === true }); }
           finally { await tools.close(); }
         })().catch(error => { failures.push(error); }).finally(() => {
           emit({ kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify(answer) });
@@ -440,6 +440,15 @@ it('gives both ways of starting a Crew subagent the tools its Preset or custom r
   });
 }, 120_000);
 
+/** A Run's Agent still works while its helpers finish, so each answer waits for the Run's own next turn. */
+const waitForReturnedAnswers = async (started: readonly Awaited<ReturnType<typeof call>>[]) => {
+  const runIds = started.map(reply => ExecutionRunStartResponseSchema.parse(JSON.parse(reply.text)).runId);
+  await vi.waitFor(async () => {
+    for (const runId of runIds) expect((await readRetainedExecutionRunRecord(runId))?.state.status).toBe('succeeded');
+    expect((await readPendingExecutionRunWorkerUpdates()).filter(row => runIds.includes(row.update.workerId))).toEqual([]);
+  }, { timeout: 60_000, interval: 200 });
+};
+
 it.each([
   { sender: 'a guest', accountId: 'guest', refused: true },
   { sender: 'the owner', accountId: 'alice', refused: false },
@@ -447,39 +456,48 @@ it.each([
   await withAdmittedSessionRun({ resume: true, accountSettings: { workDepthLimit: 2 }, tools: accountTools,
     parentMetadata: { machineId: 'admitted-machine' }, registerHomeRoutes, async run(fixture) {
     const parent = await openSessionAgent(fixture, accountId);
-    // The first Run starts two more; theirs would pass the depth limit.
-    const runs: { depth: number; model: string | null | undefined; replies: Awaited<ReturnType<typeof call>>[]; children: Awaited<ReturnType<typeof call>>[] }[] = [];
+    // The first Run starts two helpers; theirs would pass the depth limit. The first answer wakes it, and it starts one more.
+    type Turn = { turn: 'starter' | 'helper' | 'woken'; model: string | null | undefined; replies: Awaited<ReturnType<typeof call>>[]; children: Awaited<ReturnType<typeof call>>[] };
+    const runs: Turn[] = [];
+    const turnsOf = (turn: Turn['turn']) => runs.filter(run => run.turn === turn);
     const start = { intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, instructions: 'Tidy the Account.',
       permissionMode: 'yolo', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
-    const failures = serveRunAgents(fixture, async (tools, opened) => {
-      const run: (typeof runs)[number] = { depth: runs.length, model: opened.configuration?.model.value, replies: [], children: [] };
-      if (run.depth > 2) return;
+    const failures = serveRunAgents(fixture, async (tools, opened, _context, { wokenByHelper }) => {
+      const run: Turn = { turn: wokenByHelper ? 'woken' : runs.length === 0 ? 'starter' : 'helper',
+        model: opened.configuration?.model.value, replies: [], children: [] };
+      const wokenBefore = turnsOf('woken').length > 0;
       runs.push(run);
       for (const [actionId, input] of accountChanges) run.replies.push(await call(tools, actionId, input));
-      for (const choice of run.depth === 0 ? [{}, { modelId: 'chosen-model' }] : [{}]) {
+      for (const choice of run.turn === 'starter' ? [{}, { modelId: 'chosen-model' }] : run.turn === 'woken' && wokenBefore ? [] : [{}]) {
         run.children.push(await call(tools, 'execution.run.start', { ...start, ...choice }));
       }
+      if (run.turn !== 'helper') await waitForReturnedAnswers(run.children.filter(child => !child.isError));
     });
     try {
       const started = await call(parent.client, 'execution.run.start', { ...start, modelId: 'run-model' });
       expect(started, JSON.stringify([started.text, fixture.readHomeBoundary(), fixture.daemonObservations])).toMatchObject({ isError: false });
-      await vi.waitFor(() => { expect([failures, runs.map(run => run.children.map(child => child.isError ? child.text : 'started'))])
-        .toEqual([[], [['started', 'started'], [expect.stringContaining('work_depth_exceeded')], [expect.stringContaining('work_depth_exceeded')]]]); }, { timeout: 60_000 });
-      expect(runs.map(run => run.model).sort()).toEqual(['chosen-model', 'run-model', 'run-model']);
+      const childrenOf = (turn: Turn['turn']) => turnsOf(turn).map(run => run.children.map(child => child.isError ? child.text : 'started'));
+      const pastDepth = [expect.stringContaining('work_depth_exceeded')];
+      await vi.waitFor(() => { expect([failures, childrenOf('starter'), childrenOf('helper'), childrenOf('woken').flat()])
+        .toEqual([[], [['started', 'started']], [pastDepth, pastDepth, pastDepth], ['started']]); }, { timeout: 120_000 });
+      await vi.waitFor(() => expect(runs.map(run => run.replies.length)).toEqual(runs.map(() => accountChanges.length)), { timeout: 20_000 });
+      expect(turnsOf('helper').map(run => run.model).sort()).toEqual(['chosen-model', 'run-model', 'run-model']);
+      expect(new Set([...turnsOf('starter'), ...turnsOf('woken')].map(run => run.model))).toEqual(new Set(['run-model']));
       const refusal = expect.objectContaining({ isError: true, text: expect.stringContaining('Ask the Session owner to send this request') });
       for (const run of runs) {
-        expect.soft(run.replies, `depth ${run.depth}`).toEqual(accountChanges.map(() => refused ? refusal : expect.not.objectContaining({
+        expect.soft(run.replies, run.turn).toEqual(accountChanges.map(() => refused ? refusal : expect.not.objectContaining({
           text: expect.stringContaining('Ask the Session owner to send this request') })));
       }
       // Reopening a Run after a restart reads its stored start.
-      for (const reply of [started, ...runs[0]!.children]) {
+      for (const [reply, depth] of [[started, 1], ...[...turnsOf('starter'), ...turnsOf('woken')]
+        .flatMap(run => run.children.map(child => [child, 2] as const))] as const) {
         const { runId } = JSON.parse(reply.text) as { runId: string };
-        expect.soft((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ launch: {
-          actionRequestAttributionV1: { requester: { accountId } } } });
+        expect.soft((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ depth, launch: {
+          actionRequestAttributionV1: { requester: { accountId } }, workPermissionAuthority: { admittedPermissionCeiling: 'yolo' } } });
       }
     } finally { await parent.close(); }
   } });
-}, 120_000);
+}, 200_000);
 
 /** The daemon's side of starting a Session: it asks the caller's own host over the private RPC. Only that socket and the launch are replaced. */
 const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][]):
@@ -511,6 +529,7 @@ const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<Ac
 const startFromRun = async (caller: Readonly<Record<string, unknown>>,
   readRoads: (fixture: Fixture, start: Readonly<Record<string, unknown>>) => readonly (readonly [string, unknown])[]) => {
   const opened: AgentSessionOpenRequest['configuration'][] = [];
+  const woken: AgentSessionOpenRequest['configuration'][] = [];
   const spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][] = [];
   let fixture!: Fixture;
   const setup = { kind: 'custom' as const, setup: SessionSetupBodyV1Schema.parse({}) };
@@ -528,7 +547,9 @@ const startFromRun = async (caller: Readonly<Record<string, unknown>>,
       permissionMode: 'yolo', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
     const roads = readRoads(fixture, start);
     const replies: Awaited<ReturnType<typeof call>>[] = [];
-    const failures = serveRunAgents(fixture, async (tools, request) => {
+    const failures = serveRunAgents(fixture, async (tools, request, _context, { wokenByHelper }) => {
+      // A helper's answer opens another turn of the Run that started it.
+      if (wokenByHelper) { woken.push(request.configuration); return; }
       opened.push(request.configuration);
       if (opened.length === 1) for (const [actionId, input] of roads) replies.push(await call(tools, actionId, input));
     });
@@ -539,6 +560,7 @@ const startFromRun = async (caller: Readonly<Record<string, unknown>>,
         .toEqual([[], roads.map(() => 'started'), 1 + roads.length]); }, { timeout: 150_000 });
     } finally { await parent.close(); }
   } });
+  expect(woken).toEqual(woken.map(() => opened[0]));
   return { own: opened[0], runs: opened.slice(1), sessions: spawned };
 };
 

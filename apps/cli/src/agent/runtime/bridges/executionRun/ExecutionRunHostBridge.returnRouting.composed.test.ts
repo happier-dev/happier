@@ -1,10 +1,13 @@
 import { expect, it, vi } from 'vitest';
 
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -167,6 +170,146 @@ it.each(['surviving', 'other requester', 'stopped'] as const)('settles a grandch
         }
         expect(oldest.inputs.every(input => !JSON.stringify(input).includes('Answer from the outside source'))).toBe(true);
       }
+    },
+  });
+}, 60_000);
+
+const owner = { person: 'the owner', accountId: undefined, permissionMode: 'yolo', kept: 'yolo', helperFor: undefined, writtenBy: undefined } as const;
+const guest = { person: 'a guest', accountId: 'guest', permissionMode: 'workspace_write', kept: 'safe-yolo', helperFor: undefined, writtenBy: undefined } as const;
+it.each([
+  ...[owner, guest].flatMap(who => [
+    { ...who, runClass: 'bounded', restart: false } as const,
+    { ...who, runClass: 'bounded', restart: true } as const,
+    // Its first message waits in the Session's queue, so the Session's default mode limits every turn from the first on.
+    { ...who, kept: 'default', runClass: 'long_lived', restart: false } as const,
+  ]),
+  // Another person's later message to the helper keeps the helper's own limit.
+  { ...owner, kept: 'read-only', runClass: 'bounded', restart: false, helperFor: 'guest' } as const,
+  // A message from somebody Home can't name isn't the unnamed owner's.
+  { ...owner, person: 'an unnamed owner', kept: 'read-only', runClass: 'bounded', restart: false, helperFor: undefined, writtenBy: 'embed visitor' } as const,
+  { ...owner, person: 'an unnamed owner', kept: 'read-only', runClass: 'bounded', restart: true, helperFor: undefined, writtenBy: 'embed visitor' } as const,
+  { ...owner, kept: 'read-only', runClass: 'bounded', restart: false, helperFor: undefined, writtenBy: 'limited token' } as const,
+  { ...owner, kept: 'read-only', runClass: 'bounded', restart: true, helperFor: undefined, writtenBy: 'limited token' } as const,
+  // The owner's own message to the helper leaves the starter's permission alone.
+  { ...owner, runClass: 'bounded', restart: false, helperFor: undefined, writtenBy: 'owner' } as const,
+])('a $runClass Run of $person keeps $kept when its read-only helper answers (host restart: $restart, helper continued by: $helperFor, written to by: $writtenBy)', async ({
+  person, accountId, permissionMode, kept, runClass, restart, helperFor, writtenBy,
+}) => {
+  await withAdmittedSessionRun({ directOwner: true, parentActive: true, resume: true,
+    ...(writtenBy === 'embed visitor' ? { runPendingSender: writtenBy } : {}),
+    ...(writtenBy === 'limited token' ? { runPendingLimits: { models: null, permissionModes: ['read-only'] } } : {}),
+    run: async fixture => {
+      const agent = createNativeSessionBoundary(() => 'starter');
+      const helper = createNativeSessionBoundary(() => 'helper');
+      fixture.nativeOpen.mockImplementationOnce(agent.open).mockImplementationOnce(helper.open).mockImplementation(agent.open);
+      const { session } = fixture;
+      let bridge = fixture.bridge!;
+      session['executionRunPendingTargetListeners'].clear();
+      const named = (requester: string | undefined = accountId) => person === 'an unnamed owner'
+        ? { requesterWorkAttributionV1: requesterFor(fixture).requesterWorkAttributionV1 }
+        : { ...requesterFor(fixture), actionRequestAttributionV1: requesterFor(fixture, requester).actionRequestAttributionV1 };
+      const starter = await fixture.start({ ...named(), launchOrigin: { kind: 'session', sessionId: session.sessionId },
+        permissionMode, retentionPolicy: 'resumable', runClass, ioMode: runClass === 'bounded' ? 'request_response' : 'streaming' });
+      const notice = async (count: number) => vi.waitFor(async () => {
+        session['notifyExecutionRunPendingTarget'](starter.runId);
+        await bridge.reconcilePendingExecutionRunTarget(starter.runId);
+        expect(agent.inputs).toHaveLength(count);
+      }, { timeout: 15_000 });
+      await notice(1);
+      const depth = bridge.get(starter.runId)?.depth;
+      const producer = await fixture.start({ ...named(helperFor), workerUpdateParentRunId: starter.runId });
+      await vi.waitFor(() => expect(helper.inputs).toHaveLength(1), { timeout: 10_000 });
+      agent.complete(JSON.stringify({ summary: 'Started a helper.', deliverables: [] }));
+      if (runClass === 'bounded') {
+        await bridge.waitForTerminal(starter.runId);
+        await agent.whenDisposed();
+      }
+      if (writtenBy) {
+        const response = await fetch(`${fixture.serverHttpBaseUrl}/v2/sessions/${session.sessionId}/execution-runs/${producer.runId}/pending`, {
+          method: 'POST', headers: { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ v: 1, localId: 'to-helper', targetMachineId: fixture.requesterWorkAttributionV1.machineId,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Look once more.' },
+              meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }),
+        });
+        expect(response.status, await response.text()).toBe(200);
+        helper.complete(JSON.stringify({ summary: 'A first look', deliverables: [] }));
+        await vi.waitFor(() => {
+          session['notifyExecutionRunPendingTarget'](producer.runId);
+          expect(helper.inputs.at(-1)?.input.text).toContain('Look once more.');
+        }, { timeout: 15_000 });
+      }
+      helper.complete(JSON.stringify({ summary: 'The helper is done', deliverables: [] }));
+      await bridge.waitForTerminal(producer.runId);
+      if (restart) {
+        bridge = await fixture.restartRunHost();
+        await bridge.recoverRetainedRuns();
+      }
+      await notice(2);
+      const woken = agent.inputs.at(-1);
+      expect(woken?.input.text).toContain('The helper is done');
+      expect(woken?.causalPermissionAuthority).toEqual({ kind: 'admittedSessionInputV1', admittedPermissionCeiling: kept });
+      if (!helperFor && (!writtenBy || writtenBy === 'owner')) expect(woken?.causalPermissionAuthority).toEqual(agent.inputs[0]?.causalPermissionAuthority);
+      const requester = writtenBy === 'embed visitor' ? null
+        : { accountId: helperFor ?? accountId ?? fixture.requesterWorkAttributionV1.accountId };
+      await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(starter.runId))?.state).toMatchObject({
+        depth, launch: { actionRequestAttributionV1: { requester },
+          workPermissionAuthority: { admittedPermissionCeiling: kept } },
+      }), { timeout: 10_000 });
+      agent.complete(JSON.stringify({ summary: 'Read the answer.', deliverables: [] }));
+    },
+  });
+}, 60_000);
+
+it('keeps the read-only limit of a token that goes on with a finished helper', async () => {
+  await withAdmittedSessionRun({ directOwner: true, parentActive: true, resume: true,
+    run: async fixture => {
+      const agent = createNativeSessionBoundary(() => 'starter');
+      const helper = createNativeSessionBoundary(() => 'helper');
+      fixture.nativeOpen.mockImplementationOnce(agent.open).mockImplementationOnce(helper.open)
+        .mockImplementationOnce(agent.open).mockImplementationOnce(helper.open).mockImplementation(agent.open);
+      const { session } = fixture;
+      const bridge = fixture.bridge!;
+      const { sessionId } = session;
+      const runtimeAccountId = fixture.requesterWorkAttributionV1.accountId;
+      session['executionRunPendingTargetListeners'].clear();
+      const done = JSON.stringify({ summary: 'Done.', deliverables: [] });
+      const starter = await fixture.start({ ...requesterFor(fixture), launchOrigin: { kind: 'session', sessionId },
+        permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' });
+      const wokenWith = async (count: number, ceiling: string) => {
+        await vi.waitFor(async () => {
+          session['notifyExecutionRunPendingTarget'](starter.runId);
+          await bridge.reconcilePendingExecutionRunTarget(starter.runId);
+          expect(agent.inputs).toHaveLength(count);
+        }, { timeout: 15_000 });
+        expect(agent.inputs.at(-1)?.causalPermissionAuthority).toEqual({ kind: 'admittedSessionInputV1', admittedPermissionCeiling: ceiling });
+      };
+      await wokenWith(1, 'yolo');
+      const producer = await fixture.start({ ...requesterFor(fixture), workerUpdateParentRunId: starter.runId,
+        retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' });
+      await vi.waitFor(() => expect(helper.inputs).toHaveLength(1), { timeout: 10_000 });
+      agent.complete(done);
+      await bridge.waitForTerminal(starter.runId);
+      helper.complete(done);
+      await bridge.waitForTerminal(producer.runId);
+      await wokenWith(2, 'yolo');
+      agent.complete(done);
+      await bridge.waitForTerminal(starter.runId);
+
+      const actions = createExecutionRunRpcActionExecutor({ manager: bridge, isExecutionRunsEnabled: () => true,
+        context: { cwd: fixture.directory, sessionId, ...fixture.requesterWorkAttributionV1, runtimeAccountId,
+          readRequesterWorkAttributionV1: async () => fixture.requesterWorkAttributionV1 },
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }) });
+      const sent = await actions.execute('execution.run.send', { sessionId, runId: producer.runId, message: 'Look once more.',
+        resume: true, localInputId: 'token-input' }, { surface: 'rpc', authority: 'present_user', runtimeAccountId,
+        callerInputConstraints: { models: null, permissionModes: ['read-only'] },
+        rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(helper.inputs).toHaveLength(2), { timeout: 10_000 });
+      expect(JSON.stringify(bridge.getPublic(producer.runId))).not.toContain('workLimitedBySender');
+      helper.complete(done);
+      await bridge.waitForTerminal(producer.runId);
+      await wokenWith(3, 'read-only');
+      agent.complete(done);
     },
   });
 }, 60_000);

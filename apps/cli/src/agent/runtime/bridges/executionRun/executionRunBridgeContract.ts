@@ -147,6 +147,7 @@ export interface ExecutionRunHostBridgeContract {
       structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
       effectiveCallerPermissionMode?: string;
+      senderLimits?: import('./executionRunHostRuntime').ExecutionRunNativeInputContext['senderLimits'];
       signal?: AbortSignal;
       /** State admitted for this call by the request scope reader. */
       admittedRun?: ExecutionRunState;
