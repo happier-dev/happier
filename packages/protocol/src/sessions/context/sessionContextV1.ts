@@ -2,7 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { applyPromptStackIntentV1, PromptStackEntryV1Schema, PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema, type PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
-import { PromptDocArtifactRefV1Schema, PromptArtifactRefV1Schema, type PromptArtifactRefV1 } from '../../prompts/library/promptArtifactRefsV1.js';
+import { PromptDocArtifactRefV1Schema, PromptArtifactRefV1Schema, type PromptArtifactRefV1, type PromptDocArtifactRefV1 } from '../../prompts/library/promptArtifactRefsV1.js';
 import { readSessionBotV1 } from '../identity/sessionBotV1.js';
 import { assertPromptStackArtifactHeaderV1, PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
 import type { PromptStackSystemAppendInputV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
@@ -16,7 +16,26 @@ export const SessionPromptStackV1Schema = lazyZodSchema(() => z.array(SessionPro
   z.refine((entries) => new Set(entries.map((entry) => entry.id)).size === entries.length, { message: 'Duplicate context entry id' }),
   z.refine((entries) => entries.filter(entry => entry.plan === true).length <= 1, { message: 'Multiple Plan entries' }),
 ));
+export const SESSION_MEMORY_ENTRY_ID_V1 = 'session.memory';
 export const SessionPromptStackV1StoredSchema = createStoredReadSchema(SessionPromptStackV1Schema);
+
+export type BotSessionMemoryAttachmentV1 =
+  | Readonly<{ kind: 'new' | 'not_bot' | 'invalid_context' }>
+  | Readonly<{ kind: 'attached'; ref: PromptDocArtifactRefV1 }>;
+
+/** The Bot's exact Memory attachment. Other Docs in the stack never serve as its writable Memory. */
+export function readBotSessionMemoryAttachmentV1(metadata: Readonly<Record<string, unknown>> | null): BotSessionMemoryAttachmentV1 {
+  const work = metadata?.work;
+  const fields = work && typeof work === 'object' && !Array.isArray(work) ? work : {};
+  if (!readSessionBotV1(metadata?.bot ?? ('bot' in fields ? fields.bot : undefined))) return { kind: 'not_bot' };
+  const stack = SessionPromptStackV1StoredSchema.safeParse('promptStack' in fields ? fields.promptStack : []);
+  if (!stack.success) return { kind: 'invalid_context' };
+  const attachment = stack.data.find(entry => entry.id === SESSION_MEMORY_ENTRY_ID_V1);
+  if (!attachment) return { kind: 'new' };
+  if (attachment.ref.kind !== 'doc') return { kind: 'invalid_context' };
+  return { kind: 'attached', ref: { ...attachment.ref, kind: 'doc' } };
+}
+
 /** Ingress can replay drafts that still carry the retired library-item mark. */
 export const SessionPromptStackV1IngressSchema = lazyZodSchema(() => z.pipe(z.transform((raw: unknown) =>
   Array.isArray(raw) ? raw.map(entry => {

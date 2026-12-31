@@ -1,3 +1,5 @@
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 
 import type { SessionTranscriptActions } from '@/components/sessions/transcript/source/types';
@@ -60,6 +62,11 @@ export async function sendQuestionAnswer(input: Readonly<{
     requestKey: string;
     liveQuestionAnswer?: true;
     onAccepted: () => void;
+    /** One explicit retention intent. Settlement is independent of the admitted answer. */
+    remember?: Readonly<{
+        save: () => Promise<ActionExecuteResult>;
+        onSettled: (result: ActionExecuteResult) => void;
+    }>;
     reportFailure?: (error: unknown) => void;
 }>): Promise<GroupedQuestionResult> {
     const { request, payload } = input;
@@ -78,5 +85,19 @@ export async function sendQuestionAnswer(input: Readonly<{
         return readQuestionSendFailure(error, input.requestKey, input.reportFailure);
     }
     input.onAccepted();
+    // Secret questions only go through the live answer transport.
+    if (input.remember && !input.liveQuestionAnswer) {
+        let result: ActionExecuteResult;
+        try {
+            result = await input.remember.save();
+        } catch (error) {
+            result = { ok: false, ...normalizeActionExecutorThrownError(error) };
+        }
+        try {
+            input.remember.onSettled(result);
+        } catch {
+            // A presentation error cannot turn an already accepted answer into a failed send.
+        }
+    }
     return outcome === 'waiting' ? 'waiting' : 'sent';
 }

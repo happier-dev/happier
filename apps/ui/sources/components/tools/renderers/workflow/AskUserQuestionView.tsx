@@ -37,6 +37,11 @@ import { ReadyQuestionEntry, useQuestionFootNote, useQuestionSendGroup, WaitingQ
 import { watchQuestionWithdrawal } from './watchQuestionWithdrawal';
 import { areAllQuestionsAnswered, buildQuestionFormAnswers, editFreeformAnswer, resolveFreeformAnswer } from './questionAnswers';
 import { describeQuestionResponseFailure, questionHandoverClaim, readQuestionSendFailure, sendQuestionAnswer } from './sendQuestionAnswer';
+import {
+    botQuestionMemory, readBotQuestionMemoryDestination, type BotQuestionMemoryDecision,
+    useBotQuestionMemory, type RememberQuestionAnswer,
+} from './botQuestionMemory';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjection';
@@ -76,6 +81,9 @@ import { useQuestionHelp } from '@/components/questions/askSomebody/useQuestionH
 import { QuestionAnswerPage, QuestionHeldAnswer, QuestionKeptPicture } from './QuestionAnswerMedia';
 import { QuestionFields, QuestionNoteField, QuestionOwnAnswerField, type OwnAnswerPlace } from './QuestionFields';
 import { TellLeadNote } from './TellLeadNote';
+import { readCompletedQuestionAnswer } from '@/activity/history/projectDecisionHistory';
+import type { QuestionCorrectionTarget } from '@/sync/ops/questionCorrection/questionCorrectionTypes';
+import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionQuestionHandoverV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { useAskUserQuestionAnsweredByLabel, useAskUserQuestionHandler } from './useAskUserQuestionHandler';
 import {
@@ -726,6 +734,34 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const ownAnswerFieldRef = React.useRef<React.ComponentRef<typeof QuestionOwnAnswerField>>(null);
     const [rememberOpen, setRememberOpen] = React.useState(false);
     const [remembered, setRemembered] = React.useState(false);
+    const memoryScope = accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null;
+    const memorySource = React.useMemo(() => (executionRun === undefined && questionV1?.lasting === true
+        && !containsSecret && memoryScope && sessionId && messageId ? { scope: memoryScope, sessionId, messageId } : null),
+        [executionRun, questionV1?.lasting, containsSecret, memoryScope, sessionId, messageId]);
+    const memoryDestination = React.useMemo(() => readBotQuestionMemoryDestination(memorySource ? ownerMetadata : null),
+        [memorySource, ownerMetadata]);
+    const correction = React.useMemo((): QuestionCorrectionTarget | null => {
+        if (!memorySource || !matchedCompletion || !tellLeadRequest || !toolCallId) return null;
+        const stopped = readSessionExplicitStopV1FromMetadata(ownerMetadata);
+        const { values, details } = readCompletedQuestionAnswer(matchedCompletion);
+        return {
+            kind: 'question', source: memorySource, questions,
+            occurrence: { ...memorySource.scope, sessionId: memorySource.sessionId, requestId: toolCallId,
+                ...pendingRequestOccurrenceFacts(tellLeadRequest) },
+            answer: values || details != null ? { values: values ?? undefined, details } : undefined,
+            askingSession: {
+                archivedAt, machineId: machineId ?? undefined,
+                canWrite: actions !== null && sourceInteraction.canSendMessages && interaction?.canSendMessages !== false,
+                workEnded: stopped != null && 'requestedAtMs' in stopped,
+            },
+        };
+    }, [memorySource, matchedCompletion, tellLeadRequest, toolCallId, ownerMetadata, questions, archivedAt, machineId, actions,
+        sourceInteraction.canSendMessages, interaction?.canSendMessages]);
+    const botMemory = useBotQuestionMemory(memorySource, memoryDestination,
+        submissionOutcome === 'answered' || tool.permission?.status === 'approved', correction);
+    const { state: botMemoryState, refresh: refreshBotMemory } = botMemory;
+    const hasBotMemory = memoryDestination.kind !== 'unavailable' || memoryDestination.reason !== 'not_bot';
+    const rememberedInCard = hasBotMemory ? botMemoryState.kind === 'saved' : remembered;
 
     const disabledMessage =
         resolvePermissionDisabledMessage(canApprovePermissions && waitsForMachine ? 'machineAway' : interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason);
@@ -771,7 +807,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         const { accountId } = accountScopeResolution.scope;
         return (withdraw: () => void) => watchQuestionWithdrawal({ serverId: home, sessionId }, accountId, request, withdraw);
     }, [grouped, source.serverId, sessionId, accountScopeResolution, request]);
-    const handleSubmit = React.useCallback(async (composerText?: string, detached = false): Promise<GroupedQuestionResult> => {
+    const handleSubmit = React.useCallback(async (composerText?: string, detached = false, remember?: Readonly<{
+        decision: BotQuestionMemoryDecision;
+        onSettled: (result: ActionExecuteResult) => void;
+    }>): Promise<GroupedQuestionResult> => {
         if ((!sessionId && executionRun === undefined) || !canInteract || !isEditor(detached)) return 'replaced';
         if (composerText !== undefined && !composerQuestion) return 'replaced';
         const answerForm = composerText !== undefined && composerQuestion
@@ -842,6 +881,16 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 ...(containsSecret ? { liveQuestionAnswer: true } : {}),
                 requestKey: answerRequestKey,
                 reportFailure: grouped ? undefined : error => reportQuestionResponseFailure(error, answerRequestKey),
+                ...(remember && memorySource ? { remember: {
+                    save: async () => {
+                        const reviewed = await botQuestionMemory.read(memorySource, memoryDestination);
+                        return botQuestionMemory.save(memorySource, reviewed, remember.decision);
+                    },
+                    onSettled: result => {
+                        refreshBotMemory();
+                        remember.onSettled(result);
+                    },
+                } } : {}),
                 onAccepted: () => markTranscriptPromptAnswered(source, toolCallId, {
                     ...pendingRequestOccurrenceFacts(request), accountId: requestAccountId, ...(grouped ? { moveOn: false } : {}),
                 }),
@@ -925,6 +974,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         updateForm,
         containsSecret,
         grouped,
+        memorySource,
+        memoryDestination,
+        refreshBotMemory,
     ]);
 
     const handleDismiss = React.useCallback(async () => {
@@ -1005,6 +1057,11 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         : null, [noteInFoot, form, canInteract, editForm, markPersonEdit]);
     // The tray's Send stands in its own foot, so the note goes there with it.
     useQuestionFootNote(dismissInBar ? noteField : null);
+
+    const rememberAnswer: RememberQuestionAnswer | undefined = memorySource && memoryDestination.kind !== 'unavailable' ? {
+        destination: memoryDestination,
+        send: (decision, onSettled) => handleSubmit(undefined, false, { decision, onSettled }),
+    } : undefined;
 
     if (questions.length === 0) return null;
 
@@ -1200,8 +1257,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                     testID="ask-user-question.remember"
                                     size="small"
                                     display="secondary"
-                                    title={remembered ? t('tools.askUserQuestion.remembered') : t('tools.askUserQuestion.rememberThis')}
-                                    disabled={remembered}
+                                    title={rememberedInCard ? t('tools.askUserQuestion.remembered') : t('tools.askUserQuestion.rememberThis')}
+                                    disabled={rememberedInCard}
                                     onPress={() => setRememberOpen(true)}
                                 />
                             </View>
@@ -1225,7 +1282,11 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                             seed={rememberSeed}
                             anchorRef={rememberAnchorRef}
                             onClose={() => setRememberOpen(false)}
-                            onSaved={() => { setRememberOpen(false); setRemembered(true); }}
+                            onSaved={() => {
+                                setRememberOpen(false);
+                                if (hasBotMemory) refreshBotMemory();
+                                else setRemembered(true);
+                            }}
                         />
                     ) : null}
                 </View>
@@ -1384,6 +1445,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         dismissAction: dismissInBar ? dismissAction : null,
                         sendLabel: submitLabel,
                         label: questions[0]?.question ?? '', send: handleSubmit,
+                        ...(rememberAnswer ? { remember: rememberAnswer } : {}),
                         ...(watchWithdrawal ? { watchWithdrawal, sendDetached: () => handleSubmit(undefined, true) } : {}),
                         ...(composerQuestion ? { replyFromComposer: handleSubmit } : {}),
                         moveOn: () => moveOnFromTranscriptAnswers(source) }} /> : null}

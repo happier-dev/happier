@@ -117,7 +117,7 @@ export type MemoryFactDraft = Readonly<{ text: string; expiresAtMs?: number; dup
 export type MemoryScopedFactDraft = MemoryFactDraft & Readonly<{
   topic?: string;
   /** Preserve the reviewed document when replaying a choice through its original Session or scope. */
-  reviewedTarget?: Readonly<{ ref: PromptDocArtifactRefV1; expectedRevision: MemoryDocumentRevision }>;
+  reviewedTarget?: Readonly<{ ref: PromptDocArtifactRefV1; expectedRevision: MemoryDocumentRevision }> | null;
 }>;
 
 /** Message menus and C1's answered lasting questions seed the same reviewed save input. */
@@ -171,11 +171,44 @@ export async function readMemoryDecisionTargets(serverId: string, signal?: Abort
   } finally { account.dispose(); }
 }
 
+export function createQuestionMemoryDocumentActions(run: typeof execute = execute) {
+  return {
+    read: (target: Pick<MemoryDocumentTarget, 'ref' | 'serverId' | 'accountId'>, signal?: AbortSignal) =>
+      run('memory.read', { ref: { ...target.ref, serverId: target.ref.serverId ?? target.serverId } },
+        target.serverId, signal, target.accountId),
+    saveDecisionInSession: (
+      target: Omit<MemorySessionTarget, 'expectedMetadataRevision'> & Readonly<{
+        expectedMetadataRevision?: number;
+        accountId?: string;
+      }>,
+      draft: MemoryScopedDecisionDraft & Readonly<{ expectedMemoryScope?: 'bot' }>,
+      signal?: AbortSignal,
+    ) => run('memory.decision.save', {
+      sessionRef: { serverId: target.serverId, sessionId: target.sessionId },
+      expectedMetadataRevision: target.expectedMetadataRevision,
+      ...draft,
+    }, target.serverId, signal, target.accountId),
+    update: (
+      target: MemoryDocumentTarget,
+      input: Readonly<{ factId: string; text: string; expiresAtMs?: number | null; duplicateChoice?: MemoryDuplicateChoiceV1 }>,
+      signal?: AbortSignal,
+    ) =>
+      run(
+        'memory.update',
+        { ...documentInput(target), ...input },
+        target.serverId,
+        signal,
+        target.accountId,
+      ),
+  };
+}
+
 /**
  * The memory surfaces' only writers: the public `memory.*` and Session context Actions. Work, the
  * Context pages and the topic page never write an Artifact body or Session metadata themselves.
  */
 export const memoryDocumentActions = {
+  ...createQuestionMemoryDocumentActions(),
   saveDecisionInScope: (
     target: MemoryScopeTargetV1,
     draft: MemoryScopedDecisionDraft,
@@ -187,15 +220,6 @@ export const memoryDocumentActions = {
     draft: MemoryDecisionDraft,
     signal?: AbortSignal,
   ) => execute('memory.decision.save', { ...documentInput(target), ...draft }, target.serverId, signal, target.accountId),
-  saveDecisionInSession: (
-    target: MemorySessionTarget,
-    draft: MemoryScopedDecisionDraft,
-    signal?: AbortSignal,
-  ) => execute('memory.decision.save', {
-    sessionRef: { serverId: target.serverId, sessionId: target.sessionId },
-    expectedMetadataRevision: target.expectedMetadataRevision,
-    ...draft,
-  }, target.serverId, signal),
   /** Account and Project Context use the same lazy memory Action without a Session. */
   rememberInScope: (
     target: MemoryScopeTargetV1,
@@ -230,18 +254,6 @@ export const memoryDocumentActions = {
       },
       target.serverId,
       signal,
-    ),
-  update: (
-    target: MemoryDocumentTarget,
-    input: Readonly<{ factId: string; text: string; expiresAtMs?: number | null; duplicateChoice?: MemoryDuplicateChoiceV1 }>,
-    signal?: AbortSignal,
-  ) =>
-    execute(
-      'memory.update',
-      { ...documentInput(target), ...input },
-      target.serverId,
-      signal,
-      target.accountId,
     ),
   restore: (
     target: MemoryDocumentTarget,

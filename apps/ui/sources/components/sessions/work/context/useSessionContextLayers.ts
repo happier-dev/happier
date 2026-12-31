@@ -5,6 +5,7 @@ import {
     readSessionMemoryEnabledV1,
     SessionDisabledInheritedEntryIdsV1Schema,
     SessionPromptStackV1Schema,
+    SESSION_MEMORY_ENTRY_ID_V1,
     type SessionPromptStackEntryV1,
 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -55,10 +56,10 @@ export type SessionContextLayers = Readonly<{
     sessionStackValid: boolean;
 }>;
 
-export const SESSION_MEMORY_ENTRY_ID = 'session.memory';
+export { SESSION_MEMORY_ENTRY_ID_V1 as SESSION_MEMORY_ENTRY_ID } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 
 export function findSessionMemoryEntry(rows: SessionContextLayers['session']): SessionContextRow | undefined {
-    return rows.find(row => row.entry.id === SESSION_MEMORY_ENTRY_ID);
+    return rows.find(row => row.entry.id === SESSION_MEMORY_ENTRY_ID_V1);
 }
 
 const StoredStack = createStoredReadSchema(SessionPromptStackV1Schema);

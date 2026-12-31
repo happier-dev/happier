@@ -11,6 +11,7 @@ import { Text } from '@/components/ui/text/Text';
 import { workTextStyle } from '@/components/work/workTextStyle';
 import type { QuestionAnswerFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import type { RememberQuestionAnswer } from './botQuestionMemory';
 
 /** `waiting`: the Home keeps the answer for the computer. The question itself says so, so no outcome repeats it. */
 export type GroupedQuestionResult = 'sent' | 'waiting' | 'replaced' | 'unconfirmed' | QuestionAnswerFailure;
@@ -22,6 +23,7 @@ type ReadyQuestion = Readonly<{
     sendLabel?: string;
     label: string;
     send: () => Promise<GroupedQuestionResult>;
+    remember?: RememberQuestionAnswer;
     sendDetached?: () => Promise<GroupedQuestionResult>;
     watchWithdrawal?: (withdraw: () => void) => () => void;
     replyFromComposer?: (text: string) => Promise<GroupedQuestionResult>;
@@ -231,6 +233,11 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
     ref.current = question;
     const { id, label, dismissAction, sendLabel } = question;
     const hasComposerReply = question.replyFromComposer !== undefined;
+    const remember = question.remember;
+    const rememberKind = remember?.destination.kind;
+    const rememberRef = remember?.destination.kind === 'attached' ? remember.destination.ref : null;
+    const rememberArtifactId = rememberRef?.artifactId;
+    const rememberHome = rememberRef?.serverId;
     React.useLayoutEffect(() => {
         if (!group) return;
         return group.register({ id, label, asker, dismissAction, sendLabel,
@@ -239,13 +246,23 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
                 ? ref.current.sendDetached?.() ?? Promise.resolve('replaced')
                 : Promise.resolve('replaced'),
             send: () => ref.current.id === id ? ref.current.send() : Promise.resolve('replaced'),
+            ...(rememberKind && (rememberKind === 'new' || rememberArtifactId) ? {
+                remember: {
+                    destination: rememberKind === 'attached' && rememberArtifactId
+                        ? { kind: 'attached', ref: { kind: 'doc', artifactId: rememberArtifactId, serverId: rememberHome } }
+                        : { kind: 'new' },
+                    send: (decision, onSettled) => ref.current.id === id
+                        ? ref.current.remember?.send(decision, onSettled) ?? Promise.resolve('replaced')
+                        : Promise.resolve('replaced'),
+                },
+            } : {}),
             ...(hasComposerReply ? {
                 replyFromComposer: (text: string) => ref.current.id === id
                     ? ref.current.replyFromComposer?.(text) ?? Promise.resolve('replaced')
                     : Promise.resolve('replaced'),
             } : {}),
             moveOn: () => ref.current.moveOn?.() }, ready);
-    }, [asker, group, id, label, ready, dismissAction, sendLabel, hasComposerReply, question.watchWithdrawal]);
+    }, [asker, group, id, label, ready, dismissAction, sendLabel, hasComposerReply, rememberKind, rememberArtifactId, rememberHome, question.watchWithdrawal]);
     return null;
 }
 

@@ -51,7 +51,8 @@ export const MemoryRememberInputV1Schema = lazyZodSchema(() => z.union(memoryRem
 export const MemoryDecisionSaveInputV1Schema = lazyZodSchema(() => {
   const [doc, session, account, project] = memoryRememberInputVariants();
   const decision = { reason: text(), sourceMessageRef: CoordinationMessageRefV1Schema };
-  return z.union([z.extend(doc, decision), z.extend(session, decision), z.extend(account, decision), z.extend(project, decision)]);
+  return z.union([z.extend(doc, decision), z.extend(session, { ...decision, expectedMemoryScope: z.optional(z.literal('bot')) }),
+    z.extend(account, decision), z.extend(project, decision)]);
 });
 export type MemoryDecisionSaveInputV1 = z.infer<typeof MemoryDecisionSaveInputV1Schema>;
 export const MemoryUpdateInputV1Schema = lazyZodSchema(() => z.union([

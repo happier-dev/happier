@@ -3,13 +3,11 @@ import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDig
 import { ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantsListResponseV1 } from '../../artifacts/artifactAccessV1.js';
 import { readArtifactSharedAudienceV1 } from '../../artifacts/artifactSharingV1.js';
 import { isStoredContentPublicShareActiveV1, StoredContentPublicSharesListResponseV1Schema, type StoredContentPublicSharesListResponseV1 } from '../../sharing/storedContentPublicShareV1.js';
-import { readSessionMemoryEnabledV1, SessionPromptStackV1Schema } from '../../sessions/context/sessionContextV1.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { readBotSessionMemoryAttachmentV1, readSessionMemoryEnabledV1, SESSION_MEMORY_ENTRY_ID_V1 } from '../../sessions/context/sessionContextV1.js';
 import { selectMemoryTargetV1, type MemoryFactV1 } from '../../prompts/library/memoryDocV1.js';
 import { reviewMemoryFactWriteV1 } from '../../prompts/library/memoryFactCandidatesV1.js';
 import type { PromptDocArtifactRefV1 } from '../../prompts/library/promptArtifactRefsV1.js';
 import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
-import { readSessionBotV1 } from '../../sessions/identity/sessionBotV1.js';
 import { MemoryRememberInputV1Schema, MemoryDecisionSaveInputV1Schema, MemoryUpdateInputV1Schema, MemoryForgetInputV1Schema, type MemoryScopeTargetV1,
   type MemoryDuplicateChoiceRequiredV1, MemoryAttachmentFailureV1Schema, type MemoryAttachmentFailureV1 } from '../../prompts/library/memoryActionsV1.js';
 import { MemoryDocFailureV1 } from '../../prompts/library/memoryDocFailureV1.js';
@@ -183,14 +181,12 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
     if (!readSessionMemoryEnabledV1(snapshot.metadata)) refuseSessionMemoryOff();
     // A durable replay cannot silently resolve a new target/revision from an old Session-only request.
     if (context.bypassApprovals === true && request.reviewedTarget === undefined) refuse('approval_stale');
-    const work = snapshot.metadata.work;
-    const bot = readSessionBotV1(snapshot.metadata.bot ?? (work && typeof work === 'object' && 'bot' in work ? work.bot : undefined));
+    const botMemory = readBotSessionMemoryAttachmentV1(snapshot.metadata);
+    if ('expectedMemoryScope' in request && request.expectedMemoryScope === 'bot' && botMemory.kind === 'not_bot') refuse('approval_stale');
     let selectedRef: PromptDocArtifactRefV1 | null;
-    if (bot) {
-      const stack = createStoredReadSchema(SessionPromptStackV1Schema).parse(work && typeof work === 'object' && 'promptStack' in work ? work.promptStack : []);
-      const attached = stack.find(entry => entry.id === 'session.memory');
-      if (attached && attached.ref.kind !== 'doc') refuse('memory_doc_invalid');
-      selectedRef = selectMemoryTargetV1({ isBot: true, botRef: attached ? { ...attached.ref, kind: 'doc' } : null }).ref;
+    if (botMemory.kind !== 'not_bot') {
+      if (botMemory.kind === 'invalid_context') refuse('memory_doc_invalid');
+      selectedRef = selectMemoryTargetV1({ isBot: true, botRef: botMemory.kind === 'attached' ? botMemory.ref : null }).ref;
       if (!selectedRef) {
         if (request.reviewedTarget != null) refuse('approval_stale');
         return { safety: 'safe', target: null, audienceDigest: bindAudience({ scopeSafety: 'safe' }), createScope: 'bot', sessionRef };
@@ -314,7 +310,7 @@ export async function executeMemoryWriteV1(args: Readonly<{
           const result = await args.sessionStateFieldSet!({ actionId: 'session.context.update', context,
             sessionId: admission.sessionRef.sessionId, serverId: admission.sessionRef.serverId, fieldId: 'intent.context',
             expectedMetadataRevision: 'expectedMetadataRevision' in request ? request.expectedMetadataRevision : undefined,
-            value: { kind: 'attach', entry: { id: 'session.memory', ref, enabled: true, placement: 'system_append' } } });
+            value: { kind: 'attach', entry: { id: SESSION_MEMORY_ENTRY_ID_V1, ref, enabled: true, placement: 'system_append' } } });
           if (result && typeof result === 'object' && 'ok' in result && result.ok === true) attachment = 'attached';
           else if (result && typeof result === 'object' && 'errorCode' in result) {
             throw Object.assign(new Error('Memory attachment failed'), { code: result.errorCode });
