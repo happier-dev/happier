@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import { isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
-import { createOpenAiRealtimeWebSocketDriver, type VoiceHostedConversationService } from '@happier-dev/plugin-sdk/voice/client';
+import { createOpenAiRealtimeWebSocketDriver, type VoiceHostedConversationService, type VoiceRealtimeJsonValue } from '@happier-dev/plugin-sdk/voice/client';
 import { createDaemonSpeechPcmCapture } from '@/voice/runtime/daemonInference/DaemonSpeechPcmCapture';
 import { encodePcm16LeBytesBase64 } from '@/voice/runtime/connection/Pcm16LeBase64';
 import { createLiveMicSession } from '@/voice/runtime/mic/createLiveMicSession';
@@ -74,7 +74,7 @@ export function createHostedDictationCapture(deps: Readonly<{
         const markNetworkLost = (reason = SERVER_UNREACHABLE_ERROR_CODE): void => {
             if (networkLostReason !== null || signal.aborted) return;
             networkLostReason = recordingTooLarge ? 'transcription_failed' : reason;
-            if (commitRequested || recordingTooLarge) fail(failure(networkLostReason));
+            if (replay || commitRequested || recordingTooLarge) fail(failure(networkLostReason));
         };
         const pcm = createDaemonSpeechPcmCapture({
             micSession: mic,
@@ -136,6 +136,14 @@ export function createHostedDictationCapture(deps: Readonly<{
         }
         const onAbort = () => { void stop(); };
         signal.addEventListener('abort', onAbort, { once: true });
+
+        function* replayEvents(): Iterable<VoiceRealtimeJsonValue> {
+            for (const bytes of recordingChunks) {
+                yield { type: 'input_audio_buffer.append', audio: encodePcm16LeBytesBase64(bytes) };
+            }
+            commitRequested = true;
+            yield { type: 'input_audio_buffer.commit' };
+        }
 
         return {
             sessionId,
@@ -226,19 +234,16 @@ export function createHostedDictationCapture(deps: Readonly<{
                 if (!replay) await pcm.finish();
                 if (networkLostReason !== null) {
                     fail(failure(networkLostReason));
-                } else if (replay && driver && recordingChunks.length > 0 && !finalSettled) {
-                    receivedAudio = true;
-                    try {
-                        for (const bytes of recordingChunks) driver.sendAudioChunk(encodePcm16LeBytesBase64(bytes));
-                    } catch {
-                        markNetworkLost();
-                    }
-                    if (networkLostReason !== null) fail(failure(networkLostReason));
                 }
-                if (receivedAudio && driver && !signal.aborted && !finalSettled && networkLostReason === null) {
-                    commitRequested = true;
+                if ((receivedAudio || (replay && recordingChunks.length > 0))
+                    && driver && !signal.aborted && !finalSettled && networkLostReason === null) {
                     try {
-                        await driver.sendControl({ type: 'input_audio_buffer.commit' });
+                        if (replay) {
+                            await driver.sendBufferedEvents(replayEvents(), signal);
+                        } else {
+                            commitRequested = true;
+                            await driver.sendControl({ type: 'input_audio_buffer.commit' });
+                        }
                     } catch {
                         markNetworkLost();
                     }

@@ -124,10 +124,14 @@ describe('OpenAI Realtime runtime contribution', () => {
       createPcmConnection: vi.fn((_input: Parameters<VoiceConnectionMediaHost['createPcmConnection']>[0]) => pcm),
       createWebRtcConnection: vi.fn(),
     };
+    const replayText = Array.from({ length: 40 }, (_, index) => `Turn ${index}: ${'words '.repeat(2_500)}`.trim());
+    const NativeWebSocket = globalThis.WebSocket;
     const signal = new AbortController().signal;
     vi.stubGlobal('WebSocket', WebSocket);
     try {
       for (const reason of ['initial', 'reconnect'] as const) {
+        if (reason === 'reconnect') vi.stubGlobal('WebSocket', NativeWebSocket);
+        const replayed: string[] = [];
         const prepared = await leaf.protocol.prepare({
           controlSessionId: 'voice', attemptId: 1, reason, request: null, platform: 'web',
           providerConfig: reason === 'initial'
@@ -147,6 +151,12 @@ describe('OpenAI Realtime runtime contribution', () => {
         }>>(resolve => {
           server.once('connection', (socket, request) => {
             resolve({ socket, request, sessionUpdate: once(socket, 'message') });
+            if (reason === 'reconnect') {
+              socket.on('message', data => {
+                const event = JSON.parse(String(data));
+                if (event.type === 'conversation.item.create') replayed.push(event.item.content[0].text);
+              });
+            }
             socket.send(JSON.stringify({ type: 'session.created', event_id: reason, session: {
               id: 'sess', ...(reason === 'initial' ? { happier_image_tool_results: true, happier_exact_speech: true } : {}),
             } }));
@@ -165,6 +175,9 @@ describe('OpenAI Realtime runtime contribution', () => {
         } });
         expect(request.headers['sec-websocket-protocol']?.split(',').map(value => value.trim()))
           .toEqual(['realtime', 'openai-insecure-api-key.hosted-token']);
+        if (reason === 'reconnect') {
+          await vi.waitFor(() => expect(replayed).toEqual(['Run the checks.', ...replayText]));
+        }
         const received = once(socket, 'message');
         onInputChunk('AQI=');
         expect(JSON.parse(String((await received)[0]))).toEqual({ type: 'input_audio_buffer.append', audio: 'AQI=' });
@@ -242,6 +255,12 @@ describe('OpenAI Realtime runtime contribution', () => {
           await driver.sendControl(typedItem);
           await driver.sendControl(reply);
           expect(leaf.encodeToolContinuation('typed')).toEqual(textReply);
+          // Send the original turns individually, as in a live conversation.
+          for (const text of replayText) {
+            const wire = once(socket, 'message');
+            await driver.sendControl(leaf.encodeTextTurn(text, undefined, { typedByPerson: true })[0]!);
+            await wire;
+          }
           leaf.protocol.decodeControl({ type: 'input_audio_buffer.committed', event_id: 'spoken', item_id: 'spoken' });
           expect(leaf.encodeTextTurn('', [picture])[1]).toEqual({ type: 'response.create' });
           expect(leaf.encodeToolContinuation('spoken')).toEqual({ type: 'response.create' });

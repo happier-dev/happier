@@ -480,7 +480,12 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                 await opening;
                 // Each turn keeps its original role. Only text is carried: earlier
                 // Actions, their results and images are not replayed.
-                for (const turn of earlierTurns()) await driver.sendControl(encodeOpenAiRealtimeClientEvent(encodeOpenAiRealtimeTextTurn(turn)));
+                function* replayEvents() {
+                  for (const turn of earlierTurns()) {
+                    yield encodeOpenAiRealtimeClientEvent(encodeOpenAiRealtimeTextTurn(turn));
+                  }
+                }
+                await driver.sendBufferedEvents(replayEvents(), handlers.signal);
                 // After the replay, so new speech can't get in front of the earlier words.
                 if (announcement && !await announcement) throw new Error('voice_connection_not_open');
               } finally {

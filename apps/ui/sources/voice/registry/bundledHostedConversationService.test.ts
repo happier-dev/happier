@@ -1,3 +1,6 @@
+import { once } from 'node:events';
+import { setImmediate } from 'node:timers/promises';
+import { WebSocketServer } from 'ws';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { acceptHostedVoiceProcessing, hasAcceptedHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +17,8 @@ import {
   installDisconnectedServerSocketBoundary,
   restoreServerAccountForTest,
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+
+const RealWebSocket = globalThis.WebSocket;
 
 vi.mock('socket.io-client', async (importOriginal) => (
   await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -37,6 +42,7 @@ describe('createBundledHostedConversationService', () => {
   let observedAbort: boolean;
   let rejectNextTokenRequest: boolean;
   let mintPurpose: 'conversation' | 'dictation' | undefined;
+  let endpointUrl: string;
   let expiresAtMs: number;
   /** The leases the Home still counts as running. */
   let running: Set<string>;
@@ -52,6 +58,7 @@ describe('createBundledHostedConversationService', () => {
     observedAbort = false;
     rejectNextTokenRequest = false;
     mintPurpose = undefined;
+    endpointUrl = "wss://bridge.example.test/v1/realtime";
     expiresAtMs = 12_000;
     running = new Set();
     const accountId = 'hosted-account';
@@ -91,7 +98,7 @@ describe('createBundledHostedConversationService', () => {
             throwIfAborted(signal);
           }
           if (running.size) return Response.json({ allowed: false, reason: 'too_many_sessions' }, { status: 429 });
-          return Response.json({ allowed: true, token: 'provider-token', leaseId: 'lease-1', bindingNonce: 'nonce-1', expiresAtMs, endpointUrl: "wss://bridge.example.test/v1/realtime", reservedSeconds: 12, purpose: mintPurpose });
+          return Response.json({ allowed: true, token: 'provider-token', leaseId: 'lease-1', bindingNonce: 'nonce-1', expiresAtMs, endpointUrl, reservedSeconds: 12, purpose: mintPurpose });
         }
         if ((path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') && refusesRelease) {
           return Response.json({ ok: false, reason: 'upstream_error' }, { status: 503 });
@@ -308,6 +315,106 @@ describe('createBundledHostedConversationService', () => {
       code: 'hosted_conversation_generation_revoked',
     });
     expect(requests).toEqual([]);
+  });
+
+  it.each([
+    { seconds: 3 },
+    { seconds: 12 },
+    { seconds: 120, slow: true },
+    { seconds: 120, cancel: true },
+  ])('replays $seconds seconds of kept Dictation over a real socket (slow: $slow, cancel: $cancel)', async ({ seconds, slow, cancel }) => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+    endpointUrl = `ws://127.0.0.1:${address.port}/dictation`;
+    mintPurpose = 'dictation';
+    expiresAtMs = Date.now() + 180_000;
+    const audio = new TestVoiceAudioContext();
+    const browser = installVoiceWebRtcBrowserBoundary();
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+    vi.stubGlobal('window', { AudioContext: class { constructor() { return audio; } } });
+
+    const { voiceDictationController } = await import('../dictation/voiceDictationRuntime');
+    const dropped = createDeferred<void>();
+    let connections = 0;
+    let commits = 0;
+    let cancellation: Promise<void> | undefined;
+    const received: Buffer[] = [];
+    server.on('connection', socket => {
+      const first = ++connections === 1;
+      if (!first && slow) {
+        socket.pause();
+        // Keep the receiver genuinely blocked across client event-loop turns.
+        setTimeout(() => socket.resume(), 50);
+      }
+      socket.on('message', data => {
+        const event = JSON.parse(String(data)) as { type: string; audio?: string };
+        if (event.type === 'input_audio_buffer.append') {
+          if (first) socket.close(1011);
+          else {
+            received.push(Buffer.from(event.audio!, 'base64'));
+            if (cancel && !cancellation) cancellation = voiceDictationController.discard('composer');
+          }
+        }
+        if (event.type === 'input_audio_buffer.commit') {
+          commits += 1;
+          socket.send(JSON.stringify({
+            type: 'conversation.item.input_audio_transcription.completed', transcript: 'Recovered words',
+          }));
+        }
+      });
+    });
+    try {
+      // Observe the client's close before feeding the rest of the recording.
+      vi.stubGlobal('WebSocket', class extends RealWebSocket {
+        constructor(...args: ConstructorParameters<typeof WebSocket>) {
+          super(...args);
+          this.addEventListener('close', () => dropped.resolve(), { once: true });
+        }
+      });
+      accountVoice = { ...accountVoice, dictation: { ...accountVoice.dictation, sttBinding: 'hosted' } };
+      await sync.refreshAccountSettingsFromServer(++accountSettingsVersion, storage.getState().settingsScope);
+      const target = { controlId: 'composer', transcriptionSessionId: null };
+      await expect(voiceDictationController.toggle(target)).resolves.toEqual({ kind: 'started' });
+      audio.emitInput(new Float32Array(480).fill(0.25));
+      await dropped.promise;
+      const frame = new Float32Array(480).fill(0.5);
+      const totalFrames = seconds * 50;
+      for (let i = 1; i < totalFrames; i += 1) {
+        audio.emitInput(frame);
+        await setImmediate();
+      }
+      await expect(voiceDictationController.toggle(target)).resolves.toEqual({ kind: 'cancelled' });
+      expect(voiceDictationController.getSnapshot()).toMatchObject({
+        status: 'idle', failure: { reason: 'server_unreachable', canRetry: true },
+      });
+
+      const result = await voiceDictationController.retry('composer');
+      if (cancel) {
+        expect(cancellation).toBeDefined();
+        await cancellation;
+        expect(result).toEqual({ kind: 'cancelled' });
+        expect(received.length).toBeGreaterThan(0);
+        expect(received.length).toBeLessThan(totalFrames);
+        expect(commits).toBe(0);
+        await expect(voiceDictationController.retry('composer')).resolves.toEqual({ kind: 'cancelled' });
+      } else {
+        expect({ result, frames: received.length, commits }).toEqual({
+          result: { kind: 'completed', text: 'Recovered words' }, frames: totalFrames, commits: 1,
+        });
+        expect(Buffer.concat(received).equals(Buffer.concat([
+          Buffer.alloc(960, Buffer.from([0, 32])),
+          Buffer.alloc((totalFrames - 1) * 960, Buffer.from([0, 64])),
+        ]))).toBe(true);
+      }
+    } finally {
+      await voiceDictationController.cancel();
+      for (const socket of server.clients) socket.terminate();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps Hosted dictation audio across a network loss and retries the same recording', async () => {
