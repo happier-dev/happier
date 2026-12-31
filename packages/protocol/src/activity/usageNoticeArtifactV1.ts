@@ -232,7 +232,8 @@ const HomeCheckNoticeV1Schema = lazyZodSchema(() => z.strictObject({
   triggerId: z.string().check(z.minLength(1)),
   name: z.optional(z.string().check(z.minLength(1))),
 }));
-const accountNoticeContent = {
+/** Built on first use: a schema it names can still be loading when this file is. */
+const accountNoticeContent = lazyDefinition(() => ({
   v: z.literal(1), source: AccountNoticeSourceV1Schema, type: AccountNoticeItemTypeV1Schema,
   resolved: z.boolean(), page: z.optional(AccountNoticePageV1Schema), body: z.optional(z.string()),
   notice: z.optional(UsageNoticeV1Schema),
@@ -249,7 +250,7 @@ const accountNoticeContent = {
   homeCheck: z.optional(HomeCheckNoticeV1Schema),
   suggestion: z.optional(WorkSuggestionNoticeV1Schema),
   automaticRestartNowAsks: z.optional(z.literal(true)),
-};
+}));
 
 function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema>>) {
   if (value.source.kind === 'host' && value.source.topic === 'work_suggestion') {
