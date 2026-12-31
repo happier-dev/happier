@@ -399,7 +399,7 @@ function controller(frame: string): ProjectScriptsController {
     accountId: 'specimen',
     operationLifetime: null,
     environmentBindings: { scope: null, bindings: undefined, available: false, status: 'unavailable',
-      pendingName: null, error: null, choose: chooseEnvironmentBinding, remove: chooseEnvironmentBinding },
+      pendingName: null, error: null, choose: chooseEnvironmentBinding, bind: chooseEnvironmentBinding, remove: chooseEnvironmentBinding },
     ready: true,
     client,
     add: noop,
