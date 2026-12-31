@@ -46,10 +46,10 @@ describe('starting an experiment from a place that measured something', () => {
         try {
             const onRun = vi.fn();
             const screen = await open({ onRun, values: { objective: 'Product page: load', measurement: './scripts/measure.sh', goodEnough, conditions: [goodEnough] } });
-            expect(screen.getTextContent()).toMatch(/Everything ends by 0?7:00/);
+            expect(screen.getTextContent()).toMatch(/New tries until 0?7:00/);
             await screen.pressByTestIdAsync('experiment-start-options');
             const ends = () => screen.root.findAll((node) => node.props.testID === 'experiment-start-ends' && typeof node.props.onSelect === 'function')[0]!;
-            await act(async () => { ends().props.onSelect(ends().props.items[1].id); });
+            await act(async () => { ends().props.onSelect(ends().props.items[2].id); });
             clock.mockReturnValue(new Date(2026, 4, 5, 5, 1).getTime());
             await screen.pressByTestIdAsync('experiment-start');
             expect(onRun).not.toHaveBeenCalled();

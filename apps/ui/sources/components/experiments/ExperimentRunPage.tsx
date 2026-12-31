@@ -4,6 +4,7 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
 import { sendNoteToLead } from '@/components/sessions/work/sendNoteToLead';
 import { Modal } from '@/modal';
@@ -71,7 +72,10 @@ export function ExperimentRunPage(props: Readonly<{
     const movedFrom = readExperimentRunMovedFrom(inputs);
     // Another computer has a note of its own that says why the kept version couldn't be measured there.
     const reasoned = read !== null && movedFrom === null && read.moved?.reason !== undefined ? { ...read, endReason: read.endReason ?? read.moved.reason } : read;
-    const view = reasoned !== null && hold !== undefined ? { ...reasoned, hold } : reasoned;
+    const triesUntilMs = experiment?.triesBeganAtMs === undefined || typeof inputs.maxElapsedMs !== 'number' ? null : experiment.triesBeganAtMs + inputs.maxElapsedMs;
+    const readTriesOver = React.useCallback((nowMs: number) => triesUntilMs !== null && triesUntilMs > nowMs ? triesUntilMs : null, [triesUntilMs]);
+    const lastTry = useSessionListRuntimeDeadlineNowMs(readTriesOver, triesUntilMs !== null && run.state === 'running') >= (triesUntilMs ?? Infinity);
+    const view = reasoned === null ? null : { ...reasoned, ...(hold === undefined ? {} : { hold }), ...(lastTry ? { lastTry } : {}) };
     const question = useExperimentAnswer({ experiment, accountLifetime, canAnswer });
     const visitorQuestion = useExperimentVisitorAnswer({ experiment, accountLifetime, canAnswer });
     const workspaceRefs = useWorkspaceRefs();

@@ -54,13 +54,13 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
     }
     const asked = view.tries.find((item) => item.id === view.asksAfterId);
     if (asked) return <ExperimentQuestion answering={null} problem={null} {...props.question} view={view} item={asked} />;
-    const current = view.current ?? readConfirming(view) ?? readNext(view);
+    const current = view.current ?? readConfirming(view) ?? (view.lastTry ? null : readNext(view));
     const still = view.paused ? 'pause' : current?.stage === 'queued' ? 'clock' : current?.stage === 'needs_you' ? 'warning-circle' : null;
     const mark = still ? <Icon name={still} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> : <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.secondary} />;
     if (!current) return <ExperimentNowLine icon={mark} title={view.paused ? t('experiments.paused') : t('experiments.headlineMeasuring')} />;
     const measuring = current.stage === 'measuring' || current.stage === 'measuring_again';
     return (
-        <ExperimentNowLine icon={mark} title={current.name} line={view.paused ? t('experiments.paused') : describeExperimentStage(current)} beside={props.beside}>
+        <ExperimentNowLine icon={mark} title={current.name} line={view.paused ? t('experiments.paused') : view.lastTry && view.current ? `${describeExperimentStage(current)} · ${t('experiments.lastTry')}` : describeExperimentStage(current)} beside={props.beside}>
             {measuring ? (
                 <View style={[styles.pips, props.beside ? styles.pipsBeside : null]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                     {Array.from({ length: current.readingsTotal }, (_, index) => <View key={index} style={[styles.pip, index < current.readingsDone ? styles.pipDone : null]} />)}

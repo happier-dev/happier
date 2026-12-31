@@ -106,6 +106,8 @@ export type ExperimentView = Readonly<{
     hold?: string;
     /** This try is settled, and the next one waits until the person says how it goes on. */
     asksAfterId?: string;
+    /** The time for new tries is over; the one that runs is still finished and measured. */
+    lastTry?: boolean;
     /** No further try starts; what is left is measuring the best version again. */
     triesOver?: boolean;
     /** What measuring the best version again said; null when that didn't happen. When it didn't hold, `bestId` is the one before it. */

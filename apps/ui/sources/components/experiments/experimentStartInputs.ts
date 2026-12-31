@@ -201,7 +201,7 @@ export function writeExperimentStartInputs(subject: ExperimentStartSubject, draf
         // A start that never said it keeps the starter's own answer.
         ...(original.afterRound === undefined && draft.afterRound === 'continue' ? {} : { afterRound: draft.way === 'keep_trying' ? draft.afterRound : 'continue' }),
         maxTries: draft.way === 'keep_trying' ? readExperimentNumber(draft.maxTries) ?? 1 : 1,
-        maxElapsedMs: draft.when === 'schedule' || draft.endsAtMs === undefined ? draft.hours * HOUR_MS : draft.endsAtMs - nowMs,
+        maxElapsedMs: draft.way !== 'keep_trying' || draft.when === 'schedule' || draft.endsAtMs === undefined ? draft.hours * HOUR_MS : draft.endsAtMs - nowMs,
         note: draft.note.trim(),
     };
 }

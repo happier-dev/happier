@@ -207,7 +207,7 @@ export function ExperimentStartForm(props: Readonly<{
 
             <View ref={optionsRef}>
                 <HappierDisclosureToggle testID="experiment-start-options" size="body" labelEmphasis="strong" label={t('experiments.options')} open={optionsOpen} onPress={() => setOptionsOpen((current) => !current)}
-                    summary={byVisitors ? optionsOpen ? undefined : t('experimentVisitors.start.summary', { rounds: visitorDraft.maxRounds, date: testDayWords(visitorDraft.endsAtMs) }) : optionsOpen ? undefined : describeExperimentLimits(draft, nowMs)}
+                    summary={byVisitors ? optionsOpen ? undefined : t('experimentVisitors.start.summary', { rounds: visitorDraft.maxRounds, date: testDayWords(visitorDraft.endsAtMs) }) : optionsOpen ? undefined : describeExperimentLimits(draft, nowMs) ?? t(`experiments.ways.${draft.way}.title`)}
                     caret={disclosure.renderCaret(optionsOpen)} focusColor={disclosure.focusColor} />
                 {optionsOpen ? (
                 <View style={styles.options}>
@@ -217,24 +217,22 @@ export function ExperimentStartForm(props: Readonly<{
                             items={ways.map((id) => ({ id, title: t(`experiments.ways.${id}.title`), subtitle: t(`experiments.ways.${id}.line`) }))}
                             onSelect={(id) => { const next = ways.find((way) => way === id); if (next) onChange({ way: next }); }} />
                     </FieldItem>
-                    <View style={styles.pair}>
-                        {draft.way === 'keep_trying' ? (
+                    {draft.way === 'keep_trying' ? <>
+                        <View style={styles.pair}>
                             <FieldItem label={t('experiments.triesLabel')} style={styles.half}>
                                 <FieldTextInput value={draft.maxTries} onChangeText={(maxTries) => onChange({ maxTries })} accessibilityLabel={t('experiments.triesTitle')}
                                     inputMode="numeric" error={problem === 'tries_missing' ? t('experiments.triesMissing') : null} testID="experiment-start-tries" />
                             </FieldItem>
-                        ) : null}
-                        {draft.when === 'now' && draft.endsAtMs !== undefined ? <FieldItem label={t('experiments.endsByTitle')} style={styles.half}>
-                            <ValueFieldSelect testID="experiment-start-ends" label={t('experiments.endsByTitle')} fill selectedId={String(draft.endsAtMs)}
-                                items={listExperimentEnds(draft.endsAtMs, problem === 'time_over' ? Date.now() : nowMs).map((atMs) => ({ id: String(atMs), title: describeExperimentEndsAt(atMs, nowMs) }))}
-                                onSelect={(id) => onChange({ endsAtMs: Number(id) })} />
-                        </FieldItem> : <FieldItem label={t('experiments.timeTitle')} style={styles.half}>
-                            <ValueFieldSelect testID="experiment-start-time" label={t('experiments.timeTitle')} fill selectedId={String(draft.hours)}
-                                items={hourChoices.map((hours) => ({ id: String(hours), title: describeExperimentTime(hours) }))}
-                                onSelect={(id) => onChange({ hours: Number(id) })} />
-                        </FieldItem>}
-                    </View>
-                    {draft.way === 'keep_trying' ? <>
+                            {draft.when === 'now' && draft.endsAtMs !== undefined ? <FieldItem label={t('experiments.endsByTitle')} style={styles.half}>
+                                <ValueFieldSelect testID="experiment-start-ends" label={t('experiments.endsByTitle')} fill selectedId={String(draft.endsAtMs)}
+                                    items={listExperimentEnds(draft.endsAtMs, problem === 'time_over' ? Date.now() : nowMs).map((atMs) => ({ id: String(atMs), title: describeExperimentEndsAt(atMs, nowMs) }))}
+                                    onSelect={(id) => onChange({ endsAtMs: Number(id) })} />
+                            </FieldItem> : <FieldItem label={t('experiments.timeTitle')} style={styles.half}>
+                                <ValueFieldSelect testID="experiment-start-time" label={t('experiments.timeTitle')} fill selectedId={String(draft.hours)}
+                                    items={hourChoices.map((hours) => ({ id: String(hours), title: describeExperimentTime(hours) }))}
+                                    onSelect={(id) => onChange({ hours: Number(id) })} />
+                            </FieldItem>}
+                        </View>
                         <FieldItem label={t('experiments.whenEnoughTitle')}>
                             <ValueFieldSelect testID="experiment-start-when-enough" label={t('experiments.whenEnoughTitle')} fill selectedId={draft.whenEnough}
                                 items={WHEN_ENOUGH.map((id) => ({ id, title: t(`experiments.whenEnough.${id}.title`), subtitle: t(`experiments.whenEnough.${id}.line`) }))}

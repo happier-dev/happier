@@ -62,7 +62,7 @@ export type ExperimentStartDraft = Readonly<{
     maxTries: string;
     /** How long it may take: what was proposed, and what a schedule keeps for each of its starts. */
     hours: number;
-    /** The time chosen for this one start; the window sets it, and Start turns it into how long is left. */
+    /** Until when this one start begins new tries; the window sets it, and Start turns it into how long is left. */
     endsAtMs?: number;
     note: string;
 }>;
@@ -70,9 +70,9 @@ export type ExperimentStartDraft = Readonly<{
 const AIM_TIMES = { '2': 2, '5': 5, '10': 10, '100': 100 } as const;
 export const EXPERIMENT_HOURS = [1, 3, 8, 24] as const;
 /** The times on offer are the full hours after these. */
-const EXPERIMENT_END_HOURS = [8, 6, 4] as const;
+const EXPERIMENT_END_HOURS = [24, 8, 6, 4] as const;
 
-/** When a start of now ends: one of the usual times on the full hour, a time that was agreed on elsewhere to the minute. */
+/** Until when a start of now begins new tries: one of the usual times on the full hour, a time that was agreed on elsewhere to the minute. */
 export function readExperimentEndsAt(hours: number, nowMs: number): number {
     const end = new Date(nowMs + hours * 3_600_000);
     if (EXPERIMENT_END_HOURS.some((usual) => usual === hours) && end.getTime() !== new Date(end).setMinutes(0, 0, 0)) end.setMinutes(60, 0, 0);
@@ -152,7 +152,7 @@ export function readExperimentStartProblem(subject: ExperimentStartSubject, draf
     const visitors = draft.answerFrom === 'visitors';
     if (visitors && (subject.visitors?.away !== undefined || draft.visitors === undefined || readExperimentVisitorProblem(draft.visitors, nowMs) !== null)) return 'visitors_unplanned';
     if (!visitors && draft.measurement?.trim() === '') return 'script_missing';
-    if (!visitors && draft.when === 'now' && draft.endsAtMs !== undefined && draft.endsAtMs <= nowMs) return 'time_over';
+    if (!visitors && draft.way === 'keep_trying' && draft.when === 'now' && draft.endsAtMs !== undefined && draft.endsAtMs <= nowMs) return 'time_over';
     if (draft.way === 'compare' && !visitors) return listExperimentComparisonVersions(subject, draft).length < 2 ? 'versions_missing' : null;
     if (draft.way === 'keep_trying' || visitors) {
         if (draft.aim === 'own') {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { describeExperimentRequest } from './experimentCopy';
+import { describeExperimentEndsAt, describeExperimentLimits, describeExperimentRequest } from './experimentCopy';
 import { listExperimentEnds, readExperimentEndsAt, readExperimentStartProblem } from './experimentStartDraft';
 import { readExperimentMeasurement, readExperimentStart, writeExperimentStartInputs, readExperimentRunMovedFrom } from './experimentStartInputs';
 
@@ -52,12 +52,15 @@ describe('the window and the inputs of the experiment', () => {
         expect(writeExperimentStartInputs(again.subject, { ...again.draft, afterRound: 'continue' }, inputs).afterRound).toBe('continue');
     });
 
-    it('offers the full hours of the night to end by, and starts with what is left until the chosen one', () => {
+    it('offers the full hours of the night and one of the next day, and starts with what is left until the chosen one', () => {
         const at = (day: number, hour: number, minute = 0) => new Date(2026, 4, day, hour, minute).getTime();
         const now = at(4, 22, 40);
-        expect(listExperimentEnds(readExperimentEndsAt(8, now), now)).toEqual([at(5, 7), at(5, 5), at(5, 3)]);
+        expect(listExperimentEnds(readExperimentEndsAt(8, now), now)).toEqual([at(5, 23), at(5, 7), at(5, 5), at(5, 3)]);
         // A length that was agreed on elsewhere keeps its own time among them.
-        expect(listExperimentEnds(readExperimentEndsAt(2, now), now)).toEqual([at(5, 7), at(5, 5), at(5, 3), at(5, 0, 40)]);
+        expect(listExperimentEnds(readExperimentEndsAt(2, now), now)).toEqual([at(5, 23), at(5, 7), at(5, 5), at(5, 3), at(5, 0, 40)]);
+        // The clock alone would be nearly the time it is now.
+        expect(describeExperimentEndsAt(at(5, 23), now)).toContain('5');
+        expect(describeExperimentEndsAt(at(5, 23), at(5, 0))).toBe(describeExperimentEndsAt(at(5, 23), now));
 
         const start = readExperimentStart(proposed)!;
         const draft = { ...start.draft, endsAtMs: at(5, 5) };
@@ -67,6 +70,13 @@ describe('the window and the inputs of the experiment', () => {
         expect(readExperimentStartProblem(start.subject, draft, at(4, 23))).toBeNull();
         expect(readExperimentStartProblem(start.subject, draft, at(5, 5))).toBe('time_over');
         expect(describeExperimentRequest(start.subject, draft, at(4, 23))).toContain('6 hours');
+        // Comparing and one change have no further tries that a time could end.
+        for (const way of ['compare', 'try_one_change'] as const) {
+            const single = { ...draft, way };
+            expect(describeExperimentLimits(single, at(4, 23))).toBeNull();
+            expect(readExperimentStartProblem(start.subject, single, at(5, 6))).not.toBe('time_over');
+            expect(writeExperimentStartInputs(start.subject, single, proposed, at(5, 6)).maxElapsedMs).toBe(proposed.maxElapsedMs);
+        }
     });
 
     it('goes on past a number that is good enough where the person wants that, and says so when it is opened again', () => {

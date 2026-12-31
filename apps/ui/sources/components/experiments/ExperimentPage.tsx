@@ -162,7 +162,7 @@ export function ExperimentPage(props: Readonly<{
     const limit = more ? (
         <View style={beside ? styles.limit : [styles.limit, styles.limitNear]}>
             <Icon name="clock" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-            <Text variant="body" style={[styles.quiet, styles.limitWords]}>{t('experiments.rounds.moreLimit', { count: more.tries, time: more.time })}</Text>
+            <Text variant="body" style={[styles.quiet, styles.limitWords]}>{t('experiments.rounds.moreLimit', { time: more.time })}</Text>
         </View>
     ) : null;
     const asking = view.asksAfterId !== undefined && view.end === null && view.hold === undefined;

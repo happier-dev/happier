@@ -90,6 +90,8 @@ export type ExperimentRun = Readonly<{
     machineId: WorkflowRunSummaryV1['machineId'];
     /** The step that admitted what counts, before anything was measured. */
     rule?: ExperimentStep;
+    /** When its tries began: the time for new ones counts from here. */
+    triesBeganAtMs?: number;
     baseline?: ExperimentStep;
     baselineReadings: readonly ExperimentReading[];
     retainedBaseline?: Readonly<{ step: ExperimentStep; readings: readonly ExperimentReading[] }>;
@@ -406,6 +408,7 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
         machineId: run.machineId,
         state: run.state,
         rule: readStep(rule),
+        ...(loop?.progress.invocationPath.blockId === 'trials' ? { triesBeganAtMs: Date.parse(loop.index.createdAt) } : {}),
         baseline: readStep(baseline ?? baselineRows[0]),
         baselineReadings,
         ...(retained ? { retainedBaseline: { step: retained, readings: orderedReports(retainedRows) } } : {}),

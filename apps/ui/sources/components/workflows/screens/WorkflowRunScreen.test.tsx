@@ -2565,6 +2565,31 @@ describe('WorkflowRunScreen', () => {
         }
     });
 
+    it.each([['still going', 600_000, false], ['over', 7_200_000, true]] as const)('says that the running try is the last one once the time for new tries is over: %s', async (_name, sinceMs, over) => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' }, availability: { cancel: true, pause: true } });
+        const createdAt = new Date(Date.now() - sinceMs).toISOString();
+        const row = (id: string, sequence: string, blockId: string, envelope: Record<string, unknown>) => {
+            const index = createWorkflowInvocationIndexFixture({ id, runId: run.id, sequence, lifecycle: 'running', createdAt });
+            return { index, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: index.attempt,
+                logicalInvocationRecordId: index.id, invocationPath: { blockId, scope: [] }, ...envelope }) };
+        };
+        const inside = { invocationPath: { blockId: 'trials', scope: [{ kind: 'iteration', blockId: 'trials', index: 0 }] } };
+        const details = [
+            row('loop-row', '1', 'trials', { blockKind: 'loop', container: { kind: 'loop', mode: 'until', nextMemberIndex: '0', nextBodyBlockOrdinal: '0' } }),
+            row('try-row', '2', 'trials', { ...inside, blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: '0' } }, container: { kind: 'body', nextBlockOrdinal: '1' } }),
+            row('build-row', '3', 'build', { ...inside, invocationPath: { ...inside.invocationPath, blockId: 'build' }, blockKind: 'step' }),
+        ];
+        const screen = await renderRunScreen({ run, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, inputs: [{ name: 'maxElapsedMs', valueType: 'json', required: false }] },
+            acceptedContext: { ...ACCEPTED_CONTEXT, inputs: { maxElapsedMs: 3_600_000 } }, invocations: details.map(({ index }) => index), invocationDetails: details });
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('experiments.tryNumber', { count: 1 })));
+            expect(screen.getTextContent().includes(t('experiments.lastTry'))).toBe(over);
+            expect(screen.getTextContent()).toContain(t('experiments.stageMaking'));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('shows the same try again after its change was opened', async () => {
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         await prepareSessionDraftPersistenceStorage();

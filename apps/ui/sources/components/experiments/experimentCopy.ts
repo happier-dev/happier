@@ -115,22 +115,18 @@ export function describeExperimentTime(hours: number): string {
 const CLOCK = Object.freeze({ hour: 'numeric', minute: '2-digit' } as const);
 const DAY_AND_CLOCK = Object.freeze({ ...CLOCK, weekday: 'short', day: 'numeric', month: 'short' } as const);
 
-/** "07:00"; a time more than a day away says its day too. */
+/** "07:00"; a time about a day away or later says its day too. */
 export function describeExperimentEndsAt(atMs: number, nowMs: number): string {
-    return formatWithCachedDateTimeFormatter(atMs, undefined, atMs - nowMs < 86_400_000 ? CLOCK : DAY_AND_CLOCK);
+    return formatWithCachedDateTimeFormatter(atMs, undefined, atMs - nowMs < 23 * 3_600_000 ? CLOCK : DAY_AND_CLOCK);
 }
 
-/** What stops it, said while the options are closed: a time for this start, how long for each start of a schedule. */
-export function describeExperimentLimits(draft: ExperimentStartDraft, nowMs: number, spelled = false): string {
-    const keeps = draft.way === 'keep_trying';
-    if (draft.when === 'schedule' || draft.endsAtMs === undefined) {
-        const time = describeExperimentTime(draft.hours);
-        return keeps ? t('experiments.optionsSummary', { tries: draft.maxTries, time }) : t('experiments.optionsSummaryTime', { time });
-    }
+/** What stops it, said while the options are closed: a time for this start, how long for each start of a schedule. One change and a comparison end by themselves. */
+export function describeExperimentLimits(draft: ExperimentStartDraft, nowMs: number, spelled = false): string | null {
+    if (draft.way !== 'keep_trying') return null;
+    if (draft.when === 'schedule' || draft.endsAtMs === undefined) return t('experiments.optionsSummary', { tries: draft.maxTries, time: describeExperimentTime(draft.hours) });
     // An agent on another computer has no use for a clock time alone.
     const time = `${describeExperimentEndsAt(draft.endsAtMs, nowMs)}${spelled ? ` (${describeExperimentTime((draft.endsAtMs - nowMs) / 3_600_000)})` : ''}`;
-    const ends = t('experiments.endsBy', { time });
-    return keeps ? `${t('experiments.atMostTries', { tries: draft.maxTries })} · ${ends}` : ends;
+    return `${t('experiments.atMostTries', { tries: draft.maxTries })} · ${t('experiments.endsBy', { time })}`;
 }
 
 /** "10 times", and the word for two. */
@@ -157,7 +153,7 @@ export function describeExperimentRequest(subject: ExperimentStartSubject, draft
         aim: draft.aim === 'enough' || draft.way !== 'keep_trying' ? null
             : value !== null ? `${value} ${unit}` : times !== null ? describeExperimentAimTimes(times) : draft.ownAim.trim(),
         bold: t(`experiments.bold.${draft.boldness}.title`),
-        limits: draft.way === 'keep_trying' ? limits : `${t(`experiments.ways.${draft.way}.title`)} · ${limits}`,
+        limits: draft.way === 'keep_trying' ? limits : t(`experiments.ways.${draft.way}.title`),
         mustStay: draft.mustStay.map((item) => item.trim()).filter((item) => item !== ''),
         note: draft.note.trim(),
     });
