@@ -290,8 +290,25 @@ export async function readCountedUsage(tx: Tx, selection: CountedSelection,
         const withGroups = (leaf: Sql) => sql.sql`WITH ${col('usageGroups')} AS ${materialized} (${leaf})`;
         const details = descriptionsFrom(sql.sql`(${plain}) AS g`);
         if (dialect !== 'sqlite') {
-            yield await tx.$queryRaw<GroupedRow[]>(sql.sql`${withGroups(first())}
-                ${demand.description ? sql.sql`${details} UNION ALL` : sql.empty} ${chart}`);
+            const statement = sql.sql`${withGroups(first())}
+                ${demand.description ? sql.sql`${details} UNION ALL` : sql.empty} ${chart}`;
+            if (dialect === 'mysql') {
+                yield await tx.$queryRaw<GroupedRow[]>(statement);
+                return;
+            }
+
+            // Keep the plain SELECT's parallel plan and return fewer values to the driver.
+            // Monetary amounts that need exact integer transport are already projected as text.
+            const pages = await tx.$queryRaw<Array<{ payload: string }>>(sql.sql`
+                SELECT json_agg(grouped)::text AS payload
+                FROM (SELECT grouped, (row_number() OVER () - 1) / ${countedUsageReadPageRows} AS page
+                    FROM (${statement}) AS grouped) AS pages
+                GROUP BY page ORDER BY page`);
+            for (const { payload } of pages) {
+                await setImmediate();
+                assertUsageReaderOpen(isReaderClosed);
+                yield JSON.parse(payload) as GroupedRow[];
+            }
             return;
         }
 

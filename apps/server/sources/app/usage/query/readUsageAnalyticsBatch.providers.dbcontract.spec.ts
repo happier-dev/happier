@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db, initDbMysql, initDbPostgres, shutdownDbClient } from '@/storage/db';
+import { inReadSnapshot } from '@/storage/inTx';
+import { countedTimeDemand, countedUsageReadPageRows, prepareCountedUsageSelection, readCountedUsage } from '../counted/readCountedUsage';
 import { queryUsageAnalytics } from '../usageQueryService';
 import { noteUsageWritten } from '../counted/noteUsageWritten';
 import { settleUsageCount } from '../counted/usageCount';
@@ -132,6 +134,53 @@ it('retains the latest counted context across timestamp ties and page boundaries
             { usedTokens: 10, windowTokens: 100 }, { usedTokens: 20, windowTokens: 100 },
         ]);
         expect(result.breakdowns?.model).toMatchObject([{ context: { usedTokens: 20, windowTokens: 100 } }]);
+    } finally {
+        await db.usageCounted.deleteMany({ where: { accountId } });
+        await db.usageCountedConversation.deleteMany({ where: { accountId } });
+        await db.account.delete({ where: { id: accountId } });
+    }
+});
+
+if (!mysql) it('admits grouped chart rows with one small PostgreSQL transfer result', async () => {
+    const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const conversationId = randomUUID();
+    try {
+        await db.usageCountedConversation.create({ data: {
+            id: conversationId, accountId, generation: 'r1', subject: '[]', written: 1, counted: 1, firstCount: false,
+        } });
+        const { id: sourceId } = await db.usageCountedSource.create({ data: {
+            accountId, identity: 'chart', path: 'runtime', execution: 'outside',
+            publicEligible: false, amountMask: 0, modelId: 'gpt-5.2',
+        } });
+        const size = 2 * countedUsageReadPageRows + 7;
+        await db.$executeRaw`
+            INSERT INTO "UsageCounted" ("accountId", "conversationId", "sourceId", "contributionId",
+                "observedAt", "createdAt", "lastAt", "events", "contributions", "totalTokens")
+            SELECT ${accountId}, ${conversationId}, ${sourceId}, 'chart-' || n, at, at, at, 1, 1, 3
+            FROM (SELECT n, timestamp '2026-01-01' + n * interval '1 hour' AS at
+                  FROM generate_series(1, ${size}::integer) AS n) AS fixture
+        `;
+        const transfers: number[] = [];
+        const request = UsageAnalyticsQueryRequestSchema.parse({ includeInsights: true, granularity: 'hour' });
+        const result = await inReadSnapshot(async tx => {
+            const selection = await prepareCountedUsageSelection(tx, accountId, request);
+            const observedTx = new Proxy(tx, {
+                get(target, prop, receiver) {
+                    if (prop !== '$queryRaw') return Reflect.get(target, prop, receiver);
+                    return async (...parameters: Parameters<typeof tx.$queryRaw>) => {
+                        const rows = await tx.$queryRaw<unknown[]>(...parameters);
+                        if (rows.length) transfers.push(rows.length);
+                        return rows;
+                    };
+                },
+            });
+            return readCountedUsage(observedTx, selection, { time: countedTimeDemand(request),
+                description: true, hasSession: false, work: false, modelChanges: false });
+        });
+        expect(result.descriptions).toMatchObject([{ count: size }]);
+        expect(result.chart.map(row => [row.id, row.tokens.total]))
+            .toEqual(Array.from({ length: size }, (_, i) => ['chart-' + (i + 1), 3]));
+        expect(transfers).toEqual([3]);
     } finally {
         await db.usageCounted.deleteMany({ where: { accountId } });
         await db.usageCountedConversation.deleteMany({ where: { accountId } });

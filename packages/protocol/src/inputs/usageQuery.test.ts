@@ -78,7 +78,7 @@ describe('shared UsageQuery', () => {
 
     expect(request.includePriceCatalog).toBe(true);
     expect(usageQueryToAnalyticsRequest(explicitDemand, 1_000)).toEqual(request);
-    expect(usageQueryToAnalyticsRequest(optOut, 1_000).includePriceCatalog).toBeUndefined();
+    expect(usageQueryToAnalyticsRequest(optOut, 1_000).includePriceCatalog).toBe(false);
     expect(getUsageQueryKey(explicitDemand)).toBe(getUsageQueryKey(defaultDemand));
     expect(normalizeUsageQueryBatchInput({ queries: [defaultDemand, explicitDemand, optOut] })
       .queries.map(getUsageQueryKey)).toEqual([getUsageQueryKey(optOut), getUsageQueryKey(defaultDemand)].sort());

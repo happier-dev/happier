@@ -1,4 +1,6 @@
-import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse,
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchResponseSchema, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse,
   type UsageAnalyticsQueryBatchWireResponse, type UsageAnalyticsQueryResponse, type UsageQueryResultIssue } from './usageAnalyticsContracts.js';
 import { projectUsageAnalyticsSummary } from './usageSummary.js';
 import { projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from './usageAccountingMembership.js';
@@ -30,6 +32,7 @@ function readUsageBatchAcceptParameters(accept: string | undefined | null): Set<
   return new Set(accept?.split(',').flatMap(media => media.split(';').slice(1).map(parameter => parameter.trim())));
 }
 
+const RESPONSE_EVIDENCE_DICTIONARY = 'evidence-dictionary=response';
 const USAGE_JOINED_WORK_ACCEPT = 'joined-contributions=1';
 
 export function readUsageAnalyticsBatchContributionDelivery(accept: string | undefined | null) {
@@ -38,7 +41,8 @@ export function readUsageAnalyticsBatchContributionDelivery(accept: string | und
     : parameters.has('contribution-projection=work') ? 'work' : undefined;
   const encoding: UsageContributionEncoding | undefined = parameters.has('contribution-encoding=dictionary-v2') ? 'dictionary-v2'
     : parameters.has('contribution-encoding=dictionary') ? 'dictionary' : undefined;
-  return { projection, encoding, joinedWork: projection === 'work' && parameters.has(USAGE_JOINED_WORK_ACCEPT) };
+  return { projection, encoding, sharedEvidence: projection === 'evidence' && encoding === 'dictionary-v2'
+    && parameters.has(RESPONSE_EVIDENCE_DICTIONARY), joinedWork: projection === 'work' && parameters.has(USAGE_JOINED_WORK_ACCEPT) };
 }
 
 export function readUsageContributionProjection(accept: string | undefined | null): UsageContributionProjection | undefined {
@@ -53,7 +57,8 @@ export function readUsageContributionEncoding(accept: string | undefined | null)
 export function formatUsageAnalyticsBatchAccept(projection?: UsageContributionProjection): string {
   const detail = projection ? `; contribution-projection=${projection}` : '';
   const joined = projection === 'work' ? `; ${USAGE_JOINED_WORK_ACCEPT}` : '';
-  return `application/x-ndjson; contribution-encoding=dictionary-v2${detail}${joined}, application/x-ndjson; contribution-encoding=dictionary${detail}${joined}`;
+  const shared = projection === 'evidence' ? `; ${RESPONSE_EVIDENCE_DICTIONARY}` : '';
+  return `application/x-ndjson; contribution-encoding=dictionary-v2${detail}${joined}${shared}, application/x-ndjson; contribution-encoding=dictionary${detail}${joined}`;
 }
 
 /** Encode one already-projected line; the canonical response schema admits it back to ordinary rows. */
@@ -96,6 +101,85 @@ export function encodeUsageAnalyticsBatchDelivery(chunk: UsageAnalyticsQueryBatc
     }));
     return { ...page, rows: { fields, values, indices, ...(fields.length < fieldSet.size ? { constants } : {}) } };
   }) };
+}
+
+/** Extend the incumbent dictionary across evidence pages for this response only. */
+export function createUsageAnalyticsEvidenceWriter(input: UsageAnalyticsQueryBatchRequest) {
+  const keys = new Map(input.queries.map((query, index) => [getUsageAnalyticsQueryRequestKey(query), index]));
+  const shared = new Map<string, number>();
+  return (chunk: UsageAnalyticsQueryBatchResponse) => {
+    if (!chunk.contributionPages) return chunk;
+    const encoded = encodeUsageAnalyticsBatchDelivery(chunk, 'dictionary-v2');
+    const evidenceDictionary: unknown[] = [];
+    const reference = (value: unknown) => {
+      if (typeof value !== 'string' && (value === null || typeof value !== 'object')) return value;
+      const key = JSON.stringify(value);
+      let index = shared.get(key);
+      if (index === undefined) {
+        index = shared.size;
+        shared.set(key, index);
+        evidenceDictionary.push(value);
+      }
+      return [index];
+    };
+    const contributionPages = encoded.contributionPages!.map((page, index) => {
+      if (Array.isArray(page.rows)) throw new Error('Expected encoded usage evidence');
+      const { values, constants, ...table } = page.rows;
+      return { ...page, query: keys.get(getUsageAnalyticsQueryRequestKey(chunk.contributionPages![index]!.query))!,
+        rows: { ...table, values: values.map(reference), ...(constants && {
+          constants: Object.fromEntries(Object.entries(constants).map(([field, value]) => [field, reference(value)])),
+        }) } };
+    });
+    return { ...encoded, evidenceDictionary, contributionPages };
+  };
+}
+
+const EvidenceDictionaryFrameSchema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  results: z.tuple([]),
+  evidenceDictionary: z.array(z.unknown()),
+  contributionPages: z.array(z.strictObject({
+    query: z.number().check(z.int(), z.minimum(0)),
+    offset: z.unknown(), totalCount: z.unknown(), nextOffset: z.unknown(),
+    rows: z.strictObject({
+      fields: z.unknown(), indices: z.unknown(),
+      values: z.array(z.unknown()),
+      constants: z.optional(z.record(z.string(), z.unknown())),
+    }),
+  })),
+}));
+
+/** Both accounting clients admit response-local references through the existing row schema. */
+export function createUsageAnalyticsBatchDeliveryReader(queries: UsageAnalyticsQueryBatchRequest['queries']) {
+  const shared: unknown[] = [];
+  return (value: unknown): ReturnType<typeof UsageAnalyticsQueryBatchResponseSchema.safeParse> => {
+    if (value === null || typeof value !== 'object' || !('evidenceDictionary' in value)) {
+      return UsageAnalyticsQueryBatchResponseSchema.safeParse(value);
+    }
+    const frame = EvidenceDictionaryFrameSchema.safeParse(value);
+    if (!frame.success) return UsageAnalyticsQueryBatchResponseSchema.safeParse(value);
+    const limit = shared.length + frame.data.evidenceDictionary.length;
+    const expand = (operand: unknown) => {
+      if (!Array.isArray(operand)) return operand;
+      const index: unknown = operand[0];
+      if (operand.length !== 1 || typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= limit) {
+        // The canonical schema rejects this sentinel even for optional fields.
+        return Symbol('invalid evidence reference');
+      }
+      return index < shared.length ? shared[index] : frame.data.evidenceDictionary[index - shared.length];
+    };
+    const result = UsageAnalyticsQueryBatchResponseSchema.safeParse({
+      v: frame.data.v, results: frame.data.results,
+      contributionPages: frame.data.contributionPages.map(page => ({
+        ...page, query: queries[page.query],
+        rows: { ...page.rows, values: page.rows.values.map(expand), ...(page.rows.constants && {
+          constants: Object.fromEntries(Object.entries(page.rows.constants).map(([field, operand]) => [field, expand(operand)])),
+        }) },
+      })),
+    });
+    if (result.success) for (const operand of frame.data.evidenceDictionary) shared.push(operand);
+    return result;
+  };
 }
 
 type UsageBatchResult = UsageAnalyticsQueryBatchResponse['results'][number];

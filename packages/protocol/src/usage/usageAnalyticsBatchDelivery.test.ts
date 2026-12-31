@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryRequestSchema,
   type UsageAnalyticsContribution, type UsageAnalyticsQueryBatchResponse } from './usageAnalyticsContracts.js';
-import { encodeUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery, readUsageContributionProjection } from './usageAnalyticsBatchDelivery.js';
+import { createUsageAnalyticsBatchDeliveryReader, createUsageAnalyticsEvidenceWriter, encodeUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery, readUsageContributionProjection } from './usageAnalyticsBatchDelivery.js';
 import { allocateUsageOutcomes } from './usageOutcomeAllocation.js';
 import { aggregateUsageContributionCosts } from './usageAggregation.js';
 import { resolveUsageCostBasis } from './usageCostFacts.js';
@@ -91,6 +91,23 @@ it('sends shared contribution fields once per page while preserving ordered deta
   const legacy = pages.map(chunk => JSON.stringify(encodeUsageAnalyticsBatchDelivery(chunk)));
   expect(wire.join('\n').length).toBeLessThan(legacy.join('\n').length * 0.85);
   expect(wire.map(chunk => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(chunk)))).toEqual(pages);
+});
+
+it('writes each evidence text and query once across the response, preserving every page', () => {
+  const pages = [...projectUsageAnalyticsBatchDelivery(batch, input, true, 'evidence')];
+  const write = createUsageAnalyticsEvidenceWriter(input);
+  const read = createUsageAnalyticsBatchDeliveryReader(input.queries);
+  const wire = pages.map(chunk => JSON.stringify(write(chunk)));
+  expect(wire.join('\n').match(/same\/long\/project\/path/g)).toHaveLength(1);
+  expect(wire.join('\n').match(/"topLimit":20/g)).toHaveLength(1);
+  for (const [index, line] of wire.entries()) {
+    expect(read(JSON.parse(line))).toEqual({ success: true, data: pages[index] });
+  }
+  const last = JSON.parse(wire.at(-1)!);
+  const newReader = createUsageAnalyticsBatchDeliveryReader(input.queries);
+  expect(newReader(last).success).toBe(false);
+  last.contributionPages[0].query = 99;
+  expect(read(last).success).toBe(false);
 });
 
 it('frames the remaining NDJSON rows independently of ranking and preserves JSON page size', () => {

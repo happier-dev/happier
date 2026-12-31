@@ -34,6 +34,7 @@ export function unionUsageAnalyticsProjectionDemands(queries: readonly UsageAnal
     return { ...queries[0]!,
         topLimit: Math.max(...queries.map(query => query.topLimit)),
         includeSeries: queries.some(query => query.includeSeries),
+        includePriceCatalog: queries.every(query => query.includePriceCatalog === false) ? false : undefined,
         includeInsights: queries.some(query => query.includeInsights),
         includeActivity: activity.length > 0,
         includeLeaders: queries.some(query => query.includeLeaders),
@@ -63,7 +64,8 @@ export async function projectUsageAnalyticsDemands(snapshot: UsageAnalyticsProje
             union, prepared.pricingPartitions, shouldYield, population.chartContributions)), isReaderClosed))!;
         const pricing = summary.pricing && Object.fromEntries(Object.entries(summary.pricing).filter(([key]) =>
             !key.startsWith('series:') || query.includeSeries));
-        const rankedPricing = summary.rankedPricing && Object.fromEntries(Object.entries(summary.rankedPricing).filter(([key]) => {
+        const repriceLocally = query.includePriceCatalog !== false || value.costFacts === undefined;
+        const rankedPricing = repriceLocally && summary.rankedPricing ? Object.fromEntries(Object.entries(summary.rankedPricing).filter(([key]) => {
             if (key.startsWith('breakdowns:')) return query.breakdowns?.some(dimension => key === `breakdowns:${dimension}`);
             if (key.startsWith('leaders:')) return query.includeLeaders;
             return key.startsWith('modelTimeline:') ? query.includeModelTimeline : hasUsageEngineTimelineDemand(query);
@@ -74,8 +76,10 @@ export async function projectUsageAnalyticsDemands(snapshot: UsageAnalyticsProje
             const frontier = boundary ? resolveUsageMeasuredTokens(boundary.value.tokens).total : undefined;
             return [key, frontier === undefined ? [] : candidates.filter(candidate =>
                 compareUsageMeasurementsDescending(resolveUsageMeasuredTokens(candidate.value.tokens).total, frontier) <= 0)];
-        }));
-        return { ...value, summary: { ...summary, pricing, rankedPricing,
-            accountingCalendar: hasUsageAccountingCalendarDemand(query) ? summary.accountingCalendar : undefined } };
+        })) : undefined;
+        const calendar = hasUsageAccountingCalendarDemand(query) ? summary.accountingCalendar : undefined;
+        const accountingCalendar = calendar?.pricing && !repriceLocally
+            ? { value: calendar.value } : calendar;
+        return { ...value, summary: { ...summary, pricing, rankedPricing, accountingCalendar } };
     };
 }

@@ -4411,6 +4411,16 @@ categories come from the grouped result, which may settle before the evidence
 pages. No released 0.2 client uses this media parameter. Explicit detail and export reads and requests
 filtered to one Session retain their exact individual rows.
 
+## Response-wide Usage evidence dictionaries (unreleased 0.3)
+
+Evidence clients can advertise `evidence-dictionary=response` alongside
+`contribution-projection=evidence` and `contribution-encoding=dictionary-v2`.
+Evidence pages refer to the original request's query positions. Dictionary
+additions arrive in the first evidence frame that uses them. App and CLI
+resolve those references before the existing row admission. Earlier Homes
+ignore the parameter, and earlier clients keep receiving self-contained
+evidence pages.
+
 ## Usage selected cost coverage (unreleased 0.3)
 
 Compact usage cost projections carry optional `selectedBasis.missing` evidence

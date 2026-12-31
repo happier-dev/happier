@@ -9,7 +9,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { UsageContributionProjection } from '@happier-dev/protocol/usage/usageCost';
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
-import { formatUsageAnalyticsBatchAccept, formatUsageAnalyticsBatchPath, isUsagePriceCatalogRetained,
+import { createUsageAnalyticsBatchDeliveryReader, formatUsageAnalyticsBatchAccept, formatUsageAnalyticsBatchPath, isUsagePriceCatalogRetained,
     USAGE_ANALYTICS_BATCH_TIMEOUT_MS } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 
 /** Accounting batches retain their caller's Home transport and finite read lifetime. */
@@ -34,9 +34,10 @@ export async function queryUsageAnalyticsBatch(credentials: AuthCredentials,
             throw createUsageHomeHttpReadError(response.status, classifyUsageHomeHttpFailure(response.status, body),
                 'Usage accounting batch unavailable', 'usage_query_failed');
         }
+        const read = createUsageAnalyticsBatchDeliveryReader(wireInput.queries);
         const admit = (value: unknown) => {
             throwIfAborted(options.signal);
-            const admitted = UsageAnalyticsQueryBatchResponseSchema.safeParse(value);
+            const admitted = read(value);
             if (!admitted.success) throw new PluginError({ code: 'usage_query_result_invalid',
                 message: 'Invalid Usage accounting response', details: { issues: projectUsageQueryResultIssues(admitted.error.issues, UsageAnalyticsQueryBatchResponseSchema) } });
             options.onChunk(admitted.data);

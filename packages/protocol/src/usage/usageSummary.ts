@@ -97,8 +97,8 @@ function buildRankedPricing(readRows: () => readonly UsageAnalyticsContribution[
     })]));
 }
 
-function* buildSummaryPricing(value: UsageAnalyticsQueryResponse, rows: readonly UsageAnalyticsContribution[], admitted?: UsageAnalyticsPricingPartitions, shouldYield?: () => boolean):
-    Generator<void, { pricing: Record<string, UsagePricingPopulation>; rankedPricing: RankedPricing; countedPricing: boolean }, void> {
+function* buildSummaryPricing(value: UsageAnalyticsQueryResponse, rows: readonly UsageAnalyticsContribution[], includeRankPricing: boolean, admitted?: UsageAnalyticsPricingPartitions, shouldYield?: () => boolean):
+    Generator<void, { pricing: Record<string, UsagePricingPopulation>; rankedPricing?: RankedPricing; countedPricing: boolean }, void> {
     const shared = admitted ? undefined : resolveUsagePricingPopulationStates(rows);
     yield;
     const complete = hasCompleteUsageCostEvidence(value);
@@ -107,7 +107,7 @@ function* buildSummaryPricing(value: UsageAnalyticsQueryResponse, rows: readonly
         : yield* buildUsagePricingPopulationSteps(rows, shared, complete, shouldYield) };
     yield;
     const wholePopulation = { pricing: pricing.totals!, contributionCount: countUsageContributions(rows) };
-    const rankedPricing: RankedPricing = {};
+    const countedPricing = rows.every(row => row.eventCount !== undefined);
     let bucketRows: ReturnType<typeof groupUsageTimelineContributions> | undefined;
     const rowsForBucket = (bucket: Parameters<ReturnType<typeof groupUsageTimelineContributions>>[0]) =>
         (bucketRows ??= groupUsageTimelineContributions(rows,
@@ -123,6 +123,8 @@ function* buildSummaryPricing(value: UsageAnalyticsQueryResponse, rows: readonly
         }
         yield;
     }
+    if (!includeRankPricing) return { pricing, countedPricing };
+    const rankedPricing: RankedPricing = {};
     const demands = new Map<UsageLeaderDimension, RankedPricingDemand[]>();
     const admit = (dimension: UsageLeaderDimension, demand: RankedPricingDemand) => {
         // Preserve wire insertion order before dimensions share their operands.
@@ -149,7 +151,7 @@ function* buildSummaryPricing(value: UsageAnalyticsQueryResponse, rows: readonly
                 undefined, admitted?.timelines.get(usageTimelinePartitionKey(family === 'modelTimeline' ? 'model' : 'engine', bucket))));
         yield;
     }
-    return { pricing, rankedPricing, countedPricing: rows.every(row => row.eventCount !== undefined) };
+    return { pricing, rankedPricing, countedPricing };
 }
 
 function withoutReportIdentities(cost: UsageObservationCost, mode: UsageCostMode): UsageObservationCost {
@@ -222,12 +224,14 @@ export function* prepareUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryRes
         ...(chartRows ? { chart: { rows: chartRows,
             bucketAt: at => resolveUsageBucketBounds(query.granularity, at, query.timeZoneOffsetMinutes) } } : {}) });
     yield;
+    const repriceLocally = query.includePriceCatalog !== false || value.costFacts === undefined;
     const groupedPricing: { pricing?: Record<string, UsagePricingPopulation>; rankedPricing?: RankedPricing; countedPricing?: boolean } =
-        query.population === 'public_eligible_personal' ? {} : yield* buildSummaryPricing(value, rows, hasUsageEventCounts(rows) ? admitted : undefined, shouldYield);
+        query.population === 'public_eligible_personal' ? {} : yield* buildSummaryPricing(value, rows, repriceLocally, hasUsageEventCounts(rows) ? admitted : undefined, shouldYield);
     let accountingCalendar: UsageAnalyticsSummary['accountingCalendar'];
     if (calendar) {
-        if (query.population === 'public_eligible_personal') accountingCalendar = { value: calendar };
-        else {
+        if (query.population === 'public_eligible_personal' || !repriceLocally) {
+            accountingCalendar = { value: calendar };
+        } else {
             const grouped = yield* buildUsageSummaryCalendarPricingSteps(calendar, calendarRows, query, groupedPricing.pricing?.totals, shouldYield);
             accountingCalendar = { value: grouped.value, pricing: grouped.populations };
         }

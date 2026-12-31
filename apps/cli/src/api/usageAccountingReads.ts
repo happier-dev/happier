@@ -1,11 +1,11 @@
 import { type ActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { usageQueryNeedsCoachAccounting, usageQueryNeedsContributionRows, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchResponseSchema,
+import { getUsageAnalyticsQueryRequestKey,
   type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageAccountingAsOfMs, type resolveUsagePageAccountingReads,
   type UsageAccountingSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { createUsageAnalyticsBatchAdmission, formatUsageAnalyticsBatchAccept,
+import { createUsageAnalyticsBatchAdmission, createUsageAnalyticsBatchDeliveryReader, formatUsageAnalyticsBatchAccept,
   formatUsageAnalyticsBatchPath, isUsagePriceCatalogRetained, UsageAccountingBatchAdmissionError,
   type UsageAccountingBatchValue } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { admitUsageAnalyticsServerPrices } from '@happier-dev/protocol/usage/usageCostFacts';
@@ -13,17 +13,23 @@ import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageH
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
 import { getUsageModelPriceCatalogVersion } from '@happier-dev/protocol/usage/usagePricingReuse';
 
-function* readAccountingChunks(data: unknown): Generator<UsageAnalyticsQueryBatchResponse> {
+function* readAccountingChunks(data: unknown, queries: UsageAnalyticsQueryBatchRequest['queries']): Generator<UsageAnalyticsQueryBatchResponse> {
+  const read = createUsageAnalyticsBatchDeliveryReader(queries);
+  const admit = (value: unknown) => {
+    const result = read(value);
+    if (!result.success) throw result.error;
+    return result.data;
+  };
   if (typeof data !== 'string') {
-    yield UsageAnalyticsQueryBatchResponseSchema.parse(data);
+    yield admit(data);
     return;
   }
   const framer = createUsageNdjsonFramer();
   for (const line of framer.write(data)) {
-    if (line.trim()) yield UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line));
+    if (line.trim()) yield admit(JSON.parse(line));
   }
   const tail = framer.finish();
-  if (tail?.trim()) yield UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(tail));
+  if (tail?.trim()) yield admit(JSON.parse(tail));
 }
 
 type SourceFailure = Pick<ActionExecuteFailure, 'errorCode' | 'details' | 'failureCause'>;
@@ -78,7 +84,7 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
   const results = new Map<string, UsageAccountingBatchValue>();
   const summaries = new Map<string, Exclude<UsageAccountingBatchValue, UsageAccountingBatchAdmissionError>>();
   try {
-    const chunks = readAccountingChunks(data);
+    const chunks = readAccountingChunks(data, request.queries);
     const admission = createUsageAnalyticsBatchAdmission(request);
     const retainedCatalog = isUsagePriceCatalogRetained(result.response.headers?.['content-type']) ? offeredCatalog : undefined;
     let priceCatalog: UsageAnalyticsQueryBatchResponse['priceCatalog'];
