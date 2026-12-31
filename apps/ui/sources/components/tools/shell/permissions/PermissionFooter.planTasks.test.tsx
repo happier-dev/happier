@@ -33,7 +33,7 @@ afterEach(async () => {
     await homes.reset();
 });
 
-it('shows task saving and lets the person open the saved Tasks when the plan is overtaken', async () => {
+it('shows the plan as closed and lets the person open the saved Tasks after Start is refused without a replacement', async () => {
     await homes.reset();
     await loadSyncSingletonForTests();
     const serverUrl = 'https://plan-permission-footer.test';
@@ -103,6 +103,8 @@ it('shows task saving and lets the person open the saved Tasks when the plan is 
 
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('session.planOutput.savedFromEarlier')));
     expect(screen.getTextContent()).toContain(t('session.planOutput.tasksSaved', { count: 2 }));
+    expect(screen.getTextContent()).toContain(t('session.planOutput.closed'));
+    expect(screen.getTextContent()).not.toContain(t('session.planOutput.overtaken'));
     expect(screen.findHostByTestId('permission-footer.choice.approve')).toBeNull();
     await screen.pressByTestIdAsync('plan-task-save-open');
     expect(navigate).toHaveBeenCalled();

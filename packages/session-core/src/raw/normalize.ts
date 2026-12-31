@@ -56,7 +56,7 @@ type NormalizedAgentContent =
         /** Original native correlation id, when this is an inherited source projection. */
         sourceToolId?: string;
         /** Present on a permission row: it annotates the call with this id and is no call itself. */
-        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'reason' | 'toolCallId' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability' | 'nativeChoice' | 'questionFormV1'>;
+        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'reason' | 'toolCallId' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability' | 'nativeChoice' | 'questionFormV1' | 'revisesPlanRequestId' | 'kind'>;
         name: string;
         input: any;
         description: string | null;
@@ -1245,12 +1245,18 @@ function normalizeParsedRawRecord(
                     && (turnId || structuredSidechain.sidechainId)
                     ? { toolCallId: ownPermission.toolCallId, ...(turnId ? { turnId } : {}) } : {};
                 const reason = outcome === 'denied' ? readWorkspaceWriteRefusalReasonV1(ownPermission?.reason) : undefined;
+                const revisesPlanRequestId = ownPermission?.revisesPlanRequestId;
+                const revision = typeof revisesPlanRequestId === 'string' && revisesPlanRequestId.length > 0
+                    ? { revisesPlanRequestId } : {};
+                const structuredQuestion = pending !== null && isStructuredAgentQuestion({ toolName });
                 const permission = outcome ? {
-                    status: outcome, ...(decision ? { decision } : {}), ...(reason ? { reason } : {}), ...link,
+                    ...revision, status: outcome, ...(decision ? { decision } : {}), ...(reason ? { reason } : {}), ...link,
                     ...(choices?.success ? { nativeChoices: choices.data } : {}),
                     ...(nativeChoice?.success ? { nativeChoice: nativeChoice.data } : {}),
-                } : pending && (choices?.success || isStructuredAgentQuestion({ toolName })) ? {
-                    status: 'pending' as const,
+                } : pending && (choices?.success || structuredQuestion) ? {
+                    ...revision, status: 'pending' as const,
+                    // A native choice bundle is an ordinary permission offer unless it asks a structured question.
+                    ...(choices?.success && !structuredQuestion ? { kind: 'permission' as const } : {}),
                     ...(typeof pending.turnId === 'string' ? { turnId: pending.turnId } : {}),
                     ...(typeof pending.source === 'string' ? { source: pending.source } : {}),
                     ...(choices?.success ? { nativeChoices: choices.data } : {}),

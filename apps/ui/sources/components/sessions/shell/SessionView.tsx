@@ -1,6 +1,5 @@
 import { SessionPreparedBotStartNotice } from "@/components/sessions/bots/draft/SessionPreparedBotStartNotice";
 import { SessionWorkspaceStartScope } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { SessionComposerSeatContext, useSessionComposerSeat } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useSessionManagedWakePresentation, type SessionManagedWakePresentation } from '@/components/sessions/pending/useSessionManagedWakePresentation';
 import { VisibleUsageLimitFailureContext } from '@/components/sessions/usageLimitRecovery/VisibleUsageLimitFailureContext';
@@ -62,7 +61,7 @@ import { useSessionExecutionRunsSupported } from "@/hooks/server/useSessionExecu
 import { Modal } from "@/modal";
 import { resolveActionExecutionErrorMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
 import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, selectComposerApprovalAttention, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from "@/components/tools/shell/approvals/transcriptSettledApprovalPresentations";
-import { storage, useStorage, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useServerScopedMachineLabel, useSetting, useSyncError } from "@/sync/domains/state/storage";
+import { storage, useStorage, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useSetting, useSyncError } from "@/sync/domains/state/storage";
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { StorageSubscriptionScope } from "@/sync/domains/state/storageSubscriptions";
 import type { StorageState } from "@/sync/store/types";
@@ -72,11 +71,6 @@ import { appendSessionDraftText } from "@/components/sessions/composer/sessionDr
 import { Session } from "@/sync/domains/state/storageTypes";
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from "@/sync/domains/session/readSessionOwnerMetadataView";
 import { resolveAgentUiBehavior } from "@/agents/registry/registryUiBehavior";
-import { presentTranscriptLoadIssue } from '@/components/sessions/shell/transcriptLoadIssuePresentation';
-import { buildExternalSessionsAgentBrowseHref } from '@/components/sessions/external/browse/externalSessionBrowseNavigation';
-import { usePreferredLanguage } from '@/text';
-import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { sync } from "@/sync/sync";
 import { t, type TranslationKey } from "@/text";
 import { useDeviceType, useIsLandscape, useIsTablet } from "@/utils/platform/responsive";
@@ -92,7 +86,6 @@ import type { BrowserContextState } from "@/sync/domains/browser/context";
 import { SessionBrowserContextRuntimeProvider, type SessionBrowserContextRuntime, useSessionBrowserContextRuntime } from "@/components/sessions/browser/sessionBrowserContextRuntime";
 import { alertBrowserContextUnavailable } from "@/components/sessions/browser/alertBrowserContextUnavailable";
 import { useSessionAgentActivity } from "@/hooks/session/useSessionAgentActivity";
-import { useAgentCatalogIdentities } from '@/agents/registry/useSessionAgentCatalogIdentity';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { hasSessionSubagentLaunchCards } from "@/agents/registry/sessionSubagentUiBehavior";
 import { nowServerMs } from "@/sync/runtime/time";
@@ -153,7 +146,7 @@ import { createSessionPaneScopeId } from "@/components/sessions/panes/sessionPan
 import { SessionBoardControllerProvider, useMountedSessionBoardController } from "@/components/sessions/board/SessionBoardControllerProvider";
 import { SessionSurfacePresenceProvider, useSessionSurfacePresence, useSessionSurfacePresenceSignal, useSessionTranscriptPresentation } from "./sessionSurfacePresence";
 import { useSessionSurfaceActivation } from "./view/useSessionSurfaceActivation";
-import { useVisibleSessionTranscriptRefresh } from './view/useVisibleSessionTranscriptRefresh';
+import { ExternalTranscriptLoadIssueBanner } from './view/ExternalTranscriptLoadIssueBanner';
 import { resolveMultiPaneDeviceType } from "@/components/appShell/panes/layout/resolveMultiPaneDeviceType";
 import { buildScopedSessionRouteHref } from "@/hooks/session/sessionRouteServerScope";
 import { SessionResumeProvider } from "@/components/sessions/model/SessionResumeContext";
@@ -819,99 +812,6 @@ type SessionTranscriptPlaceholderProps = Readonly<{
     onRestoreSecretKeyPress: (() => void) | null;
     activityColor: string;
 }>;
-
-/**
- * Reports one typed transcript-load issue.
- *
- * The same issue means two different things to a reader depending on what is
- * behind the banner. Over a timeline that still shows its last known content,
- * the transcript is readable and only its refresh failed; with no timeline at
- * all, there is nothing safe to read. Saying "unavailable" in both places hides
- * from the reader that the rows in front of them are retained and may be stale.
- */
-const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscriptLoadIssueBanner({
-    sessionId,
-    serverId,
-    machineId,
-    agentId,
-    cloudCopyLeftAt,
-    retainedTranscriptVisible = false,
-}: Readonly<{ sessionId: string; serverId: string | null; machineId: string | null; agentId: string | null; cloudCopyLeftAt?: number; retainedTranscriptVisible?: boolean }>) {
-    const issueScope = React.useMemo<StorageSubscriptionScope>(
-        () => ({
-            sessionTranscriptLoadIssues: [sessionId],
-            sessionCloudTranscriptObservations: [sessionId],
-        }),
-        [sessionId],
-    );
-    const selectIssue = React.useCallback(
-        (state: StorageState) => state.sessionTranscriptLoadIssues[sessionId] ?? state.getSessionCloudTranscriptIssue(sessionId),
-        [sessionId],
-    );
-    const issue = useStorage(selectIssue, issueScope);
-    // The same catalog identity the header mark reads names the Agent in a format failure.
-    const agentEntry = useAgentCatalogIdentities({ agentIds: agentId ? [agentId] : [], machineId, serverId })[0]?.entry;
-    const agentName = agentEntry?.title ?? null;
-    const [retrying, setRetrying] = React.useState(false);
-    const retryInFlightRef = React.useRef(false);
-    // The same where-and-why context the Files pane gives: the Machine or Home the read could not reach.
-    const machineName = useServerScopedMachineLabel(serverId, machineId);
-    const homeProfile = serverId ? getServerProfileById(serverId) : null;
-    // Only a saved Home has a name to give; an unknown profile would read as the product name.
-    const homeLabel = useHomeDisplayLabel(homeProfile);
-    const homeName = homeProfile ? homeLabel || null : null;
-    usePreferredLanguage();
-    const router = useNewSessionEntryRouter();
-    const needsNativeLocation = issue?.kind === 'authority_unavailable'
-        && (issue.reason === 'native_source_not_recorded' || issue.reason === 'native_transcript_missing');
-    const browseAgent = needsNativeLocation ? agentEntry?.identity : null;
-    const browse = browseAgent && agentId && machineId && machineName && !isEmbedWindowContext()
-        ? buildExternalSessionsAgentBrowseHref({ agent: browseAgent, agentId, machineId, serverId })
-        : null;
-    const cloudCopyLeftDate = needsNativeLocation && cloudCopyLeftAt !== undefined
-        ? formatWithCachedDateTimeFormatter(cloudCopyLeftAt, undefined, { year: 'numeric', month: 'long', day: 'numeric' })
-        : null;
-    // What is already on screen stays, and needs no explanation while its Session sleeps.
-    const presented = issue && !(retainedTranscriptVisible && issue.kind === 'authority_unavailable' && issue.reason === 'session_asleep') ? presentTranscriptLoadIssue(issue, {
-        retainedTranscriptVisible, machineName, homeName, agentName, cloudCopyLeftDate,
-    }) : null;
-    const retryable = presented?.retryable ?? false;
-    const refresh = useVisibleSessionTranscriptRefresh(sessionId, serverId);
-    const handleRetry = React.useCallback(async () => {
-        if (!retryable || retryInFlightRef.current) return;
-        retryInFlightRef.current = true;
-        setRetrying(true);
-        try {
-            await refresh();
-        } catch {
-            // Sync records the typed failure at the transcript-loading owner. Keep the
-            // banner mounted with that current outcome instead of creating a second error path.
-        } finally {
-            retryInFlightRef.current = false;
-            setRetrying(false);
-        }
-    }, [refresh, retryable]);
-
-    if (!issue || !presented) return null;
-    const actionLabel = browse ? t('externalSessions.browseOpenExisting')
-        : retryable ? t('status' in issue ? 'common.refresh' : 'common.retry') : undefined;
-
-    const banner = (
-                <WarningActionBanner
-                    testID="session.externalTranscript.loadIssue"
-                    title={presented?.title}
-                    body={presented?.body}
-                    actionLabel={actionLabel}
-                    actionAccessibilityLabel={actionLabel}
-                    actionTestID={browse ? 'session.externalTranscript.loadIssue.browse'
-                        : retryable ? 'session.externalTranscript.loadIssue.retry' : undefined}
-                    onActionPress={browse ? () => router.push(browse) : retryable ? handleRetry : undefined}
-                    actionBusy={retrying}
-                    disabled={retrying}
-                />
-    );
-    return <ComposerAuxiliaryFrame>{banner}</ComposerAuxiliaryFrame>;
-});
 
 const SessionTranscriptPlaceholder = React.memo(function SessionTranscriptPlaceholder({
     sessionId,

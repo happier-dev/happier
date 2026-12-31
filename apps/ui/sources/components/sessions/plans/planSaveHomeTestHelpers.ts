@@ -22,7 +22,9 @@ function readPlain(row: KvItem): { t: 'plain'; v: Record<string, unknown> } {
 }
 
 /** A Home that keeps Tasks as the real one does, with the App's real Task Actions in front of it. */
-export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = false } = {}) {
+export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = false, readSession, readMessages }: {
+    versioned?: boolean; rejectChatWrite?: boolean; readSession?: () => Promise<Response>; readMessages?: () => Promise<Response>;
+} = {}) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const rows = new Map<string, KvItem>();
     const kv = createAccountKvHttpFixture({ rows });
@@ -50,8 +52,9 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
         homes: [{ key: 'home', serverUrl: 'https://plan-save.test', accountId: 'owner', currentAccount: true }],
         async route({ url, method, path, body }) {
             if (url.pathname === '/v2/sessions/lead') {
-                return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'lead' })));
+                return readSession ? readSession() : Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'lead' })));
             }
+            if (method === 'GET' && url.pathname === '/v1/sessions/lead/messages' && readMessages) return readMessages();
             const transcriptPath = '/v2/sessions/lead/messages';
             if (method === 'GET' && url.pathname.startsWith(`${transcriptPath}/by-local-id/`)) {
                 const localId = decodeURIComponent(url.pathname.slice(`${transcriptPath}/by-local-id/`.length));

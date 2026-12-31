@@ -1,11 +1,12 @@
 import * as React from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { act, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 
 import { PlanChangePage } from './PlanChangePage';
 import { mountPlanSaveHome } from './planSaveHomeTestHelpers';
@@ -71,6 +72,112 @@ it('opens the newest revision from the saved job address with only the new reque
     await pressTestInstanceAsync(screen.findByTestId('plan-change-use')!);
     await vi.waitFor(() => expect(router.current!.spies.replace).toHaveBeenCalledWith(expect.stringContaining(saved.jobTaskId!)));
     expect(home.batches).toHaveLength(1);
+});
+
+it.each(['none', 'transcript', 'metadata'] as const)('reads the newest offer through a cold teammate link (retry: %s)', async retry => {
+    let fail = retry === 'transcript';
+    let deferSession = false;
+    let metadataVersion = retry === 'metadata' ? 1 : 2;
+    let finishSession!: (response: Response) => void;
+    const staleSession = new Promise<Response>(resolve => { finishSession = resolve; });
+    let finishMessages!: (response: Response) => void;
+    const messagePage = new Promise<Response>(resolve => { finishMessages = resolve; });
+    const readMessages = vi.fn(() => fail
+        ? Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 }))
+        : messagePage);
+    const readSession = vi.fn(async () => deferSession ? staleSession : sessionReply(metadataVersion));
+    const home = await mountPlanSaveHome({ versioned: true, readMessages, readSession });
+    function sessionReply(metadataVersion: number) {
+        return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({
+            id: 'lead', accessLevel: 'edit', canApprovePermissions: true, metadataVersion,
+        })));
+    }
+    const card = await home.mount({ ...home.offer, title: undefined, source: SOURCE });
+    await act(async () => { await card.getCurrent().save(); });
+    const saved = card.getCurrent().saved!;
+    await card.unmount();
+    const offer = { tool: 'ExitPlanMode', createdAt: 2, revisesPlanRequestId: SOURCE.id, arguments: {
+        plan: 'Use the shared payment page',
+        tasks: [{ id: 'build', title: 'Build' }, { id: 'pay', title: 'Use their payment page' }],
+    } };
+    const { projectSessionMetadataForRecipient } = await import('../../../../../server/sources/app/session/metadata/sessionMetadataRecipientProjection');
+    const recipient = projectSessionMetadataForRecipient({
+        session: { accountId: 'session-owner', encryptionMode: 'e2ee', metadata: 'shared',
+            metadataLayoutVersion: 1, metadataVersion: 1, agentState: JSON.stringify({ requests: { revised: offer } }), agentStateVersion: 1,
+            ownerMetadata: { t: 'encrypted', c: 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==' } },
+        recipient: { type: 'shared', accountId: 'owner', ownerAccountMode: 'e2ee' },
+    });
+    if (recipient.agentState !== null) throw new Error('Home exposed the private request ledger');
+    const serverId = home.offer.serverId!;
+    const observeHydration = async () => {
+        const { sync } = await import('@/sync/sync');
+        await expect(sync.ensureSessionVisibleForMessageRoute('lead', { serverId, hydrateMessages: false, forceRefresh: true }))
+            .resolves.toMatchObject({ kind: 'available' });
+        const state = storage.getState();
+        const current = state.sessionListRowsByServerId[serverId]?.lead;
+        expect(current).toMatchObject({ metadataVersion: 1 });
+        state.mergeSessionListRowsForServerScope(serverId, [{ ...current!, metadataVersion: 2 }]);
+        deferSession = true;
+        readSession.mockClear();
+        const calls = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute');
+        onTestFinished(() => { calls.mockRestore(); });
+        return calls;
+    };
+    const hydrate = retry === 'metadata' ? await observeHydration() : null;
+    if (!hydrate) {
+        storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId,
+            accessLevel: 'edit', canApprovePermissions: true, agentState: recipient.agentState })]);
+    }
+    function permissionRow(id: string, createdAt: number, status: 'pending' | 'denied', input: unknown, revisesPlanRequestId?: string) {
+        const localId = `permission-request:${id}:${createdAt}:${status === 'pending' ? 'pending' : 'settled'}`;
+        return { id: localId, localId, seq: status === 'pending' ? createdAt : createdAt + 1,
+            createdAt: status === 'pending' ? createdAt : createdAt + 1, updatedAt: createdAt,
+            content: { t: 'plain', v: {
+                role: 'agent', content: { type: 'acp', agentId: 'happier', data: {
+                    type: 'tool-call', callId: id, id: localId, name: 'ExitPlanMode', input,
+                    permission: { id, status, ...(revisesPlanRequestId ? { revisesPlanRequestId } : {}),
+                        ...(status === 'pending' ? { nativeChoices: { requirementId: id, source: 'native-test', choices: [
+                            { id: 'allow', label: 'Allow', decision: 'approved', scope: 'once', response: { approved: true } },
+                        ] } } : {}) },
+                } },
+            } },
+        };
+    }
+    const { WorkspaceRouteBody } = await import('@/app/(app)/session/[id]/plan-change');
+    router.current!.module.router.setParams({ id: 'lead', serverId: home.offer.serverId!, from: SOURCE.kind, plan: SOURCE.id });
+    const screen = await renderScreen(<WorkspaceRouteBody />);
+    if (hydrate) {
+        await vi.waitFor(() => expect(readSession).toHaveBeenCalled());
+        await act(async () => finishSession(sessionReply(1)));
+        await expect(hydrate.mock.results[0]?.value).resolves.toMatchObject({ kind: 'awaiting_push' });
+        const retryId = 'plan-change-metadata-retry';
+        await vi.waitFor(() => expect(screen.findByTestId(retryId)).toBeTruthy());
+        expect(screen.findByTestId('plan-change-page')).toBeNull();
+        deferSession = false;
+        metadataVersion = 2;
+        await pressTestInstanceAsync(screen.findByTestId(retryId)!);
+    }
+    await vi.waitFor(() => expect(readMessages).toHaveBeenCalled());
+    expect(screen.findByTestId('plan-change-page')).toBeTruthy();
+    expect(screen.getTextContent()).not.toContain(t('session.planOutput.changesUnavailable'));
+    expect(screen.findByTestId('plan-change-use')).toBeNull();
+    if (retry === 'transcript') {
+        const retryId = 'session.externalTranscript.loadIssue.retry';
+        await vi.waitFor(() => expect(screen.findByTestId(retryId)).toBeTruthy());
+        fail = false;
+        await pressTestInstanceAsync(screen.findByTestId(retryId)!);
+        await vi.waitFor(() => expect(readMessages.mock.calls.length).toBeGreaterThan(1));
+    }
+    await act(async () => finishMessages(Response.json({ messages: [
+        permissionRow('unrelated', 4, 'pending', { plan: 'An unrelated new plan', tasks: [{ id: 'other', title: 'Other' }] }),
+        permissionRow('revised', 2, 'denied', {}, SOURCE.id),
+        permissionRow('revised', 2, 'pending', offer.arguments, SOURCE.id),
+    ], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null })));
+    await vi.waitFor(() => expect(screen.findByTestId('plan-change-use')).toBeTruthy());
+    expect(screen.getTextContent()).toContain('Use their payment page');
+    expect(screen.getTextContent()).not.toContain('An unrelated new plan');
+    await pressTestInstanceAsync(screen.findByTestId('plan-change-use')!);
+    await vi.waitFor(() => expect(router.current!.spies.replace).toHaveBeenCalledWith(expect.stringContaining(saved.jobTaskId!)));
 });
 
 it('changes nothing and says who began when the job moved on while the person was reading', async () => {

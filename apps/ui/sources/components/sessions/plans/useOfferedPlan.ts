@@ -3,9 +3,9 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { PlanOutputV1Schema, type PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
 import { sessionExecutionRunGet } from '@/sync/ops/sessionExecutionRuns';
-import { useSessionSelector } from '@/sync/store/hooks';
+import { useSessionMessages, useSessionSelector } from '@/sync/store/hooks';
+import type { Message } from '@happier-dev/session-core/messages';
 import { readExitPlanInput } from './exitPlanApproval';
-import type { AgentState } from '@happier-dev/session-core/state';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { nativePlanTaskSource, type PlanChangeSource } from './planChangeRoute';
 
@@ -15,11 +15,20 @@ type Read = Readonly<{ kind: 'reading' } | { kind: 'gone' } | { kind: 'read'; pl
 const READING: Read = { kind: 'reading' };
 const GONE: Read = { kind: 'gone' };
 
-function readNewestNativeOffer(state: AgentState | null, id: string) {
-    const requested = state?.requests?.[id] ?? state?.completedRequests?.[id];
+type NativeOffer = Readonly<{
+    tool: string;
+    arguments?: unknown;
+    createdAt?: number | null;
+    revisesPlanRequestId?: string;
+    sidechainId?: unknown;
+}>;
+type NativeOffers = Readonly<Record<string, NativeOffer>>;
+
+function readNewestNativeOffer(id: string, pending?: NativeOffers | null, completed?: NativeOffers | null) {
+    const requested = pending?.[id] ?? completed?.[id];
     const root = nativePlanTaskSource({ id, revisesPlanRequestId: requested?.revisesPlanRequestId });
-    let newest: typeof requested;
-    for (const offers of [state?.requests, state?.completedRequests]) {
+    let newest: NativeOffer | undefined;
+    for (const offers of [pending, completed]) {
         for (const [requestId, offer] of Object.entries(offers ?? {})) {
             if (offer.sidechainId || normalizeToolNameForView(offer.tool) !== 'ExitPlanMode'
                 || nativePlanTaskSource({ id: requestId, revisesPlanRequestId: offer.revisesPlanRequestId }).id !== root.id) continue;
@@ -29,11 +38,36 @@ function readNewestNativeOffer(state: AgentState | null, id: string) {
     return newest ?? null;
 }
 
-/** The plan as its own source still has it: the Agent's request in the Session, or the Run that wrote it. */
+function readTranscriptOffers(messages: readonly Message[]): NativeOffers {
+    const offers: Record<string, NativeOffer> = Object.create(null);
+    for (const message of messages) {
+        if (message.kind !== 'tool-call') continue;
+        const { name, input, permission, createdAt } = message.tool;
+        if (!permission || normalizeToolNameForView(name) !== 'ExitPlanMode') continue;
+        const offeredAt = permission.requestCreatedAt ?? createdAt;
+        if (offeredAt <= (offers[permission.id]?.createdAt ?? -Infinity)) continue;
+        offers[permission.id] = {
+            tool: name, arguments: input, createdAt: offeredAt, revisesPlanRequestId: permission.revisesPlanRequestId,
+        };
+    }
+    return offers;
+}
+
+const SHARED_TRANSCRIPT = Symbol();
+/** The Agent's recorded offer in the Session or the Run that wrote the plan. */
 export function useOfferedPlan(sessionId: string, serverId: string | null | undefined, source: PlanChangeSource): Read {
     const native = source.kind === 'native_exit_plan';
-    const offer = useSessionSelector(sessionId, serverId, session => !native || !session ? undefined
-        : readNewestNativeOffer(session.agentState, source.id));
+    const ownOffer = useSessionSelector<NativeOffer | typeof SHARED_TRANSCRIPT | null | undefined>(sessionId, serverId, session => {
+        if (!native || !session) return undefined;
+        return session.agentState
+            ? readNewestNativeOffer(source.id, session.agentState.requests, session.agentState.completedRequests)
+            : SHARED_TRANSCRIPT;
+    });
+    const { messages, isLoaded } = useSessionMessages(sessionId, { enabled: ownOffer === SHARED_TRANSCRIPT, textUpdates: false });
+    const offer = React.useMemo(() => {
+        if (ownOffer !== SHARED_TRANSCRIPT) return ownOffer;
+        return isLoaded ? readNewestNativeOffer(source.id, readTranscriptOffers(messages)) : undefined;
+    }, [isLoaded, messages, ownOffer, source.id]);
     const asked = React.useMemo((): Read => {
         if (offer === undefined) return READING;
         const { plan, tasks, milestones } = readExitPlanInput(offer?.arguments);

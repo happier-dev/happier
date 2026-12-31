@@ -138,6 +138,34 @@ describe('AgentStateRequestStore', () => {
         } finally { store.dispose(); }
     });
 
+    it('publishes the revision chain on both existing permission transcript rows', async () => {
+        const records: ACPMessageData[] = [];
+        const session = Object.assign(new FakeSession(), {
+            enqueueAgentMessageCommitted: async (_agentId: string, data: ACPMessageData) => {
+                records.push(data);
+                return { persisted: true, delivered: true };
+            },
+        });
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Shared plan revisions]' });
+        const nativeChoices: NativePermissionChoicesV1 = { requirementId: 'plan', source: 'claude', choices: [
+            { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false } },
+        ] };
+        try {
+            const plan = { toolName: 'ExitPlanMode', toolInput: { plan: 'Prepare the project' }, nativeChoices };
+            await store.publishRequestAndWait({ ...plan, requestId: 'first', createdAt: 1 });
+            await store.completeRequest({ requestId: 'first', status: 'denied', nativePlanAnswerFeedback: 'Change the tests.' });
+            await store.publishRequestAndWait({ ...plan, requestId: 'second', createdAt: 2 });
+            await store.completeRequest({ requestId: 'second', status: 'denied', nativePlanAnswerFeedback: 'Change the order.' });
+            expect(records).toHaveLength(4);
+            expect(records[0]).toMatchObject({ permission: { id: 'first', status: 'pending' } });
+            expect(records[0]).not.toHaveProperty('permission.revisesPlanRequestId');
+            expect(records.slice(2)).toMatchObject([
+                { permission: { id: 'second', status: 'pending', revisesPlanRequestId: 'first' } },
+                { permission: { id: 'second', status: 'denied', revisesPlanRequestId: 'first' } },
+            ]);
+        } finally { store.dispose(); }
+    });
+
     it.each(['linked', 'standalone'] as const)('keeps a refused %s offer blocked when it loads from an older page', async (kind) => {
         const { resolveToolStatusIndicatorKind } = await import('@happier-dev/session-core/tools');
         const records: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];

@@ -100,7 +100,7 @@ export type SessionTranscriptSource = Readonly<{
     useWorkspacePath(): string | null;
     useForkSupportSource(): SessionForkSupportSource | null;
     useAuthorship(): Readonly<{ viewerScope: ServerAccountScope | null; hasOtherNamedCollaborator: boolean }>;
-    usePendingRequests(): SessionPendingRequestLists;
+    usePendingRequests(enabled?: boolean): SessionPendingRequestLists;
     /** Narrow subscription for one pending permission request; returns null when absent or not requested. */
     usePendingPermissionRequest?(requestId: string | null): SessionPendingRequestLists['permissionRequests'][number] | null;
     /** Narrow subscription for one pending user-action request; returns null when absent or not requested. */

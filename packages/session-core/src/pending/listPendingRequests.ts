@@ -39,6 +39,9 @@ export type PendingRequestFacts = Readonly<{
 }>;
 
 export type SessionPendingRequest = Readonly<{
+    revisesPlanRequestId?: string;
+    /** Producer stamp on a transcript permission row, distinct from its publication time. */
+    requestCreatedAt?: number;
     nativeChoices?: NativePermissionChoicesV1;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     permissionOwnerLabel?: string;
@@ -181,10 +184,16 @@ function mergePendingRequestMetadata(
     preferred: SessionPendingRequest,
     secondary: SessionPendingRequest,
 ): SessionPendingRequest {
+    const { requestCreatedAt, revisesPlanRequestId: transcriptRevision, ...transcript } = preferred;
+    // When AgentState names the occurrence, it also owns the plan's chain identity.
+    const revisesPlanRequestId = secondary.createdAt === null
+        ? secondary.revisesPlanRequestId ?? transcriptRevision : secondary.revisesPlanRequestId;
     return {
-        ...preferred,
+        ...transcript,
+        ...(secondary.createdAt === null && requestCreatedAt !== undefined ? { requestCreatedAt } : {}),
         ...(secondary.inSidechain ? { inSidechain: true } : {}),
         ...(secondary.deferred ? { deferred: true } : {}),
+        ...(revisesPlanRequestId ? { revisesPlanRequestId } : {}),
         ...(secondary.nativeChoices ?? preferred.nativeChoices ? { nativeChoices: secondary.nativeChoices ?? preferred.nativeChoices } : {}),
         ...(secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability ? { nativeChoiceAvailability: secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability } : {}),
         ...(preferred.questionV1 ?? secondary.questionV1 ? { questionV1: preferred.questionV1 ?? secondary.questionV1 } : {}),
@@ -346,6 +355,8 @@ export function collectTranscriptRequestStates(
                         ...(turnId !== undefined ? { turnId } : {}),
                         ...(permission?.source !== undefined ? { source: permission.source } : {}),
                         ...(permission?.nativeChoices ? { nativeChoices: permission.nativeChoices } : {}),
+                        ...(permission?.requestCreatedAt !== undefined ? { requestCreatedAt: permission.requestCreatedAt } : {}),
+                        ...(permission?.revisesPlanRequestId ? { revisesPlanRequestId: permission.revisesPlanRequestId } : {}),
                         ...(permission?.nativeChoiceAvailability ? { nativeChoiceAvailability: permission.nativeChoiceAvailability } : {}),
                         tool: toolName,
                         kind: resolveAgentRequestKind({ toolName, requestKind: permission?.kind }),
@@ -414,7 +425,7 @@ export function listPendingTranscriptRequests(
 
 type PendingAgentStateRequestFacts = Readonly<{
     requests?: Readonly<Record<string, Pick<NonNullable<AgentState['requests']>[string],
-        'tool' | 'kind' | 'source' | 'arguments' | 'createdAt' | 'turnId' | 'sidechainId'
+        'tool' | 'kind' | 'source' | 'arguments' | 'createdAt' | 'turnId' | 'sidechainId' | 'revisesPlanRequestId'
         | 'questionV1' | 'questionKind' | 'currentHandler' | 'deferred' | 'permissionSuggestions' | 'mcpTool'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null; nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[] }>>> | null;
     completedRequests?: Readonly<Record<string, unknown>> | null;
 }>;
@@ -460,6 +471,7 @@ function listPendingAgentStateRequests(
             ...(handler.success ? { currentHandler: handler.data } : {}),
             ...('deferred' in request && request.deferred === true ? { deferred: true as const } : {}),
             ...('nativeChoices' in request && request.nativeChoices ? { nativeChoices: request.nativeChoices } : {}),
+            ...('revisesPlanRequestId' in request && request.revisesPlanRequestId ? { revisesPlanRequestId: request.revisesPlanRequestId } : {}),
             ...('nativeChoiceAvailability' in request && request.nativeChoiceAvailability ? { nativeChoiceAvailability: request.nativeChoiceAvailability } : {}),
             createdAt,
             ...(getRequestPermissionSuggestions(request) ? { permissionSuggestions: getRequestPermissionSuggestions(request) } : {}),

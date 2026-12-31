@@ -60,8 +60,8 @@ export type ACPMessageData = AcpSidechainMeta & (
   | { type: 'thinking'; text: string }
   | { type: 'tool-call'; callId: string; name: string; input: unknown; id: string;
       permission?:
-        | { id: string; status: 'pending'; toolCallId?: string; turnId?: string; source?: string; nativeChoices?: NativePermissionChoicesV1; questionFormV1?: TranscriptQuestionFormV1 }
-        | { id: string; status: 'approved' | 'denied' | 'canceled'; toolCallId?: string; turnId?: string; decision?: string;
+        | { id: string; status: 'pending'; toolCallId?: string; turnId?: string; revisesPlanRequestId?: string; source?: string; nativeChoices?: NativePermissionChoicesV1; questionFormV1?: TranscriptQuestionFormV1 }
+        | { id: string; status: 'approved' | 'denied' | 'canceled'; toolCallId?: string; turnId?: string; revisesPlanRequestId?: string; decision?: string;
             reason?: WorkspaceWriteRefusalReasonV1; nativeChoices?: NativePermissionChoicesV1;
             nativeChoice?: Pick<NativePermissionChoiceAnswerV1, 'requirementId' | 'choiceId'> } }
   | { type: 'tool-result'; callId: string; output: unknown; id: string; isError?: boolean;

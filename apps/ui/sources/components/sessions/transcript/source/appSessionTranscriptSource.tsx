@@ -392,13 +392,13 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         useForkSupportSource: () => useSessionForkSupportSource(sessionId, serverId),
         useAuthorship: () => useSessionMessageAuthorshipScope(sessionId, serverId),
         loadToolOutput: (target) => readSessionToolOutput({ ...target, sessionId }),
-        usePendingRequests: () => {
+        usePendingRequests: (enabled = true) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
             const staysOpen = useRequestsStayOpen();
-            const activeServerId = useActiveServerSnapshot(Boolean(serverId)).serverId;
+            const activeServerId = useActiveServerSnapshot(Boolean(serverId) && enabled).serverId;
             const readsTranscript = useStorage(
-                (state) => shouldReadSourcePendingRequests(withRequestsHeldByAwayMachine(readScopedSession(state, sessionId, serverId, activeServerId), staysOpen)),
-                { sessions: [normalizedSessionId] },
+                (state) => enabled && shouldReadSourcePendingRequests(withRequestsHeldByAwayMachine(readScopedSession(state, sessionId, serverId, activeServerId), staysOpen)),
+                { sessions: enabled ? [normalizedSessionId] : EMPTY_IDS },
             );
             const selector = React.useMemo(() => {
                 let current: ReturnType<SessionTranscriptSource['usePendingRequests']> = EMPTY_PENDING;
@@ -406,6 +406,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 let previousTranscript: StorageState['sessionMessages'][string] | undefined;
                 let previousReadsTranscript = false;
                 return (state: StorageState) => {
+                    if (!enabled) return EMPTY_PENDING;
                     const stored = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
                     if (stored === previousSession
                         && (!previousReadsTranscript || state.sessionMessages[normalizedSessionId] === previousTranscript)) return current;
@@ -419,9 +420,9 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     if (!areSessionValuesDeepEqual(current, next)) current = next;
                     return current;
                 };
-            }, [activeServerId, staysOpen]);
+            }, [activeServerId, enabled, staysOpen]);
             return useStorage(selector, {
-                sessions: [normalizedSessionId], sessionMessages: readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
+                sessions: enabled ? [normalizedSessionId] : EMPTY_IDS, sessionMessages: readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
             });
         },
         usePendingPermissionRequest: (requestId: string | null) => {
@@ -650,7 +651,10 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
                 useAgentStateSelection: <T,>(select: (state: Session['agentState']) => T) =>
                     select(usePendingPrompt()?.session.agentState ?? null),
                 useArchivedAt: () => usePendingPrompt()?.session.archivedAt ?? null,
-                usePendingRequests: () => usePendingPrompt()?.requests ?? EMPTY_PENDING,
+                usePendingRequests: (enabled = true) => {
+                    const prompt = usePendingPrompt();
+                    return enabled ? prompt?.requests ?? EMPTY_PENDING : EMPTY_PENDING;
+                },
                 usePendingPermissionRequest: (id) => usePendingPrompt()?.requests.permissionRequests.find(request => request.id === id) ?? null,
                 usePendingUserActionRequest: (id) => usePendingPrompt()?.requests.userActionRequests.find(request => request.id === id) ?? null,
             } satisfies Pick<SessionTranscriptSource, 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useArchivedAt'

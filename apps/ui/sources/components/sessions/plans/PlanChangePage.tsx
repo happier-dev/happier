@@ -7,6 +7,10 @@ import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1
 
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { ExternalTranscriptLoadIssueBanner } from '@/components/sessions/shell/view/ExternalTranscriptLoadIssueBanner';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
+import { useSessionSelector } from '@/sync/domains/state/storage';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -37,8 +41,17 @@ type PlanChangePageProps = Readonly<{ sessionId: string; serverId: string | null
 export function PlanChangePage(props: PlanChangePageProps) {
     const read = useOfferedPlan(props.sessionId, props.serverId, props.source);
     return read.kind === 'read' ? <PlanChange {...props} source={read.source} plan={read.plan} />
-        : <PlanChangeFrame>{read.kind === 'reading' ? <ActivitySpinner size="small" />
+        : <PlanChangeFrame>{read.kind === 'reading' ? props.source.kind === 'native_exit_plan'
+            ? <PlanChangeReading {...props} /> : <ActivitySpinner size="small" />
             : <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>}</PlanChangeFrame>;
+}
+
+function PlanChangeReading({ sessionId, serverId }: PlanChangePageProps) {
+    const machineId = useSessionSelector(sessionId, serverId, session => readSessionOwnerMetadataView(session)?.machineId ?? null);
+    const agentId = useSessionSelector(sessionId, serverId, session => readSessionPresentationAgentId(session));
+    const cloudCopyLeftAt = useSessionSelector(sessionId, serverId, session => session?.cloudCopyLeftAt);
+    return <ExternalTranscriptLoadIssueBanner sessionId={sessionId} serverId={serverId} machineId={machineId}
+        agentId={agentId} cloudCopyLeftAt={cloudCopyLeftAt} fallback={<ActivitySpinner size="small" />} />;
 }
 
 function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps & Readonly<{ plan: OfferedPlanVersion }>) {

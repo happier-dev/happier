@@ -99,6 +99,13 @@ function readSettledInputDelivery(
     if ((typeof witness === 'string' && witness.length > 0) || acceptedDelivery) return { status: 'arrived' as const };
 }
 
+function readSourceRowDelivery({ message, acceptedDelivery, wire }: NonNullable<Awaited<ReturnType<typeof readSourceRow>>>) {
+    const issue = wire && typeof wire === 'object' && 'inputDeliveryIssue' in wire
+        ? SessionRuntimeIssueV1Schema.safeParse(wire.inputDeliveryIssue).data : undefined;
+    const witness = wire && typeof wire === 'object' && 'turnStartWitnessId' in wire ? wire.turnStartWitnessId : undefined;
+    return readSettledInputDelivery(message, acceptedDelivery, witness, issue);
+}
+
 export type DeliveredQuestionCorrectionInput = Readonly<{ localId: string; meta: unknown; at: number }>;
 
 export async function openDeliveredQuestionCorrectionInputs(
@@ -129,12 +136,9 @@ export async function readAddressedSessionInputs(input: AddressedInputReadScope)
         return (await Promise.all([...ids].map(async localId => {
             const row = await readSourceRow(context, input.sessionId, localId, true);
             if (!row) return null;
-            const { raw, message, wire, acceptedDelivery } = row;
+            const { raw, message } = row;
             if (raw?.role !== 'user' || raw.content.type !== 'text') return null;
-            const issue = wire && typeof wire === 'object' && 'inputDeliveryIssue' in wire
-                ? SessionRuntimeIssueV1Schema.safeParse(wire.inputDeliveryIssue).data : undefined;
-            const witness = wire && typeof wire === 'object' && 'turnStartWitnessId' in wire ? wire.turnStartWitnessId : undefined;
-            const delivery = readSettledInputDelivery(message, acceptedDelivery, witness, issue)
+            const delivery = readSourceRowDelivery(row)
                 ?? projectPendingInputArrival(pendingById.get(localId) ?? null, message.pendingOwnsTranscript === true);
             return { localId, meta: raw.meta, at: message.createdAt, delivery };
         }))).filter(row => row !== null);
@@ -166,18 +170,20 @@ async function readRetainedSessionInputRows(
 
 /** A matching message can already be waiting at Home or be stored under a different envelope. */
 export async function readConflictingSessionMessageArrival(
-    { message, expectedHomePictureUploadIds, ...source }: SourceTranscriptScope & Readonly<{
+    { message, expectedHomePictureUploadIds, requireDelivered, ...source }: SourceTranscriptScope & Readonly<{
         localId: string;
         message: string;
         expectedHomePictureUploadIds?: readonly string[];
+        requireDelivered?: boolean;
     }>,
 ): Promise<'arrived' | 'absent' | 'different'> {
     return withSourceTranscript(source, async context => {
         const includesPictures = expectedHomePictureUploadIds !== undefined;
         const row = await readSourceRow(context, source.sessionId, source.localId, includesPictures);
         const raw = row?.raw;
-        if (raw?.role !== 'user' || raw.content.type !== 'text') return 'absent';
+        if (!row || raw?.role !== 'user' || raw.content.type !== 'text') return 'absent';
         if (raw.content.text !== message) return 'different';
+        if (requireDelivered && readSourceRowDelivery(row)?.status !== 'arrived') return 'absent';
         if (!includesPictures) return 'arrived';
 
         if (context.mode !== 'plain' || row?.messageRole !== 'user'

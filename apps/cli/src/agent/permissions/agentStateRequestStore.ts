@@ -2311,8 +2311,9 @@ export class AgentStateRequestStore {
                 .questions.map(({ allowCustom, required, selection }) => ({ allowCustom, required, multiple: selection === 'multiple' }))
             : undefined;
         const nativeChoice = completed?.nativeChoice;
+        const revision = request.revisesPlanRequestId ? { revisesPlanRequestId: request.revisesPlanRequestId } : {};
         const permission = completed ? {
-            id: requestId, status: completed.status, ...link,
+            id: requestId, status: completed.status, ...link, ...revision,
             ...(nativeChoices && nativeChoice ? {
                 nativeChoices,
                 nativeChoice: { requirementId: nativeChoice.requirementId, choiceId: nativeChoice.choiceId },
@@ -2321,7 +2322,7 @@ export class AgentStateRequestStore {
             ...(reason ? { reason } : {}),
         } : {
             id: requestId, status: 'pending' as const, ...(source && !boundQuestion ? { source } : {}),
-            ...(turnId ? { turnId } : {}), ...link, ...(nativeChoices ? { nativeChoices } : {}),
+            ...(turnId ? { turnId } : {}), ...link, ...revision, ...(nativeChoices ? { nativeChoices } : {}),
             ...(questionFormV1 ? { questionFormV1 } : {}),
         };
         const body: ACPMessageData = {

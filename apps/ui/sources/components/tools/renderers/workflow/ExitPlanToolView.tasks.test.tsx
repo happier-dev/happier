@@ -1,5 +1,9 @@
 import * as React from 'react';
 import { z } from 'zod';
+import { AgentStateSchema } from '@happier-dev/session-core';
+import type { Message } from '@happier-dev/session-core/messages';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -17,6 +21,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import type { PlanOutputTaskV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { collectHostText, createSessionFixture, createTestSessionTranscriptSource, makeToolCall, makeToolViewProps, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -42,6 +47,8 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 const { renderExecutionRunStructuredMeta } = await import('@/components/sessions/runs/renderExecutionRunStructuredMeta');
+const { ToolTimelineRow } = await import('@/components/tools/shell/views/ToolTimelineRow');
+const { resolvePermissionToolCallLocations } = await import('@/utils/sessions/permissions/resolvePermissionToolCallLocations');
 const { ExitPlanToolView } = await import('./ExitPlanToolView');
 const { renderToolPermissionFooter } = await import('@/components/tools/shell/permissions/renderToolPermissionFooter');
 const { changedPlanAnswer } = await import('@/components/sessions/plans/offeredPlanAnswer');
@@ -58,6 +65,147 @@ const tasks = [
     { id: 'verify', title: 'Verify the result', blockedBy: ['prepare'], baseFromTaskId: 'prepare' },
 ];
 
+// Captured from AgentStateRequestStore using the CLI's createMutableApiSessionClientFixture.
+// The captured inputs to the App are the store's owner snapshot and its committed transcript rows.
+const coldApproval = {
+    owner: {
+        requests: {},
+        completedRequests: {
+            "native-plan-request": {
+                tool: "ExitPlanMode",
+                kind: "permission",
+                arguments: {
+                    plan: "Prepare the project, then verify the result.",
+                    checks: [
+                        { name: "Review complete", measure: "All checks green" },
+                    ],
+                    tasks: [
+                        { id: "prepare", title: "Prepare the project" },
+                        {
+                            id: "verify",
+                            title: "Verify the result",
+                            blockedBy: ["prepare"],
+                            baseFromTaskId: "prepare",
+                        },
+                    ],
+                },
+                createdAt: 1,
+                source: "native_tool_approval",
+                nativeChoices: {
+                    requirementId: "plan-offer",
+                    source: "native-test",
+                    choices: [
+                        {
+                            id: "approve",
+                            label: "Approve",
+                            decision: "approved",
+                            scope: "once",
+                            response: { approved: true },
+                        },
+                    ],
+                },
+                turnId: "original-turn",
+                completedAt: 1798664427527,
+                status: "approved",
+                decision: "approved",
+                permissionDecisionActorV1: { kind: "accountUser", accountId: "owner", relationship: "owner" },
+                nativeChoice: { requirementId: "plan-offer", choiceId: "approve" },
+            },
+        },
+    },
+    transcript: [
+        {
+            localId: "permission-request:native-plan-request:1:pending",
+            createdAt: 1,
+            raw: {
+                role: "agent",
+                content: {
+                    type: "acp",
+                    agentId: "happier",
+                    data: {
+                        type: "tool-call",
+                        callId: "native-plan-request",
+                        id: "permission-request:native-plan-request:1:pending",
+                        name: "ExitPlanMode",
+                        input: {
+                            plan: "Prepare the project, then verify the result.",
+                            checks: [
+                                { name: "Review complete", measure: "All checks green" },
+                            ],
+                            tasks: [
+                                { id: "prepare", title: "Prepare the project" },
+                                {
+                                    id: "verify",
+                                    title: "Verify the result",
+                                    blockedBy: ["prepare"],
+                                    baseFromTaskId: "prepare",
+                                },
+                            ],
+                        },
+                        permission: {
+                            id: "native-plan-request",
+                            status: "pending",
+                            source: "native_tool_approval",
+                            turnId: "original-turn",
+                            nativeChoices: {
+                                requirementId: "plan-offer",
+                                source: "native-test",
+                                choices: [
+                                    {
+                                        id: "approve",
+                                        label: "Approve",
+                                        decision: "approved",
+                                        scope: "once",
+                                        response: { approved: true },
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        {
+            localId: "permission-request:native-plan-request:1:settled",
+            createdAt: 1798664427527,
+            raw: {
+                role: "agent",
+                content: {
+                    type: "acp",
+                    agentId: "happier",
+                    data: {
+                        type: "tool-call",
+                        callId: "native-plan-request",
+                        id: "permission-request:native-plan-request:1:settled",
+                        name: "ExitPlanMode",
+                        input: {},
+                        permission: {
+                            id: "native-plan-request",
+                            status: "approved",
+                            nativeChoices: {
+                                requirementId: "plan-offer",
+                                source: "native-test",
+                                choices: [
+                                    {
+                                        id: "approve",
+                                        label: "Approve",
+                                        decision: "approved",
+                                        scope: "once",
+                                        response: { approved: true },
+                                    },
+                                ],
+                            },
+                            nativeChoice: { requirementId: "plan-offer", choiceId: "approve" },
+                            decision: "approved",
+                        },
+                    },
+                },
+            },
+        },
+    ],
+};
+const coldOwnerAgentState = AgentStateSchema.parse(coldApproval.owner);
+
 beforeEach(async () => { await homes.reset(); await loadSyncSingletonForTests(); });
 afterEach(async () => { await standardCleanup(); await homes.reset(); clearPendingNavigationState(); });
 
@@ -66,7 +214,7 @@ function readPlainInputText(content: unknown): string {
         .parse(content).v.content.text;
 }
 
-async function renderPlan(options: { graph?: unknown; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; incomplete?: boolean; offered?: boolean; revisesPlanRequestId?: string; colleague?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
+async function renderPlan(options: { graph?: unknown; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; incomplete?: boolean; offered?: boolean; revisesPlanRequestId?: string; colleague?: boolean; reader?: boolean; publicLink?: boolean; prompt?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
     const serverUrl = 'https://native-plan-tasks.test';
     const serverIdentityId = 'srv_native_plan_tasks';
     const acrossHomes = Boolean(options.runTasks || options.receiveReferences);
@@ -126,18 +274,56 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
             { id: 'deny', label: 'Keep planning', decision: 'denied' as const, scope: 'once' as const, allowsFeedback: true, response: { approved: false as const } },
         ] } } : {}),
     };
+    const tool = makeToolCall({ name: 'ExitPlanMode', state: 'running', input,
+        id: 'native-tool-call', createdAt: 2, startedAt: 2, completedAt: null, permission: { id: 'native-plan-request', status: 'pending', turnId: request.turnId,
+            ...(options.colleague ? { requestCreatedAt: request.createdAt, kind: request.kind, nativeChoices: request.nativeChoices } : {}) } });
+    function permissionRow(transcript: ReturnType<typeof createReducer>, requestId: string, createdAt: number, turnId: string, input: unknown,
+        status: 'pending' | 'denied' | 'approved', revisesPlanRequestId?: string) {
+        const localId = `permission-request:${requestId}:${createdAt}:${status === 'pending' ? 'pending' : 'settled'}`;
+        const row = normalizeRawMessage(localId, localId, status === 'pending' ? createdAt + 1 : createdAt + 2, {
+            role: 'agent', content: { type: 'acp', agentId: 'happier', data: {
+                type: 'tool-call', callId: requestId, id: localId, name: 'ExitPlanMode', input,
+                permission: { id: requestId, status, ...(status === 'pending' ? { turnId, nativeChoices: request.nativeChoices } : {}),
+                    ...(revisesPlanRequestId ? { revisesPlanRequestId } : {}) },
+            } },
+        });
+        if (!row) throw new Error('Stored permission row did not normalize');
+        const projected = reducer(transcript, [row]).messages.find(message =>
+            message.kind === 'tool-call' && message.tool.permission?.id === requestId);
+        if (!projected || projected.kind !== 'tool-call') throw new Error('Stored permission row did not project');
+        return projected;
+    }
+    const row = options.colleague ? permissionRow(createReducer(), 'native-plan-request', 1, 'original-turn', input, 'pending')
+        : { kind: 'tool-call' as const, id: 'native-tool-row', localId: null, createdAt: tool.createdAt, tool, children: [] };
+    const ownerAgentState = { requests: { 'native-plan-request': request } };
+    let agentState: typeof ownerAgentState | null = ownerAgentState;
+    if (options.colleague) {
+        const { projectSessionMetadataForRecipient } = await import('../../../../../../server/sources/app/session/metadata/sessionMetadataRecipientProjection');
+        const shared = projectSessionMetadataForRecipient({
+            session: { accountId: 'session-owner', encryptionMode: 'e2ee', metadata: 'shared',
+                metadataLayoutVersion: 1, metadataVersion: 1, agentState: JSON.stringify(ownerAgentState), agentStateVersion: 1,
+                ownerMetadata: { t: 'encrypted', c: 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==' } },
+            recipient: { type: 'shared', accountId: 'owner', ownerAccountMode: 'e2ee' },
+        });
+        if (shared.agentState !== null) throw new Error('Home exposed the private request ledger');
+        agentState = shared.agentState;
+    }
+    const session = createSessionFixture({ id: 'lead-session', serverId, active: true,
+        ...(options.colleague ? { accessLevel: options.reader ? 'view' as const : 'edit' as const, canApprovePermissions: !options.reader } : {}) });
     const navigate = vi.fn();
     const source = createTestSessionTranscriptSource({
-        serverId, sessionId: 'lead-session', interaction: { canSendMessages: true, canApprovePermissions: true },
-        agentState: { requests: { 'native-plan-request': request } },
+        serverId, sessionId: session.id,
+        interaction: options.publicLink ? undefined : deriveTranscriptInteractionFromSession(session),
+        agentState, messages: options.colleague ? [row] : [],
         navigate,
-        actions: { respondToPermission, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
+        actions: options.publicLink ? null : { respondToPermission, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
     });
-    const session = createSessionFixture({ id: 'lead-session', serverId,
-        ...(options.colleague ? { accessLevel: 'edit' as const, canApprovePermissions: true } : {}) });
     storage.getState().applySessions([{ ...session, metadata: { ...session.metadata!, summary: { text: 'Move the project', updatedAt: 1 } } }]);
     const pending = createSessionPendingHttpBoundary(source.sessionId);
-    let refuseReferences = false;
+    let refuseReferences: false | 'forbidden' | 'conflict' = false;
+    let arrivedReference: {
+        localId: string; content: unknown; turnStartWitnessId?: string; notDelivered?: { reason: 'abort' };
+    } | undefined;
     const pendingPath = `/v2/sessions/${source.sessionId}/pending`;
     let beforeRunDelivery: (() => Promise<void | { status: number; body: unknown }>) | undefined;
     if (acrossHomes || options.incomplete) {
@@ -165,8 +351,13 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
         homes.answer(serverId, '/v1/machines', { body: [machineRow] });
         homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: machineRow } });
         homes.answer(serverId, `GET ${pendingPath}`, { body: { pending: [], discarded: [], pendingVersion: 2, pendingCount: 0 } });
+        homes.answer(serverId, `GET /v2/sessions/${source.sessionId}/messages/by-local-id/plan-native-start%3Anative-plan-request`,
+            { select: () => arrivedReference
+                ? { body: { message: { ...arrivedReference, id: 'adoption-message', seq: 2, createdAt: 3 } } }
+                : { status: 404, body: { error: 'not-found' } } });
         homes.answer(serverId, `POST ${pendingPath}`, { select: async (_body, request) => {
-            if (refuseReferences) return { status: 403, body: { error: 'forbidden' } };
+            if (refuseReferences === 'forbidden') return { status: 403, body: { error: 'forbidden' } };
+            if (refuseReferences === 'conflict') return { status: 400, body: { error: 'Invalid parameters', code: 'session_input_idempotency_conflict' } };
             const refusal = await beforeRunDelivery?.();
             if (refusal) return refusal;
             const response = pending.handle(request.url, request.init);
@@ -174,11 +365,17 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
             return { status: response.status, body: await response.json() };
         } });
     }
-    const tool = makeToolCall({ name: 'ExitPlanMode', state: 'running', input,
-        id: 'native-tool-call', completedAt: null, permission: { id: 'native-plan-request', status: 'pending', turnId: request.turnId } });
     function Landing() {
         const landing = usePendingNavigationLanding({ serverId, sessionId: source.sessionId });
         return <Text>{landing?.requestId}</Text>;
+    }
+    function SharedPlanPrompt() {
+        const pending = source.usePendingPermissionRequest?.('native-plan-request');
+        if (!pending) return null;
+        const location = resolvePermissionToolCallLocations({ permissionIds: [pending.id],
+            messageIdsOldestFirst: [row.id], messagesById: { [row.id]: row } }).get(pending.id) ?? null;
+        return <PermissionPromptCard sessionId={source.sessionId} location={location} metadata={null} canApprovePermissions
+            request={pending} />;
     }
     const mount = () => options.runTasks
         ? renderScreen(renderExecutionRunStructuredMeta({
@@ -190,23 +387,51 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
         })!)
         : renderWithSessionTranscriptSource(<ModalProvider>
             <Landing />
-            {options.offered
+            {options.prompt ? <SharedPlanPrompt /> : options.colleague
+                ? <ToolTimelineRow tool={row.tool} metadata={null} sessionId={source.sessionId} serverId={serverId}
+                    messageId={row.id} forcePermissionPromptsInTranscript />
+                : options.offered
                 ? <PermissionPromptCard sessionId={source.sessionId} location={null} metadata={null} canApprovePermissions={true}
                     request={{ id: 'native-plan-request', ...request, kind: 'permission' }} />
-                : <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: source.sessionId })} />}
-        </ModalProvider>, options.receiveReferences ? { ...source, kind: 'app' } : source);
+                : <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: source.sessionId, serverId })} />}
+        </ModalProvider>, options.receiveReferences || (options.colleague && !options.publicLink) ? { ...source, kind: 'app' } : source);
     const screen = await mount();
-    function publishReplacement() {
+    function publishReplacement(replacement: 'revision' | 'same-turn' | 'other-chain' | 'unrelated') {
+        const later = { ...request, createdAt: 3,
+            turnId: replacement === 'same-turn' || replacement === 'other-chain' ? request.turnId : 'new-turn',
+            revisesPlanRequestId: replacement === 'revision' ? 'native-plan-request'
+                : replacement === 'other-chain' ? 'different-first-plan' : undefined };
+        if (options.colleague) {
+            const next = permissionRow(createReducer(), 'replacement-request', later.createdAt, later.turnId,
+                input, 'pending', later.revisesPlanRequestId);
+            source.update({ messages: [next], reducerState: null, metadata: null, agentState });
+            return;
+        }
         source.update({ messages: [], reducerState: null, metadata: null, agentState: { requests: {
             'newer-question': { tool: 'AskUserQuestion', arguments: {}, createdAt: 4 },
-            'replacement-request': { ...request, createdAt: 3, turnId: 'new-turn' },
-            'earlier-request': { ...request, createdAt: 2 },
+            'replacement-request': later,
         } } });
     }
+    const sharedRecipient = options.colleague;
+    const mountSharedRow = (message: Extract<Message, { kind: 'tool-call' }>) =>
+        renderWithSessionTranscriptSource(<ModalProvider>
+            <ToolTimelineRow tool={message.tool} metadata={null} sessionId={source.sessionId} serverId={serverId}
+                messageId={message.id} forcePermissionPromptsInTranscript />
+        </ModalProvider>, { ...source, kind: 'app' });
     async function openLaterOffer(requestId: string, graph: PlanOutputTaskV1[], options: { root?: string; answered?: true } = {}) {
         const input = { plan: 'The later plan', tasks: graph };
         const later = { ...request, arguments: input, createdAt: 3, turnId: 'later-turn',
             ...(options.root ? { revisesPlanRequestId: options.root } : {}) };
+        if (sharedRecipient) {
+            const transcript = createReducer();
+            permissionRow(transcript, 'native-plan-request', 1, 'original-turn', {}, 'pending');
+            const previous = permissionRow(transcript, 'native-plan-request', 1, 'original-turn', {}, 'denied');
+            const offered = permissionRow(transcript, requestId, later.createdAt, later.turnId, input, 'pending', options.root);
+            const current = options.answered
+                ? permissionRow(transcript, requestId, later.createdAt, later.turnId, {}, 'denied', options.root) : offered;
+            await act(async () => source.update({ messages: [previous, current], reducerState: null, metadata: null, agentState }));
+            return mountSharedRow(current);
+        }
         const answered = { ...later, completedAt: 4, status: 'denied' as const };
         await act(async () => source.update({ messages: [], reducerState: null, metadata: null, agentState: options.answered
             ? { completedRequests: { [requestId]: answered } } : { requests: { [requestId]: later } } }));
@@ -218,11 +443,23 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
             <ExitPlanToolView {...makeToolViewProps(laterTool, { sessionId: source.sessionId })} />
         </ModalProvider>, { ...source, kind: 'app' });
     }
-    const reopenStarted = async () => {
-        await screen.unmount();
-        const started = { ...tool, state: 'completed' as const, completedAt: 2, permission: { ...tool.permission!, status: 'approved' as const } };
+    const reopenStarted = async (before = screen) => {
+        await before.unmount();
+        if (options.colleague) {
+            const rows = coldApproval.transcript.map(({ localId, createdAt, raw }) =>
+                normalizeRawMessage(localId, localId, createdAt, raw)).filter(row => row !== null);
+            const settled = reducer(createReducer(), rows).messages.find(message =>
+                message.kind === 'tool-call' && message.tool.permission?.id === 'native-plan-request');
+            if (settled?.kind !== 'tool-call') throw new Error('Stored plan settlement did not project');
+            source.update({ messages: [settled], reducerState: null, metadata: null, agentState });
+            return mountSharedRow(settled);
+        }
+        const completedAt = coldOwnerAgentState.completedRequests!['native-plan-request']!.completedAt;
+        const started = { ...tool, state: 'completed' as const, completedAt,
+            permission: { ...tool.permission!, status: 'approved' as const } };
+        source.update({ messages: [], reducerState: null, metadata: null, agentState: coldOwnerAgentState });
         return renderWithSessionTranscriptSource(<ModalProvider>
-            <ExitPlanToolView {...makeToolViewProps(started, { sessionId: source.sessionId })} />
+            <ExitPlanToolView {...makeToolViewProps(started, { sessionId: source.sessionId, serverId })} />
         </ModalProvider>, { ...source, kind: 'app' });
     };
     /** The row in the conversation and the card in the composer, each with its own view of the saved Tasks. */
@@ -255,12 +492,20 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
             createId: () => { throw new Error('The task-ready Workflow only takes existing Tasks'); }, requireCurrent,
         });
     };
-    const publishApproved = () => source.update({ messages: [], reducerState: null, metadata: null, agentState: { requests: {}, completedRequests: {
-        'native-plan-request': { ...request, status: 'approved' as const, completedAt: 2 },
-    } } });
+    const publishApproved = () => {
+        source.update({ messages: [], reducerState: null, metadata: null, agentState: coldOwnerAgentState });
+    };
+    const storeReferences = (delivered: boolean) => {
+        const { localId, content } = z.object({ localId: z.string(), content: z.unknown() }).parse(deliveries()[0]!.input);
+        arrivedReference = { localId, content, ...(delivered
+            ? { turnStartWitnessId: 'started-turn' } : { notDelivered: { reason: 'abort' } }) };
+    };
     const deliveries = () => homes.requests.filter(entry => entry.method === 'POST' && entry.path === pendingPath);
+    const arrivalReads = () => homes.requests.filter(entry => entry.method === 'GET'
+        && entry.path.endsWith('/messages/by-local-id/plan-native-start%3Anative-plan-request'));
     return { screen, mount, readTasks, startBesideRow, respondToPermission, serverId, navigate, publishReplacement, reopenStarted, openLaterOffer,
-        takeForAutomation, pending, publishApproved, deliveries, refuseReferences: (refuse: boolean) => { refuseReferences = refuse; },
+        takeForAutomation, pending, publishApproved, deliveries, arrivalReads, storeReferences, refuseReferences: (refuse: boolean) => { refuseReferences = refuse ? 'forbidden' : false; },
+        conflictOnReferences: () => { refuseReferences = 'conflict'; },
         onKvReply: (hook: () => Promise<void>) => { beforeKvReply = hook; },
         refuseNextRunDelivery: () => {
             beforeRunDelivery = async () => { beforeRunDelivery = undefined; return { status: 403, body: { error: 'forbidden' } }; };
@@ -392,6 +637,7 @@ it('says Started and keeps the way to the job in sight when the conversation is 
     await waitForHomeGovernance(() => expect(reopened.findByTestId('plan-task-save-open')).toBeTruthy());
     const shown = collectHostText(reopened.tree);
     expect(shown).toContain('session.planOutput.tasksSaved');
+    expect(shown).toContain('session.planOutput.startedByYou');
     expect(shown).not.toContain('session.askRecord.sent');
     expect(shown).not.toContain(tasks[1]!.title);
     // The closed line tells a screen reader that it opens.
@@ -401,7 +647,10 @@ it('says Started and keeps the way to the job in sight when the conversation is 
     expect(navigate).toHaveBeenCalledTimes(1);
 });
 
-it.each([false, true])('shows the newest open plan and keeps the saved Tasks after Start is overtaken (offered: %s)', async offered => {
+it.each([
+    { offered: false, other: 'same-turn' },
+    { offered: true, other: 'other-chain' },
+] as const)('keeps saved Tasks and opens only a revision of the first plan after Start is refused ($other)', async ({ offered, other }) => {
     const { screen, readTasks, respondToPermission, navigate, publishReplacement } = await renderPlan({ graph: tasks, offered });
     const button = 'plan-card-start';
     let claimAtAnswer: unknown;
@@ -419,7 +668,8 @@ it.each([false, true])('shows the newest open plan and keeps the saved Tasks aft
     expect(released?.attemptBinding).toBeUndefined();
     expect(released?.assignee).toBeUndefined();
     expect(screen.findByTestId(button)).toBeNull();
-    expect(collectHostText(screen.tree)).toContain('session.planOutput.overtaken');
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.closed');
+    expect(collectHostText(screen.tree)).not.toContain('session.planOutput.overtaken');
     expect(collectHostText(screen.tree)).toContain('session.planOutput.savedFromEarlier');
     const { mutations } = taskWrites()[0]!.input as { mutations: { key: string; value: string }[] };
     const saved = mutations.filter(row => row.key !== 'todo.index').map(row =>
@@ -429,7 +679,14 @@ it.each([false, true])('shows the newest open plan and keeps the saved Tasks aft
     await screen.pressByTestIdAsync('plan-task-save-open');
     expect(navigate).toHaveBeenCalledWith(expect.stringContaining(saved!.id));
     expect(screen.findByTestId('plan-card-open-current')).toBeNull();
-    await act(async () => { publishReplacement(); });
+    await act(async () => { publishReplacement('unrelated'); });
+    expect(screen.findByTestId('plan-card-open-current')).toBeNull();
+    await act(async () => { publishReplacement(other); });
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.closed');
+    expect(collectHostText(screen.tree)).not.toContain('session.planOutput.overtaken');
+    expect(screen.findByTestId('plan-card-open-current')).toBeNull();
+    await act(async () => { publishReplacement('revision'); });
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.overtaken');
     await screen.pressByTestIdAsync('plan-card-open-current');
     expect(collectHostText(screen.tree)).toContain('replacement-request');
 });
@@ -572,7 +829,12 @@ it('names the computer in the closed Options row and its folder only once it is 
 });
 
 it('starts the plan in somebody else’s Session and leaves the Tasks not started in the list of the person who pressed', async () => {
-    const { screen, readTasks, respondToPermission } = await renderPlan({ graph: tasks, colleague: true });
+    const { screen: initial, mount, readTasks, respondToPermission, reopenStarted } = await renderPlan({ graph: tasks, colleague: true, offered: true });
+    await initial.unmount();
+    const screen = await mount();
+    for (const id of ['start', 'save', 'edit', 'decline']) {
+        expect(screen.findByTestId(`plan-card-${id}`)).toBeTruthy();
+    }
     const { sync } = await import('@/sync/sync');
     const sent = vi.spyOn(sync, 'submitMessage');
     try {
@@ -582,7 +844,8 @@ it('starts the plan in somebody else’s Session and leaves the Tasks not starte
         sent.mockRestore();
     }
     expect(respondToPermission).toHaveBeenCalledTimes(1);
-    expect(respondToPermission).toHaveBeenCalledWith(expect.objectContaining({ id: 'native-plan-request', approved: true }));
+    expect(respondToPermission).toHaveBeenCalledWith(expect.objectContaining({ id: 'native-plan-request', turnId: 'original-turn', requestCreatedAt: 1,
+        nativeChoice: expect.objectContaining({ choiceId: 'approve', requirementId: 'plan-offer' }) }));
     // That Session's agent can neither read nor finish them, so it must not hold them either.
     const saved = readTasks().filter(row => !row.group);
     expect(saved.map(row => row.title).sort()).toEqual(tasks.map(task => task.title).sort());
@@ -591,10 +854,97 @@ it('starts the plan in somebody else’s Session and leaves the Tasks not starte
         expect(row.attemptBinding).toBeUndefined();
         expect(row.state ?? 'unstarted').toBe('unstarted');
     }
+    const reopened = await reopenStarted(screen);
+    expect(reopened.findByTestId('plan-card-start')).toBeNull();
+    expect(collectHostText(reopened.tree)).toContain('session.planOutput.youStarted');
+    expect(collectHostText(reopened.tree)).not.toContain('session.planOutput.startedByYou');
 });
 
-it('keeps the winning approval’s Task when the device that first took it loses', async () => {
-    const { screen, mount, readTasks, respondToPermission } = await renderPlan({ graph: tasks });
+it('says you started it when the owner who approved opens the settled plan cold', async () => {
+    const { reopenStarted } = await renderPlan({ graph: tasks, offered: true });
+    const reopened = await reopenStarted();
+    expect(reopened.findByTestId('plan-card-start')).toBeNull();
+    expect(collectHostText(reopened.tree)).toContain('session.planOutput.startedByYou');
+});
+
+it('shows only Started from the shared row when a teammate opens the settled plan cold', async () => {
+    const { reopenStarted } = await renderPlan({ graph: tasks, offered: true, colleague: true });
+    const reopened = await reopenStarted();
+    expect(reopened.findByTestId('plan-card-start')).toBeNull();
+    expect(reopened.findByTestId('plan-card-answer')?.props.children).toBe('session.planOutput.youStarted');
+    expect(collectHostText(reopened.tree)).not.toContain('session.planOutput.startedByYou');
+});
+
+it('finds the teammate’s saved job when the second plan arrives and after it settles', async () => {
+    const { readTasks, openLaterOffer, respondToPermission, screen } = await renderPlan({ graph: tasks, colleague: true, offered: true });
+    await screen.pressByTestIdAsync('plan-card-save');
+    const saved = readTasks();
+    expect(saved.filter(row => !row.parentId)).toHaveLength(1);
+    await screen.pressByTestIdAsync('exit-plan-request-changes');
+    await act(async () => { screen.changeTextByTestId('exit-plan-request-changes-input', 'Verify it twice'); });
+    await screen.pressByTestIdAsync('exit-plan-request-changes-send');
+    expect(respondToPermission).toHaveBeenLastCalledWith(expect.objectContaining({
+        id: 'native-plan-request', turnId: 'original-turn', requestCreatedAt: 1,
+        nativeChoice: expect.objectContaining({ choiceId: 'deny', feedback: expect.stringContaining('Verify it twice') }),
+    }));
+    await screen.unmount();
+    const revised = [{ id: 'prepare', title: 'Prepare the project' }, { id: 'verify', title: 'Verify it twice' }];
+    const pending = await openLaterOffer('second-offer', revised, { root: 'native-plan-request' });
+    await waitForHomeGovernance(() => expect(pending.findByTestId('plan-task-save-compare')).toBeTruthy());
+    expect(pending.findByTestId('plan-card-save')).toBeNull();
+    expect(readTasks()).toEqual(saved);
+    await pending.unmount();
+    const settled = await openLaterOffer('second-offer', revised, { root: 'native-plan-request', answered: true });
+    await waitForHomeGovernance(() => expect(settled.findByTestId('plan-task-save-compare')).toBeTruthy());
+    expect(readTasks()).toEqual(saved);
+});
+
+it.each(['decline', 'edit'] as const)('lets a teammate %s the projected offer', async answer => {
+    const { screen, respondToPermission } = await renderPlan({ graph: tasks, colleague: true, offered: true, prompt: answer === 'decline' });
+    await screen.pressByTestIdAsync(`plan-card-${answer}`);
+    if (answer === 'edit') {
+        await act(async () => { screen.changeTextByTestId('plan-card-edit-step-task-verify', 'Verify it twice'); });
+        await screen.pressByTestIdAsync('plan-card-edit-done');
+    }
+    expect(respondToPermission).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        turnId: 'original-turn', requestCreatedAt: 1,
+        nativeChoice: expect.objectContaining({ requirementId: 'plan-offer', choiceId: 'deny',
+            ...(answer === 'edit' ? { feedback: expect.stringContaining('Verify it twice') } : {}) }),
+    }));
+});
+
+it('does not let a reader answer the projected offer', async () => {
+    const { screen } = await renderPlan({ graph: tasks, colleague: true, reader: true, offered: true });
+    for (const id of ['start', 'save', 'edit', 'decline']) {
+        expect(screen.findByTestId(`plan-card-${id}`)).toBeNull();
+    }
+    expect(collectHostText(screen.tree)).toContain('session.sharing.permissionApprovalsDisabledReadOnly');
+});
+
+it('leaves a public plan card without decision buttons', async () => {
+    const { screen } = await renderPlan({ graph: tasks, colleague: true, publicLink: true, offered: true });
+    for (const id of ['start', 'save', 'edit', 'decline']) {
+        expect(screen.findByTestId(`plan-card-${id}`)).toBeNull();
+    }
+});
+
+it('points a teammate from a superseded offer to the current projected plan', async () => {
+    const { screen, publishReplacement, respondToPermission } = await renderPlan({ graph: tasks, colleague: true, offered: true });
+    // The request left the list without an answer, as when its computer is out of reach.
+    await act(async () => publishReplacement('same-turn'));
+    expect(collectHostText(screen.tree)).not.toContain('session.planOutput.closed');
+    expect(collectHostText(screen.tree)).not.toContain('session.planOutput.overtaken');
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
+    expect(screen.findByTestId('plan-card-open-current')).toBeNull();
+    await act(async () => publishReplacement('revision'));
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
+    await screen.pressByTestIdAsync('plan-card-open-current');
+    expect(collectHostText(screen.tree)).toContain('replacement-request');
+    expect(respondToPermission).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('shows Started when another device wins the approval race (with Tasks: %s)', async withTasks => {
+    const { screen, mount, readTasks, respondToPermission } = await renderPlan({ graph: withTasks ? tasks : undefined });
     const otherDevice = await mount();
     let lose!: () => void;
     respondToPermission.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
@@ -608,8 +958,10 @@ it('keeps the winning approval’s Task when the device that first took it loses
     await otherDevice.pressByTestIdAsync('plan-card-start');
     expect(respondToPermission).toHaveBeenCalledTimes(2);
     await act(async () => { lose(); await first; });
-    expect(readTasks().find(row => row.title === tasks[0]!.title)?.attemptBinding).toEqual({ sessionId: 'lead-session' });
-    expect(taskWrites()).toHaveLength(2);
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.youStarted');
+    expect(screen.findByTestId('plan-card-open-current')).toBeNull();
+    if (withTasks) expect(readTasks().find(row => row.title === tasks[0]!.title)?.attemptBinding).toEqual({ sessionId: 'lead-session' });
+    expect(taskWrites()).toHaveLength(withTasks ? 2 : 0);
 });
 
 it('leaves the plan waiting while the job is held and starts after Allow new work', async () => {
@@ -779,7 +1131,7 @@ it.each([false, true])('hands off the saved references once after approval, incl
     });
     await act(async () => publishApproved());
     const reopened = await reopenStarted();
-    expect(collectHostText(reopened.tree)).toContain('session.planOutput.youStarted');
+    expect(collectHostText(reopened.tree)).toContain('session.planOutput.startedByYou');
     expect(reopened.findByTestId('plan-card-start')).toBeNull();
     expect(deliveries()).toHaveLength(1);
 });
@@ -848,8 +1200,37 @@ it('keeps Start successful and retries only the Task links under the same identi
         expect.objectContaining({ localId: 'plan-native-start:native-plan-request' }),
         expect.objectContaining({ localId: 'plan-native-start:native-plan-request' }),
     ]);
+    expect(readPlainInputText(z.object({ content: z.unknown() }).parse(deliveries()[0]!.input).content)).toBe(readPlainInputText(z.object({ content: z.unknown() }).parse(deliveries()[1]!.input).content));
     expect(respondToPermission).toHaveBeenCalledTimes(1);
     expect(taskWrites()).toHaveLength(2);
+});
+
+it.each(['delivered', 'undelivered'] as const)('clears a Task link conflict only for delivered text (stored as %s)', async delivery => {
+    const { startBesideRow, deliveries, arrivalReads, storeReferences, refuseReferences, conflictOnReferences } =
+        await renderPlan({ graph: tasks, offered: true, receiveReferences: true });
+    refuseReferences(true);
+    const screen = await startBesideRow();
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-task-links-retry')).toBeTruthy());
+    storeReferences(delivery === 'delivered');
+    conflictOnReferences();
+    await screen.pressByTestIdAsync('plan-task-links-retry');
+    await waitForHomeGovernance(() => expect(arrivalReads()).toHaveLength(1));
+    await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId('plan-task-links-retry'))).toBe(delivery === 'undelivered'));
+    expect(deliveries()).toHaveLength(2);
+});
+
+it('shows the refusal reason after Send again conflicts and the input is absent', async () => {
+    const { startBesideRow, deliveries, refuseReferences, conflictOnReferences } =
+        await renderPlan({ graph: tasks, offered: true, receiveReferences: true });
+    refuseReferences(true);
+    const screen = await startBesideRow();
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-task-links-retry')).toBeTruthy());
+    conflictOnReferences();
+    await screen.pressByTestIdAsync('plan-task-links-retry');
+    await waitForHomeGovernance(() => expect(deliveries()).toHaveLength(2));
+    expect(screen.findByTestId('plan-task-links-retry')).toBeTruthy();
+    await waitForHomeGovernance(() => expect(collectHostText(screen.tree))
+        .toContain('session.pendingMessages.admissionRejected.idempotencyConflict'));
 });
 
 it('uses the delivered addresses to finish three dependent Tasks in order as the lead Session', async () => {

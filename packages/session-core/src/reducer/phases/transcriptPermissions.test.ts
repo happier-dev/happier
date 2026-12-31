@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 
+import { listPendingPermissionRequests } from '../../pending/listPendingRequests.js';
 import { normalizeRawMessage, type NormalizedMessage } from '../../raw/index.js';
 import { AgentStateSchema } from '../../state/agentState.js';
 import { applyReducedMessages, type OrderedTranscript } from '../../transcript/orderedMessages.js';
@@ -38,6 +39,23 @@ function apply(batches: readonly NormalizedMessage[][]) {
 }
 
 describe('permission rows in the transcript', () => {
+    it('projects the first plan ID from pending and settled transcript rows', () => {
+        const plan = (seq: number, status: 'pending' | 'denied', revisesPlanRequestId?: string) => row(seq, {
+            type: 'tool-call', callId: 'second-plan', id: `permission-request:second-plan:100:${status === 'pending' ? 'pending' : 'settled'}`,
+            name: 'ExitPlanMode', input: { plan: 'The changed plan' },
+            permission: { id: 'second-plan', status, nativeChoices, revisesPlanRequestId },
+        });
+        const pending = plan(1, 'pending', 'first-plan');
+        const settled = plan(2, 'denied', 'first-plan');
+        const offered = apply([[pending]]);
+        expect(offered).toMatchObject([{ tool: { permission: { status: 'pending', revisesPlanRequestId: 'first-plan' } } }]);
+        expect(listPendingPermissionRequests({ sessionId: 'session', active: true, agentState: null, permissionRelationship: 'sharedApprover',
+            actionConfirmations: null, presentationCompletedRequests: null, projected: null }, offered))
+            .toMatchObject([{ id: 'second-plan', requestCreatedAt: 100, revisesPlanRequestId: 'first-plan' }]);
+        expect(apply([[pending], [settled]])).toMatchObject([{ tool: { permission: { status: 'denied', revisesPlanRequestId: 'first-plan' } } }]);
+        expect(apply([[plan(1, 'pending')]])[0]?.tool.permission).not.toHaveProperty('revisesPlanRequestId');
+    });
+
     it('keeps a permission without its tool call in sequence when paging through older history', () => {
         const state = createReducer();
         let transcript: OrderedTranscript = { messageIdsOldestFirst: [], messagesById: {} };

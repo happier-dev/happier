@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/sessionInputFailureLabel';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -89,15 +90,17 @@ export function PlanTaskSave(props: Readonly<{
 }
 
 /** The plan started, but its Agent was never told which saved Tasks belong to it. */
-export function PlanTasksNotSent({ onSendAgain }: Readonly<{ onSendAgain: () => void }>) {
+export function PlanTasksNotSent({ onSendAgain, error }: Readonly<{ onSendAgain: () => void; error: unknown }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    const failure = getSessionInputFailureLabelKey(error);
     return (
         <PlanCardRule testID="plan-task-links" style={styles.row}>
             <View style={styles.words}>
                 <View style={styles.mark}><Icon name="warning-circle" size={16} color={theme.colors.text.secondary} /></View>
                 <View accessibilityLiveRegion="polite" style={styles.text}>
                     <Text style={styles.title}>{t('session.planOutput.tasksNotSent')}</Text>
+                    {failure ? <Text style={styles.quiet}>{t(failure)}</Text> : null}
                 </View>
             </View>
             <View style={styles.actions}>

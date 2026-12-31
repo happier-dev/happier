@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
-import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
+import { pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey, type SessionPendingRequest } from '@happier-dev/session-core/pending';
+import { buildReducerStoredPermissionFromCompletedRequest } from '@happier-dev/session-core/reducer';
+import type { ToolCall } from '@happier-dev/session-core/messages';
+import type { AgentState } from '@happier-dev/session-core/state';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import type { SessionTranscriptActions } from '@/components/sessions/transcript/source/types';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -58,12 +60,14 @@ export type ExitPlanApproval = Readonly<{
     taskTitles: readonly string[];
     startHeld: boolean;
     taskStartApproved: boolean;
-    retryTaskLinks?: () => void;
+    retryTaskLinks?: ReturnType<typeof useNativePlanTaskLinks>['retry'];
     decline: (send: SendAnswer) => Promise<boolean>;
     state: ReturnType<typeof usePlanStart>['state'];
     currentRequestId: string | null;
     offerKey: string;
     occurrence: NativePlanRequest;
+    activeRequest: SessionPendingRequest | null;
+    completion: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decisionActor'> | null;
 }>;
 
 async function approvalCanReleaseTakes(
@@ -93,10 +97,13 @@ async function approvalCanReleaseTakes(
 export function useExitPlanApproval(
     request: NativePlanRequest,
     { plan, tasks, milestones, checks, watchOut, invalidTasks }: ExitPlanInput,
+    activeRequest: SessionPendingRequest | null,
+    presentedAnswer: Partial<Pick<NonNullable<ToolCall['permission']>, 'status' | 'decisionActor'>>,
+    storedAnswer: NonNullable<AgentState['completedRequests']>[string] | null,
 ): ExitPlanApproval {
     const source = useSessionTranscriptSource();
     const presented = useLayoutPresentationActive();
-    const answered = source.useAgentStateSelection(agentState => agentState?.requests?.[request.id] === undefined);
+    const answered = activeRequest === null;
     const taskSave = usePlanTaskSave({
         sessionId: source.sessionId, serverId: source.serverId, source: nativePlanTaskSource(request),
         tasks: tasks ?? NO_TASKS, milestones, visible: source.kind === 'app' && presented && tasks !== null, answered,
@@ -107,18 +114,15 @@ export function useExitPlanApproval(
     };
     const offerKey = pendingRequestOccurrenceKey(occurrence);
     const taskTitles = React.useMemo(() => (tasks ?? NO_TASKS).map(task => task.title), [tasks]);
-    const taskLinks = useNativePlanTaskLinks(taskSave.account, occurrence);
+    const presentedStatus = presentedAnswer.status;
+    const status = presentedStatus && presentedStatus !== 'pending' ? presentedStatus : storedAnswer?.status;
+    const completion = status ? { status,
+        decisionActor: presentedAnswer.decisionActor ?? (storedAnswer && buildReducerStoredPermissionFromCompletedRequest(storedAnswer).decisionActor) ?? undefined } : null;
+    const settledOccurrence = presentedStatus && presentedStatus !== 'pending' ? occurrence
+        : { sessionId: source.sessionId, serverId: source.serverId, requestId: request.id, ...pendingRequestOccurrenceFacts(storedAnswer) };
+    const taskLinks = useNativePlanTaskLinks(taskSave.account, occurrence,
+        completion ? { status: completion.status, occurrence: settledOccurrence } : null);
     const { start, state } = usePlanStart(offerKey);
-    const currentRequestId = source.useAgentStateSelection(agentState => {
-        if (state.status !== 'overtaken') return null;
-        let newest: { id: string; createdAt: number } | null = null;
-        for (const [id, open] of Object.entries(agentState?.requests ?? {})) {
-            if (id === request.id || normalizeToolNameForView(open.tool) !== 'ExitPlanMode') continue;
-            const createdAt = open.createdAt ?? 0;
-            if (newest === null || createdAt > newest.createdAt) newest = { id, createdAt };
-        }
-        return newest?.id ?? null;
-    });
     const rejectInvalidTasks = () => {
         Modal.alert(t('tools.names.todoList'), t('errors.invalidFormat'));
         return false;
@@ -134,7 +138,7 @@ export function useExitPlanApproval(
                 await prepared.release();
             }
             if (readActionErrorCodeV1(error) !== 'permission_request_not_found') throw error;
-            return 'overtaken';
+            return readRecord(readRecord(error).details).decision === 'approved' ? 'native_answer' : 'overtaken';
         }
         if (prepared?.forAgent) {
             taskLinks.deliver({ summary: plan ?? '', milestones, checks: [...checks], risks: [...watchOut] }, prepared.forAgent, prepared.account, outcome === 'waiting');
@@ -150,8 +154,10 @@ export function useExitPlanApproval(
         startHeld: tasks !== null && planTasksHoldStart(taskSave.state),
         decline: send => answer(send, false),
         state,
-        currentRequestId,
+        currentRequestId: null,
         offerKey,
         occurrence: request,
+        activeRequest,
+        completion,
     };
 }

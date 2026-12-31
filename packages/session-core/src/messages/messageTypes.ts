@@ -43,6 +43,8 @@ export type ToolCall = {
     toolOutputMessageId?: string;
     toolOutputUpdatedAt?: number;
     permission?: {
+        /** First request of a revised native plan, used to find its saved Tasks. */
+        revisesPlanRequestId?: string;
         questionFormV1?: TranscriptQuestionFormV1;
         nativeChoices?: NativePermissionChoicesV1;
         nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
