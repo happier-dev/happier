@@ -261,9 +261,10 @@ type ImprovementCard = Readonly<{
 type VariantReviewTarget = Readonly<{
     variant: DesignPanelVariantRef;
     basis: DesignPanelReview['basis'];
+    review?: DesignPanelReview;
 } & ({ state: 'unread' | 'reading' | 'ready' } | { state: 'failed'; message: string })>;
 
-function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement, readFocusedReview, reviewTargets, reviewFailure, retry, reopen, regenerate, current, previousBoardItemId, mode, tooLarge, refreshSelected, readPinned, stop, observationFailure, improveSetup, listEngines }: {
+function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement, readFocusedReview, reviewTargetFor, reviewFailure, retry, reopen, regenerate, current, previousBoardItemId, mode, tooLarge, refreshSelected, readPinned, stop, observationFailure, improveSetup, listEngines }: {
     input: MountInput;
     signal: AbortSignal;
     visitorTest?: DesignPanelVisitorTest;
@@ -274,7 +275,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     rows?: readonly PanelRow[];
     improvement?: ImprovementCard;
     readFocusedReview(index: number, expectedState?: 'unread' | 'failed' | 'ready'): void;
-    reviewTargets: ReadonlyMap<number, VariantReviewTarget>;
+    reviewTargetFor(row: Pick<PanelRow, 'index' | 'selection'>): VariantReviewTarget | undefined;
     /** Why the design review did not run, in the host's words. */
     reviewFailure?: string;
     retry?: (index: number) => Promise<void>;
@@ -314,7 +315,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         if (focus !== id) readFocusedReview(Number(id), 'ready');
     }
     const focusedRow = rows.find(row => row.variant.id === focus);
-    const focusedReview = focusedRow?.variant.status === 'ready' ? reviewTargets.get(focusedRow.index) : undefined;
+    const focusedReview = focusedRow?.variant.status === 'ready' ? reviewTargetFor(focusedRow) : undefined;
     const focusedReviewIndex = focusedReview?.state === 'unread' ? focusedRow?.index : undefined;
     const focusedReviewFailure = focusedRow && focusedReview?.state === 'failed' ? {
         message: focusedReview.message,
@@ -385,7 +386,8 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
             if (!row.selection) return row.variant;
             const { revision, ...ref } = row.selection.ref;
             const written = comments.get(ref.artifactId);
-            return { ...row.variant, selectionPin: { ref, revision }, ...(written ? { comments: written } : {}) };
+            const review = row === focusedRow ? focusedReview?.review : undefined;
+            return { ...row.variant, selectionPin: { ref, revision }, ...(written ? { comments: written } : {}), ...(review ? { review } : {}) };
         }),
     };
     const { onRestoreTurn } = input;
@@ -1050,7 +1052,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const row = await openCandidate(outcome, session.serverId, lifetime.signal, readPreview, async () => next, input.presentFailure);
             const currentSelection = rows.get(index)?.selection;
             if (currentSelection !== old.selection) return currentSelection;
-            replaceRow(row);
+            rows.set(row.index, row);
             render();
             return row.selection;
         }
@@ -1172,7 +1174,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                     previewFailures: improvePreviewAttempts, engines: { improve: engines[0], judge: accepted.judgeEngine, labels: improveEngineLabels },
                     settle: settleImproved, refreshReview: refreshImprovementReview }}
                 refreshSelected={refreshImproved} readPinned={readPinned} reopen={reopen}
-                readFocusedReview={readFocusedReview} reviewTargets={reviewTargets}
+                readFocusedReview={readFocusedReview} reviewTargetFor={reviewTargetFor}
                 current={current} mode={mode} observationFailure={observationFailure}
                 stop={pendingRun && run.availability.cancel ? stop : undefined}
                 listEngines={listEngines}
@@ -1190,7 +1192,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 ? say('plugins.design.ui.designsNotReviewed', 'Not reviewed: {designs}.', { designs: missed.join(', ') })
                 : reviewFailure?.text;
             root.render(<PanelResults input={input} signal={lifetime.signal} visitorTest={visitorTest} rows={[...rows.values()].sort((a, b) => a.index - b.index)}
-                readFocusedReview={readFocusedReview} reviewTargets={reviewTargets} reviewFailure={reviewNotice}
+                readFocusedReview={readFocusedReview} reviewTargetFor={reviewTargetFor} reviewFailure={reviewNotice}
                 current={current} mode={mode}
                 previousBoardItemId={typeof accepted.previousBoardItemId === 'string' ? accepted.previousBoardItemId : undefined}
                 tooLarge={tooLarge} refreshSelected={refreshSelected} readPinned={readPinned}
@@ -1201,11 +1203,6 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                     revision: async () => candidate.ref.revision, frameId: candidate.frameId, name: candidate.opened.title || `Variant ${candidate.index + 1}`,
                     ...(engines[candidate.index] === undefined ? {} : { drewWith: engines[candidate.index] }) })}
                 regenerate={() => start(designPanelRegenerationInput(accepted, session.sessionId))} />);
-        }
-        function replaceRow(row: PanelRow) {
-            const previous = rows.get(row.index)?.variant;
-            const review = previous?.status === 'ready' ? previous.review : undefined;
-            rows.set(row.index, review && row.variant.status === 'ready' ? { ...row, variant: { ...row.variant, review } } : row);
         }
         async function recoverCandidate(original: DesignPanelVariantRef, displayed: DisplayedDesignRevision) {
             if (!sameDesignRevision(original.revision, displayed.revision)) {
@@ -1233,7 +1230,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                     else await input.displayedRound?.clear(ref, options);
                     if (lifetime.signal.aborted || outcomes.get(outcome.index) !== outcome) return;
                 }
-                replaceRow(row);
+                rows.set(row.index, row);
                 render();
             } catch (error) {
                 if (!lifetime.signal.aborted) retainCard(errorMessage(error, say('plugins.design.ui.theSavedDesignCouldNot', 'The saved Design could not be opened.')));
@@ -1489,25 +1486,29 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 if (outcome) reviewTargets.set(outcome.index, { variant: judged, basis, state: 'unread' });
             }
         }
+        function reviewTargetFor(row: Pick<PanelRow, 'index' | 'selection'>) {
+            const target = reviewTargets.get(row.index);
+            return target && row.selection && designPanelVariantRevisionKey(target.variant) === designPanelVariantRevisionKey(row.selection.ref)
+                ? target : undefined;
+        }
         function readFocusedReview(index: number, expectedState: 'unread' | 'failed' | 'ready' = 'unread') {
-            const target = reviewTargets.get(index);
+            const row = rows.get(index);
+            const target = row && reviewTargetFor(row);
             if (!target || target.state !== expectedState || lifetime.signal.aborted) return;
             const { variant, basis } = target;
-            const reading: VariantReviewTarget = { variant, basis, state: 'reading' };
+            const reading: VariantReviewTarget = { ...target, state: 'reading' };
             reviewTargets.set(index, reading);
             if (expectedState === 'failed') render();
             void readReview(variant, (grouped, warning) => {
                 if (reviewTargets.get(index) !== reading) return;
-                reviewTargets.set(index, warning === undefined ? { variant, basis, state: 'ready' }
-                    : { variant, basis, state: 'failed', message: warning });
-                const row = rows.get(index);
-                if (row?.variant.status !== 'ready') return;
                 const notes = grouped.get(designPanelVariantRevisionKey(variant)) ?? [];
-                rows.set(index, { ...row, variant: { ...row.variant, review: warning && !notes.length ? undefined : { basis, notes } } });
+                const review = warning && !notes.length ? undefined : { basis, notes };
+                reviewTargets.set(index, warning === undefined ? { variant, basis, state: 'ready', review }
+                    : { variant, basis, state: 'failed', message: warning, review });
                 render();
             }, message => {
                 if (reviewTargets.get(index) !== reading) return;
-                reviewTargets.set(index, { variant, basis, state: 'failed', message });
+                reviewTargets.set(index, { ...reading, state: 'failed', message });
                 render();
             });
         }

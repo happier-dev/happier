@@ -896,6 +896,51 @@ describe('mounted Design panel result', () => {
         expect(reads).toBe(2);
     });
 
+    it.each(['before', 'after'] as const)('scopes a review that arrives %s a revision change to the judged design', async timing => {
+        const updated = { headerVersion: 3, bodyVersion: 3 };
+        let refined = false;
+        const discussions = publishedDiscussions(session.serverId, 'reviewer');
+        const { revision, ...ref } = centered;
+        const frame = createPricingHeroResult().frames.f1!;
+        const input = prepareCanvasDiscussionMutationV1({
+            target: { v: 1, ref, baseRevision: revision, frameId: frame.frameId,
+                frameRevision: frame.frameRevision, nodeId: frame.layerTree.roots[0]! },
+            localId: 'original-review', content: { v: 1, parts: [{ t: 'text', text: 'Tighten the original headline.' }] },
+        }, session.serverId);
+        discussions.create(DiscussionCreateInputV1Schema.parse(input.input), {
+            v: 1, kind: 'workflow', runId, invocationRecordId: 'judge', invocationAttempt: '0',
+            execution: { kind: 'action', actionId: DESIGN_ACTION_IDS.panelSummary }, outcome: 'answer',
+        });
+        const response = Promise.withResolvers<ReturnType<typeof discussions.list>>();
+        if (timing === 'before') response.resolve(discussions.list(centered.artifactId));
+        const judgeRead = vi.fn(() => response.promise);
+        const panel = await fixture(async (id, value) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: {
+                variants: [candidate(0, centered)],
+                critique: { status: 'completed', reviews: [{ variant: centered, basis: 'rendered', variantIndex: 0, notes: [] }] },
+            } });
+            expect(id).toBe('discussion.list');
+            if ((value as { producerRunId?: string }).producerRunId === runId) return judgeRead();
+            return { discussions: [], nextCursor: null };
+        }, launchInput, async candidate => ({ artifactId: candidate.artifactId, revision: candidate.revision,
+            title: candidate.revision.bodyVersion === revision.bodyVersion ? 'Original pricing' : 'Revised pricing',
+            work: createPricingHeroResult() }), undefined, {
+            readDisplayedRevision: async () => ({ revision: refined ? updated : revision }),
+        });
+        const review = () => panel.element.querySelector('[aria-label="Design review"]')?.textContent;
+        expect(judgeRead).toHaveBeenCalledOnce();
+        if (timing === 'before') expect(review()).toContain('Tighten the original headline.');
+        refined = true;
+        await act(async () => panel.button('Build this').click());
+        expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: { ...centered, revision: updated } }));
+        await act(async () => response.resolve(discussions.list(centered.artifactId)));
+        expect.soft(review()).toBeUndefined();
+
+        refined = false;
+        await act(async () => panel.button('Build this').click());
+        expect(review()).toContain('Tighten the original headline.');
+    });
+
     it('says why the design review did not run, in the host’s words for its typed cause', async () => {
         const presentFailure = vi.fn(async (error: PluginError) => error.code === 'browser_media_unavailable'
             ? 'No browser could draw these designs for the review.' : undefined);
