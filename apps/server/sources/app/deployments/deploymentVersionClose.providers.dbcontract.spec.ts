@@ -221,9 +221,9 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted counted
 
             const item = await reopen();
             if (mode === 'unavailable') {
-                expect(item).toMatchObject({ countedCloseUnavailable: true, countedCloseRefusal: 'analytics_store_unavailable' });
+                expect(item).toMatchObject({ countedClosePending: true, countedCloseRefusal: 'analytics_store_unavailable' });
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: claim.runId }, select: { state: true, errorCode: true } }))
-                    .toEqual({ state: 'failed', errorCode: 'analytics_store_unavailable' });
+                    .toEqual({ state: 'queued', errorCode: 'analytics_store_unavailable' });
                 expect(item.countedResults).toBeUndefined();
                 const kept = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environment.id}/versions/keep`,
                     headers, payload: { serverId, environmentId: environment.id, key, expectedRevision: 2, versionId: 'b' } });

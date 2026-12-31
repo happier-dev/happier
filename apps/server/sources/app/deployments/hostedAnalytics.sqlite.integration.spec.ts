@@ -1481,14 +1481,15 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
     });
 
-    it.each(['finish after a worker restarts', 'stop during the read', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'record a rollback gap', 'record repeated rollback gaps', 'record signed activation gaps', 'keep a winner before outer expiry', 'record a winner after outer expiry', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
+    it.each(['finish after a worker restarts', 'stop during the read', 'recover after a failed read', 'stop before the retry', 'stop during the retry', 'refuse unconfigured reader', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'record a rollback gap', 'record repeated rollback gaps', 'record signed activation gaps', 'keep a winner before outer expiry', 'record a winner after outer expiry', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const lateWinner = mode === 'record a winner after outer expiry';
         const extendedWinner = mode === 'keep a winner before outer expiry';
         const signedActivation = mode === 'record signed activation gaps';
         const rollback = mode === 'record a rollback gap' || mode === 'record repeated rollback gaps' || signedActivation;
-        const autoKeep = mode === 'keep the winner' || extendedWinner || lateWinner || rollback;
+        const retryClose = mode === 'recover after a failed read' || mode === 'stop before the retry' || mode === 'stop during the retry';
+        const autoKeep = mode === 'keep the winner' || extendedWinner || lateWinner || rollback || retryClose;
         const keepsWinner = autoKeep && !lateWinner && !rollback;
         const emptyPeriod = mode === 'stop as enrollment starts';
         const early = emptyPeriod || mode === 'read running without private content' || mode === 'stop early' || mode === 'keep early' || mode === 'turn off early'
@@ -1990,11 +1991,19 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 updatedDraftContent = { artifactId: reference.contentArtifactId!, headerVersion: reference.contentHeaderVersion!,
                     bodyVersion: reference.contentBodyVersion! };
             }
-            vi.setSystemTime(deserted.leaseExpiresAt.getTime() + 1);
-            await pass();
-
-            onAnalyticsRead = async () => {
-                if (mode === 'stop during the read') {
+            const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+            const runWhere = { id: deserted.runId };
+            const versionWhere = { environmentId_key: { environmentId: f.environmentId, key } };
+            const readItem = async () => {
+                const response = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+                    headers, payload: { serverId, projectSourceId: f.sourceId } });
+                expect(response.statusCode, response.body).toBe(200);
+                const item = DeploymentVersionListResultV1Schema.parse(response.json()).items.find(value => value.key === key);
+                if (!item || !('serving' in item)) throw new Error('Expected the readable counted version');
+                return item;
+            };
+            const readFromStore = async () => {
+                if (mode === 'stop during the read' || mode === 'stop during the retry') {
                     const deadline = vi.spyOn(AbortSignal, 'timeout').mockImplementationOnce(ms => {
                         expect(ms).toBe(30_000);
                         const controller = new AbortController();
@@ -2021,6 +2030,35 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 });
                 return new Response(groups.join('\n'));
             };
+            if (retryClose || mode === 'refuse unconfigured reader') {
+                onAnalyticsRead = retryClose ? async () => new Response('', { status: 503 }) : readFromStore;
+                if (mode === 'refuse unconfigured reader') vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', undefined);
+                await executeHostedDeploymentVersionClose(deserted, {
+                    workerId: 'counted-before-restart', signal: new AbortController().signal,
+                });
+                const run = await db.automationRun.findUniqueOrThrow({ where: runWhere });
+                expect(await db.deploymentVersion.findUniqueOrThrow({ where: versionWhere })).toMatchObject({ countedResults: null });
+                if (!retryClose) {
+                    const cause = 'hosted_analytics_not_configured';
+                    expect(run).toMatchObject({ state: 'failed', errorCode: cause });
+                    expect(await readItem()).toMatchObject({ countedCloseUnavailable: true, countedCloseRefusal: cause });
+                    expect(await claim('after-refusal')).toBeNull();
+                    return;
+                }
+                expect(run).toMatchObject({ state: 'queued', errorCode: 'analytics_store_unavailable', attempt: deserted.attempt });
+                expect(await readItem()).toMatchObject({ countedClosePending: true, countedCloseRefusal: 'analytics_store_unavailable' });
+                vi.setSystemTime(run.dueAt.getTime() - 1);
+                expect(await claim('before-retry')).toBeNull();
+                if (mode === 'stop before the retry') {
+                    const stopped = await write('stop', { expectedRevision: runningRevision });
+                    expect(stopped.statusCode, stopped.body).toBe(200);
+                }
+                vi.setSystemTime(run.dueAt);
+            } else {
+                vi.setSystemTime(deserted.leaseExpiresAt.getTime() + 1);
+                await pass();
+            }
+            onAnalyticsRead = readFromStore;
             const { startGrowthWorker } = await import('../workers/growthWorker');
             const restarted = startGrowthWorker();
             try {
@@ -2042,9 +2080,13 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             if (expectedContent) expect(item.content).toMatchObject(expectedContent);
             expect(reopened.body).not.toContain(title);
             expect(reopened.body).not.toContain(pageAddress);
-            if (mode === 'stop during the read') {
+            if (mode === 'stop during the read' || mode === 'stop before the retry' || mode === 'stop during the retry') {
                 expect(item.serving.test.state).toBe('stopped');
                 expect(item.countedResults).toBeUndefined();
+                const stored = await db.deploymentVersion.findUniqueOrThrow({ where: versionWhere });
+                expect(stored.countedResults).toBeNull();
+                expect(await db.deploymentVersionHistory.count({ where: { versionId: stored.id, kind: 'kept' } })).toBe(0);
+                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0]).toMatchObject({ versionId: 'a' });
             } else {
                 expect(item.countedResults).toMatchObject([{ choice: keepsWinner ? { kind: 'keep', versionId: 'b' } : autoKeep ? { kind: 'record' } : { kind: 'ask' }, result: {
                     round: 1, allocationRevision: 2, case: content || rollback ? 'missing-evidence' : autoKeep ? 'one-winner' : 'too-few',
@@ -2073,13 +2115,18 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     }]);
                 }
                 expect(item.serving.rules[0]).toMatchObject(keepsWinner ? { off: false, versionId: 'b' } : { off: true, versionId: 'a' });
-                const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
                 await executeHostedDeploymentVersionClose(deserted, {
                     workerId: 'counted-before-restart', signal: new AbortController().signal,
                 });
                 const again = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
                     headers, payload: { serverId, projectSourceId: f.sourceId } });
                 expect(again.json()).toEqual(reopened.json());
+                if (retryClose) {
+                    const stored = await db.deploymentVersion.findUniqueOrThrow({ where: versionWhere });
+                    expect(stored.countedResults).toHaveLength(1);
+                    expect(stored.countedResults).toMatchObject(item.countedResults);
+                    expect(await db.deploymentVersionHistory.count({ where: { versionId: stored.id, kind: 'kept' } })).toBe(1);
+                }
                 expect(await db.artifact.findMany(artifacts)).toEqual(notices);
                 if (asking) {
                     expect(await db.artifact.count({ where: { accountId: asking.accountId,

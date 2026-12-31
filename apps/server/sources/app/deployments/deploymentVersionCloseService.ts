@@ -43,7 +43,7 @@ export async function executeHostedDeploymentVersionClose(claim: CloseClaim,
     const analytics = createHostedAnalyticsService(process.env);
     const reading = await analytics.readAdmittedVersionComparison(projectSourceId, environmentId, plan.comparison, now, signal);
     if (signal.aborted) return;
-    if (reading.kind === 'pending') {
+    if (reading.kind === 'pending' || (reading.kind === 'unavailable' && reading.cause === 'analytics_store_unavailable')) {
         await settleCloudAutomationRun({
             ...settlement, outcome: { kind: 'retry', dueAt: Date.now() + CLOUD_AUTOMATION_LEASE_MS, errorCode: reading.cause },
         });

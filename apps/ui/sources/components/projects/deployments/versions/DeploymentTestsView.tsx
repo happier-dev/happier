@@ -22,6 +22,7 @@ import { DoneTestRow, ReadyTestCard, RunningTestCard, WaitingTestCard } from './
 import { todayWords } from './testFallback';
 import { testPaused, testProgressWords, testWaits, versionsKeptUntil } from './testNow';
 import { TestRow } from './TestRow';
+import { useDeploymentTestReadings, type DeploymentTestReadSource } from './useDeploymentTestReadings';
 import { VersionsEmpty } from './VersionsEmpty';
 import { changeTitle, versionLetter, versionTestRuns, versionValueWords } from './versionWords';
 
@@ -75,15 +76,15 @@ function groupTitle(group: TestGroup): string {
     }
 }
 
-const NO_READINGS: Readonly<Record<string, DeploymentTestReading>> = {};
 /** More tests than this are searched and compared as a list. */
 const LARGE_TESTS = 9;
 const LARGE_RUNNING = 3;
 
 /** All tests of one Environment. */
-export const DeploymentTestsView = React.memo(function DeploymentTestsView({ entries, readings = NO_READINGS, nowMs, visible, onOpen, onNew, onChangePage, onTakeOut, removable }: Readonly<{
+export const DeploymentTestsView = React.memo(function DeploymentTestsView({ entries, readingSource, readings, nowMs, visible, onOpen, onNew, onChangePage, onTakeOut, removable }: Readonly<{
     entries: readonly DeploymentTestEntry[];
-    /** Numbers by change key, as far as they were read. */
+    readingSource?: DeploymentTestReadSource;
+    /** Numbers supplied by a specimen or test, by change key. */
     readings?: Readonly<Record<string, DeploymentTestReading>>;
     nowMs: number;
     visible: boolean;
@@ -101,17 +102,19 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     const [query, setQuery] = React.useState('');
     const [state, setState] = React.useState<string | null>(null);
     const [person, setPerson] = React.useState<string | null>(null);
+    const wanted = query.trim().toLocaleLowerCase();
+    const found = React.useMemo(() => entries.filter(({ change, version }) => [changeTitle(change), change.key, change.sentence, ...version.choices.flatMap((choice) => [choice.name, versionValueWords(choice.value)])].filter(Boolean).join(' ').toLocaleLowerCase().includes(wanted)
+        && (state === null || deploymentTestGroup(version) === state) && (person === null || version.changedByName === person)), [entries, wanted, state, person]);
+    const versions = React.useMemo(() => found.map(({ version }) => version), [found]);
+    const liveReadings = useDeploymentTestReadings(readingSource, versions);
     if (entries.length === 0) {
         return <VersionsEmpty kind="tests" visible={visible} onNew={onNew} />;
     }
-    const wanted = query.trim().toLocaleLowerCase();
-    const found = entries.filter(({ change, version }) => [changeTitle(change), change.key, change.sentence, ...version.choices.flatMap((choice) => [choice.name, versionValueWords(choice.value)])].filter(Boolean).join(' ').toLocaleLowerCase().includes(wanted)
-        && (state === null || deploymentTestGroup(version) === state) && (person === null || version.changedByName === person));
     const running = found.filter(({ version }) => deploymentTestGroup(version) === 'running');
     const groups = GROUPS.map((id) => ({ id, title: groupTitle(id), rows: found.filter(({ version }) => deploymentTestGroup(version) === id) }));
     const people = [...new Set(entries.flatMap(({ version }) => version.changedByName ?? []))].sort((a, b) => a.localeCompare(b));
     const partsOf = ({ change, version }: DeploymentTestEntry) => {
-        const reading = readings[change.key] ?? null;
+        const reading = (readings ?? liveReadings)[change.key] ?? null;
         return { change, version, reading, ...describeDeploymentTest(version, reading, nowMs, many), onOpen };
     };
     const inState = (...states: readonly (string | undefined)[]) => found.filter(({ version }) => states.includes(version.test?.state));

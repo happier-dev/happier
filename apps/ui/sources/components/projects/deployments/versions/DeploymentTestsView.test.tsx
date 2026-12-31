@@ -1,16 +1,32 @@
 // @vitest-environment jsdom
 import * as React from 'react';
+import type { VersionComparisonInputV1, VersionComparisonResultV1 } from '@happier-dev/database-protocol';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { createVisitorChanges, createVisitorReading, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createVisitorChanges, createVisitorReading, createVisitorTest, createVisitorVersion, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+
+import type { createDeploymentReadTransport } from '../deploymentReadTransport';
+import { TelemetryCaptureTransportContext, type HostedAnalyticsQuery } from '../telemetryCaptureReads';
 import type { DeploymentVersionView } from './deploymentVersionViews';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 const router = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock());
 vi.mock('expo-router', () => router.module);
+const transport = vi.hoisted(() => ({
+    readEnvironment: vi.fn<ReturnType<typeof createDeploymentReadTransport>['readEnvironment']>(),
+    listVersionRows: vi.fn<ReturnType<typeof createDeploymentReadTransport>['listVersionRows']>(),
+}));
+vi.mock('../deploymentReadTransport', async importOriginal => ({
+    ...await importOriginal<typeof import('../deploymentReadTransport')>(),
+    createDeploymentReadTransport: () => transport,
+}));
 
 const { t } = await import('@/text');
 const { DeploymentTestsView, deploymentTestEntries } = await import('./DeploymentTestsView');
@@ -104,4 +120,86 @@ it('lists a Project test in each Environment where it runs and preserves the Ins
         .toEqual([[change.key, 'preview'], [change.key, 'production']]);
     expect(deploymentTestEntries(changes, 'production').map(({ version }) => version.environmentId))
         .toEqual(['production']);
+});
+
+it('holds comparison reads only for the running tests shown on the page', async () => {
+    const { DeploymentVersionsPage } = await import('./DeploymentVersionsPage');
+    const environmentId = 'env-production';
+    const projectSourceId = 'project-little-kiln';
+    const lifetime: ServerAccountScopeLifetime = {
+        scope: { serverId: 'home', accountId: 'account-owner' },
+        isCurrent: () => true,
+        onRetire: () => ({ dispose() {} }),
+    };
+    const now = Date.now();
+    const rows = Array.from({ length: 20 }, (_, index) => {
+        const key = `experiment-${index}`;
+        const version = createVisitorVersion({ environmentId, key });
+        return { title: key, sentence: null, environment: { ...version, test: {
+            ...createVisitorTest('running', version.choices), id: key,
+            reading: { state: 'live' as const, measures: {}, comparison: {
+                testId: key, round: 1, allocationRevision: 1, state: 'running' as const, mode: 'concurrent' as const,
+                enrollmentStartsAt: now - 60_000, enrollmentEndsAt: now + 60_000, evidenceEndsAt: now + 120_000,
+                versions: version.choices.map(({ id }) => ({ version: id, share: 5000, needed: 400 })),
+                goal: { id: 'goal', kind: 'rate' as const, unit: 'rate', direction: 'higher' as const, windowMs: 60_000, step: { event: 'purchase' } },
+                furtherGoals: [], limits: [], gaps: [],
+            } },
+        } } };
+    });
+    transport.listVersionRows.mockResolvedValue({ ok: true, value: { items: rows } });
+    transport.readEnvironment.mockResolvedValue({ ok: true, value: createDeploymentEnvironmentDetailV1({
+        environment: createDeploymentEnvironmentHeaderV1({ id: environmentId, projectSourceId, telemetryPlacement: 'hosted' }),
+        targetLinks: [],
+    }) });
+    const inFlight = new Map<AbortSignal, { testId: string; finish(): void }>();
+    const queryHostedAnalytics: HostedAnalyticsQuery = ({ operation, input, signal }) => {
+        if (operation !== 'versionComparison' || !signal || signal.aborted) throw new Error('Expected an active comparison read');
+        const { testId, round, allocationRevision } = input as VersionComparisonInputV1;
+        const result: VersionComparisonResultV1 = {
+            testId, round, allocationRevision, readAt: now, case: 'collecting', keepVersion: null,
+            qualifyingVersions: [], gaps: [], versions: [], arrival: [], display: [], goals: [], limits: [], cohorts: [],
+        };
+        return new Promise((resolve, reject) => {
+            const onAbort = () => {
+                inFlight.delete(signal);
+                reject(signal.reason);
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+            inFlight.set(signal, {
+                testId,
+                finish() {
+                    signal.removeEventListener('abort', onAbort);
+                    inFlight.delete(signal);
+                    resolve(result);
+                },
+            });
+        });
+    };
+    const heldKeys = () => [...inFlight.values()].map(({ testId }) => testId).sort();
+    const settleReads = () => act(async () => {
+        for (const { finish } of inFlight.values()) finish();
+    });
+    const wake = () => act(async () => {
+        publishHomeAccountChange(lifetime.scope.serverId, undefined, { source: 'connected' });
+    });
+    const screen = await renderScreen(<TelemetryCaptureTransportContext.Provider value={{ queryHostedAnalytics }}>
+        <DeploymentVersionsPage lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId}
+            lens="tests" changeKey={undefined} demand={{ mounted: true, visible: true, focused: true }} open={() => {}} />
+    </TelemetryCaptureTransportContext.Provider>);
+    try {
+        expect(heldKeys()).toEqual(rows.map(({ environment }) => environment.key).sort());
+        await settleReads();
+        await act(async () => { screen.changeTextByTestId('visitor-tests.search', 'experiment-19'); });
+        expect(screen.findByTestId('visitor-tests.experiment-19')).toBeTruthy();
+        expect(screen.findByTestId('visitor-tests.experiment-18')).toBeNull();
+        // A refresh exposes current demand after previously admitted reads have settled.
+        await settleReads();
+        await wake();
+        expect(heldKeys()).toEqual(['experiment-19']);
+    } finally {
+        await settleReads();
+        await screen.unmount();
+    }
+    await wake();
+    expect(heldKeys()).toEqual([]);
 });

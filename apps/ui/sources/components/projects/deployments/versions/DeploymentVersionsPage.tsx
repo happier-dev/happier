@@ -35,7 +35,6 @@ import { presentPageEditorOpening } from './presentPageEditorOpening';
 import { useAddEvent } from './useAddEvent';
 import { useChangeOnPage } from './useChangeOnPage';
 import { useDeploymentTestReading } from './useDeploymentTestReading';
-import { useDeploymentTestReadings } from './useDeploymentTestReadings';
 import { useVersionPictureChoices } from './useDeploymentVersionPicture';
 import type { DeploymentVersionView } from './deploymentVersionViews';
 import { choiceByResults, versionNow } from './testNow';
@@ -116,9 +115,6 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
     const frozen = round === undefined ? undefined : version?.countedRounds?.find(({ comparison }) => comparison.round === round);
     const showLive = detailLens === 'tests' && round === undefined && Boolean(version);
     const latest = useDeploymentTestReading(showLive ? lifetime : null, readingAddress, showLive ? version ?? null : null, demand);
-    const showList = lens === 'tests' && changeKey === undefined;
-    const versions = React.useMemo(() => showList ? entries.map(entry => entry.version) : [], [entries, showList]);
-    const readings = useDeploymentTestReadings(showList ? lifetime : null, readingAddress, versions, demand);
 
     const askAgent = async (kind: 'removePrompt' | 'askPrompt', keys: readonly string[]) => {
         const flags = items.filter((change) => keys.includes(change.key)).map((change) => `${changeTitle(change)} (${change.key})`).join(', ');
@@ -146,7 +142,7 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
         // The empty page of flags asks the question of New flag.
         if (lens === 'flags' && mayDeploy && items.length + drafts.length === 0) return <DeploymentNewChangePage lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId} kind="flag" first open={open} />;
         return lens === 'tests'
-            ? <DeploymentTestsView entries={entries} readings={readings} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} onChangePage={changePage} onTakeOut={(key) => removeFlags([key])} removable={removable} />
+            ? <DeploymentTestsView entries={entries} readingSource={{ lifetime, address: readingAddress, demand }} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} onChangePage={changePage} onTakeOut={(key) => removeFlags([key])} removable={removable} />
             : <DeploymentFlagsView changes={items} drafts={drafts} nowMs={nowMs} closedEnvironments={read.closedEnvironments} complete={complete} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined}
                 onOpenDraft={(key, id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', key))}
                 onRemoveFromCode={removeFlags} onAskAgent={(keys) => void askAgent('askPrompt', keys)}
