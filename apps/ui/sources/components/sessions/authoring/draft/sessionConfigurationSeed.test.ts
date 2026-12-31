@@ -10,6 +10,7 @@ import {
     SESSION_MODE_OVERRIDE_KEY,
 } from '@happier-dev/agents';
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import type { Metadata } from '@happier-dev/session-core/state';
 
 import { buildNewSessionConfigurationDraft, buildNewSessionTempDataFromSessionConfiguration } from './sessionConfigurationSeed';
 import { buildNewSessionAuthoringDraftFromPersistedDraft, buildNewSessionTempDataFromAuthoringDraft, resolveSessionAuthoringDirectoryIntent } from './sessionAuthoringDraftAdapters';
@@ -148,9 +149,10 @@ describe('sessionConfigurationSeed', () => {
         // What ran without asking never comes back in a copy: the person sees Plan and copies that.
         { before: 'Full access', modeId: null, copied: 'plan' },
     ])('copies $copied to a new Session when Plan was chosen over $before', ({ modeId, copied }) => {
-        const before = applyAcpSessionModeIntentSessionMetadata({
+        const metadata: Metadata = {
             path: '/workspace/source', host: 'dev-host', flavor: 'claude', permissionMode: 'yolo', permissionModeUpdatedAt: 1,
-        }, { v: 1, modeId, updatedAt: 1 });
+        };
+        const before = applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId, updatedAt: 1 });
         const seed = buildNewSessionTempDataFromSessionConfiguration({
             session: { id: 'source-session', encryptionMode: 'plain',
                 metadata: applyAcpSessionModeIntentSessionMetadata(before, { v: 1, modeId: 'plan', updatedAt: 2 }) },
