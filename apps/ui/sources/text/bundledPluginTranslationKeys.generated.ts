@@ -12299,6 +12299,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.origin.label'
     | 'plugins.triage.tasks.origin.openFailed'
     | 'plugins.triage.tasks.origin.partial'
+    | 'plugins.triage.tasks.origin.readFailed'
     | 'plugins.triage.tasks.origin.repair'
     | 'plugins.triage.tasks.origin.retry'
     | 'plugins.triage.tasks.progress.blocked'
@@ -25034,6 +25035,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.origin.label",
   "plugins.triage.tasks.origin.openFailed",
   "plugins.triage.tasks.origin.partial",
+  "plugins.triage.tasks.origin.readFailed",
   "plugins.triage.tasks.origin.repair",
   "plugins.triage.tasks.origin.retry",
   "plugins.triage.tasks.progress.blocked",
