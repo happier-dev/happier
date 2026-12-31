@@ -53,6 +53,7 @@ import { registerProjectFiniteRpcHandlers } from '@/rpc/handlers/projects/regist
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createNativeSessionDeleteAction } from '@/daemon/sessions/sessionDeleteAction';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
@@ -2573,7 +2574,7 @@ describe('authenticated finite Project Action owner', () => {
             const manifestPath = join(h.root, '.happier/project.json');
             await writeFile(manifestPath, automatic ? JSON.stringify(manifest('echo changed')) : '{');
 
-            const check = { automationId: 'review', triggerId: 'before', triggerRevision: 1, workflowId: 'workflow',
+            const check = { automationId: 'review', triggerId: AutomationTriggerIdSchema.parse('before'), triggerRevision: 1, workflowId: 'workflow',
                 workflowRevision: 1, ownerAccountId: 'owner', actionIds: [actionId],
                 phase: 'before', mode: 'wait', onFailure: override ? 'ask' : 'refuse' } as const;
             const port = createActionAutomationPortV1({
