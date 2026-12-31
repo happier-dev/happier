@@ -1,3 +1,4 @@
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { SessionQuestionCorrectionInputV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -9,6 +10,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { readSessionMessageByLocalId } from './readSessionMessageByLocalId';
 import { pendingQueuePath } from './pendingQueuePath';
+import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { persistSessionTranscriptMessage } from '@happier-dev/session-core/messages';
 import type { AgentEvent } from '@happier-dev/session-core/raw';
@@ -148,19 +150,26 @@ export async function readAddressedSessionInputs(input: AddressedInputReadScope)
 async function readRetainedSessionInputRows(
     authority: ServerAccountRequestAuthority, guard: ServerAccountScopeRequestGuard, sessionId: string,
     recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1,
+    requireConfirmedAbsence = false,
 ): Promise<readonly RetainedSessionInput[]> {
     const response = await authority.request(
         `${pendingQueuePath(sessionId, recipient)}?includeDiscarded=1`,
         { method: 'GET', signal: guard.signal }, { retry: 'none' });
     guard.check();
-    if (response.status === 404) return [];
+    if (response.status === 404 && !requireConfirmedAbsence) return [];
     if (!response.ok) throw new Error('Session Pending input unavailable');
     const payload: unknown = await response.json();
     guard.check();
     const pending = payload && typeof payload === 'object' && 'pending' in payload ? payload.pending : null;
     if (!Array.isArray(pending)) throw new Error('Session Pending input lookup returned an invalid response');
     return pending.flatMap((row: unknown) => {
-        if (!row || typeof row !== 'object' || !('localId' in row) || typeof row.localId !== 'string') return [];
+        if (!isRecord(row) || typeof row.localId !== 'string') {
+            if (requireConfirmedAbsence) throw new Error('Session Pending input lookup returned an incomplete response');
+            return [];
+        }
+        if (requireConfirmedAbsence && readPendingLocalId(row.localId) === null) {
+            throw new Error('Session Pending input lookup returned an incomplete response');
+        }
         const delivery = parsePendingDeliveryStatusV1('deliveryStatus' in row ? row.deliveryStatus : undefined)
             ?? ('status' in row && (row.status === 'queued' || row.status === 'discarded')
                 ? normalizePendingDeliveryStatusV1(row) : null);
@@ -197,31 +206,61 @@ export async function readConflictingSessionMessageArrival(
 }
 
 /** Whether the Home has a conversation message under this exact id; its content stays unread. */
-export async function hasSessionMessageAtHome({ localId, ...input }: SourceTranscriptScope & Readonly<{ localId: string }>): Promise<boolean> {
+export async function hasSessionMessageAtHome({
+    localId, requireConfirmedAbsence, ...input
+}: SourceTranscriptScope & Readonly<{ localId: string; requireConfirmedAbsence?: boolean }>): Promise<boolean> {
     return runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Composer submission retired') }, async guard =>
         runWithServerRequestAuthorityForServerAccountScope({ scope: input.scope,
             activeRequest: async () => { throw new Error('Source transcript requires captured Account authority'); },
         }, async authority => {
             const response = await readSessionMessageByLocalId(authority.request, input.sessionId, localId, guard.signal);
             guard.check();
-            if (!response.ok && response.status !== 404) throw new Error('Session message unavailable');
-            return response.ok;
+            if (response.ok) return true;
+            if (response.status === 404) {
+                if (!requireConfirmedAbsence) return false;
+                const absence: unknown = await response.json().catch(() => undefined);
+                guard.check();
+                // The Home also conceals inaccessible Sessions with a 404.
+                if (isRecord(absence) && absence.error === 'Message not found') return false;
+            }
+            throw new Error('Session message unavailable');
         }));
 }
 
-/** Whether Home accepted this input id. Check Pending first because an input can move from there to the transcript. */
+type SessionInputLookup = Pick<SourceTranscriptScope, 'scope' | 'sessionId'> & Readonly<{
+    localId: string;
+    recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1;
+    isCurrent?: () => boolean;
+}>;
+
+/** Check Pending first because an input can move from there to the transcript. */
+export function hasSessionInputAtHome(
+    input: SessionInputLookup & { requireConfirmedAbsence: true },
+): Promise<boolean | 'pending'>;
+export function hasSessionInputAtHome(
+    input: SessionInputLookup & { requireConfirmedAbsence?: false },
+): Promise<boolean>;
 export async function hasSessionInputAtHome(
-    input: Pick<SourceTranscriptScope, 'scope' | 'sessionId'> & Readonly<{ localId: string }>,
-): Promise<boolean> {
+    input: SessionInputLookup & { requireConfirmedAbsence?: boolean },
+): Promise<boolean | 'pending'> {
     const waiting = await runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Session input lookup retired') }, async guard =>
         runWithServerRequestAuthorityForServerAccountScope({ scope: input.scope,
             activeRequest: async () => { throw new Error('Session input lookup requires captured Account authority'); },
         }, async authority => {
             guard.check();
-            const pending = await readRetainedSessionInputRows(authority, guard, input.sessionId);
+            const pending = await readRetainedSessionInputRows(
+                authority, guard, input.sessionId, input.recipient, input.requireConfirmedAbsence,
+            );
             return pending.some(row => row.localId === input.localId);
         }));
-    return waiting || await hasSessionMessageAtHome({ ...input, isCurrent: () => true });
+    if (waiting) return input.requireConfirmedAbsence ? 'pending' : true;
+    return await hasSessionMessageAtHome({
+        scope: input.scope,
+        sessionId: input.sessionId,
+        localId: input.localId,
+        isCurrent: input.isCurrent ?? (() => true),
+        requireConfirmedAbsence: input.requireConfirmedAbsence,
+    });
 }
 
 /** Existing presentation history only. Never supplies executable target operands. */

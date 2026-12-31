@@ -479,7 +479,11 @@ describe('pendingQueueV2 scoped refresh reconciliation', () => {
             }, firstScope);
             await replayPersistedPendingOutboxForSession(sessionId, firstScope);
         }
-        await expect(operation === 'enqueue' ? enqueuePendingMessageV2(params) : retryPendingOutboxOperationV2(params)).rejects.toThrow();
+        if (operation === 'enqueue') {
+            await expect(enqueuePendingMessageV2(params)).rejects.toThrow();
+        } else {
+            await expect(retryPendingOutboxOperationV2(params)).resolves.toEqual({ accepted: false });
+        }
         expect(switched).toBe(true);
         expect(storage.getState().sessions[sessionId].optimisticThinkingAt).toBe(123);
         expect(storage.getState().sessionPending[sessionId]).toBeUndefined();

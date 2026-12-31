@@ -1772,7 +1772,10 @@ class Sync {
     private friendsSync: ViewDemandSync;
     private feedSync: ViewDemandSync;
     private pendingMessageCommitRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-    private pendingOutboxOperationRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    private pendingOutboxOperationRetryTimers = new Map<string, {
+        timer: ReturnType<typeof setTimeout> | null;
+        wake: (after: Promise<void>) => Promise<void>;
+    }>();
     private todosSync: ViewDemandSync;
     private automationsSync: InvalidateSync;
     /** The credentials whose Automation list this Sync last read; wakes keep it current. */
@@ -3296,7 +3299,9 @@ class Sync {
         for (const unit of this.messagesSync.values()) unit.stop();
         this.messagesSync.clear();
         for (const timer of this.pendingMessageCommitRetryTimers.values()) clearTimeout(timer);
-        for (const timer of this.pendingOutboxOperationRetryTimers.values()) clearTimeout(timer);
+        for (const { timer } of this.pendingOutboxOperationRetryTimers.values()) {
+            if (timer !== null) clearTimeout(timer);
+        }
         this.pendingMessageCommitRetryTimers.clear();
         this.pendingOutboxOperationRetryTimers.clear();
         dropSocketSessionWork(scope.scope.sessionId);
@@ -4137,8 +4142,8 @@ class Sync {
             clearTimeout(timer);
         }
         this.pendingMessageCommitRetryTimers.clear();
-        for (const timer of this.pendingOutboxOperationRetryTimers.values()) {
-            clearTimeout(timer);
+        for (const { timer } of this.pendingOutboxOperationRetryTimers.values()) {
+            if (timer !== null) clearTimeout(timer);
         }
         this.pendingOutboxOperationRetryTimers.clear();
 
@@ -6399,84 +6404,89 @@ class Sync {
         sessionId: string;
         localId: string;
         outboxScope: ServerAccountScope;
-    }): void {
-        const embedScope = this.embedSessionScope;
-        const isCurrent = () => !embedScope || this.embedSessionScope === embedScope && embedScope.isCurrent();
+    }, wakeAfter?: Promise<void>): Promise<void> | undefined {
         const key = pendingOutboxProjectionIdentityKey(params);
-        if (this.pendingOutboxOperationRetryTimers.has(key)) {
-            return;
-        }
+        const existing = this.pendingOutboxOperationRetryTimers.get(key);
+        if (existing) return wakeAfter && existing.wake(wakeAfter);
 
+        const embedScope = this.embedSessionScope;
+        const isCurrent = () => this.pendingOutboxOperationRetryTimers.get(key) === entry
+            && (!embedScope || this.embedSessionScope === embedScope && embedScope.isCurrent());
         const clearRetry = (): void => {
-            const existing = this.pendingOutboxOperationRetryTimers.get(key);
-            if (existing) {
-                clearTimeout(existing);
+            if (this.pendingOutboxOperationRetryTimers.get(key) === entry) {
+                this.pendingOutboxOperationRetryTimers.delete(key);
             }
-            this.pendingOutboxOperationRetryTimers.delete(key);
         };
-
-        const markSendFailed = async (): Promise<void> => {
+        const sleep = (attempt: number, delayMs: number): void => {
+            entry.timer = setTimeout(() => {
+                fireAndForget(start(attempt), { tag: `Sync.pendingOutboxOperationRetry:${key}` });
+            }, delayMs);
+        };
+        const run = async (attempt: number, fromWake: boolean): Promise<void> => {
             if (!isCurrent()) return;
-            await setPendingMessageSendState(params.sessionId, params.localId, 'failed', params.outboxScope);
-        };
-
-        const scheduleRetryWithBackoff = async (attempt: number): Promise<void> => {
-            if (!isCurrent()) { clearRetry(); return; }
-            const nextAttempt = attempt + 1;
-            if (nextAttempt >= 6) {
-                await markSendFailed();
-                clearRetry();
-                return;
-            }
-            const baseDelayMs = Math.min(30_000, 1_000 * Math.pow(2, nextAttempt));
-            const jitterMs = Math.floor(Math.random() * 250);
-            const timeout = setTimeout(() => {
-                fireAndForget(run(nextAttempt), { tag: `Sync.pendingOutboxOperationRetry:${key}` });
-            }, baseDelayMs + jitterMs);
-            this.pendingOutboxOperationRetryTimers.set(key, timeout);
-        };
-
-        const run = async (attempt: number): Promise<void> => {
-            if (!isCurrent()) { clearRetry(); return; }
             try {
                 const retry = async (request: ServerFetch, serverWireMode: PendingInputServerWireMode,
-                    wakeProofCredentials?: AuthCredentials | null) => {
-                    if (!isCurrent()) { clearRetry(); return; }
+                    wakeProofCredentials?: AuthCredentials | null,
+                    encryption?: PendingQueueOwner['encryption']) => {
+                    if (!isCurrent()) return;
                     const result = await retryPendingOutboxOperationV2({
                         sessionId: params.sessionId, localId: params.localId,
                         request, outboxScope: params.outboxScope, serverWireMode, isCurrent, wakeProofCredentials,
+                        encryption,
                         readSession: () => readExactServerScopedSession(params.sessionId, params.outboxScope.serverId),
                     });
                     if (!isCurrent() || result.accepted || result.arrivalUnproven || !shouldSchedulePendingOutboxTransportRetry(serverWireMode)) {
                         clearRetry();
                         return;
                     }
-                    await scheduleRetryWithBackoff(attempt);
+                    const nextAttempt = attempt + 1;
+                    // Exhaustion parks the entry until a lifecycle wake. A Pending read alone does not reset the budget.
+                    if (nextAttempt < 6 && (fromWake || !wakeInFlight)) {
+                        const baseDelayMs = Math.min(30_000, 1_000 * Math.pow(2, nextAttempt));
+                        sleep(nextAttempt, baseDelayMs + Math.floor(Math.random() * 250));
+                    }
                 };
                 if (embedScope) {
                     await this.withPendingQueueOwnerContext(params.sessionId,
-                        ({ request, serverWireMode, wakeProofCredentials }) => retry(request, serverWireMode, wakeProofCredentials), params.outboxScope);
+                        ({ request, serverWireMode, wakeProofCredentials, encryption }) => retry(request, serverWireMode, wakeProofCredentials, encryption), params.outboxScope);
                 } else {
                     await runWithServerRequestAuthorityForServerAccountScope({
                         scope: params.outboxScope, activeRequest: this.createSessionRequest(params.sessionId),
                     }, async (authority) => retry(authority.request, resolvePendingInputServerWireMode(
                         await getServerFeaturesSnapshot({ serverId: params.outboxScope.serverId }),
-                    ), authority.context.credentials));
+                    ), authority.context.credentials, authority.context.encryption));
                 }
             } catch (error) {
-                if (!isCurrent()) { clearRetry(); return; }
-                if (isTerminalAuthError(error)) {
+                if (entry.timer !== null) clearTimeout(entry.timer);
+                if (isCurrent() && isTerminalAuthError(error)) {
                     this.recordTerminalAuthSyncError(error, { serverId: params.outboxScope.serverId });
                 }
-                await markSendFailed();
                 clearRetry();
             }
         };
-
-        const timeout = setTimeout(() => {
-            fireAndForget(run(0), { tag: `Sync.pendingOutboxOperationRetry:${key}` });
-        }, 1_000);
-        this.pendingOutboxOperationRetryTimers.set(key, timeout);
+        let running: Promise<void> | null = null;
+        let wakeInFlight: Promise<void> | null = null;
+        const start = (attempt: number, fromWake = false): Promise<void> => {
+            entry.timer = null;
+            running = run(attempt, fromWake).finally(() => { running = null; });
+            return running;
+        };
+        const entry = {
+            timer: null as ReturnType<typeof setTimeout> | null,
+            wake: (after: Promise<void>): Promise<void> => {
+                if (wakeInFlight) return wakeInFlight;
+                if (entry.timer !== null) clearTimeout(entry.timer);
+                entry.timer = null;
+                // An older request may have started on the broken link. Let its result settle
+                // before making the reserved wake, which will no-op if the entry was retired.
+                wakeInFlight = after.then(() => running).then(() => start(0, true))
+                    .finally(() => { wakeInFlight = null; });
+                return wakeInFlight;
+            },
+        };
+        this.pendingOutboxOperationRetryTimers.set(key, entry);
+        if (wakeAfter) return entry.wake(wakeAfter);
+        sleep(0, 1_000);
     }
 
     async abortSession(sessionId: string): Promise<void> {
@@ -7539,6 +7549,7 @@ class Sync {
         recipient?: PendingMessage['recipient'],
         options?: Readonly<Pick<Parameters<typeof fetchAndApplyPendingMessagesV2>[0], 'invalidateSnapshot' | 'reason'> & {
             accountLifetime?: ServerAccountScopeLifetime;
+            wakeOutbox?: true;
         }>,
     ): Promise<void> {
         await this.refreshPendingQueues(sessionId, [recipient], expectedOutboxScope, options);
@@ -7584,10 +7595,14 @@ class Sync {
             if (expectedScope && !areServerAccountScopesEqual(outboxScope, expectedScope)) return;
             // A separately scoped read hydrates the retained input without rearming the applied Account's outbox.
             if (!accountLifetime) {
-                for (const localId of await replayPersistedPendingOutboxForSession(sessionId, outboxScope)) {
-                    if (shouldSchedulePendingOutboxTransportRetry(serverWireMode)) {
-                        this.schedulePendingOutboxOperationRetry({ sessionId, localId, outboxScope });
+                const pending = await replayPersistedPendingOutboxForSession(sessionId, outboxScope);
+                if (shouldSchedulePendingOutboxTransportRetry(serverWireMode) && await isCurrent()) {
+                    // Reserve every wake before the first replay so a later row's old timer cannot overtake it.
+                    let wakeAfter = options?.wakeOutbox ? Promise.resolve() : undefined;
+                    for (const localId of pending) {
+                        wakeAfter = this.schedulePendingOutboxOperationRetry({ sessionId, localId, outboxScope }, wakeAfter);
                     }
+                    if (wakeAfter) fireAndForget(wakeAfter, { tag: 'Sync.wakePendingOutbox' });
                 }
             }
             reading = true;
@@ -7656,7 +7671,7 @@ class Sync {
                             return;
                         }
                         try {
-                            await this.fetchPendingMessages(sessionId, outboxScope);
+                            await this.fetchPendingMessages(sessionId, outboxScope, undefined, { wakeOutbox: true });
                         } catch {
                             // The durable row remains authoritative and the next lifecycle edge retries it.
                         }
@@ -8131,7 +8146,6 @@ class Sync {
                 if (isTerminalAuthError(error)) {
                     this.recordTerminalAuthSyncError(error, { serverId: outboxScope.serverId });
                 }
-                await setPendingMessageSendState(sessionId, localId, 'failed', outboxScope);
             }
             return true;
         }, undefined, options?.serverId, options?.accountLifetime);
@@ -8173,13 +8187,14 @@ class Sync {
     }
 
     async deletePendingMessage(sessionId: string, pendingId: string, options?: PendingQueueOwnerOptions): Promise<void> {
-        await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent }) => {
+        await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, encryption }) => {
         await deletePendingMessageV2({
             sessionId,
             pendingId,
             request,
             outboxScope,
             isOutboxScopeCurrent: isCurrent,
+            encryption,
         });
         }, undefined, options?.serverId, options?.accountLifetime);
     }
@@ -8190,11 +8205,12 @@ class Sync {
         options?: PendingQueueOwnerOptions & { accountLifetime?: ServerAccountScopeLifetime; targetExecutionRunId?: string;
             reason?: import('@happier-dev/protocol/sessions/control/pendingWithdrawV1').SessionPendingWithdrawReasonV1 },
     ): Promise<import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingMessageWithdrawOutcomeV1> {
-        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent }) => (
+        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, encryption }) => (
             deletePendingMessageV2({
                 sessionId, pendingId, request, outboxScope, withdraw: true, withdrawReason: options?.reason,
                 targetExecutionRunId: options?.targetExecutionRunId,
                 isOutboxScopeCurrent: isCurrent,
+                encryption,
             })
         ), undefined, options?.serverId, options?.accountLifetime);
     }
@@ -10030,11 +10046,16 @@ class Sync {
               // Mark before joining: an incoming push may already own the shared resume.
               this.sessionEnvelopeDueReadPending = true;
           }
-          if (reason !== 'changes-catch-up' && this.resumeInFlight && this.changesRetryNotBefore > Date.now()
-              && this.credentials && this.isForeground && !this.pauseController.isPaused() && !this.embedSessionScope) {
+          const linkRecovered = reason === 'socket-reconnect' || reason === 'server-reachable';
+          const canRearmWrites = this.credentials && this.isForeground && !this.pauseController.isPaused() && !this.embedSessionScope;
+          if (linkRecovered && canRearmWrites) {
+              // The recovered link can carry a durable send even if changes catch-up is still in flight.
+              fireAndForget(this.rearmPendingOutboxForActiveScope(), { tag: 'Sync.rearmPendingOutbox' });
+          }
+          if (reason !== 'changes-catch-up' && this.resumeInFlight && this.changesRetryNotBefore > Date.now() && canRearmWrites) {
               // A lifecycle wake that joins the paced feed still resumes Account writes.
               fireAndForget(this.rearmSessionDraftWrites(), { tag: 'Sync.rearmSessionDraftWrites' });
-              fireAndForget(this.rearmPendingOutboxForActiveScope(), { tag: 'Sync.rearmPendingOutbox' });
+              if (!linkRecovered) fireAndForget(this.rearmPendingOutboxForActiveScope(), { tag: 'Sync.rearmPendingOutbox' });
           }
           return runWithInFlightDedupe(
               {
@@ -10129,7 +10150,7 @@ class Sync {
                       throw new HappyError('Account profile could not be synchronized', true, { kind: 'network' });
                   }
 
-                  if (reason !== 'changes-catch-up') {
+                  if (reason !== 'changes-catch-up' && !linkRecovered) {
                       await this.rearmPendingOutboxForActiveScope();
                       if (!shouldContinue()) {
                           return;

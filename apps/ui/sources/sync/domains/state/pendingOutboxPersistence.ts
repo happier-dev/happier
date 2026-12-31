@@ -40,6 +40,7 @@ export type PersistedPendingOutboxMessage = Readonly<{
     retainForRetry?: true;
     rawRecord: unknown;
     operation: 'enqueue' | 'cancel' | 'quarantined';
+    withdrawAtHome?: true;
     quarantineReason?: PendingOutboxQuarantineReason;
     request: PersistedPendingEnqueueRequestV1;
 }>;
@@ -135,6 +136,7 @@ function parseRow(sessionId: string, value: unknown): PersistedPendingOutboxMess
         ...(typeof input.displayText === 'string' ? { displayText: input.displayText } : {}),
         ...(typeof input.reviewApplyRetrySelection === 'string' ? { reviewApplyRetrySelection: input.reviewApplyRetrySelection } : {}),
         ...(input.retainForRetry === true ? { retainForRetry: true } : {}),
+        ...(input.operation === 'cancel' && input.withdrawAtHome === true ? { withdrawAtHome: true } : {}),
         rawRecord: input.rawRecord,
         operation: quarantineReason ? 'quarantined' : input.operation === 'cancel' ? 'cancel' : 'enqueue',
         ...(quarantineReason ? { quarantineReason } : {}),
@@ -320,6 +322,7 @@ export async function markPendingOutboxMessageCancelRequested(
     sessionId: string,
     localId: string,
     scope: ServerAccountScope,
+    withdrawAtHome?: true,
 ): Promise<PersistedPendingOutboxMessage | null> {
     const normalizedSessionId = sessionId.trim();
     if (!normalizedSessionId || readPendingLocalId(localId) === null) return null;
@@ -330,8 +333,8 @@ export async function markPendingOutboxMessageCancelRequested(
         if (index < 0) return null;
         const existing = rows[index]!;
         if (existing.operation === 'quarantined') return existing;
-        if (existing.operation === 'cancel') return existing;
-        const next = { ...existing, operation: 'cancel' as const };
+        if (existing.operation === 'cancel' && (!withdrawAtHome || existing.withdrawAtHome)) return existing;
+        const next = { ...existing, operation: 'cancel' as const, ...(withdrawAtHome ? { withdrawAtHome } : {}) };
         const nextRows = [...rows];
         nextRows[index] = next;
         outbox[normalizedSessionId] = nextRows;

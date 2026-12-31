@@ -309,8 +309,8 @@ describe('sync AppState pause/resume', () => {
             expect(second).toBe(first);
             // IndexedDB completes on a later task, not the next microtask.
             await vi.waitFor(() => expect(fetchPendingMessages.mock.calls).toEqual([
-                ['session-a', activeScope],
-                ['session-b', activeScope],
+                ['session-a', activeScope, undefined, { wakeOutbox: true }],
+                ['session-b', activeScope, undefined, { wakeOutbox: true }],
             ]));
         } finally {
             releaseReplay();

@@ -6,10 +6,11 @@ import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessio
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { Encryption } from '@/sync/encryption/encryption';
+import { loadPendingOutboxForSession, savePendingOutboxMessage } from '@/sync/domains/state/pendingOutboxPersistence';
 import { storage } from '@/sync/domains/state/storage';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
-it.each(['read', 'discard', 'block', 'restore', 'deleteDiscarded', 'reorder'] as const)(
+it.each(['read', 'discard', 'block', 'restore', 'deleteDiscarded', 'reorder', 'withdraw'] as const)(
     'opens queued plugin input with its captured Home reader after %s', async operation => {
     const sessionId = 'pending-owner-home';
     const localId = 'plugin-input-v1:pending-owner-home';
@@ -33,6 +34,8 @@ it.each(['read', 'discard', 'block', 'restore', 'deleteDiscarded', 'reorder'] as
         deliveryState: null as string | null, deliveryBlockedReason: null as string | null,
         ...(startsDiscarded && id === localId ? { status: 'discarded', discardedAt: 2, discardedReason: 'manual' } : {}),
     }));
+    const survivorRow = rows[1]!;
+    if (operation === 'withdraw') rows = rows.slice(0, 1);
     const homes = await serveActionHomes({
         homes: [
             { key: 'owner', serverUrl: 'https://pending-owner.test', accountId: 'pending-owner', accountMode: 'e2ee',
@@ -54,6 +57,13 @@ it.each(['read', 'discard', 'block', 'restore', 'deleteDiscarded', 'reorder'] as
             } });
             const pendingPath = `/v2/sessions/${sessionId}/pending`;
             if (request.path === pendingPath && request.method === 'GET') return Response.json({ pending: rows });
+            if (operation === 'withdraw' && request.path === `${pendingPath}/${encodeURIComponent(localId)}/withdraw` && request.method === 'POST') {
+                rows = [survivorRow];
+                return Response.json({ ok: true, outcome: 'delivery_unknown' });
+            }
+            if (operation === 'withdraw' && request.path === `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(localId)}`) {
+                return Response.json({ error: 'Message not found' }, { status: 404 });
+            }
             if (request.path.startsWith(pendingPath + '/') && request.method !== 'GET') {
                 rows = rows.flatMap(row => {
                     if (row.localId !== localId) return [row];
@@ -81,6 +91,23 @@ it.each(['read', 'discard', 'block', 'restore', 'deleteDiscarded', 'reorder'] as
         if (operation === 'restore') await sync.restoreDiscardedPendingMessage(sessionId, localId, options);
         if (operation === 'deleteDiscarded') await sync.deleteDiscardedPendingMessage(sessionId, localId, options);
         if (operation === 'reorder') await sync.reorderPendingMessages(sessionId, [survivorId, localId], undefined, options);
+        if (operation === 'withdraw') {
+            const scope = { serverId: owner.id, accountId: 'pending-owner' };
+            const text = 'queued on the owning Home';
+            await savePendingOutboxMessage({
+                sessionId, localId, text, createdAt: 1,
+                rawRecord: { role: 'user', content: { type: 'text', text } },
+                request: { v: 1, body: JSON.stringify({ localId, ciphertext, messageRole: 'user' }) },
+            }, scope);
+            expect(storage.getState().sessionPending[sessionId]?.messages.some(message => message.localId === survivorId)).toBe(false);
+
+            await sync.withdrawPendingMessage(sessionId, localId, options);
+
+            expect(homes.httpRequests).toContainEqual(expect.objectContaining({
+                home: 'owner', method: 'POST', path: `/v2/sessions/${sessionId}/pending/${encodeURIComponent(localId)}/withdraw`,
+            }));
+            expect(await loadPendingOutboxForSession(sessionId, scope)).toEqual([]);
+        }
         const survivor = storage.getState().sessionPending[sessionId]?.messages.find(message => message.localId === survivorId);
         expect(survivor).toMatchObject({ localId: survivorId, text: 'queued on the owning Home', pendingDeliveryStatus: 'server_queued' });
         expect(survivor?.pendingDecryptFailure).toBeUndefined();

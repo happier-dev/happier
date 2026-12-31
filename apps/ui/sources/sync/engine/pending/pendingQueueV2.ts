@@ -100,9 +100,10 @@ import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/s
 import { SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { HappyError } from '@/utils/errors/errors';
-import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
+import { createNotAuthenticatedError, isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
 import {
     isTransientConnectivityError,
+    readServerUnreachableFetchCode,
     RetryableServerResponseError,
 } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import {
@@ -130,7 +131,7 @@ import {
 } from './pendingOutboxProjectionIdentity';
 import type { PendingInputServerWireMode } from './pendingInputServerWireContract';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
-import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
+import { hasSessionInputAtHome, readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import { assertValidPendingMessageId } from '@/sync/domains/pending/pendingMessageId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionStopHoldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -281,7 +282,8 @@ export async function setPendingMessageSendState(
 ): Promise<void> {
     if (sendState !== undefined) {
         try {
-            if (!await findPendingOutboxMessage(sessionId, localId, outboxScope)) return;
+            const persisted = await findPendingOutboxMessage(sessionId, localId, outboxScope);
+            if (!persisted || (sendFailureCode && persisted.operation === 'cancel')) return;
         } catch {
             // A failed status read must not replace the send error or prevent its UI cleanup.
             return;
@@ -838,6 +840,10 @@ async function readPendingAdmissionRejectionError(response: Response) {
     });
 }
 
+function isIndeterminatePendingMutationResponse(response: Response): boolean {
+    return response.status >= 500 || response.status === 408 || response.status === 429;
+}
+
 async function throwPendingEnqueueResponseError(
     response: Response,
     recipient: PendingMessage['recipient'],
@@ -846,6 +852,9 @@ async function throwPendingEnqueueResponseError(
     if (rejection) throw rejection;
     if (recipient && (response.status === 404 || response.status === 405 || response.status === 501)) {
         throw createPendingTargetUpdateRequiredError();
+    }
+    if (response.status !== 503 && isIndeterminatePendingMutationResponse(response)) {
+        throw new RetryableServerResponseError(response.status, 'Pending enqueue outcome is unknown');
     }
     await assertPendingResponseOk(response, 'Failed to enqueue pending message');
     throw new Error(`Failed to enqueue pending message (${response.status})`);
@@ -1752,7 +1761,8 @@ async function settleAcknowledgedPendingEnqueue(params: {
     localId: string;
     outboxScope: ServerAccountScope;
     request: (path: string, init?: RequestInit) => Promise<Response>;
-}): Promise<'accepted' | 'cancelled' | 'already_settled'> {
+    encryption?: PendingQueueUpdateEncryption | null;
+}): Promise<'accepted' | 'cancelled' | 'cancellation_unconfirmed' | 'already_settled'> {
     const { sessionId, localId, outboxScope } = params;
     if (isPendingCancellationRequested(outboxScope, sessionId, localId)) {
         await markPendingOutboxMessageCancelRequested(sessionId, localId, outboxScope);
@@ -1760,10 +1770,43 @@ async function settleAcknowledgedPendingEnqueue(params: {
     const operation = await removePendingOutboxMessage(sessionId, localId, outboxScope, 'enqueue');
     if (operation === 'quarantined') throw new Error('Persisted pending outbox row is quarantined');
     if (operation === 'cancel' || (operation === null && isPendingCancellationRequested(outboxScope, sessionId, localId))) {
-        const cancelled = await completePendingOutboxCancellationIfRequested(params);
-        if (cancelled || operation === 'cancel') return 'cancelled';
+        if (operation === 'cancel' && (await findPendingOutboxMessage(sessionId, localId, outboxScope))?.withdrawAtHome) {
+            return 'cancellation_unconfirmed';
+        }
+        const cancellation = await completePendingOutboxCancellationIfRequested(params);
+        if (cancellation === 'delivery_unknown') return 'cancellation_unconfirmed';
+        if (cancellation || operation === 'cancel') return 'cancelled';
     }
     return operation === 'enqueue' ? 'accepted' : 'already_settled';
+}
+
+async function requestPendingMessageWithdrawal(
+    request: (path: string, init?: RequestInit) => Promise<Response>,
+    path: string,
+    options: Readonly<{ reason?: SessionPendingWithdrawReasonV1; savedCancellation?: boolean }> = {},
+): Promise<PendingMessageWithdrawOutcomeV1> {
+    const withdraw = (body: Readonly<{ reason?: SessionPendingWithdrawReasonV1 }>) => request(
+        `${path}/withdraw`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    let response = await withdraw(options.reason ? { reason: options.reason } : {});
+    // A Home from before the reason refuses the whole request; the message still has to leave.
+    if (response.status === 400 && options.reason) response = await withdraw({});
+    if (response.status === 404) {
+        if (options.savedCancellation) {
+            const body: unknown = await response.json().catch(() => undefined);
+            if (isPlainObject(body) && body.error === 'Not found' && body.path === `${path}/withdraw` && body.method === 'POST') {
+                const deletion = await request(path, { method: 'DELETE' });
+                if (deletion.status !== 404) await assertPendingResponseOk(deletion, 'Failed to withdraw pending message');
+            }
+        }
+        return 'delivery_unknown';
+    }
+    await assertPendingResponseOk(response, 'Failed to withdraw pending message');
+    const body: unknown = await response.json().catch(() => undefined);
+    const parsed = PendingMessageWithdrawOutcomeV1Schema.safeParse(
+        isPlainObject(body) && body.ok === true ? body.outcome : undefined,
+    );
+    return parsed.success ? parsed.data : 'delivery_unknown';
 }
 
 async function completePendingOutboxCancellationIfRequested(params: {
@@ -1771,28 +1814,51 @@ async function completePendingOutboxCancellationIfRequested(params: {
     localId: string;
     outboxScope: ServerAccountScope;
     request: (path: string, init?: RequestInit) => Promise<Response>;
-}): Promise<boolean> {
-    const row = (await findPendingOutboxMessage(params.sessionId, params.localId, params.outboxScope));
+    encryption?: PendingQueueUpdateEncryption | null;
+    isOutboxScopeCurrent?: () => boolean | Promise<boolean>;
+}): Promise<PendingMessageWithdrawOutcomeV1 | null> {
+    const row = await findPendingOutboxMessage(params.sessionId, params.localId, params.outboxScope);
     if (row?.operation !== 'cancel') {
         const projection = findPendingOutboxProjection(params.sessionId, params.localId, params.outboxScope);
         const cancellationAfterAcceptance = row === null
             && isPendingCancellationRequested(params.outboxScope, params.sessionId, params.localId)
             && (projection?.source === 'server_pending' || projection?.deliveryStatus === 'accepted');
-        if (!cancellationAfterAcceptance) return false;
+        if (!cancellationAfterAcceptance) return null;
     }
-    markPendingCancellationRequested(params.outboxScope, params.sessionId, params.localId);
+    const { sessionId, localId, outboxScope, request } = params;
+    const recipient = row?.request.recipient ?? findPendingOutboxProjection(sessionId, localId, outboxScope)?.recipient;
+    markPendingCancellationRequested(outboxScope, sessionId, localId);
     try {
-        await deletePendingOutboxMessageAtServer({
-            ...params,
-            recipient: row?.request.recipient ?? findPendingOutboxProjection(params.sessionId, params.localId, params.outboxScope)?.recipient,
-        });
-        markPendingLocalIdDeleted(params.outboxScope, params.sessionId, params.localId);
-        (await removePendingOutboxMessage(params.sessionId, params.localId, params.outboxScope, 'cancel'));
-        clearPendingCancellationRequested(params.outboxScope, params.sessionId, params.localId);
-        return true;
-    } catch (error) {
-        clearPendingCancellationRequested(params.outboxScope, params.sessionId, params.localId);
-        throw error;
+        let outcome: PendingMessageWithdrawOutcomeV1 = 'removed';
+        if (row?.withdrawAtHome) {
+            outcome = await requestPendingMessageWithdrawal(request, pendingMessagePath(sessionId, localId, recipient), { savedCancellation: true });
+            invalidatePendingSnapshotRefresh(outboxScope, sessionId);
+        } else {
+            await deletePendingOutboxMessageAtServer({ ...params, recipient });
+        }
+        if (outcome === 'removed') markPendingLocalIdDeleted(outboxScope, sessionId, localId);
+        await removePendingOutboxMessage(sessionId, localId, outboxScope, 'cancel');
+        if (outcome === 'delivery_unknown') {
+            await fetchAndApplyPendingMessagesV2({
+                sessionId,
+                recipient,
+                encryption: params.encryption ?? null,
+                request,
+                outboxScope,
+                isOutboxScopeCurrent: params.isOutboxScopeCurrent,
+                invalidateSnapshot: true,
+            }).catch(() => undefined);
+            if (await params.isOutboxScopeCurrent?.() === false) return outcome;
+            const arrival = await hasSessionInputAtHome({
+                scope: outboxScope, sessionId, localId, recipient, requireConfirmedAbsence: true,
+            }).catch(() => null);
+            if (await params.isOutboxScopeCurrent?.() === false) return outcome;
+            if (arrival === true) return 'already_delivered';
+            if (arrival === false) return 'removed';
+        }
+        return outcome;
+    } finally {
+        clearPendingCancellationRequested(outboxScope, sessionId, localId);
     }
 }
 
@@ -2614,18 +2680,25 @@ async function fetchAndApplyPendingMessagesV2Owned(
         : [...refreshToken.acceptedLocalIdsWithoutTranscriptTwinAtCapture].filter((localId) => !rowsByLocalId.has(localId));
     for (const localId of takenLocalIds) storage.getState().removePendingMessage(sessionId, localId);
     const latest = storage.getState().sessionPending[sessionId];
-    const previousActorsByLocalId = new Map(
+    const previousByLocalId = new Map(
         [...(latest?.messages ?? []), ...(latest?.discarded ?? [])]
             .filter((message) => isPendingOutboxProjectionInScope(message, params.outboxScope)
                 && isPendingMessageForRecipient(message, params.recipient))
             .map((message) => [message.localId ?? message.id, message] as const),
     );
     for (const message of [...visible.messages, ...visible.discarded]) {
-        if (message.source !== 'server_pending' || !isPendingOutboxProjectionInScope(message, params.outboxScope)) continue;
+        if (!isPendingOutboxProjectionInScope(message, params.outboxScope)) continue;
         const localId = message.localId ?? message.id;
+        const previous = previousByLocalId.get(localId);
+        if (message.pendingOutboxOperation === 'enqueue' && previous?.pendingOutboxOperation === 'enqueue'
+            && previous.sendState === 'failed' && previous.sendFailureCode !== 'session_input_cancelled') {
+            // The refreshed Home queue has no row to replace this existing refusal.
+            message.sendState = previous.sendState;
+            message.sendFailureCode = previous.sendFailureCode;
+        }
+        if (message.source !== 'server_pending') continue;
         const row = rowsByLocalId.get(localId);
         if (!row) continue;
-        const previous = previousActorsByLocalId.get(localId);
         if (message.pendingDeliveryStatus === 'external_handoff' && previous?.pendingExternalHandoffUnconfirmed) {
             message.pendingExternalHandoffUnconfirmed = true;
         }
@@ -3055,8 +3128,10 @@ async function enqueuePendingMessageV2Owned(params: {
                 outboxRow = (await findPendingOutboxMessage(sessionId, localId, outboxScope)) ?? savedOutboxRow;
             }
             if (outboxRow.operation === 'cancel') {
-                await completePendingOutboxCancellationIfRequested({ sessionId, localId, outboxScope, request });
-                return { committed: false, cancelled: true };
+                const cancellation = await completePendingOutboxCancellationIfRequested({
+                    sessionId, localId, outboxScope, request, encryption: params.encryption,
+                });
+                return { committed: false, cancelled: cancellation !== 'delivery_unknown', wireIndeterminate: cancellation === 'delivery_unknown' };
             }
 
             if (params.retainForRetry) return { committed: false, cancelled: false, retainedForRetry: true };
@@ -3065,8 +3140,10 @@ async function enqueuePendingMessageV2Owned(params: {
                 const ready = await preparePersistedPendingWakeProof(outboxRow, outboxScope, session, params.wakeProofCredentials);
                 if (!ready) return { committed: false, cancelled: false, alreadySettled: true };
                 if (ready.operation === 'cancel') {
-                    await completePendingOutboxCancellationIfRequested({ sessionId, localId, outboxScope, request });
-                    return { committed: false, cancelled: true };
+                    const cancellation = await completePendingOutboxCancellationIfRequested({
+                        sessionId, localId, outboxScope, request, encryption: params.encryption,
+                    });
+                    return { committed: false, cancelled: cancellation !== 'delivery_unknown', wireIndeterminate: cancellation === 'delivery_unknown' };
                 }
                 outboxRow = ready;
             }
@@ -3113,9 +3190,10 @@ async function enqueuePendingMessageV2Owned(params: {
                 }
                 markPendingOutboxProjectionExternalHandoffIfOwned(sessionId, localId, outboxScope);
             }
-            const settlement = await settleAcknowledgedPendingEnqueue({ sessionId, localId, outboxScope, request });
+            const settlement = await settleAcknowledgedPendingEnqueue({ sessionId, localId, outboxScope, request, encryption: params.encryption });
             if (settlement !== 'accepted') {
-                return { committed: true, cancelled: settlement === 'cancelled', alreadySettled: settlement === 'already_settled', didWrite };
+                return { committed: true, cancelled: settlement === 'cancelled', alreadySettled: settlement === 'already_settled',
+                    wireIndeterminate: settlement === 'cancellation_unconfirmed', didWrite };
             }
             if (effectiveDeliveryMode === 'external_handoff') {
                 markPendingOutboxProjectionExternalHandoffIfOwned(sessionId, localId, outboxScope);
@@ -3261,7 +3339,7 @@ export async function replayPersistedPendingOutboxForSession(
         }
         const existingProjection = findPendingOutboxProjection(sessionId, row.localId, outboxScope);
         // For a possibly accepted direct send, replay restores the Retry address without pressing Retry.
-        if (existingProjection?.sendState !== 'failed' && (row.operation === 'cancel' || !row.retainForRetry)) {
+        if (row.withdrawAtHome || (existingProjection?.sendState !== 'failed' && (row.operation === 'cancel' || !row.retainForRetry))) {
             localIdsNeedingRetry.push(row.localId);
         }
         const projectionKey = pendingOutboxProjectionIdentityKey({ sessionId, localId: row.localId, outboxScope });
@@ -3284,6 +3362,7 @@ export async function retryPendingOutboxOperationV2(params: {
     isCurrent?: () => boolean;
     readSession?: () => Session | null;
     wakeProofCredentials?: AuthCredentials | null;
+    encryption?: PendingQueueUpdateEncryption | null;
 }): Promise<Readonly<{
     accepted: boolean;
     /** Home holds this id under another envelope and the text didn't prove arrival: stays unconfirmed, no more retries. */
@@ -3300,17 +3379,21 @@ export async function retryPendingOutboxOperationV2(params: {
     }
     const pendingLocalId = persisted.localId;
     const existing = findPendingOutboxProjection(sessionId, pendingLocalId, outboxScope);
+    if (existing?.sendState === 'failed') return { accepted: true };
     const parsed = OutgoingUserTextRecordSchema.safeParse(persisted.rawRecord);
     const auxiliaryRawRecord = parsed.success && parsed.data.role === 'user' ? parsed.data : null;
     const deliveryMode = readPendingEnqueueDeliveryMode(persisted.request.body);
     const requestedAction = readPendingEnqueueRequestedAction(persisted.request.body);
-    let serverCommitMayExist = false;
+    let provenRefusal: SessionInputAdmissionRejectionCodeV1 | undefined;
+    let provenFinalRefusal = false;
 
     try {
         if (requestedAction === null) {
+            provenFinalRefusal = true;
             throw new Error('Persisted pending requested action is unsupported');
         }
         const outcome = await runPendingEnqueueCommitInOrder(outboxScope, sessionId, async () => {
+            if (params.isCurrent?.() === false) return { committed: false, cancelled: false, wireIndeterminate: true };
             if (isPendingCancellationRequested(outboxScope, sessionId, pendingLocalId)) {
                 (await markPendingOutboxMessageCancelRequested(sessionId, pendingLocalId, outboxScope));
             }
@@ -3319,15 +3402,20 @@ export async function retryPendingOutboxOperationV2(params: {
                 ? await preparePersistedPendingWakeProof(row, outboxScope, params.readSession?.(), params.wakeProofCredentials)
                 : row;
             if (current?.operation === 'cancel') {
-                await completePendingOutboxCancellationIfRequested({
+                const cancellation = await completePendingOutboxCancellationIfRequested({
                     sessionId,
                     localId: pendingLocalId,
                     outboxScope,
                     request,
+                    encryption: params.encryption,
                 });
-                return { committed: false, cancelled: true };
+                return { committed: false, cancelled: cancellation !== 'delivery_unknown',
+                    wireIndeterminate: cancellation === 'delivery_unknown' };
             }
             if (!current) return { committed: false, cancelled: false, alreadySettled: true };
+            if (findPendingOutboxProjection(sessionId, pendingLocalId, outboxScope)?.sendState === 'failed') {
+                return { committed: false, cancelled: false };
+            }
 
             const wireBody = current.request.wakeProofPending ? null
                 : serializePersistedPendingEnqueueForServerWire(current.request, params.serverWireMode);
@@ -3344,18 +3432,66 @@ export async function retryPendingOutboxOperationV2(params: {
                 try {
                     await throwPendingEnqueueResponseError(response, current.request.recipient);
                 } catch (error) {
-                    if (!isPlainObject(error) || error.code !== 'session_input_idempotency_conflict') throw error;
-                    // An earlier try may have reached Home by another route. Not readable now proves nothing.
-                    const arrival = await readConflictingSessionMessageArrival({ scope: outboxScope, sessionId, localId: pendingLocalId,
-                        message: auxiliaryRawRecord?.content.type === 'text' ? auxiliaryRawRecord.content.text : persisted.text,
-                        isCurrent: params.isCurrent ?? (() => true) }).catch(() => 'absent' as const);
-                    if (arrival !== 'arrived') return { committed: false, cancelled: false, arrivalUnproven: true };
-                    const settlement = await settleAcknowledgedPendingEnqueue({ sessionId, localId: pendingLocalId, outboxScope, request });
-                    // The transcript already holds this message, so its queue row has nothing left to say.
-                    return { committed: true, cancelled: settlement === 'cancelled', alreadySettled: settlement !== 'cancelled' };
+                    const rawCode = isPlainObject(error) ? error.code ?? error.errorCode : undefined;
+                    const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(rawCode).data;
+                    if (code === 'session_input_cancelled') {
+                        provenRefusal = code;
+                        throw error;
+                    }
+                    const conflict = code === 'session_input_idempotency_conflict';
+                    const finalRefusal = !isTerminalAuthError(error)
+                        && response.status !== 401
+                        && !isIndeterminatePendingMutationResponse(response);
+                    if (!code && !finalRefusal) throw error;
+                    if (rawCode === 'session_input_target_update_required'
+                        && current.request.recipient?.kind === 'execution_run') {
+                        provenFinalRefusal = true;
+                        await setPendingMessageSendState(sessionId, pendingLocalId, 'failed', outboxScope);
+                        throw error;
+                    }
+                    const arrivalScope = { scope: outboxScope, sessionId, localId: pendingLocalId, isCurrent: params.isCurrent ?? (() => true) };
+                    let pendingAtHome = false;
+                    if (conflict) {
+                        const arrival = await readConflictingSessionMessageArrival({
+                            ...arrivalScope,
+                            message: auxiliaryRawRecord?.content.type === 'text' ? auxiliaryRawRecord.content.text : persisted.text,
+                        }).catch(() => null);
+                        if (arrival !== 'arrived') return { committed: false, cancelled: false, arrivalUnproven: true };
+                    } else {
+                        const arrival = await hasSessionInputAtHome({
+                            ...arrivalScope,
+                            recipient: current.request.recipient,
+                            requireConfirmedAbsence: true,
+                        }).catch(() => null);
+                        if (arrival === null) return { committed: false, cancelled: false, wireIndeterminate: true };
+                        if (arrival === false) {
+                            provenRefusal = code;
+                            provenFinalRefusal = true;
+                            await setPendingMessageSendState(sessionId, pendingLocalId, 'failed', outboxScope, provenRefusal);
+                            throw error;
+                        }
+                        pendingAtHome = arrival === 'pending';
+                    }
+                    const settlement = await settleAcknowledgedPendingEnqueue({
+                        sessionId, localId: pendingLocalId, outboxScope, request, encryption: params.encryption,
+                    });
+                    if (pendingAtHome && settlement === 'accepted') {
+                        await fetchAndApplyPendingMessagesV2({
+                            sessionId,
+                            recipient: current.request.recipient,
+                            encryption: params.encryption ?? null,
+                            request,
+                            outboxScope,
+                            isOutboxScopeCurrent: params.isCurrent,
+                            invalidateSnapshot: true,
+                        }).catch(() => undefined);
+                    }
+                    // Home holds the input, so retire the local outbox projection.
+                    return { committed: true, cancelled: settlement === 'cancelled',
+                        alreadySettled: settlement === 'accepted' || settlement === 'already_settled',
+                        wireIndeterminate: settlement === 'cancellation_unconfirmed' };
                 }
             }
-            serverCommitMayExist = true;
             const recordAcceptance = capturePendingSnapshotAcceptance(outboxScope, sessionId, current.request.recipient);
             const payload = await response.json().catch(() => null) as unknown;
             assertPendingTargetAcknowledgement(payload, current.request.recipient);
@@ -3387,9 +3523,12 @@ export async function retryPendingOutboxOperationV2(params: {
                     outboxScope,
                 );
             }
-            const settlement = await settleAcknowledgedPendingEnqueue({ sessionId, localId: pendingLocalId, outboxScope, request });
+            const settlement = await settleAcknowledgedPendingEnqueue({
+                sessionId, localId: pendingLocalId, outboxScope, request, encryption: params.encryption,
+            });
             if (settlement !== 'accepted') {
-                return { committed: true, cancelled: settlement === 'cancelled', alreadySettled: settlement === 'already_settled' };
+                return { committed: true, cancelled: settlement === 'cancelled', alreadySettled: settlement === 'already_settled',
+                    wireIndeterminate: settlement === 'cancellation_unconfirmed' };
             }
             const acknowledgedExternalHandoff = (storage.getState().sessionPending[sessionId]?.messages ?? []).some(
                 (message) =>
@@ -3443,19 +3582,9 @@ export async function retryPendingOutboxOperationV2(params: {
 
         return { accepted: true };
     } catch (e) {
-        if (serverCommitMayExist) {
-            (await setPendingMessageSendState(sessionId, pendingLocalId, 'unconfirmed', outboxScope));
-            if (existing && !persisted.request.recipient && isActiveScope()) storage.getState().clearSessionOptimisticThinking(sessionId);
-            throw e;
-        }
-        if (isTransientConnectivityError(e)) {
-            (await setPendingMessageSendState(sessionId, pendingLocalId, 'unconfirmed', outboxScope));
-            if (existing && !persisted.request.recipient && isActiveScope()) storage.getState().clearSessionOptimisticThinking(sessionId);
-            return { accepted: false };
-        }
-        const refusal = SessionInputAdmissionRejectionCodeV1Schema.safeParse(isPlainObject(e) ? e.code : undefined);
-        await setPendingMessageSendState(sessionId, pendingLocalId, 'failed', outboxScope, refusal.success ? refusal.data : undefined);
+        await setPendingMessageSendState(sessionId, pendingLocalId, provenRefusal || provenFinalRefusal ? 'failed' : 'unconfirmed', outboxScope, provenRefusal);
         if (existing && !persisted.request.recipient && isActiveScope()) storage.getState().clearSessionOptimisticThinking(sessionId);
+        if (!provenRefusal && !provenFinalRefusal && (isTransientConnectivityError(e) || readServerUnreachableFetchCode(e))) return { accepted: false };
         throw e;
     }
 }
@@ -3821,6 +3950,7 @@ type PendingMessageDeletionParams = {
     pendingId: string;
     request: (path: string, init?: RequestInit) => Promise<Response>;
     outboxScope: ServerAccountScope;
+    encryption?: PendingQueueUpdateEncryption | null;
     targetExecutionRunId?: string;
     withdrawReason?: SessionPendingWithdrawReasonV1;
     /** Captured owner currentness; the local projection is this Home's alone. */
@@ -3861,27 +3991,50 @@ export async function deletePendingMessageV2(params: PendingMessageDeletionParam
             if (continuingInNewSession) throw new Error(t('common.requestFailed'));
             return 'delivery_unknown';
         }
+        const row = params.withdrawReason === undefined
+            ? await findPendingOutboxMessage(sessionId, localId, params.outboxScope)
+            : null;
+        if (row && params.targetExecutionRunId !== undefined && row.request.recipient?.runId !== params.targetExecutionRunId) {
+            return 'delivery_unknown';
+        }
+        // Persist intent before waiting behind a POST that could already be at Home.
+        const cancellation = row && !isPendingOutboxMessageQuarantined(row) && await isProjectionOwnerCurrent()
+            ? await markPendingOutboxMessageCancelRequested(sessionId, localId, params.outboxScope, true)
+            : null;
+        if (cancellation?.operation === 'cancel') {
+            const projection = findPendingOutboxProjection(sessionId, localId, params.outboxScope);
+            if (projection && await isProjectionOwnerCurrent()) {
+                storage.getState().upsertPendingMessage(sessionId, {
+                    ...projection,
+                    pendingOutboxOperation: 'cancel',
+                    sendState: 'unconfirmed',
+                });
+            }
+        }
         return await runPendingEnqueueCommitInOrder(params.outboxScope, sessionId, async () => {
             if (!await isProjectionOwnerCurrent()) {
                 if (continuingInNewSession) throw new Error(t('common.requestFailed'));
                 return 'delivery_unknown';
             }
-            // Older servers may ignore an unknown DELETE query and still remove
-            // the input. The distinct semantic endpoint refuses before mutation.
-            const withdraw = (body: Readonly<{ reason?: SessionPendingWithdrawReasonV1 }>) => request(
-                `${pendingMessagePath(sessionId, localId, withdrawalRecipient)}/withdraw`,
-                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-            let response = await withdraw(params.withdrawReason ? { reason: params.withdrawReason } : {});
-            // A Home from before the reason refuses the whole request; the message still has to leave.
-            if (response.status === 400 && params.withdrawReason) response = await withdraw({});
-            if (response.status !== 404) await assertPendingResponseOk(response, 'Failed to withdraw pending message');
-            const body: unknown = response.status === 404 ? undefined : await response.json().catch(() => undefined);
-            const parsed = PendingMessageWithdrawOutcomeV1Schema.safeParse(
-                isPlainObject(body) && body.ok === true ? body.outcome : undefined,
+            if (cancellation?.operation === 'cancel') {
+                const outcome = await completePendingOutboxCancellationIfRequested({
+                    sessionId, localId, outboxScope: params.outboxScope, request,
+                    encryption: params.encryption,
+                    isOutboxScopeCurrent: params.isOutboxScopeCurrent,
+                }).catch((error: unknown) => {
+                    if (isTransientConnectivityError(error) || readServerUnreachableFetchCode(error)) return 'delivery_unknown' as const;
+                    throw error;
+                });
+                if (outcome === 'removed' && await isProjectionOwnerCurrent()) {
+                    retirePendingProjectionAfterConfirmedCancellation(sessionId, localId, params.outboxScope);
+                } else if (outcome === 'already_delivered') {
+                    removeLocalPendingOutboxProjectionsIfOwned(sessionId, localId, params.outboxScope);
+                }
+                return outcome ?? 'delivery_unknown';
+            }
+            const outcome = await requestPendingMessageWithdrawal(
+                request, pendingMessagePath(sessionId, localId, withdrawalRecipient), { reason: params.withdrawReason },
             );
-            // An unqualified acknowledgement has no delivery-custody fact.
-            // It cannot authorize restoring another copy of the original input.
-            const outcome = parsed.success ? parsed.data : 'delivery_unknown';
             let removedProjection = existing;
             if (
                 outcome === 'delivery_unknown' && !withdrawalRecipient
@@ -3936,9 +4089,11 @@ export async function deletePendingMessageV2(params: PendingMessageDeletionParam
                 localId,
                 outboxScope: params.outboxScope,
                 request,
+                encryption: params.encryption,
+                isOutboxScopeCurrent: params.isOutboxScopeCurrent,
             });
         });
-        const cancellationRetired = cancellationConfirmed
+        const cancellationRetired = cancellationConfirmed === 'removed'
             || (await findPendingOutboxMessage(sessionId, localId, params.outboxScope)) === null;
         if (existing.pendingDeliveryStatus === 'external_handoff' && cancellationRetired) {
             clearDeletedPendingLocalId(params.outboxScope, sessionId, localId);
@@ -3968,7 +4123,12 @@ export async function deletePendingMessageV2(params: PendingMessageDeletionParam
         try {
             cancellationConfirmed = await runPendingEnqueueCommitInOrder(outboxScope, sessionId, async () => {
                 (await markPendingOutboxMessageCancelRequested(sessionId, localId, outboxScope));
-                return await completePendingOutboxCancellationIfRequested({ sessionId, localId, outboxScope, request });
+                const outcome = await completePendingOutboxCancellationIfRequested({
+                    sessionId, localId, outboxScope, request,
+                    encryption: params.encryption,
+                    isOutboxScopeCurrent: params.isOutboxScopeCurrent,
+                });
+                return outcome === 'removed';
             });
             retirePendingProjectionAfterConfirmedCancellation(sessionId, localId, outboxScope);
             if (!recipient && areServerAccountScopesEqual(getActiveServerAccountScope(), outboxScope)) {

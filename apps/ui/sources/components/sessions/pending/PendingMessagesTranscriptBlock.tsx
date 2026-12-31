@@ -993,6 +993,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         ...(retryableFirstTurn ? { menuOnly: true } : {}) });
 	                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });
 	            } else if (hasDurableOutboxOperation) {
+	                // A send that is still waiting keeps its own way out; the Home counts one id once.
+	                if (visualState.kind === 'send_unconfirmed') items.push({ id: 'retrySend', title: t('session.pendingMessages.actions.retryDelivery'),
+	                    icon: 'arrow-clockwise', disabled: deliveryActionBusy });
 	                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });
 	            } else if (isServerDeliveryInProgress) {
 	                if (canSendAsNew && !isHostOnboarding) items.push({ id: 'sendAsNew', testID: `pendingMessages.sendAsNew:${message.id}`, title: t('session.pendingMessages.actions.sendAsNew'), icon: 'paper-plane', disabled: deliveryActionBusy });

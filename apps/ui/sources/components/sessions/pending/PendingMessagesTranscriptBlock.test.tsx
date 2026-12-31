@@ -411,7 +411,8 @@ describe('PendingMessagesTranscriptBlock', () => {
                 if (request.method === 'PUT' && request.path === buildSessionMessageReactionsPathV1('s1', 'committed-1')) {
                     return Response.json({ facts: [] });
                 }
-                if (request.method === 'GET' && request.path.includes('/messages/by-local-id/')) return storedMessageResponse?.();
+                if (request.method === 'GET' && request.path.includes('/messages/by-local-id/')) return storedMessageResponse?.()
+                    ?? Response.json({ error: 'Message not found' }, { status: 404 });
                 if (request.path.includes('/pending')) {
                     if (request.method === 'GET') return await pendingResponse?.(request) ?? Response.json({ pending: [] });
                     pendingWrites.push(request);
@@ -4132,14 +4133,14 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.moveDown:p1')).toBeFalsy();
     });
 
-    it('keeps a durable outbox enqueue on retry-or-remove actions until its exact envelope settles', async () => {
+    it.each(['failed', 'unconfirmed'] as const)('keeps a durable %s outbox enqueue on retry-or-remove actions until its exact envelope settles', async (sendState) => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = createFreshSteerCapableSession();
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             sessionId: 's1',
             pendingMessages: [{
                 id: 'p1', text: 'durable prompt', createdAt: 0, updatedAt: 0, localId: 'p1',
-                source: 'local_outbound', deliveryStatus: 'queued', sendState: 'failed',
+                source: 'local_outbound', deliveryStatus: 'queued', sendState,
                 pendingOutboxScope: { serverId: homeA, accountId: 'account-a' },
                 pendingOutboxOperation: 'enqueue', rawRecord: {},
             }],
@@ -4147,7 +4148,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         }));
 
         await hoverPendingMessageRow(screen, 'p1');
-        await screen.pressByTestIdAsync('pendingMessages.more:p1');
+        if (sendState === 'failed') await screen.pressByTestIdAsync('pendingMessages.more:p1');
         expect(screen.findByTestId('pendingMessages.retrySend:p1')).toBeTruthy();
         expect(screen.findByTestId('pendingMessages.remove:p1')).toBeTruthy();
         expect(screen.findByTestId('pendingMessages.edit:p1')).toBeNull();
@@ -4179,7 +4180,11 @@ describe('PendingMessagesTranscriptBlock', () => {
                 sessionId: 's1', pendingMessages: [row], discardedMessages: [],
             }));
         }
-        const refuse = (code: string) => { pendingResponse = () => Response.json({ error: code, code }, { status: 400 }); };
+        const refuse = (code: string) => {
+            pendingResponse = request => request.method === 'POST'
+                ? Response.json({ error: code, code }, { status: 400 })
+                : undefined;
+        };
         const storedMessage = (stored: string) => Response.json({ message: { id: 'committed-first', seq: 1, localId, createdAt: 1,
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: stored } } } } });
         const storedRow = () => storage.getState().sessionPending.s1?.messages ?? [];

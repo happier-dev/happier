@@ -99,6 +99,10 @@ beforeEach(async () => {
         if (path === '/v2/account/settings') return Response.json(AccountSettingsV2GetResponseSchema.parse({
             content: { t: 'plain', v: {} }, version: 1,
         }));
+        if (init?.method === 'GET' && path === `/v2/sessions/${sessionId}/pending`) return Response.json({ pending: [] });
+        if (init?.method === 'GET' && path.startsWith(`/v2/sessions/${sessionId}/messages/by-local-id/`)) {
+            return Response.json({ error: 'Message not found' }, { status: 404 });
+        }
         if (init?.method === 'POST' && path === `/v2/sessions/${sessionId}/pending` && enqueueAtHome) {
             return enqueueAtHome();
         }
