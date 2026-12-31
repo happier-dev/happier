@@ -16,7 +16,7 @@ import { TRIAGE_ACCOUNT_RESOURCES } from '../../accountDefinition.js';
 import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
 import { setTaskOriginError, setTaskOriginReview } from '../../corpus/marks/setPinned.js';
 import { TriageTaskOrigin, TriageTaskOriginLink } from './taskOrigin.js';
-import { TriageTaskDiscussionLink, useTaskDiscussion, useTriageTaskDiscussionDirectory } from './taskDiscussionLink.js';
+import { TriageTaskOriginText, useTaskDiscussion, useTriageTaskDiscussionDirectory, useTriageTaskDiscussionOrigin, type TriageLinkedTaskDiscussion } from './taskDiscussionLink.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: PluginUiTestkit[] = [];
@@ -314,6 +314,10 @@ it('does not abort or re-issue tasks/origin-v1 when SurfaceContext translations 
   expect(userMarkGetSpy).toHaveBeenCalledTimes(1);
 });
 
+function Origin({ discussion }: Readonly<{ discussion: TriageLinkedTaskDiscussion }>) {
+  return <TriageTaskOriginText origin={useTriageTaskDiscussionOrigin(discussion)} />;
+}
+
 it.each([
   { serverId: 'fixture-home', name: 'Falling sales', reads: 1 },
   // Another Home's Discussion is never asked for here; its own page says who may read it.
@@ -326,7 +330,7 @@ it.each([
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface: defineUiSurface(() => {
       const discussion = useTaskDiscussion({ serverId, discussionId: 'thread-1' });
-      return discussion === undefined ? null : <TriageTaskDiscussionLink discussion={discussion} />;
+      return discussion === undefined ? null : <Origin discussion={discussion} />;
     }),
     surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'fixture-home', accountId: 'sarah' } }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),

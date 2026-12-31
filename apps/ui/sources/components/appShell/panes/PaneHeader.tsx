@@ -142,13 +142,15 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         if (typeof segment !== 'string' && ('icon' in segment || 'link' in segment)) {
             // A glyph-led or pressable fact stays one item: the separator, its glyph, then its words.
             const onPress = segment.onPress;
+            const prefix = 'link' in segment ? segment.prefix : undefined;
             const fact = (hovered: boolean) => <>
                 {'icon' in segment ? <Icon name={segment.icon} size={ICON_SIZE.xs} color={hovered ? theme.colors.text.primary : theme.colors.text.secondary} /> : null}
-                <Text numberOfLines={1} style={[styles.subtitle, large ? styles.largeSubtitle : null, 'icon' in segment ? styles.iconFactText : null, hovered ? styles.linkHovered : null]}>{segment.text}</Text>
+                <Text numberOfLines={1} style={[styles.subtitle, large ? styles.largeSubtitle : null, 'icon' in segment ? styles.iconFactText : null, prefix ? styles.linkUnderlined : null, hovered ? styles.linkHovered : null]}>{segment.text}</Text>
             </>;
             return (
                 <View key={index} style={[styles.iconFact, holdsWhole(segment, index) ? styles.followingFact : null]}>
                     {separator ? <Text style={[styles.subtitle, large ? styles.largeSubtitle : null]}>{separator}</Text> : null}
+                    {prefix ? <Text style={[styles.subtitle, large ? styles.largeSubtitle : null]}>{`${prefix} `}</Text> : null}
                     {onPress ? (
                         <HappierPressable testID={segment.testID} accessibilityRole="link" accessibilityLabel={segment.accessibilityLabel ?? segment.text}
                             onPress={onPress} style={(state) => [styles.iconFact, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
@@ -332,7 +334,9 @@ export type PaneHeaderProps = PaneHeaderContent & Readonly<{
      * A phone screen's navigation band (calm-shell `cshead.H1p`): Back to the previous screen leads it,
      * and with `includeTopInset` the band also clears the status bar.
      */
-    navigation?: Readonly<{ onBack: () => void; includeTopInset?: boolean; backTestID?: string }>;
+    navigation?: Readonly<{ onBack: () => void; includeTopInset?: boolean; backTestID?: string;
+        /** The way back of the page this band stands over, drawn in place of the band's own. */
+        back?: React.ReactNode }>;
     /** A real fact above the title (a reporting Session's leads). */
     overline?: React.ReactNode;
     /**
@@ -484,7 +488,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
     );
     const contents = (
         <>
-            {props.navigation ? (
+            {props.navigation?.back != null ? <View style={styles.pageBack}>{props.navigation.back}</View> : props.navigation ? (
                 // The phone's one Back (`DefaultBackButton`): its ink on the page's text edge, as on every bar.
                 <DefaultBackButton
                     testID={props.navigation.backTestID ?? `${testID}.back`}
@@ -536,7 +540,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             ) : null}
             </View> : <>
             {props.toolbar ? <View style={styles.toolbar}>{props.toolbar}</View> : null}
-            {props.actions ? <View style={styles.actions}>{props.actions}</View> : null}
+            {props.actions ? <View style={props.navigation?.back != null ? [styles.actions, styles.pageActions] : styles.actions}>{props.actions}</View> : null}
             {props.onClose ? (
                 <IconButton
                     testID={`${testID}.close`}
@@ -614,6 +618,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     bandWithBack: {
         paddingLeft: HEADER_BAND_HORIZONTAL_PADDING_PX / 2,
     },
+    pageActions: { marginLeft: 'auto' },
+    pageBack: { flexShrink: 1, minWidth: 0 },
     labelledBack: {
         marginRight: theme.space.s12,
     },
@@ -807,6 +813,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     iconFactText: {
         marginLeft: theme.space.s4,
+    },
+    linkUnderlined: {
+        textDecorationLine: 'underline',
     },
     linkHovered: {
         color: theme.colors.text.primary,

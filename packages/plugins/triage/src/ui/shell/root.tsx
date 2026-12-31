@@ -163,6 +163,7 @@ import {
   type TriageRouteLensV1,
 } from '../navigation/location.js';
 import { TriageActionsEditor } from '../actions/ActionsEditor.js';
+import type { TriageTaskOriginFactV1 } from '../detail/taskDiscussionLink.js';
 import { TriageCreateTaskFields, TriageTaskControlsPlacementContext } from '../detail/taskFields.js';
 import { createTriageTaskDraftCrumbSlotV1, TriageTaskDraftCrumb, TriageTaskDraftCrumbSlotContext } from '../detail/taskDraftCrumb.js';
 import { useTriageTaskInventory } from '../detail/job/useTriageTaskInventory.js';
@@ -2933,6 +2934,11 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     () => ({ value: detailSessionValue, onChange: chooseLinkedSession, onAvailableSessionsChange: reportDetailSessions, onLoadMore: loadMoreLinkedSessions }),
     [chooseLinkedSession, detailSessionValue, loadMoreLinkedSessions, reportDetailSessions],
   );
+  // Where the open Task came from; its detail reads it, and the header over the detail says it.
+  const [detailOrigin, setDetailOrigin] = React.useState<Readonly<{ key: string; origin: TriageTaskOriginFactV1 }> | null>(null);
+  const reportDetailOrigin = React.useCallback((origin: TriageTaskOriginFactV1 | null) => {
+    setDetailOrigin(origin === null || selectedKey === null ? null : { key: selectedKey, origin });
+  }, [selectedKey]);
   const detailPinAction = React.useMemo(
     () => detailRow === null ? null : {
       row: projectTriageWindowRow(detailRow, pinsByEntry, { text }),
@@ -2965,6 +2971,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         tabSelection={detailTabSelection}
         sessionSelection={detailSessionSelection}
         headerHosted={headerHosted}
+        onOriginChange={reportDetailOrigin}
         pushed={pushed}
         row={detailRow}
         lastKnown={selectedRow === null}
@@ -3089,8 +3096,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       : routeDetailHeader(openEntry);
     const pinRow = selectedRow === null ? lastKnownPinRow : projectTriageWindowRow(selectedRow, pinsByEntry, { text });
     return renderTriageDetailHeaderV1({ header: selectedHeader, host: hostApi, text, locale: surfaceContext.locale, nowMs: Date.now(),
+      origin: detailOrigin?.key === key ? detailOrigin.origin : null,
       ...(pinRow === null ? {} : { pin: { row: pinRow, handlers: pinHandlers } }) });
-  }, [draftCrumbSlot, hostApi, lastKnownPinRow, openEntry, pinHandlers, pinsByEntry, routeDetailHeader, selectedHeader, selectedRow, surfaceContext.locale, text]);
+  }, [detailOrigin, draftCrumbSlot, hostApi, lastKnownPinRow, openEntry, pinHandlers, pinsByEntry, routeDetailHeader, selectedHeader, selectedRow, surfaceContext.locale, text]);
   const readPublishedHeader = React.useCallback((key: string, row: TriageListRowV1 | null) => {
     if (row === null || key === TRIAGE_TASK_DRAFT_KEY_V1) return detailHeader(key);
     const selected = selectedWindowRow?.selected;
@@ -3102,8 +3110,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       linkedSessions: [], linkedSessionsHasMore: false, taskList: taskInventory.list, text,
     });
     return renderTriageDetailHeaderV1({ header, host: hostApi, text, locale: surfaceContext.locale, nowMs: Date.now(),
+      origin: detailOrigin?.key === key ? detailOrigin.origin : null,
       pin: { row: projectTriageWindowRow(detail, pinsByEntry, { text }), handlers: pinHandlers } });
-  }, [detailHeader, hostApi, listWindow?.window.lanes, pinHandlers, pinsByEntry, readSourceDescriptor, selectedConnectionLabel, selectedWindowRow?.selected, surfaceContext.locale, taskInventory.list, text, window.readOwner]);
+  }, [detailHeader, detailOrigin, hostApi, listWindow?.window.lanes, pinHandlers, pinsByEntry, readSourceDescriptor, selectedConnectionLabel, selectedWindowRow?.selected, surfaceContext.locale, taskInventory.list, text, window.readOwner]);
   /** The window-honesty line (COLLECTION.md §2): how many rows are loaded and which connections have more. */
   const windowStatement = readTriageWindowStatementV1({
     loadedCount: rowCount,

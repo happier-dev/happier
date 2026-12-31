@@ -168,7 +168,7 @@ import { buildTriageTaskHandoverFactsV1, readTriageReturnedTaskReviewOnPress } f
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { writeTriageTaskHandoverTextV1 } from '../../internalTasks/handoverText.js';
 import { TriageTaskOrigin } from './taskOrigin.js';
-import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
+import { TriageTaskDiscussionOrigin, TriageTaskOriginText, type TriageTaskOriginFactV1 } from './taskDiscussionLink.js';
 import { readTriageTaskShareRefV1 } from './taskProperties.js';
 import { TriageJobPath } from './job/JobPath.js';
 import { TriageJobStartScope, useTriageJobLead } from './job/JobStart.js';
@@ -226,6 +226,8 @@ export type TriageDetailRegionProps = Readonly<{
     onLoadMore(): void;
   }>;
   headerHosted?: boolean;
+  /** Tells a host that draws this detail's header where its Task came from; `null` when it has no such place. */
+  onOriginChange?: (origin: TriageTaskOriginFactV1 | null) => void;
   /**
    * The detail is the page (a phone): the Collection hands the detail's one primary a pinned footer through the
    * shared `DetailsPaneFooter`, so the entry's actions end the column instead of scrolling with the header.
@@ -328,6 +330,8 @@ const DETAIL_TITLE_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0 });
 const EMPTY_SESSIONS: readonly TriageLinkedSessionProjectionV1[] = Object.freeze([]);
 
 export type TriageDetailHeaderViewProps = Readonly<{
+  /** Where a Task came from, for its line. */
+  origin?: TriageTaskOriginFactV1 | null;
   /** The Collection's host band already renders identity, actions and Close. */
   headerHosted?: boolean;
   header: TriageDetailHeaderV1;
@@ -1173,9 +1177,11 @@ export function renderTriageDetailHeaderV1(input: Readonly<{
   nowMs: number;
   pin?: TriageDetailPinActionV1;
   host: PluginUiHostApi;
+  /** Where a Task came from, once its detail has said it (`onOriginChange`). */
+  origin?: TriageTaskOriginFactV1 | null;
 }>): CollectionDetailHeader {
   // Separate facts, so the host header wraps between them and never inside an address or a branch name.
-  const subtitle = readTriageDetailContextSegmentsV1(input.header, input.text, input).map(fact => typeof fact === 'string' ? fact
+  const subtitle = readTriageDetailContextSegmentsV1(input.header, input.text, input, input.origin).map(fact => typeof fact === 'string' || 'onPress' in fact ? fact
     : { key: triageEntryRowKey(fact.opens), text: fact.text, onPress: () => { void openTriageLinkedEntry(input.host, fact.opens); } });
   // A reason that adds information, else the source's speaking status, leads the line as one word with its dot
   // (owner decision 4, polish-1130; lab p7Issues/issue).
@@ -1212,10 +1218,22 @@ export function TriageInlineDetailIdentity({ identity, controls }: Readonly<{
             testID={TRIAGE_DETAIL_REASON_TEST_ID_V1} />
         )}
         {identity.subtitleLeading}
-        {identity.subtitle === undefined ? null : <Stack grow><Text variant="micro" tone="secondary" value={typeof identity.subtitle === 'string' ? identity.subtitle : identity.subtitle.map(fact => typeof fact === 'string' ? fact : fact.text).join(' · ')} numberOfLines={1} /></Stack>}
+        {identity.subtitle === undefined ? null : <TriageInlineDetailFacts subtitle={identity.subtitle} />}
       </Row>
     )}
   </>;
+}
+
+/** The facts in one line, then where a Task came from, which leads back there. */
+function TriageInlineDetailFacts({ subtitle }: Readonly<{ subtitle: NonNullable<CollectionDetailHeader['subtitle']> }>): React.ReactElement {
+  const facts = typeof subtitle === 'string' ? [subtitle] : subtitle;
+  const origin = facts.find((fact): fact is TriageTaskOriginFactV1 => typeof fact !== 'string' && fact.key.startsWith('discussion:'));
+  const words = facts.filter(fact => fact !== origin).map(fact => typeof fact === 'string' ? fact : fact.text).join(' · ');
+  if (origin === undefined) return <Stack grow><Text variant="micro" tone="secondary" value={words} numberOfLines={1} /></Stack>;
+  return <Row gap="xsmall" align="center" wrap>
+    {words === '' ? null : <Text variant="micro" tone="secondary" value={`${words} ·`} numberOfLines={1} />}
+    <TriageTaskOriginText origin={origin} />
+  </Row>;
 }
 
 /** The title keeps its line's height where no control stands beside it (a phone's band holds them). */
@@ -1275,7 +1293,7 @@ export function TriageDetailHeaderView(props: TriageDetailHeaderViewProps): Reac
   const text = usePluginTranslation();
   const surfaceContext = useSurfaceContext();
   const header = props.header;
-  const identity = renderTriageDetailHeaderV1({ header, text, locale: surfaceContext.locale, nowMs: Date.now(), pin: props.pin, host: usePluginHostApi() });
+  const identity = renderTriageDetailHeaderV1({ header, text, locale: surfaceContext.locale, nowMs: Date.now(), pin: props.pin, host: usePluginHostApi(), origin: props.origin ?? null });
   const presenceCopy = header.presence === 'absent'
     ? header.happierTask
       ? text('plugins.triage.surface.detail.taskDeleted', 'You can’t open this Task. It may be deleted, or not shared with you.')
@@ -1366,6 +1384,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const sharedScope = usePluginUiEphemeralSharedScope();
   const row = props.row;
   const rowKey = triageEntryRowKey(row.entryRef);
+  const [origin, setOrigin] = React.useState<TriageTaskOriginFactV1 | null>(null);
+  const { onOriginChange } = props;
+  const reportOrigin = React.useCallback((next: TriageTaskOriginFactV1 | null) => { setOrigin(next); onOriginChange?.(next); }, [onOriginChange]);
   const sessionSelection = props.sessionSelection;
   const selectedSessionId = sessionSelection.value;
   const tabSelection = props.tabSelection;
@@ -2261,6 +2282,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       <TriageDetailHeaderView
         headerHosted={props.headerHosted}
         header={header}
+        origin={origin}
         stands={delivery.whereItStands}
         {...(selected === null ? {} : {
           instanceKey: deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId),
@@ -2277,7 +2299,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           onLoadMoreLinkedSessions: sessionSelection.onLoadMore,
         } : {})}
       />
-      {task.linkedDiscussion === undefined ? null : <TriageTaskDiscussionLink discussion={task.linkedDiscussion} />}
+      {task.linkedDiscussion === undefined ? null : <TriageTaskDiscussionOrigin discussion={task.linkedDiscussion} onChange={reportOrigin} />}
 
       {pinned || publishTask ? null : actionRegion}
       {/* Without an action row (no workflow subject yet) the task's Status still leads its facts. */}

@@ -14,6 +14,9 @@ type TaskDiscussionRead = Readonly<{
   quoteAuthorAccounts: ReadonlyMap<string, string>;
 }>;
 
+/** A task's origin as one fact of its header's line: "From" and the name, which leads back there. */
+export type TriageTaskOriginFactV1 = Readonly<{ key: string; text: string; prefix?: string; onPress: () => void }>;
+
 export type TriageLinkedTaskDiscussion = Readonly<{ address: TaskDiscussion; read: TaskDiscussionRead | null }>;
 
 /** The linked Discussion as this viewer can read it on this Home. */
@@ -104,24 +107,47 @@ const FIRST_PAGE = Object.freeze({ status: 'loading' as const, choices: Object.f
  * Where a task came from, under its name, and the way back there. The task keeps only its address, so its name is read with this reader's own
  * access; whoever may not read it sees that there is one, and the Discussion's page says the rest.
  */
-export function TriageTaskDiscussionLink({ discussion }: Readonly<{ discussion: TriageLinkedTaskDiscussion }>) {
+export function useTriageTaskDiscussionOrigin(discussion: TriageLinkedTaskDiscussion): TriageTaskOriginFactV1 {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
   const { serverId, discussionId } = discussion.address;
-  const title = discussion.read?.title ?? null;
-  const theme = usePluginTheme();
-  const name = title ?? text('plugins.triage.tasks.unnamedDiscussion', 'A Discussion');
-  // Only the Discussion's name is the link; the words around it stand where the language puts them.
+  const name = discussion.read?.title ?? text('plugins.triage.tasks.unnamedDiscussion', 'A Discussion');
+  // Only the Discussion's name is the link; the words before it stand outside. A language that puts words after the
+  // name makes the whole phrase the link.
   const [before = '', after = ''] = text('plugins.triage.tasks.fromDiscussion', 'From {discussion}', { discussion: NAME_PLACE }).split(NAME_PLACE);
+  const prefix = after.trim() === '' ? before.trim() : '';
+  const words = after.trim() === '' ? name : `${before}${name}${after}`;
+  return React.useMemo(() => ({
+    key: `discussion:${serverId}:${discussionId}`, text: words, ...(prefix === '' ? {} : { prefix }),
+    onPress: () => {
+      void host.openResource({ kind: 'discussion', serverId, discussionId })
+        .catch((error: unknown) => presentTriageMountedUiActionFailure(host, error, text));
+    },
+  }), [discussionId, host, prefix, serverId, text, words]);
+}
+
+/** Hands the detail's header where its task came from, while the task's fields are drawn; the header says it in its own line. */
+export function TriageTaskDiscussionOrigin({ discussion, onChange }: Readonly<{
+  discussion: TriageLinkedTaskDiscussion; onChange: (origin: TriageTaskOriginFactV1 | null) => void;
+}>): null {
+  const origin = useTriageTaskDiscussionOrigin(discussion);
+  React.useEffect(() => { onChange(origin); }, [onChange, origin]);
+  React.useEffect(() => () => onChange(null), [onChange]);
+  return null;
+}
+
+/** The origin where the detail draws its own title: the same words the host's header draws. */
+export function TriageTaskOriginText({ origin }: Readonly<{ origin: TriageTaskOriginFactV1 }>) {
+  const theme = usePluginTheme();
   return <Row gap="xsmall" align="center">
-    {before.trim() === '' ? null : <Text variant="meta" tone="secondary" value={before.trim()} />}
-    <HappierTextLinkButton presentation="inline" label={name} Text={HappierText}
-      labelStyle={{ fontSize: theme.typography.caption.fontSize, lineHeight: theme.typography.caption.lineHeight, color: theme.colors.secondaryText }}
-      hoverColor={theme.colors.text} focusColor={theme.colors.focus}
-      onPress={async () => {
-        try { await host.openResource({ kind: 'discussion', serverId, discussionId }); }
-        catch (error: unknown) { await presentTriageMountedUiActionFailure(host, error, text); }
-      }} />
-    {after.trim() === '' ? null : <Text variant="meta" tone="secondary" value={after.trim()} />}
+    {origin.prefix === undefined ? null : <Text variant="micro" tone="secondary" value={origin.prefix} />}
+    <HappierTextLinkButton presentation="inline" label={origin.text} Text={OriginWords}
+      labelStyle={{ lineHeight: theme.typography.caption.lineHeight, color: theme.colors.secondaryText }}
+      hoverColor={theme.colors.text} focusColor={theme.colors.focus} onPress={origin.onPress} />
   </Row>;
+}
+
+/** The link in the line's own size and the app's font. */
+function OriginWords(props: Pick<React.ComponentProps<typeof HappierText>, 'children' | 'style'>) {
+  return <HappierText variant="micro" {...props} />;
 }

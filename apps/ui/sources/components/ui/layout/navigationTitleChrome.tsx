@@ -14,6 +14,10 @@ type NavigationTitleChromePublisher = Readonly<{
     /** A details tab consumes its presented detail heading without renaming the enclosing page. */
     setDetailTitle?: (title: string | null | undefined) => void;
     setBack?: (back: React.ReactNode) => void;
+    /** Chrome with a place for a page's own buttons takes them here instead of from the navigator's options. */
+    setTrailing?: (trailing: React.ReactNode) => void;
+    /** The page's Back stands alone in this chrome: its words are the only name there. */
+    namesPage?: boolean;
 }>;
 const NavigationTitleChromePublisherContext = React.createContext<NavigationTitleChromePublisher | null>(null);
 

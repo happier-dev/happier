@@ -17,10 +17,10 @@ const NATIVE_BAR_REST_PX = 2 * 44 + 2 * 16;
  * The way back and what the open item stands inside, on one line: "← Tasks / New checkout", deeper "← New checkout /
  * Build" (the two nearest). The nearest reads strongest, and only names give way to a narrow bar.
  */
-export function DetailPlaceBack(props: Readonly<{ press: () => void; label: string | undefined; place: readonly HappierDetailPlaceItem[] }>) {
+export function DetailPlaceBack(props: Readonly<{ press: () => void; label: string | undefined; place: readonly HappierDetailPlaceItem[]; namesPage?: boolean }>) {
     const windowWidth = useWindowDimensions().width;
     const launcherPx = useSideChatLauncherReservePx();
-    if (props.place.length === 0) return <DefaultBackButton onPress={props.press} label={props.label} />;
+    if (props.place.length === 0) return <DefaultBackButton onPress={props.press} label={props.label} {...(props.namesPage ? { labelRole: 'title' as const } : {})} />;
     const separator = <Text style={[Typography.variant('reading'), styles.quiet]}>/</Text>;
     return (
         <View style={[styles.line, Platform.OS === 'web' ? null : { maxWidth: windowWidth - launcherPx - NATIVE_BAR_REST_PX }]}>
@@ -60,6 +60,7 @@ export function usePluginPageBar(): Readonly<{
     const publisher = useNavigationTitleChromePublisher();
     const setBack = publisher?.setBack;
     const setTitle = publisher?.setTitle;
+    const namesPage = publisher?.namesPage === true;
     // A page opened over another one leads the bar with its own Back, which returns there: it says the place too.
     const { publishPlace: publishPagePlace } = usePluginPageBackStep();
     return React.useMemo(() => {
@@ -73,7 +74,7 @@ export function usePluginPageBar(): Readonly<{
         let place: readonly HappierDetailPlaceItem[] = [];
         const drawTitle = () => setTitle?.(title === undefined && back !== null ? null : title);
         const drawBack = () => setBack(back === null ? null
-            : <DetailPlaceBack press={back.press} label={back.label} place={place} />);
+            : <DetailPlaceBack press={back.press} label={back.label} place={place} namesPage={namesPage} />);
         return {
             publishBack: (press, label) => {
                 back = press === null ? null : { press, label };
@@ -91,7 +92,7 @@ export function usePluginPageBar(): Readonly<{
                 drawTitle();
             },
         };
-    }, [publishPagePlace, setBack, setTitle, showsTitle]);
+    }, [namesPage, publishPagePlace, setBack, setTitle, showsTitle]);
 }
 
 const styles = StyleSheet.create((theme) => ({

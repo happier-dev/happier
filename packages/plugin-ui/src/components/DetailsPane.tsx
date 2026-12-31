@@ -367,7 +367,7 @@ export function DetailPage(props: DetailPageProps): ReactElement {
 }
 
 function readFactText(fact: PluginUiDetailFact): string {
-  return typeof fact === 'string' ? fact : fact.text;
+  return typeof fact === 'string' ? fact : fact.prefix === undefined ? fact.text : `${fact.prefix} ${fact.text}`;
 }
 
 /**
@@ -471,7 +471,8 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
           : { meta: [
             ...(props.subtitleAttention === undefined ? [] : [{ key: 'attention', text: props.subtitleAttention.text, tone: props.subtitleAttention.tone }]),
             ...(typeof props.subtitle === 'string' ? [props.subtitle] : props.subtitle).map((fact, index) => ({
-              key: index === 0 ? 'subtitle' : `subtitle:${index}`, text: readFactText(fact),
+              key: index === 0 ? 'subtitle' : `subtitle:${index}`,
+              ...(typeof fact === 'string' || fact.prefix === undefined ? { text: readFactText(fact) } : { text: fact.text, prefix: fact.prefix }),
               ...(index === 0 ? { icon: props.subtitleLeading } : {}),
               // Where the bar above names the item's place, the way there stands in the bar.
               ...(typeof fact === 'string' || placeInBar ? {} : { onPress: fact.onPress }),

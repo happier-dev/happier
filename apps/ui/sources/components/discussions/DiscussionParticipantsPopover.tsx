@@ -109,6 +109,7 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.border.default,
   },
   footerEnd: { marginLeft: 'auto' },
+  footerWide: { flex: 1 },
   panel: { flex: 1, minHeight: 0, minWidth: 0 },
   panelBody: { flex: 1, minHeight: 0, minWidth: 0 },
   agentsContent: { paddingBottom: theme.space.s12 },
@@ -1080,6 +1081,7 @@ export function DiscussionParticipantsPanel(
   const watchRoster = management?.watchRoster;
   React.useEffect(() => watchRoster?.(), [watchRoster]);
   const resolving = management?.ownerLeave.kind === 'transfer_or_archive';
+  const phone = useSurfaceStateSize() === 'phone';
   const [bodyHeight, setBodyHeight] = React.useState<number | null>(null);
   return (
     <View testID="discussion-participants-tab" style={styles.panel}>
@@ -1125,7 +1127,7 @@ export function DiscussionParticipantsPanel(
                 onPress={() => management?.cancelLeave()} />
             </View>
           ) : (
-            <RoundButton testID="discussion-participants-leave" size="small" display="secondary"
+            <RoundButton testID="discussion-participants-leave" size={phone ? 'normal' : 'small'} display="secondary" {...(phone ? { style: styles.footerWide } : {})}
               title={t('session.collaboration.discussion.participants.leave')} onPress={() => props.onLeave?.()} />
           )}
         </View>

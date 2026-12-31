@@ -357,6 +357,8 @@ describe('ItemDiscussionThread', () => {
     expect(discussionApi.list).toHaveBeenCalledWith({ anchorTask: TASK }, undefined);
     expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
     expect(screen.findByTestId(`${ID}.first`)).toBeNull();
+    // The thread is named after its first words: a head would say a single comment twice.
+    expect(screen.findByTestId('session-discussion-header')).toBeNull();
   });
 
   it('keeps an answer that arrives after leaving to its own item, reads again on opening, and says when the read breaks', async () => {

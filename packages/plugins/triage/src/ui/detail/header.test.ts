@@ -151,6 +151,13 @@ describe('projectTriageDetailHeaderV1', () => {
         expect(line('basket', taskList)).toContain('Part of New checkout');
         expect(facts('basket', taskList)).toContainEqual({ text: 'Part of New checkout', opens: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') } });
         expect(line('job', taskList)).toBe(line('build'));
+        // A Task made in a Discussion says so in the same line: after its job, and instead of who opened it.
+        const origin = { key: 'discussion:home:falling', prefix: 'From', text: 'Falling sales', onPress: () => {} };
+        const words = (id: string, list?: TaskList) => readTriageDetailContextSegmentsV1(read(id, list), english, { locale: 'en', nowMs: 2_000 }, origin)
+            .map(fact => typeof fact === 'string' ? fact : fact.text);
+        expect(words('basket', taskList).slice(-2)).toEqual(['Part of New checkout', 'Falling sales']);
+        expect(words('basket').at(-1)).toBe('Falling sales');
+        expect(words('basket').join()).not.toContain('opened');
     });
 
     it('gives the attention chip the same mark as its row chip', () => {

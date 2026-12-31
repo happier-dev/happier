@@ -9,7 +9,7 @@ import {
   type LentHeaderPrimary,
 } from '@/components/navigation/stackHeaderActions';
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
-import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/PageHeader';
+import { useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { PluginMachineExecutionChipFitContext, PluginMachineExecutionChipPlacePendingContext, type PluginMachineExecutionChipFit } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import { NavigationHeaderActions } from '@/components/ui/layout/NavigationHeaderActions';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -55,7 +55,11 @@ export function renderPluginNavigationActions(actions: React.ReactNode, placemen
 /** A pushed detail's own buttons at the end of the phone's bar, across from its Back. */
 function PluginDetailBarActions(props: Readonly<{ actions: React.ReactNode }>) {
   const { text, rest } = React.useMemo(() => splitHappierPageTextOperations(props.actions), [props.actions]);
-  return <NavigationHeaderActions primary={null} actions={text} trailing={rest} />;
+  // A phone's covering Details draws its own bar, not the navigator's: it takes the buttons as the detail draws them.
+  const setTrailing = useNavigationTitleChromePublisher()?.setTrailing;
+  React.useEffect(() => { setTrailing?.(props.actions); }, [props.actions, setTrailing]);
+  React.useEffect(() => () => setTrailing?.(null), [setTrailing]);
+  return setTrailing === undefined ? <NavigationHeaderActions primary={null} actions={text} trailing={rest} /> : null;
 }
 
 /** The host's `renderListScope`: until a page's list answers, its toolbar can still change shape around the route's chip. */

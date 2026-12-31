@@ -14,6 +14,7 @@ installSettingsViewCommonModuleMocks({ router: () => router.module });
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { Stack } = await import('@/components/appShell/workspace/destinationRoute');
 const { DefaultBackButton } = await import('@/components/navigation/Header');
+const { createPhoneDetailsBandStore, PhoneDetailsBand, PhoneDetailsTabPage } = await import('@/components/appShell/panes/details/phoneDetailsBand');
 const { usePluginPageBar } = await import('./pluginPageBar');
 const { CorePluginUiPresentationScope } = await import('./CorePluginUiPresentationScope');
 const { renderPluginNavigationActions } = await import('./pluginPageHeaderActions');
@@ -157,5 +158,23 @@ describe('the phone bar of a plugin page', () => {
         await screen.update(page(false));
         expect(inBar('pin')).toBe(0);
         expect(more() + inBar('add')).toBe(own);
+    });
+
+    it("draws an item opened over a phone's page as one line: its own way back and its buttons, then the page's name again", async () => {
+        const band = createPhoneDetailsBandStore();
+        const covering = (open: boolean) => <CorePluginUiPresentationScope>
+            <PhoneDetailsBand store={band} testID="band" title="Falling sales" onBack={() => press('close')} backTestID="band-back" />
+            {open ? <PhoneDetailsTabPage store={band} tabKey="task" active><OpenItem place={[]} /></PhoneDetailsTabPage> : null}
+        </CorePluginUiPresentationScope>;
+        const screen = await renderScreen(covering(true));
+        const says = (word: string) => screen.findByTestId('band')!.findAll(node => node.props.children === word).length > 0;
+        const pins = () => screen.root.findAll(node => node.type === IconButton && node.props.testID === 'pin');
+        expect([says('Tasks'), says('Falling sales'), pins().length]).toEqual([true, false, 1]);
+        expect(screen.findByTestId('band')!.findAllByType(DefaultBackButton)).toHaveLength(1);
+        await act(async () => { pins()[0]!.props.onPress(); });
+        expect(pins()[0]!.props.accessibilityLabel).toBe('Unpin');
+
+        await screen.update(covering(false));
+        expect([says('Tasks'), says('Falling sales'), pins().length]).toEqual([false, true, 0]);
     });
 });

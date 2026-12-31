@@ -162,8 +162,11 @@ export type PluginUiWidgetAreaPresentation = Readonly<{
   testID?: string;
 }>;
 
-/** A fact on the line under a detail's title; one with `onPress` leads to the thing it names ("Part of New checkout"). */
-export type PluginUiDetailFact = string | Readonly<{ key: string; text: string; onPress: () => void }>;
+/**
+ * A fact on the line under a detail's title; one with `onPress` leads to the thing it names ("Part of New checkout").
+ * `prefix` holds plain words before the link ("From" before a conversation's name), so only the name is the link.
+ */
+export type PluginUiDetailFact = string | Readonly<{ key: string; text: string; prefix?: string; onPress: () => void }>;
 
 /**
  * Why an item is asking for its reader, said once as the first fact of its header's line: one word in the attention

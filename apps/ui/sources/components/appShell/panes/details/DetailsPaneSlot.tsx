@@ -84,13 +84,13 @@ function sameHeaderFacts(left: DetailsPaneSlotFrame['subtitle'], right: DetailsP
     if (typeof left !== 'object' || typeof right !== 'object') return false;
     return left.length === right.length && left.every((fact, index) => {
         const other = right[index];
-        return typeof fact === 'string' || typeof other !== 'object' ? fact === other : fact.key === other.key && fact.text === other.text;
+        return typeof fact === 'string' || typeof other !== 'object' ? fact === other : fact.key === other.key && fact.text === other.text && fact.prefix === other.prefix;
     });
 }
 
 function subtitleSegments(subtitle: DetailsPaneSlotFrame['subtitle']): readonly PaneHeaderLineSegment[] {
     return subtitle === undefined ? [] : typeof subtitle === 'string' ? (subtitle ? [subtitle] : [])
-        : subtitle.map(fact => typeof fact === 'string' ? fact : { text: fact.text, link: true, onPress: fact.onPress });
+        : subtitle.map(fact => typeof fact === 'string' ? fact : { text: fact.text, link: true, ...(fact.prefix === undefined ? {} : { prefix: fact.prefix }), onPress: fact.onPress });
 }
 
 /**

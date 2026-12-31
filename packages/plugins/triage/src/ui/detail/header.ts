@@ -22,6 +22,7 @@ import { readTriageSourceStatusSignalV1, type TriageListRowSignalV1 } from '../l
 import { readTriagePluralCount } from '../pluralCount.js';
 import { readTriageTaskPlaceV1, type TriageTaskPlaceV1 } from './job/jobModel.js';
 import { readTriageKindNameInSentenceV1 } from './sourceSurface.js';
+import type { TriageTaskOriginFactV1 } from './taskDiscussionLink.js';
 import { projectTriageEntryDisplay, type TriageEntryDisplayTextV1, type TriageEntryDisplayV1 } from '../window/entryDisplay.js';
 
 /**
@@ -325,7 +326,7 @@ function readTriageTaskPlaceWords(
 
 /**
  * The line under the detail title: where the entry lives, then who opened it and when, or the job a Task belongs to
- * ("example/repository #17 · You opened 42 minutes ago"). The source's brand mark leads it and the kind glyph sits
+ * and the Discussion it came from ("example/repository #17 · You opened 42 minutes ago"). The source's brand mark leads it and the kind glyph sits
  * beside the title, so the source's name and the state word are not repeated in words. A pull request's branch pair
  * is not here: the story's What changed says it beside the diff, and the cells under the line say its state. The connection is named
  * only when the reader has more than one connection to this source, which is the only time there is one to tell
@@ -335,7 +336,9 @@ export function readTriageDetailContextSegmentsV1(
   header: TriageDetailHeaderV1,
   text: (key: string, fallback?: string, values?: Readonly<Record<string, string>>) => string,
   clock: Readonly<{ locale: string; nowMs: number }>,
-): readonly TriageDetailContextFactV1[] {
+  /** Where a Task came from; like its job, it says more than who opened it. */
+  origin: TriageTaskOriginFactV1 | null = null,
+): readonly (TriageDetailContextFactV1 | TriageTaskOriginFactV1)[] {
   const age = header.openedAtMs === null
     ? null
     : formatTriageTimestampV1(clock.locale, header.openedAtMs, 'relative', clock.nowMs);
@@ -346,11 +349,12 @@ export function readTriageDetailContextSegmentsV1(
       : text('plugins.triage.surface.detail.openedBy', '{author} opened {age}', { author: header.authorLabel, age });
   const parts = [
     header.addressLabel,
-    header.place === null ? opened : { text: readTriageTaskPlaceWords(header.place, text, clock.locale), opens: header.place.ref },
+    header.place === null ? origin === null ? opened : null : { text: readTriageTaskPlaceWords(header.place, text, clock.locale), opens: header.place.ref },
+    origin,
     header.connectionLabel === null || header.sourceConnections < 2
       ? null
       : text('plugins.triage.surface.detail.via', 'via {name}', { name: readOwnConnectionName(header) }),
-  ].filter((part): part is TriageDetailContextFactV1 => part !== null && part !== '');
+  ].filter((part): part is TriageDetailContextFactV1 | TriageTaskOriginFactV1 => part !== null && part !== '');
   return parts;
 }
 

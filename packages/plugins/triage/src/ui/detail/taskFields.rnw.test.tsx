@@ -37,7 +37,7 @@ import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-su
 import { internalTaskRef, internalTaskStateV1 } from '../../internalTasks/source.js';
 import { InternalTaskDetail } from '../../internalTasks/detail.js';
 import { withInternalTaskDiscussionQuoteAuthors } from '../../internalTasks/detailData.js';
-import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
+import { TriageTaskOriginText, useTriageTaskDiscussionOrigin, type TriageLinkedTaskDiscussion } from './taskDiscussionLink.js';
 import { parseTriageRouteSubPathV1 } from '../navigation/location.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
@@ -1334,6 +1334,10 @@ it('lets a person leave out and put back Discussion quotes before saving them wi
   }]);
 });
 
+function Origin({ discussion }: Readonly<{ discussion: TriageLinkedTaskDiscussion }>) {
+  return <TriageTaskOriginText origin={useTriageTaskDiscussionOrigin(discussion)} />;
+}
+
 it.each(['readable', 'ambiguous', 'denied'] as const)('shows saved quote faces using the same linked Discussion read (%s)', async (access) => {
   const instance = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
   const entryRef = testkitEntryRef({ source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal' });
@@ -1354,7 +1358,7 @@ it.each(['readable', 'ambiguous', 'denied'] as const)('shows saved quote faces u
       <TriageEditTaskScope row={row} instance={instance} disabled={false}
         taskFields={{ discussion }} onApplied={async () => undefined}>
         {({ linkedDiscussion }) => <>
-          {linkedDiscussion && <TriageTaskDiscussionLink discussion={linkedDiscussion} />}
+          {linkedDiscussion && <Origin discussion={linkedDiscussion} />}
           <InternalTaskDetail {...context}
             launchInput={withInternalTaskDiscussionQuoteAuthors(launchInput, linkedDiscussion?.read?.quoteAuthorAccounts)} />
         </>}

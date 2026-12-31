@@ -259,6 +259,7 @@ const styles = StyleSheet.create((theme) => ({
     // A body reads at the Session transcript's step (one reading size across conversations).
     messageText: { ...Typography.default(), color: theme.colors.text.primary },
     reference: { width: '100%', alignSelf: 'center', paddingRight: theme.space.s16, paddingTop: theme.space.s6 },
+    referenceBeforeSpeaker: { paddingBottom: theme.space.s12 },
     selectionToolbar: { position: 'absolute', left: SELECTION_BAR_GAP, right: SELECTION_BAR_GAP, bottom: SELECTION_BAR_GAP },
     meta: {  color: theme.colors.text.secondary, ...Typography.variant('meta') },
     timestamp: {  color: theme.colors.text.tertiary, ...Typography.variant('meta'), fontVariant: ['tabular-nums'] },
@@ -1623,6 +1624,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             ? [item.message.id]
             : [];
     })), [messageTimelineItems]);
+    // A quiet line keeps its distance from the speaker after it, as two speakers do.
+    const linesBeforeSpeaker = React.useMemo(() => new Set<unknown>(items.filter((item, index) =>
+        item.kind === 'made_task' && (items[index + 1]?.kind === 'human_message' || items[index + 1]?.kind === 'workflow_round'))), [items]);
     // A passage is quoted where talk about it starts; replies and suggestions on the same passage don't repeat it.
     const repeatedPassages = React.useMemo(() => {
         const repeated = new Set<string>();
@@ -2232,7 +2236,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     action={{ label: t('common.retry'), onPress: () => workflowInvocations.retry(item.run.id) }} /> : null}</>;
         }
         if (item.kind === 'participant_reply') return null;
-        if (item.kind === 'made_task') return <View style={[styles.reference, threadColumn, phoneThread ? styles.threadFaceLine : styles.threadTextLine]}><DiscussionMadeTaskLine
+        if (item.kind === 'made_task') return <View style={[styles.reference, linesBeforeSpeaker.has(item) ? styles.referenceBeforeSpeaker : null, threadColumn, phoneThread ? styles.threadFaceLine : styles.threadTextLine]}><DiscussionMadeTaskLine
             taskKey={item.task.entry.entryId} title={item.task.title} fromMessages={item.task.fromMessages} done={item.task.state === 'completed'} resultKept={item.task.resultKept} onOpen={() => openTaskSource(item.task.entry)} /></View>;
         if (item.kind === 'crew_invitation') return <View style={[styles.reference, threadColumn, styles.threadTextLine]}><DiscussionCrewInvitationLine
             invitation={item.invitation} crew={item.invitation.crewId === null ? undefined : crewGroups.get(item.invitation.crewId)}
@@ -2258,7 +2262,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     return <DiscussionSurfaceFrame dataKey={dataKey} eligibleMessageIds={eligibleMessageIds}
         beforeSurface={<>{shownProposalDocs.map(artifactId => <DiscussionProposalDocRead key={artifactId} artifactId={artifactId}
             client={proposalClient} accountLifetime={props.accountLifetime} onRead={reportProposalDocRead} />)}</>}
-        header={<>{phoneHeader ?? <DetailsTabHeader
+        // An item's comments are part of its page, which names them: only a set-aside thread keeps a head, for its way back.
+        header={<>{embeddedItemThread && discussion.archivedAt === null ? null : phoneHeader ?? <DetailsTabHeader
                 testID="session-discussion-header"
                 columnMaxWidthPx={threadColumn.maxWidth}
                 title={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
