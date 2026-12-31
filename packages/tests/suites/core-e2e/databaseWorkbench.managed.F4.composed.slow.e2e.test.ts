@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { beforeAll, expect, it } from 'vitest';
+import { beforeAll, expect, it, onTestFailed } from 'vitest';
 
 import {
     DatabaseManagedDeploymentTargetV1Schema,
@@ -83,7 +83,19 @@ it.each(providers)('F4 selects %s preview/production without a neighboring fallb
 it('F4 managed Session reads admit the owner and refuse requesters without Source access',
   () => exerciseManagedDatabase('neon', 'session'));
 
+function trackManagedDatabaseProgress() {
+  let current = { phase: 'setup', call: 'mkdtemp' };
+  onTestFailed(() => {
+    console.error(`F4 last unfinished call: phase=${current.phase}; call=${current.call}`);
+  });
+  return {
+    phase(phase: string, call: string) { current = { phase, call }; },
+    call(call: string) { current.call = call; },
+  };
+}
+
 async function exerciseManagedDatabase(provider: (typeof providers)[number], mode: 'managed' | 'session' = 'managed') {
+  const progress = trackManagedDatabaseProgress();
   const testDir = await mkdtemp(join(tmpdir(), `happier-dbw-${provider}-`));
   const readers = new Map<string, string>();
   // Use the server's existing PostgreSQL driver at the fixture's wire boundary.
@@ -134,6 +146,7 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
       .map(path => readFile(path, 'utf8')));
     await writeFile(trustBundle, certificates.join('\n'));
     hostEnv.NODE_EXTRA_CA_CERTS = trustBundle;
+    progress.phase('setup', 'startDatabaseWorkbenchFixture');
     fixture = await startDatabaseWorkbenchFixture({
       testDir, postgresTls, serverEnv: { ...hostEnv, NODE_ENV: process.env.NODE_ENV },
       serverPreloadModules: [providerHttpPreload],
@@ -181,6 +194,7 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
         }
       },
     });
+    progress.phase('setup', 'fixture.createAccount');
     const owner = await fixture.createAccount(`${provider}-fresh-owner`);
     const accountId = readAccountIdFromToken(owner.credentials.token);
     expect(await owner.execute('machines.list', { serverId: fixture.serverId })).toMatchObject({ ok: true, result: { items: [] } });
@@ -217,17 +231,20 @@ tls.connect = function (...args) {
       ...(requesterVendor ? { HAPPIER_CLAUDE_PATH: requesterVendor.executablePath } : {}),
       HAPPIER_DEPLOYED_TELEMETRY_PORT: String(collectorPort),
       NODE_OPTIONS: `${fixture.sourceOptions} --import ${providerHttpPreload}${poolerTlsImport}` } };
+    progress.phase('setup', 'fixture.enrollDaemon');
     const machine = await fixture.enrollDaemon(owner, managedDaemonOptions);
     const account = { ...owner, ...await owner.actionsFromEnrolledCli(machine) };
     await writeFile(join(testDir, 'runtime.json'), JSON.stringify({ homeId: fixture.serverId,
       serverPid: fixture.server.proc.child.pid, daemonPid: machine.daemon.state.pid,
       machineId: machine.target.machineId, sourceRuntime: true }));
     async function invoke(actionId: ActionId, input: unknown) {
+      progress.call(actionId);
       const result = await account.execute(actionId, input, { presentUserConfirmation: { actionId } });
       if (!result.ok) throw new Error(`F4 setup ${actionId} refused (${result.errorCode})`);
       return result.result;
     }
     async function setBindings(input: unknown) {
+      progress.call('deployments.bindings.set');
       const result = await account.executeReviewed('deployments.bindings.set', input, {
         externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
         presentUserConfirmation: { actionId: 'deployments.bindings.set' },
@@ -237,6 +254,7 @@ tls.connect = function (...args) {
       if (!saved.ok) throw new Error(`F4 binding update refused (${saved.error})`);
     }
     function executeDatabase(actionId: DatabaseActionIdV1, input: unknown, surface: 'cli' | 'person') {
+      progress.call(actionId);
       const action = { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(actionId) };
       const { machineId } = machine.target;
       const externalActionTarget = { kind: 'machine', machineId } as const;
@@ -252,6 +270,7 @@ tls.connect = function (...args) {
     }
     const pluginId = `happier.deploy.${provider}`;
     const service = { pluginId, localId: provider };
+    progress.phase('connect', 'connectedServices.accounts.list');
     expect(CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.accounts.list'].parse(
       await invoke('connectedServices.accounts.list', { service })).accounts).toEqual([]);
     const attempt = ConnectedAccountAttemptResponseSchema.parse(await invoke('connectedServices.authentication.beginConnect', {
@@ -275,6 +294,7 @@ tls.connect = function (...args) {
     }
     const organizationPath = provider === 'neon' ? `/api/v2/organizations/${boundary.neon.organizationId}` : '/v1/organizations';
     expect(boundary.entries().slice(beforeConnect).some(request => request.method === 'GET' && request.path === organizationPath)).toBe(true);
+    progress.phase('source setup', 'projects.sources.create');
     const source = ProjectSourcesReadOutputV1Schema.parse(await invoke('projects.sources.create', {
       serverId: fixture.serverId, name: `${provider} first Project`, requestKey: randomUUID(), defaultRef: 'main',
       repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
@@ -298,6 +318,7 @@ tls.connect = function (...args) {
         GRANT SELECT ON dbw_managed_sentinel TO ${neonReader.username}`);
     }
     for (const branch of branches) {
+      progress.phase('branch link', 'deployments.environments.create');
       const created = await account.executeReviewed('deployments.environments.create', DeploymentEnvironmentCreateIntentInputV1Schema.parse({
         serverId: fixture.serverId, projectSourceId: source.source.id, requestKey: randomUUID(), name: `${provider} ${branch.name}`,
         definition: { from: 'repository', ref: branch.name }, retainPreviousDeployments: 1,
@@ -318,6 +339,7 @@ tls.connect = function (...args) {
       const branchId = provider === 'neon' ? branch.neonId : branch.supabaseRef;
       // projects-link inspects a provider target. The later deployment Link
       // Action changes state and carries its own review.
+      progress.call('projects-link');
       const inspected = await account.execute('action.invoke', { action: { pluginId, localId: 'projects-link' }, input: {
         v: 1, ...address, expectedRevision: environment.revision, credentialRef: connected.account, credentialPrincipal: principal,
         providerAccountId: provider === 'neon' ? boundary.neon.organizationId : boundary.supabase.organizationSlug,
@@ -332,6 +354,7 @@ tls.connect = function (...args) {
         providerIdentity: linked.providerIdentity, providerEnvironment: linked.providerEnvironment,
         data: { engine: 'postgres', providerConsole: 'providerConsole' in linked ? linked.providerConsole : undefined } });
       if (!linkContent.providerIdentity) throw new Error('F4 provider omitted its selected identity');
+      progress.call('deployments.targets.link');
       const linkAction = await account.executeReviewed('deployments.targets.link', {
         ...address, expectedRevision: environment.revision, requestKey: randomUUID(), role: 'data', machines: [],
         targetId: 'database', targetKind: provider, source: { kind: 'plugin', contribution: { pluginId, localId: 'database' } },
@@ -356,6 +379,7 @@ tls.connect = function (...args) {
         environment: { ...address, projectSourceId: source.source.id }, targetLinkId: link.targetLinkId,
         contribution: { pluginId, contributionId: 'database' }, platformProjectId, branchId,
         database: provider === 'neon' ? 'neondb' : 'postgres' });
+      progress.phase('read', 'database target list');
       const discovered = DatabaseTargetsListResultV1Schema.parse(await invokeDatabase(DATABASE_TARGETS_LIST_ACTION_ID_V1, { scope }));
       const selectedDescriptor = discovered.targets.find(descriptor => descriptor.target.kind === 'managed_deployment'
         && descriptor.target.targetLinkId === link.targetLinkId);
@@ -467,6 +491,7 @@ tls.connect = function (...args) {
         completeness: provider === 'neon' ? { complete: true } : { complete: false, reason: 'transport_unproven' } }] });
       const schemas = () => semantic(DATABASE_SCHEMAS_LIST_ACTION_ID_V1,
         { operation: 'schemas.list', target, page: { rows: 1 } }, 'person');
+      progress.phase('schema discovery', 'schemas.list');
       expect(await schemas()).toMatchObject({ ok: true, operation: 'schemas.list', schemas: [{ name: 'public' }],
         completeness: { complete: false, reason: 'page', continuation: { after: 'public' } } });
       if (provider === 'supabase') {
@@ -541,6 +566,7 @@ tls.connect = function (...args) {
           if (!armed.ok) throw new Error(`Database after trigger refused (${armed.errorCode})`);
           return WorkflowTriggerWriteResultV1Schema.parse(armed.result);
         };
+        progress.phase('automation setup', 'workflow.trigger.add');
         const after = await armAfter(link.targetLinkId);
         const neighborAfter = await armAfter(randomUUID());
         const { server: { baseUrl: serverBaseUrl }, serverId } = fixture;
@@ -553,6 +579,7 @@ tls.connect = function (...args) {
           return AutomationV3RunListResponseSchema.parse(response.data).runs;
         };
         if (provider === 'neon' && branch === boundary.managedBranches[0]) {
+          progress.call('machines.resources.policy.get');
           const resources = MachineResourcesPolicyGetResultV1Schema.parse(await invoke('machines.resources.policy.get', machine.target));
           if (resources.status !== 'ready') throw new Error('F4 collector fixture Machine resource policy unavailable');
           const reserve = await account.executeReviewed('machines.resources.policy.set', {
@@ -561,9 +588,13 @@ tls.connect = function (...args) {
           }, { presentUserConfirmation: { actionId: 'machines.resources.policy.set' } });
           if (!reserve.ok) throw new Error(`F4 collector fixture disk reserve refused (${reserve.errorCode})`);
           expect(MachineResourcesPolicyMutationResultV1Schema.parse(reserve.result)).toMatchObject({ status: 'applied' });
+          progress.phase('Capture setup', 'installDatabaseCapturePluginFixture');
           await installDatabaseCapturePluginFixture({ testDir, daemonPort: machine.daemon.state.httpPort, controlToken: machine.daemon.state.controlToken });
+          progress.call('fixture.createAccount');
           const otherAccount = await fixture.createAccount('plan85-unshared-owner');
+          progress.call('fixture.enrollDaemon');
           const otherMachine = await fixture.enrollDaemon(otherAccount);
+          progress.call('actionsFromEnrolledCli');
           const otherCli = await otherAccount.actionsFromEnrolledCli(otherMachine);
           const refused = await otherCli.executeReviewed('deployments.environments.create', {
             serverId: address.serverId, name: 'Unshared collector control', requestKey: randomUUID(),
@@ -633,6 +664,7 @@ tls.connect = function (...args) {
           const readsBeforeArm = databaseSourceReads;
           const armed = await arm(target.targetLinkId);
           const neighboring = await arm(randomUUID());
+          progress.phase('Capture replay', 'wait for source catalog reads');
           await waitFor(() => databaseSourceReads > readsBeforeArm,
             { context: 'Installed Workbench reads the armed finding definitions' });
           function trace(databaseName?: string, sql = 'SELECT $1::integer AS plan85_id') {
@@ -677,6 +709,7 @@ tls.connect = function (...args) {
             if (selected === 200 && [403, 404].includes(refused ?? 0)) return true;
             throw new Error(`Collector binding read statuses ${selected ?? 'missing'} / ${refused ?? 'missing'}`);
           }, { context: 'Home must admit collector binding reads only for the selected Environment after workload traffic' });
+          progress.call('wait for interrupted finding admission');
           await waitFor(() => interruptedFindingAdmissions === 1,
             { context: 'The first finding admission fails before reaching Home' });
           expect(await runs(armed.set.automationId)).toEqual([]);
@@ -684,6 +717,7 @@ tls.connect = function (...args) {
           holdNextFindingAdmission = released.promise;
           try {
             await emit(selectedToken, trace(database));
+            progress.call('wait for held finding admission');
             await waitFor(() => holdNextFindingAdmission === undefined,
               { context: 'Repeated finding reaches the blocked Home listener' });
             // Hold the first listener while the collector receives the burst so this exercises
@@ -694,6 +728,7 @@ tls.connect = function (...args) {
           } finally {
             released.resolve();
           }
+          progress.call('wait for first finding Run settlement');
           await waitFor(async () => (await runs(armed.set.automationId)).some(run => run.state === 'succeeded'),
             { timeoutMs: 90_000, context: 'Repeated finding after an unsettled first admission completes a real Workflow Run' });
           expect(await runs(armed.set.automationId)).toHaveLength(1);
@@ -708,12 +743,14 @@ tls.connect = function (...args) {
           }
           const repeatedRuns = await runs(armed.set.automationId);
           await emit(selectedToken, trace(database, 'SELECT $1::integer AS plan85_control_id'));
+          progress.call('wait for repeated finding Run settlement');
           await waitFor(async () => (await runs(armed.set.automationId)).filter(run => run.state === 'succeeded').length === 2,
             { timeoutMs: 90_000, context: 'A distinct SQL shape on the same binding completes one more Run' });
           expect(await runs(neighboring.set.automationId)).toEqual([]);
           const proxy = fixture.requestProxy;
           if (!proxy) throw new Error('Plan 85 Home request recorder unavailable');
           const eventRequests = () => proxy.entries().filter(request => request.path === eventAdmitPath);
+          progress.call('wait for finding request settlement');
           await waitFor(() => eventRequests().every(request => request.endedAtMs !== null),
             { context: 'Home Event-admit responses finish recording' });
           const admissions = eventRequests().flatMap(request => {
@@ -754,6 +791,7 @@ tls.connect = function (...args) {
             expectedRevision: armed.set.revision, patch: { enabled: false } }));
           expect(disabled.set.enabled).toBe(false);
           await emit(selectedToken, trace(database, 'SELECT $1::integer AS plan85_disabled_id'));
+          progress.call('wait for source catalog reload');
           await waitFor(() => databaseSourceReads > readsBefore, { context: 'Installed Workbench reloads the source catalog after disable' });
           expect(admittedFindings).toHaveLength(admissionsBeforeDisable);
           expect(await runs(armed.set.automationId)).toHaveLength(2);
@@ -761,6 +799,7 @@ tls.connect = function (...args) {
           await invoke('workflow.trigger.remove', { automationId: neighboring.set.automationId, triggerId: neighboring.triggerId });
           console.info('Plan 85 READY replay verified', { homeId: fixture.serverId, machineId: machine.target.machineId });
         }
+        progress.phase('write', 'statement.run');
         const committed = await write([{ sql: `UPDATE ${table} SET value=$1, mutations=mutations+1 WHERE id=1 RETURNING value AS duplicate, 9007199254740993::bigint AS duplicate`,
           parameters: [{ type: 'text', value: 'committed' }] }]);
         expect(committed, 'P3-F5e-known-good-write-binding').toMatchObject({ ok: true, results: [{ affectedRows: '1',
@@ -771,6 +810,7 @@ tls.connect = function (...args) {
         let runId: string | undefined;
         try {
           await waitFor(async () => {
+            progress.call('read admitted Runs');
             const admitted = await runs(after.set.automationId);
             if (admitted.length === 0) return false;
             expect(admitted).toHaveLength(1);
@@ -785,6 +825,7 @@ tls.connect = function (...args) {
           throw new Error(`F4 after Action Run admission failed (${matchingOccurrences.length} matching requests reached the recorder)`,
             { cause: error });
         }
+        progress.phase('settlement', 'workflow.run.wait');
         const waited = WorkflowRunWaitResultV1Schema.parse(await invoke('workflow.run.wait', {
           runId, conditions: ['terminal', 'attention'],
         }));
@@ -794,6 +835,7 @@ tls.connect = function (...args) {
         expect(await runs(neighborAfter.set.automationId)).toEqual([]);
         await invoke('workflow.trigger.remove', { automationId: after.set.automationId, triggerId: after.triggerId });
         await invoke('workflow.trigger.remove', { automationId: neighborAfter.set.automationId, triggerId: neighborAfter.triggerId });
+        progress.phase('rollback', 'statement.run');
         expect(await write([{ sql: `UPDATE ${table} SET value=$1 WHERE id=1`, parameters: [{ type: 'text', value: 'rollback' }] },
           { sql: `INSERT INTO ${table}(id,value) VALUES (1,$1)`, parameters: [{ type: 'text', value: 'conflict' }] }]))
           .toMatchObject({ ok: false, status: 'failed', cause: { source: 'engine', code: '23505' } });
@@ -814,6 +856,7 @@ tls.connect = function (...args) {
           key: [{ column: 'id', value: { type: 'integer', value: '1' } }],
           original: [{ column: 'value', value: { type: 'text', value: before } }],
           values: [{ column: 'value', value: { kind: 'value', cell: { type: 'text', value: after } } }] });
+        progress.phase('edit', 'edits.apply');
         expect(await apply([update('committed', 'edited'), { kind: 'insert', values: [
           { column: 'id', value: { kind: 'value', cell: { type: 'integer', value: '2' } } },
           { column: 'value', value: { kind: 'value', cell: { type: 'text', value: 'inserted-once' } } },
@@ -881,9 +924,14 @@ tls.connect = function (...args) {
       expect(boundary.entries().some(entry => entry.path.endsWith('/database/query'))).toBe(false);
     }
   } finally {
+    progress.phase('teardown', 'fixture.stop');
     try { await fixture?.stop(); }
     finally {
-      try { await boundary.stop(); } finally { await postgresTls.cleanup(); }
+      progress.call('boundary.stop');
+      try { await boundary.stop(); } finally {
+        progress.call('postgresTls.cleanup');
+        await postgresTls.cleanup();
+      }
     }
   }
 }
