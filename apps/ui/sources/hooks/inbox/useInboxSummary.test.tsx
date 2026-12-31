@@ -31,6 +31,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { deleteServerFeaturesSnapshot, getServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { removeServerProfile, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { InboxSummaryProvider, useSharedInboxSummary, type InboxSummary } from './useInboxSummary';
 import { useWorkflowAttentionSource } from './useWorkflowAttentionSource';
 import { createUsageNoticeArtifactFixture, createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
@@ -279,6 +280,33 @@ describe('useInboxSummary workflow source', () => {
         runs = [failed('run-held', 2), failed('run-failed')];
         await act(async () => publishHomeAccountChange(connection!.home.id, ['workflow-run:run-held']));
         await waitForHomeGovernance(() => expect(latest).toEqual({ count: 2, needsYouCount: 0, hasContent: true }));
+    });
+
+    it('counts a failed Run the person follows once, also after its notice was opened, and keeps a start that made no Run', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const source = { kind: 'execution_run', machineId: 'machine-a', runId: 'failed-run' } as const;
+        const failed = (operationId: string, machineId: string) => ({ version: 1, operationId, revision: 1, actionId: 'execution.run.start', state: 'failed',
+            scope: { accountId: 'account-a', machineId }, title: 'Start execution run', createdAt: 100, startedAt: 100, settledAt: 200,
+            error: { errorCode: 'claude_error_during_execution', error: 'claude_error_during_execution' }, cancellation: 'supported' } as const);
+        const follow = { source, following: true, persistent: true, policy: { preset: 'custom', events: {} }, once: null } as const;
+        runFollows = [OtherAccountFollowV1Schema.parse({ ...follow, onceDeliveries: [
+            RunFollowOccurrenceV1Schema.parse({ original: { source, terminalEventId: 'terminal-one' }, event: { kind: 'finished' } })] })];
+        actionOperationStore.mergeSnapshots({ serverId: connection!.home.id,
+            snapshots: [failed(source.runId, 'machine-a'), failed('never-started', 'machine-b')] });
+        try {
+            await renderSummary();
+            // The Run's own notice stands under Updates; only the start that made no Run needs the person.
+            await waitForHomeGovernance(() => expect(latest).toEqual({ count: 2, needsYouCount: 1, hasContent: true }));
+
+            runFollows = [OtherAccountFollowV1Schema.parse({ ...follow, onceDeliveries: [] })];
+            await act(async () => publishHomeAccountChange(connection!.home.id, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+            await waitForHomeGovernance(() => expect(latest).toEqual({ count: 1, needsYouCount: 1, hasContent: true }));
+
+            // Nobody follows the Run: the operation is its only word.
+            runFollows = [];
+            await act(async () => publishHomeAccountChange(connection!.home.id, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+            await waitForHomeGovernance(() => expect(latest).toEqual({ count: 2, needsYouCount: 2, hasContent: true }));
+        } finally { actionOperationStore.reset(); }
     });
 
     it('joins one-shot Workflow receipts to the native attention lifetime and demanded Run row', async () => {

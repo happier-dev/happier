@@ -11494,6 +11494,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       noEditPermission: "Tienes acceso de solo lectura a esta sesión.",
       canEdit: "Puede editar",
       canManage: "Puede administrar",
+      questionWaitsForAnswer: "Espera una respuesta",
+      questionAnswerReadOnly: "Solo quienes pueden dirigir esta sesión pueden responder.",
       permissionApprovalsDisabledTitle:
         "Esperando aprobación",
       permissionApprovalsDisabledPublic:

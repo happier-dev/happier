@@ -274,7 +274,7 @@ describe('AskUserQuestionView legacy request-kind fallback', () => {
         expect(screen.findHostByTestId('ask-user-question.freeform:0')?.props.editable).toBe(false);
         const renderedText = screen.getTextContent();
         expect(renderedText).toContain('This session was created with encryption on and can only be read now.');
-        expect(renderedText).not.toContain('Only people who can edit this session can answer.');
+        expect(renderedText).not.toContain('Only people who can steer this session can answer.');
     });
 
     it('allows submitting when the matching legacy request omits kind', async () => {

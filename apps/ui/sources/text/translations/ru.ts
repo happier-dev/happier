@@ -12039,6 +12039,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       noEditPermission: "У вас доступ только для чтения к этой сессии.",
       canEdit: "Можно редактировать",
       canManage: "Можно управлять",
+      questionWaitsForAnswer: "Ожидает ответа",
+      questionAnswerReadOnly: "Ответить могут только те, кто может направлять эту сессию.",
       permissionApprovalsDisabledTitle: "Ожидает подтверждения",
       permissionApprovalsDisabledPublic:
         "Публичные ссылки доступны только для просмотра. Подтверждение разрешений недоступно.",

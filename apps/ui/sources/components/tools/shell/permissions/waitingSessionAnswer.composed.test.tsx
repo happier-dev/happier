@@ -307,7 +307,9 @@ describe('an answer the Home keeps until the computer is back', () => {
         const reason = t('session.sharing.permissionApprovalsDisabledReadOnly');
 
         // The question stands in its own row alone; the composer has no second, disabled form of it.
-        for (const words of ['Which build?', waits, reason]) expect(text('page-row:question').split(words), words).toHaveLength(2);
+        // It waits for an answer, and whoever can steer may give it; only the permission takes an approval.
+        expect(text('page-row:question')).not.toContain(waits);
+        for (const words of ['Which build?', t('session.sharing.questionWaitsForAnswer'), t('session.sharing.questionAnswerReadOnly')]) expect(text('page-row:question').split(words), words).toHaveLength(2);
         expect(page.findByTestId('user-action-prompt-card')).toBeNull();
         // The permission stands above the composer; its row only names the wait.
         expect(text('page-row:permission')).toContain(waits);
@@ -802,7 +804,7 @@ describe('an answer the Home keeps until the computer is back', () => {
         it.each([
             ['permission', { level: 'edit', approveRuntimePermissions: false }, notGranted],
             ['question', { level: 'view', approveRuntimePermissions: false, submitAgentInput: false },
-                () => t('session.sharing.permissionApprovalsDisabledReadOnly')],
+                () => t('session.sharing.questionAnswerReadOnly')],
         ] as const)('keeps a %s closed for a person without the right, who reads that', async (card, { level, ...capabilities }, reason) => {
             const access = createSessionFixture({}).access!;
             await goInactive({ access: { ...access, level, capabilities: { ...access.capabilities, ...capabilities } } } as SessionInput);

@@ -472,7 +472,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     // A question says itself below its header where it waits, or shows its form there.
     const pendingUserActionStatusText = !isPendingUserAction || answerWaits || (asksQuestion && canAnswer)
         ? null
-        : !canAnswer ? t('session.sharing.permissionApprovalsDisabledTitle') : t('status.actionRequired');
+        : !canAnswer ? t(asksQuestion ? 'session.sharing.questionWaitsForAnswer' : 'session.sharing.permissionApprovalsDisabledTitle') : t('status.actionRequired');
     const headerStatusText = effectiveDetailLevel === 'title' ? null : (pendingUserActionStatusText ?? statusText);
     // Whoever answers here reads all of what is asked, however little the row shows otherwise.
     const asksPermissionHere = showPermissionPromptsInTranscript && isWaitingForPermission;

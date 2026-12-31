@@ -13,7 +13,7 @@ import { countInboxDiscussionItems, countInboxItems, countInboxNeedsYou } from '
 import { useInboxDiscussionAttention } from './useInboxDiscussionSource';
 import { useInboxFriendRequestsVisible } from './useInboxFriendRequests';
 import { useInboxSessionSource } from './useInboxSessionSource';
-import { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount, useInboxExecutionRunNeedsYouCount } from './useInboxExecutionRunSource';
+import { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount, useInboxExecutionRunNeedsYouCount, useInboxRunsWithOwnNotice } from './useInboxExecutionRunSource';
 import { InboxArtifactSourceBoundary, useInboxArtifactSource, useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount, useInboxArtifactRowDemand, useInboxSourceReadsAdmitted } from './useInboxArtifactSource';
 
 import { useAutomationAttentionSource, useWorkflowAttentionSource, WorkflowAttentionSourceBoundary } from './useWorkflowAttentionSource';
@@ -75,7 +75,7 @@ export function useInboxSummary(): InboxSummary {
     const artifactNeedsYouCount = useInboxArtifactNeedsYouCount();
     const friendRequestsVisible = useInboxFriendRequestsVisible();
     const friendRequestCount = useFriendRequestCount(usable && friendRequestsVisible);
-    const actionOperations = useInboxActionOperationSummary();
+    const actionOperations = useInboxActionOperationSummary(useInboxRunsWithOwnNotice());
     // Workflow attention is 03's window membership, less the Runs whose step Sessions are already counted for them.
     const workflowAttention = useWorkflowAttentionBeyondSteps(activity.askingStepRuns);
     const executionRuns = useInboxExecutionRunCount();

@@ -136,7 +136,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 const discussionBoundary = vi.hoisted(() => ({ request: vi.fn() }));
 const artifactReadBoundary = vi.hoisted(() => ({ request: vi.fn() }));
 const reviewReadBoundary = vi.hoisted(() => ({ request: vi.fn() }));
-const executionRunBoundary = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), follows: vi.fn(), rules: vi.fn() }));
+const executionRunBoundary = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), follows: vi.fn(), setFollow: vi.fn(), rules: vi.fn() }));
 let executionRunRelay: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
 let artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let noticeReadRefusalId: string | undefined;
@@ -1881,6 +1881,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             }
             if (path === '/v2/account/session-follows') return Response.json(
                 ListAccountSessionFollowsResponseV1Schema.parse(await executionRunBoundary.follows()));
+            if (path === '/v2/account/follows/sources' && init?.method === 'PUT') return Response.json(executionRunBoundary.setFollow(JSON.parse(String(init.body))));
             if (path === '/v2/account/session-follow-rules') return Response.json(await executionRunBoundary.rules());
             const pendingCensusSession = pendingCensusSessions.get(path.split('/').at(-1)!);
             if (pendingCensusSession && path.startsWith('/v2/sessions/')) {
@@ -2420,6 +2421,36 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await act(async () => { publishHomeAccountChange(serverId, ['shared-session'], { feedPageConsumed: true, changeKinds: ['session'] }); });
         await vi.waitFor(() => expect(model!.items.filter(item => item.source.kind === 'execution_run')).toEqual([]));
         expect(executionRunBoundary.list.mock.calls.length - reads).toBe(1);
+    });
+
+    it('lists a failed Run once under Updates, and opening it brings no failed start into Needs you', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const run = ExecutionRunPublicStateSchema.parse({ runId: 'failed-run', callId: 'call', sidechainId: 'sidechain',
+            intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, display: { title: 'Review' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            status: 'failed', startedAtMs: 100, finishedAtMs: 200, error: { code: 'claude_error_during_execution' } });
+        const source = { kind: 'execution_run', sessionId: 'run-session', runId: run.runId } as const;
+        const follow = { source, following: false, persistent: false, policy: { preset: 'custom', events: {} }, once: null };
+        executionRunBoundary.follows.mockResolvedValue({ follows: [{ ...follow,
+            onceDeliveries: [{ original: { source, terminalEventId: 'terminal-one' }, event: { kind: 'finished' } }] }] });
+        executionRunBoundary.setFollow.mockReturnValue({ changed: true, follow: { ...follow, onceDeliveries: [] } });
+        executionRunBoundary.get.mockResolvedValue({ run });
+        const failed = (operationId: string, machineId: string) => ({ version: 1, operationId, revision: 1, actionId: 'execution.run.start', state: 'failed',
+            scope: { accountId: 'account-a', machineId }, title: 'Start execution run', createdAt: 100, startedAt: 100, settledAt: 200,
+            error: { errorCode: 'claude_error_during_execution', error: 'claude_error_during_execution' }, cancellation: 'supported' } as const);
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [failed(run.runId, 'machine-a'), failed('never-started', 'machine-b')] });
+        const screen = await renderModel();
+        const failedStarts = () => model!.actionOperationEntries.map(entry => entry.operation.snapshot.operationId);
+        const row = () => model!.items.find(item => item.focus.id === run.runId);
+        try {
+            await vi.waitFor(() => expect(row()).toMatchObject({ view: 'updates', title: 'Review' }));
+            expect(failedStarts()).toEqual(['never-started']);
+            await act(async () => model!.markItemOpened(row()!));
+            expect(executionRunBoundary.setFollow).toHaveBeenCalledWith({ clearOnceDeliveries: true });
+            await vi.waitFor(() => expect(row()).toBeUndefined());
+            expect(failedStarts()).toEqual(['never-started']);
+        } finally { await screen.unmount(); actionOperationStore.reset(); }
     });
 
     it('reads a delivered terminal Run only while its Inbox details can be shown', async () => {

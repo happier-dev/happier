@@ -158,6 +158,10 @@ export type InboxActionOperationSummary = Readonly<{
     hasAttention: boolean;
 }>;
 
+/** The Runs of one Home that tell their own ending in the Inbox. A Run and the operation that started it share one id. */
+export type RunsWithOwnNotice = Readonly<{ serverId: string | null; runIds: ReadonlySet<string> }>;
+export const NO_RUNS_WITH_OWN_NOTICE: RunsWithOwnNotice = Object.freeze({ serverId: null, runIds: new Set<string>() });
+
 export type ActionOperationSelectors = Readonly<{
     selectAll(state: ActionOperationStoreSnapshot): readonly ActionOperationProjection[];
     selectById(state: ActionOperationStoreSnapshot, address: ActionOperationAddress): ActionOperationProjection | null;
@@ -184,9 +188,9 @@ export type ActionOperationSelectors = Readonly<{
     selectForMachineSetup(state: ActionOperationStoreSnapshot, query: ActionOperationMachineSetupQuery): ActionOperationProjection | null;
     selectForMachineSetupRun(state: ActionOperationStoreSnapshot, query: ActionOperationMachineSetupRunQuery): ActionOperationProjection | null;
     selectForProjectServices(state: ActionOperationStoreSnapshot, query: ActionOperationProjectServicesQuery): readonly ActionOperationProjection[];
-    selectInbox(state: ActionOperationStoreSnapshot): readonly InboxActionOperationEntry[];
+    selectInbox(state: ActionOperationStoreSnapshot, runsWithOwnNotice?: RunsWithOwnNotice): readonly InboxActionOperationEntry[];
     selectActivitySummary(state: ActionOperationStoreSnapshot): ActionOperationActivitySummary;
-    selectInboxSummary(state: ActionOperationStoreSnapshot): InboxActionOperationSummary;
+    selectInboxSummary(state: ActionOperationStoreSnapshot, runsWithOwnNotice?: RunsWithOwnNotice): InboxActionOperationSummary;
     /** Every failed attempt of the addressed operation's work item, newest first (the Inbox row's detail). */
     selectFailedAttempts(state: ActionOperationStoreSnapshot, address: ActionOperationAddress): readonly ActionOperationProjection[];
     selectHasUnseenTerminal(state: ActionOperationStoreSnapshot): boolean;
@@ -388,12 +392,10 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
     let previousDeploymentTargetLinkQuery: DeploymentTargetLinkOperationQuery | null = null;
     let previousWorkItemSuccessesState: ActionOperationStoreSnapshot | null = null;
     let previousWorkItemSuccesses: ReadonlyMap<string, number> = new Map();
-    let previousInboxState: ActionOperationStoreSnapshot | null = null;
-    let previousInbox: readonly InboxActionOperationEntry[] = EMPTY_INBOX_OPERATIONS;
+    const inboxByRunNotices = new WeakMap<RunsWithOwnNotice, Readonly<{ state: ActionOperationStoreSnapshot; entries: readonly InboxActionOperationEntry[] }>>();
     let previousActivitySummaryState: ActionOperationStoreSnapshot | null = null;
     let previousActivitySummary: ActionOperationActivitySummary = Object.freeze({ activeCount: 0, hasAttention: false });
-    let previousInboxSummaryState: ActionOperationStoreSnapshot | null = null;
-    let previousInboxSummary: InboxActionOperationSummary = Object.freeze({ count: 0, hasAttention: false });
+    const inboxSummaryByRunNotices = new WeakMap<RunsWithOwnNotice, Readonly<{ state: ActionOperationStoreSnapshot; summary: InboxActionOperationSummary }>>();
     const projectionCache = new WeakMap<QualifiedActionOperation, ActionOperationProjection>();
     const createScopedListCache = () => {
         let currentState: ActionOperationStoreSnapshot | null = null;
@@ -811,15 +813,23 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         isAnsweredByLaterSuccess(operation.snapshot)
         && (readWorkItemSuccesses(state).get(readActionOperationWorkItemKey(operation)) ?? 0) > (operation.snapshot.settledAt ?? operation.snapshot.createdAt);
 
-    const isWorkflowOwnedRunFailure = (snapshot: ActionOperationSnapshotV1): boolean =>
-        snapshot.state === 'failed' && snapshot.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && snapshot.originRunId !== undefined;
+    /** A failed Run is listed once: by its Workflow Run, by its own notice, or else by the operation that started it. */
+    const isRunFailureToldElsewhere = ({ serverId, snapshot }: Pick<ActionOperationProjection, 'serverId' | 'snapshot'>, runsWithOwnNotice: RunsWithOwnNotice): boolean =>
+        snapshot.state === 'failed' && snapshot.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+        && (snapshot.originRunId !== undefined || serverId === runsWithOwnNotice.serverId && runsWithOwnNotice.runIds.has(snapshot.operationId));
 
-    const selectInbox = (state: ActionOperationStoreSnapshot): readonly InboxActionOperationEntry[] => {
-        if (state === previousInboxState) return previousInbox;
+    const selectInbox = (state: ActionOperationStoreSnapshot, runsWithOwnNotice = NO_RUNS_WITH_OWN_NOTICE): readonly InboxActionOperationEntry[] => {
+        const previous = inboxByRunNotices.get(runsWithOwnNotice);
+        if (previous?.state === state) return previous.entries;
+        const previousInbox = previous?.entries ?? EMPTY_INBOX_OPERATIONS;
+        const keep = (entries: readonly InboxActionOperationEntry[]) => {
+            inboxByRunNotices.set(runsWithOwnNotice, { state, entries });
+            return entries;
+        };
         // selectAll orders settled operations newest first, so a work item's first failure is its latest attempt.
         const failuresByWorkItem = new Map<string, ActionOperationProjection[]>();
         const next = selectAll(state).flatMap((operation): readonly InboxActionOperationEntry[] => {
-            if (isWorkflowOwnedRunFailure(operation.snapshot)) return [];
+            if (isRunFailureToldElsewhere(operation, runsWithOwnNotice)) return [];
             if (operation.snapshot.state === 'failed' && isUnseen(state, operation)) {
                 if (isSettledByLaterSuccess(state, operation)) return [];
                 const key = readActionOperationWorkItemKey(operation);
@@ -850,20 +860,15 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             }
             return [];
         });
-        previousInboxState = state;
-        if (next.length === 0) {
-            previousInbox = EMPTY_INBOX_OPERATIONS;
-            return previousInbox;
-        }
+        if (next.length === 0) return keep(EMPTY_INBOX_OPERATIONS);
         if (
             previousInbox.length === next.length
             && previousInbox.every((entry, index) => (
                 entry.operation === next[index]?.operation && entry.reason === next[index]?.reason
                 && hasSameItems(entry.attempts ?? EMPTY_OPERATIONS, next[index]?.attempts ?? EMPTY_OPERATIONS)
             ))
-        ) return previousInbox;
-        previousInbox = Object.freeze(next.map((entry) => Object.freeze(entry)));
-        return previousInbox;
+        ) return keep(previousInbox);
+        return keep(Object.freeze(next.map((entry) => Object.freeze(entry))));
     };
 
     const selectFailedAttempts = (state: ActionOperationStoreSnapshot, address: ActionOperationAddress): readonly ActionOperationProjection[] => {
@@ -901,14 +906,15 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         return previousActivitySummary;
     };
 
-    const selectInboxSummary = (state: ActionOperationStoreSnapshot): InboxActionOperationSummary => {
-        if (state === previousInboxSummaryState) return previousInboxSummary;
+    const selectInboxSummary = (state: ActionOperationStoreSnapshot, runsWithOwnNotice = NO_RUNS_WITH_OWN_NOTICE): InboxActionOperationSummary => {
+        const previous = inboxSummaryByRunNotices.get(runsWithOwnNotice);
+        if (previous?.state === state) return previous.summary;
         let count = 0;
         const failedWorkItems = new Set<string>();
         for (const [key, operation] of state.operationsByKey) {
             if (!shouldIncludeOperation(state, key, operation)) continue;
             const snapshot = operation.snapshot;
-            if (isWorkflowOwnedRunFailure(snapshot)) continue;
+            if (isRunFailureToldElsewhere(operation, runsWithOwnNotice)) continue;
             if (snapshot.state === 'failed' && isUnseen(state, operation, key)) {
                 if (!isSettledByLaterSuccess(state, operation)) failedWorkItems.add(readActionOperationWorkItemKey(operation));
             } else if (
@@ -921,11 +927,9 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             }
         }
         count += failedWorkItems.size;
-        previousInboxSummaryState = state;
-        if (previousInboxSummary.count !== count) {
-            previousInboxSummary = Object.freeze({ count, hasAttention: count > 0 });
-        }
-        return previousInboxSummary;
+        const summary = previous?.summary.count === count ? previous.summary : Object.freeze({ count, hasAttention: count > 0 });
+        inboxSummaryByRunNotices.set(runsWithOwnNotice, { state, summary });
+        return summary;
     };
 
     return {

@@ -11727,6 +11727,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       noEditPermission: "Hai accesso in sola lettura a questa sessione.",
       canEdit: "Può modificare",
       canManage: "Può gestire",
+      questionWaitsForAnswer: "In attesa di una risposta",
+      questionAnswerReadOnly: "Solo chi può guidare questa sessione può rispondere.",
       permissionApprovalsDisabledTitle:
         "In attesa di approvazione",
       permissionApprovalsDisabledPublic:

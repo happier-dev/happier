@@ -11333,6 +11333,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       noEditPermission: "Masz dostęp tylko do odczytu do tej sesji.",
       canEdit: "Może edytować",
       canManage: "Może zarządzać",
+      questionWaitsForAnswer: "Czeka na odpowiedź",
+      questionAnswerReadOnly: "Odpowiedzieć mogą tylko osoby, które mogą kierować tą sesją.",
       permissionApprovalsDisabledTitle:
         "Czeka na zatwierdzenie",
       permissionApprovalsDisabledPublic:

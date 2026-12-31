@@ -93,7 +93,7 @@ import { readTypedAppFailure } from '@/sync/ops/actions/typedAppFailure';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { useInboxDiscussionSource } from './useInboxDiscussionSource';
-import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './useInboxExecutionRunSource';
+import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource, useInboxRunsWithOwnNotice } from './useInboxExecutionRunSource';
 import { InboxArtifactSourceBoundary, useInboxArtifactItems, type InboxArtifactSource } from './useInboxArtifactSource';
 import { WorkflowAttentionSourceBoundary, type WorkflowAttentionSource } from './useWorkflowAttentionSource';
 import { useAccountSignIns, useAccountUpgradeBlockingMachineIds } from '@/components/settings/account/useAccountSignIns';
@@ -393,7 +393,7 @@ function useCreateInboxModel(
         .map(plugin => [plugin.id, resolveInstalledPluginText(plugin.id, 'displayName', plugin.displayName)] as const)), [pluginPackages]);
     const discussionAttention = useInboxDiscussionSource(profileScope?.serverId ?? null);
     const friendsLoaded = useFriendsLoaded();
-    const actionOperationEntries = useInboxActionOperations();
+    const actionOperationEntries = useInboxActionOperations(useInboxRunsWithOwnNotice());
     const machineReachabilityEntries = useInboxMachineReachability(captureActiveServerAccountScopeLifetime());
     const machineDeletionEntries = useManagedMachineDeletionAttention(profileScope?.serverId ?? null);
     const signInLifetime = useActiveServerAccountScopeLifetime();

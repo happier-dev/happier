@@ -12263,6 +12263,8 @@ const enSession = {
     noEditPermission: 'You have read-only access to this session.',
     canEdit: 'Can edit',
     canManage: 'Can manage',
+    questionWaitsForAnswer: 'Waiting for an answer',
+    questionAnswerReadOnly: 'Only people who can steer this session can answer.',
     permissionApprovalsDisabledTitle: 'Waiting for approval',
     permissionApprovalsDisabledPublic:
       'Public links are read-only. Permission approvals are not available.',

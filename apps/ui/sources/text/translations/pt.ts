@@ -11593,6 +11593,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       noEditPermission: "Você tem acesso somente leitura a esta sessão.",
       canEdit: "Pode editar",
       canManage: "Pode gerenciar",
+      questionWaitsForAnswer: "Aguardando uma resposta",
+      questionAnswerReadOnly: "Só quem pode orientar esta sessão pode responder.",
       permissionApprovalsDisabledTitle:
         "Aguardando aprovação",
       permissionApprovalsDisabledPublic:

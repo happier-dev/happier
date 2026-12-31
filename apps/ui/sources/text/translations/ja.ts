@@ -11802,6 +11802,8 @@ localTailscale: {
       noEditPermission: "このセッションは閲覧専用です。",
       canEdit: "編集可能",
       canManage: "管理可能",
+      questionWaitsForAnswer: "回答待ち",
+      questionAnswerReadOnly: "このセッションに指示できる人だけが回答できます。",
       permissionApprovalsDisabledTitle: "承認待ち",
       permissionApprovalsDisabledPublic:
         "公開リンクは閲覧専用です。権限承認は利用できません。",

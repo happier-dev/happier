@@ -788,7 +788,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
 
     // A Run's card answers through its own responder, so the transcript around it (read-only) can't say why it waits.
     const disabledMessage = resolvePermissionDisabledMessage(canApprovePermissions && waitsForMachine ? 'machineAway'
-        : interaction?.permissionDisabledReason ?? (executionRun === undefined ? sourceInteraction.permissionDisabledReason : undefined));
+        : interaction?.permissionDisabledReason ?? (executionRun === undefined ? sourceInteraction.permissionDisabledReason : undefined), 'question');
     const attachedTerminalNotice = Boolean(
         declaredDialog?.terminalNotice
         && isRecord(normalizedInput?.happierDialog)

@@ -21,6 +21,9 @@ import { exactWorkflowRunWindowId } from '@/sync/domains/workflows/workflowRunLi
 import { useInboxSourceReadsAdmitted } from './useInboxArtifactSource';
 import { useInboxWorkflowOccurrenceRunIds, useWorkflowAttentionSource } from './useWorkflowAttentionSource';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { NO_RUNS_WITH_OWN_NOTICE, type RunsWithOwnNotice } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { actionOperationAddress, normalizeActionOperationServerId } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import type { ActivityNonSessionSource } from '@/activity/source/activityAttentionSourceTypes';
 
 type RunFollow = OtherAccountFollowV1 & Readonly<{ source: RunWorkNotificationSource }>;
@@ -32,6 +35,8 @@ type Source = Readonly<{
     failed: boolean;
     count: number;
     needsYouCount: number;
+    /** Their Home, then each Run whose ending the person's own Follow tells, as one stable string. */
+    ownNoticeRuns: string;
     markOpened: (source: RunWorkNotificationSource) => Promise<void>;
     /** Read again only what failed: the Follow census, failed Run headers, the Workflow window, Session rosters. */
     retry: () => void;
@@ -40,10 +45,11 @@ const EMPTY_ENTRIES: readonly InboxExecutionRun[] = Object.freeze([]);
 const EMPTY_FOLLOWS: readonly RunFollow[] = Object.freeze([]);
 const EMPTY_DELIVERIES: readonly PersonalRunFollowOnceOccurrenceV1[] = Object.freeze([]);
 const EMPTY_SOURCE: Source = Object.freeze({ entries: EMPTY_ENTRIES, workflowFollows: EMPTY_FOLLOWS,
-    loading: false, failed: false, count: 0, needsYouCount: 0, markOpened: async () => {}, retry: () => {} });
+    loading: false, failed: false, count: 0, needsYouCount: 0, ownNoticeRuns: '', markOpened: async () => {}, retry: () => {} });
 const SourceContext = React.createContext<(Source & Readonly<{ acquireDetails: () => () => void }>) | null>(null);
 const CountContext = React.createContext(0);
 const NeedsYouCountContext = React.createContext(0);
+const RunsWithOwnNoticeContext = React.createContext(NO_RUNS_WITH_OWN_NOTICE);
 const sourceKey = (source: RunWorkNotificationSource) => followDeliveryMuteScopeKeyV1({ kind: 'source', source });
 const hasRunInterest = (follow: OtherAccountFollowV1) => follow.following && follow.persistent
     || Boolean(follow.once?.length || follow.onceDeliveries?.length);
@@ -268,6 +274,8 @@ function useCreateSource(detailsDemanded: boolean): Source {
         if (!lifetime?.isCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
         const result = await writePersonalRunFollow(source, { clearOnceDeliveries: true }, lifetime);
         if (!result.ok) throw createActionExecuteFailureError(result);
+        // A one-time notice leaves no Follow behind: what the person just read must not return as a failed start.
+        if (source.kind === 'execution_run') actionOperationStore.markTerminalSeen(actionOperationAddress(lifetime.scope.serverId, source.runId));
         setCensus(previous => !lifetime.isCurrent() || previous?.lifetime !== lifetime ? previous : { ...previous,
             follows: previous.follows.flatMap(follow => sourceKey(follow.source) !== sourceKey(source) ? [follow]
                 : hasRunInterest(result.follow) ? [{ ...result.follow, source }] : []) });
@@ -298,12 +306,16 @@ function useCreateSource(detailsDemanded: boolean): Source {
                 && !occurrenceRunIds.has(follow.source.runId)
                 && follow.onceDeliveries?.some(delivery => delivery.event.kind !== 'needs_you')) countable.add(sourceKey(follow.source));
         }
+        // Whoever follows a Run hears its ending from that Follow. A delivered notice whose Run can't be read is no row here.
+        const ownNoticeRuns = [lifetime.scope.serverId, ...(follows ?? EMPTY_FOLLOWS).flatMap(follow => follow.source.kind !== 'execution_run'
+            || follow.onceDeliveries?.some(delivery => delivery.event.kind !== 'needs_you') && !countable.has(sourceKey(follow.source)) ? []
+            : [follow.source.runId])].join('\n');
         const availableWorkflowFollows = workflowFollows.filter(follow => !workflowFailed(follow.source.runId));
         const needsYouCount = entries.filter(entry => {
             const type = classifyInboxExecutionRunEntry(entry);
             return type !== null && inboxItemView(type) === 'needs_you';
         }).length;
-        return { entries, workflowFollows: availableWorkflowFollows, count: countable.size, needsYouCount, markOpened, retry,
+        return { entries, workflowFollows: availableWorkflowFollows, count: countable.size, needsYouCount, ownNoticeRuns, markOpened, retry,
             ...(detailsDemanded && (activityFollows || entries.length) ? { activityWork: {
                 scope: lifetime.scope, executionRuns: entries,
                 ...(activityFollows && { workflowRuns: workflowWindow.rows, workflowFollows: activityFollows }),
@@ -321,8 +333,15 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
         return () => setDetails(value => value - 1);
     }, []);
     const value = React.useMemo(() => ({ ...source, acquireDetails }), [source, acquireDetails]);
+    const { ownNoticeRuns } = source;
+    const runsWithOwnNotice = React.useMemo((): RunsWithOwnNotice => {
+        const [serverId, ...runIds] = ownNoticeRuns.split('\n');
+        return runIds.length ? { serverId: normalizeActionOperationServerId(serverId), runIds: new Set(runIds) } : NO_RUNS_WITH_OWN_NOTICE;
+    }, [ownNoticeRuns]);
     return <CountContext.Provider value={source.count}><NeedsYouCountContext.Provider value={source.needsYouCount}>
-        <SourceContext.Provider value={value}>{props.children}</SourceContext.Provider>
+        <RunsWithOwnNoticeContext.Provider value={runsWithOwnNotice}>
+            <SourceContext.Provider value={value}>{props.children}</SourceContext.Provider>
+        </RunsWithOwnNoticeContext.Provider>
     </NeedsYouCountContext.Provider></CountContext.Provider>;
 }
 
@@ -336,4 +355,6 @@ export function useInboxExecutionRunSource(active = true): Source {
     return active ? source ?? EMPTY_SOURCE : EMPTY_SOURCE;
 }
 export function useInboxExecutionRunCount(): number { return React.useContext(CountContext); }
+/** The Runs whose failure stands in their own row, so the operation that started one gives no second row or count. */
+export function useInboxRunsWithOwnNotice(): RunsWithOwnNotice { return React.useContext(RunsWithOwnNoticeContext); }
 export function useInboxExecutionRunNeedsYouCount(): number { return React.useContext(NeedsYouCountContext); }

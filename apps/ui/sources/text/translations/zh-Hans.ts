@@ -11175,6 +11175,8 @@ export const zhHans: TranslationStructure = {
       noEditPermission: "您对此会话只有只读访问权限。",
       canEdit: "可编辑",
       canManage: "可管理",
+      questionWaitsForAnswer: "等待回答",
+      questionAnswerReadOnly: "只有可以指挥此会话的人才能回答。",
       permissionApprovalsDisabledTitle: "等待批准",
       permissionApprovalsDisabledPublic: "公开分享为只读，无法批准权限请求。",
       permissionApprovalsDisabledReadOnly: "只有可以编辑此会话的人才能回答。",

@@ -11337,6 +11337,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       noEditPermission: "Tu as un accès en lecture seule à cette session.",
       canEdit: "Peut modifier",
       canManage: "Peut gérer",
+      questionWaitsForAnswer: "En attente d’une réponse",
+      questionAnswerReadOnly: "Seules les personnes qui peuvent diriger cette session peuvent répondre.",
       permissionApprovalsDisabledTitle:
         "En attente d’approbation",
       permissionApprovalsDisabledPublic:

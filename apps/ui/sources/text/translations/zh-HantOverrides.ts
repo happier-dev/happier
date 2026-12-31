@@ -8581,6 +8581,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             openSharedSession: "要開啟這個分享的工作階段嗎？",
             consentNotice: ({ name }: { name: string }) => `由 ${name} 分享。在你檢視之前，此連結會記錄你的 IP 位址和瀏覽器。`,
             dontOpen: "不開啟",
+            questionWaitsForAnswer: "等待回答",
+            questionAnswerReadOnly: "只有可以指揮此工作階段的人才能回答。",
             openingSession: "正在開啟…",
             shareNotFound: "此連結已失效",
             publicLinkDescription: "任何持有連結的人都可以檢視此工作階段，無需帳戶。",
