@@ -119,7 +119,7 @@ export const viewChecks = createViewCheckTranslations({
     looksAt: 'Was es anschaut',
     homeTells: 'Dein Home sagt es dir',
     alsoTo: 'Wenn du magst, auch an',
-    inbox: 'Inbox',
+    inbox: 'Posteingang',
     phone: 'Handy',
     noneYet: 'Noch keine Prüfung',
     checksAgo: ({ count }) => `vor ${count} Prüfungen`,
