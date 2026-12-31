@@ -977,6 +977,14 @@ describe('Follow exact Home Action transport', () => {
             nextAccountId: 'follow-target',
         },
         {
+            name: 'cancels a Follow removal when its inactive target Home changes Account',
+            method: 'DELETE',
+            path: SESSION_FOLLOW_HTTP_PATHS_V1.follow.replace(':sessionId', 'same'),
+            response: { changed: true },
+            result: { kind: 'failed', error: 'unavailable', actionFailure: { ok: false, error: 'unavailable', errorCode: 'network_error' } },
+            nextAccountId: 'replacement-account',
+        },
+        {
             name: 'cancels a delayed Voice inclusion replacement when the target Home changes Account',
             method: 'PUT',
             path: SESSION_FOLLOW_HTTP_PATHS_V1.voiceInclusions,
@@ -1019,16 +1027,6 @@ describe('Follow exact Home Action transport', () => {
         } finally {
             try { await restored?.dispose(); } finally { await homes.reset(); }
         }
-    });
-
-    it('cancels on a credential change at an inactive target Home', async () => {
-        const env = await setup();
-        const api = await import('./sessionFollowApi');
-        env.request.mockImplementation(async () => {
-            await env.TokenStorage.setCredentialsForServerUrl('https://target.example', { serverId: env.target.id }, { token: env.token('new-target-account') });
-            return new Response(JSON.stringify({ changed: true }), { status: 200 });
-        });
-        await expect(api.sessionFollowRemove({ serverId: env.target.id, sessionId: 'same' })).resolves.toMatchObject({ kind: 'failed', error: 'unavailable' });
     });
 
     it('rejects a saved projection for a different Session', async () => {
