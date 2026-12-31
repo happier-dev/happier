@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ActionId } from '@happier-dev/protocol';
+import { resolveNativeSteerAuthority } from '@happier-dev/agent-session-host/nativeSessionInput';
+import type { ActionId, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { ReviewVerificationScopeV1Schema, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { readToolPermissionFacts, resolveImmediateToolPermission, type ToolPermissionCallContext } from './providerEnforced/immediatePolicy';
 import { createHappierActionIngressExecutor } from './happierActionPermission';
@@ -36,6 +37,36 @@ describe('Try it Action ingress', () => {
     expect(await ingress.execute('browser.view.open', open)).toEqual(targetResult);
     current = undefined;
     expect(await ingress.execute('browser.view.open', open)).toMatchObject(refused);
+  });
+
+  it('keeps the running attempt open when its person adds an expectation, and gives another person no part in it', async () => {
+    const attributionOf = (accountId: string) => ({ requestRef: accountId, requester: { serverId: 'home', accountId }, persona: callerSession, origin: null });
+    const admitted = { inputId: 'try-it', turnId: 'turn', userMessageSeq: 1, userMessageSeqs: [1], actionRequestAttributionV1: attributionOf('owner'),
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const, reviewVerification: scope } };
+    const added = (accountId: string, reviewVerification?: ReviewVerificationScopeV1) => resolveNativeSteerAuthority(admitted, {
+      inputId: 'added', actionRequestAttributionV1: attributionOf(accountId),
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only', ...(reviewVerification ? { reviewVerification } : {}) },
+    });
+    const ingressAfter = (causalPermissionAuthority: SessionInputCausalPermissionAuthorityV1 | undefined) => createHappierActionIngressExecutor({
+      executor: { execute: async () => targetResult }, callerSession,
+      readPermission: () => ({ mode: 'read-only', witness: { ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}) } }),
+    });
+
+    const joined = added('owner');
+    expect(joined?.inputId).toBe('try-it');
+    const ingress = ingressAfter(joined?.permissionAuthority);
+    expect(await ingress.execute('browser.automation.tap', view)).toEqual(targetResult);
+    expect(await ingress.execute('browser.automation.tap', { ...view, viewId: 'other-attempt' })).toMatchObject(refused);
+    expect(await ingress.execute('scm.suggestion.apply', { path: '/repo/file', content: 'changed' })).toMatchObject(refused);
+    const ownScope = { ...scope, tryIt: { ...scope.tryIt, viewIds: ['later-view'] } };
+    expect(added('owner', ownScope)).toMatchObject({ inputId: 'added', permissionAuthority: { reviewVerification: ownScope } });
+    expect(added('other')).toBeNull();
+  });
+
+  it('tells the tester that its input was not readable JSON', async () => {
+    expect(await ingressFor().execute('browser.automation.check', JSON.stringify(view).slice(0, -1))).toMatchObject({
+      ...refused, error: expect.stringContaining('valid JSON'),
+    });
   });
 
   it('explains why the observed Try it open without an engine was refused', async () => {

@@ -49,7 +49,12 @@ export function resolveNativeSteerAuthority(
     if (steer.actionRequestAttributionV1
         && (!admitted || !sameActionRequestPersonV1(admitted.actionRequestAttributionV1, steer.actionRequestAttributionV1))) return null;
     const turnAuthority = admitted?.causalPermissionAuthority;
-    const requested = steer.causalPermissionAuthority;
+    const steerAuthority = steer.causalPermissionAuthority;
+    // A message added to a verification turn joins its work, so the turn keeps the Review scope it was admitted with.
+    const inheritsVerification = steerAuthority !== undefined && !steerAuthority.reviewVerification
+        && turnAuthority?.reviewVerification !== undefined;
+    const requested = inheritsVerification
+        ? { ...steerAuthority, reviewVerification: turnAuthority.reviewVerification } : steerAuthority;
     const inheritedInputId = admittedAuthorityInputId ?? admitted?.inputId ?? steer.inputId;
     if (!requested) return { permissionAuthority: turnAuthority, inputId: inheritedInputId };
     const mode = resolveEffectivePermissionMode({
@@ -71,7 +76,7 @@ export function resolveNativeSteerAuthority(
             : steerSource.remoteApprovalMaxScope !== 'off'
     )) return null;
     const sourceAuthority = steerSource ?? turnSource;
-    if (!sourceAuthority || steerSource) return { permissionAuthority: requested, inputId: steer.inputId };
+    if (!sourceAuthority || steerSource) return { permissionAuthority: requested, inputId: inheritsVerification ? inheritedInputId : steer.inputId };
     const permissionAuthority = materializeSessionInputCausalPermissionAuthorityV1({
         ...requested,
         sourceAuthority: { ...sourceAuthority, admittedPermissionCeiling: requested.admittedPermissionCeiling },

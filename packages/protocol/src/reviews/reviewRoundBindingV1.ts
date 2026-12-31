@@ -105,6 +105,7 @@ export function readAdmittedReviewVerificationActionRefusal(
   const recordingStop = actionId === BROWSER_RECORDING_ACTION_IDS_V1.stop;
   if (!('reviewId' in scope) && (recordingStart || recordingStop)) return undefined;
 
+  if (typeof input === 'string') return 'Pass input as valid JSON.';
   const attempt = scope.tryIt;
   const operand = readRecord(input);
   const address = recordingStop ? readRecord(operand.expectedView) : operand;
