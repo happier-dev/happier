@@ -12045,6 +12045,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.earlier.session'
     | 'plugins.triage.tasks.earlier.title'
     | 'plugins.triage.tasks.edit'
+    | 'plugins.triage.tasks.editHowTested'
     | 'plugins.triage.tasks.editNotes'
     | 'plugins.triage.tasks.editShort'
     | 'plugins.triage.tasks.editText'
@@ -12062,6 +12063,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.fields.discussion'
     | 'plugins.triage.tasks.fields.dueDate'
     | 'plugins.triage.tasks.fields.estimate'
+    | 'plugins.triage.tasks.fields.howTested'
     | 'plugins.triage.tasks.fields.labelIds'
     | 'plugins.triage.tasks.fields.parent'
     | 'plugins.triage.tasks.fields.priority'
@@ -24727,6 +24729,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.earlier.session",
   "plugins.triage.tasks.earlier.title",
   "plugins.triage.tasks.edit",
+  "plugins.triage.tasks.editHowTested",
   "plugins.triage.tasks.editNotes",
   "plugins.triage.tasks.editShort",
   "plugins.triage.tasks.editText",
@@ -24744,6 +24747,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.fields.discussion",
   "plugins.triage.tasks.fields.dueDate",
   "plugins.triage.tasks.fields.estimate",
+  "plugins.triage.tasks.fields.howTested",
   "plugins.triage.tasks.fields.labelIds",
   "plugins.triage.tasks.fields.parent",
   "plugins.triage.tasks.fields.priority",
