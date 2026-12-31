@@ -5455,6 +5455,8 @@ describe('WorkflowRunScreen', () => {
         expect(words('workflow-run-reuse-live')).toContain('repeatResult.reuse.readFromChosen');
         await vi.waitFor(() => expect(screen.findByTestId(`${gone}:newest`), screen.getTextContent()).not.toBeNull());
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        // The notice above says what is missing; the foot keeps who gets the result.
+        expect(screen.findByTestId('workflow-run-inputs-reason-text')).toBeNull();
         // A step that stays reads the file, so going on without it is refused and another choice stays open.
         await screen.pressByTestIdAsync(`${gone}:without`);
         expect(words('workflow-run-reuse-needs-file')).toContain('repeatResult.reuse.stepNeedsFile');

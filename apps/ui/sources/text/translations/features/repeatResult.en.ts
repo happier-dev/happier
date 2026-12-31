@@ -102,7 +102,6 @@ export const repeatResult = createRepeatResultTranslations({
         stepNeedsLeftOut: ({ name }) => `${name} needs what a left-out step gives`,
         savedOn: ({ date }) => `Saved on ${date}`,
         chooseFile: 'Choose another file',
-        file: 'File',
         thenAndNow: 'Then and now',
         then: ({ value }) => `Then: ${value}`,
         sameAsThen: 'The same as then',

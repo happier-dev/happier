@@ -110,7 +110,6 @@ export type RepeatResultCopy = Readonly<{
         stepNeedsLeftOut: (params: Readonly<{ name: string }>) => string;
         savedOn: (params: Readonly<{ date: string }>) => string;
         chooseFile: string;
-        file: string;
         thenAndNow: string;
         then: (params: Readonly<{ value: string }>) => string;
         sameAsThen: string;

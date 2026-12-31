@@ -102,7 +102,6 @@ export const repeatResult = createRepeatResultTranslations({
         stepNeedsLeftOut: ({ name }) => `${name}には、省かれる手順の結果が必要です`,
         savedOn: ({ date }) => `${date}に保存`,
         chooseFile: '別のファイルを選ぶ',
-        file: 'ファイル',
         thenAndNow: '当時と今',
         then: ({ value }) => `当時：${value}`,
         sameAsThen: '当時と同じ',

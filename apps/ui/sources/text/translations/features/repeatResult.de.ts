@@ -102,7 +102,6 @@ export const repeatResult = createRepeatResultTranslations({
         stepNeedsLeftOut: ({ name }) => `${name} braucht, was ein weggelassener Schritt liefert`,
         savedOn: ({ date }) => `Gespeichert am ${date}`,
         chooseFile: 'Andere Datei wählen',
-        file: 'Datei',
         thenAndNow: 'Damals und jetzt',
         then: ({ value }) => `Damals: ${value}`,
         sameAsThen: 'Wie damals',

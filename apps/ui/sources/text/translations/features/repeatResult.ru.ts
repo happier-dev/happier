@@ -102,7 +102,6 @@ export const repeatResult = createRepeatResultTranslations({
         stepNeedsLeftOut: ({ name }) => `${name}: нужен результат пропущенного шага`,
         savedOn: ({ date }) => `Сохранён: ${date}`,
         chooseFile: 'Выбрать другой файл',
-        file: 'Файл',
         thenAndNow: 'Тогда и сейчас',
         then: ({ value }) => `Тогда: ${value}`,
         sameAsThen: 'Так же, как тогда',

@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import type { WorkflowRunRepeatAudience, WorkflowRunReuseFile, WorkflowRunReuseReview } from './WorkflowRunComposer';
 import { WorkflowRunReuseChoiceView } from './WorkflowRunReuseChoice';
@@ -83,6 +84,17 @@ it('goes on without a file that is gone, and names the step that still needs it'
     expect(refused.getTextContent()).toContain(t('repeatResult.reuse.stepNeedsFile', { name: 'Compare the costs' }));
     // The choice stays, so another file can still be taken.
     expect(refused.findByTestId('workflow-run-reuse-gone:ads:other')).not.toBeNull();
+});
+
+it('counts every file the newest choice takes, also one that did not change since', async () => {
+    const saved = [['ads', 'ads-november.csv', 5, Date.UTC(2026, 2, 14)], ['shop', 'shop-november.csv', 4, Date.UTC(2026, 2, 3)]] as const;
+    storage.getState().applyArtifacts(saved.map(([id, title, bodyVersion, at]) => ({ id, title, header: { kind: 'table', title }, headerVersion: 1, bodyVersion, seq: 1,
+        createdAt: at, updatedAt: at, isDecrypted: true, storageMode: 'plain' })));
+    const read = { state: 'ready' as const, savedAt: Date.UTC(2026, 2, 3), retry: () => {} };
+    const text = (await render({}, audience, false, { files: saved.map(([artifactId, name]): WorkflowRunReuseFile => ({ key: artifactId, name, accepted: { artifactId, bodyVersion: 4 },
+        reads: [{ sourceKey: '$root', blockId: artifactId }], read, takes: read, replaceable: true, replacement: undefined })) })).getTextContent();
+    expect(text).toContain(t('repeatResult.reuse.fromThen', { count: 2 }));
+    expect(text).toContain(t('repeatResult.reuse.newest', { count: 2 }));
 });
 
 it('lets a file that could not be opened be read again', async () => {

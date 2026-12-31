@@ -102,7 +102,6 @@ export const repeatResult = createRepeatResultTranslations({
         stepNeedsLeftOut: ({ name }) => `${name} necessita el que dona un pas omès`,
         savedOn: ({ date }) => `Desat el ${date}`,
         chooseFile: 'Tria un altre fitxer',
-        file: 'Fitxer',
         thenAndNow: 'Aleshores i ara',
         then: ({ value }) => `Aleshores: ${value}`,
         sameAsThen: 'Igual que aleshores',

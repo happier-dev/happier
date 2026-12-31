@@ -102,7 +102,6 @@ export const repeatResult = createRepeatResultTranslations({
         stepNeedsLeftOut: ({ name }) => `${name}需要被略过步骤的结果`,
         savedOn: ({ date }) => `保存于${date}`,
         chooseFile: '选择其他文件',
-        file: '文件',
         thenAndNow: '当时和现在',
         then: ({ value }) => `当时：${value}`,
         sameAsThen: '和当时一样',

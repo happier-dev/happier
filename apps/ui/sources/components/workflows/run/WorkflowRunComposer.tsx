@@ -947,7 +947,6 @@ export function WorkflowRunComposer(
     ...(machineMissing ? [t('newSession.wizardSection.machine')] : []),
     ...(retained === null && props.startNeedsFolder === true ? [t('newSession.wizardSection.folder')] : []),
     ...(teamTitle === null ? [] : [teamTitle]),
-    ...(fileMissing && startsPrivately ? [t('repeatResult.reuse.file')] : []),
     ...(retained === null && noTestChosen ? [t('workflows.start.tests.atLeastOne')] : []),
   ];
   const missingInput = blocked?.minimumItemsNeeded !== undefined

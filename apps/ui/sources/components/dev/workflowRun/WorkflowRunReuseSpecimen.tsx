@@ -82,7 +82,13 @@ function useSeededFiles(homeId: string, result: boolean): boolean {
     const [ready, setReady] = React.useState(false);
     React.useEffect(() => {
         const files = result ? [...FILES, createResult(homeId)] : [...FILES];
-        storage.getState().applyArtifacts(files);
+        const seed = () => {
+            const { artifacts, applyArtifacts } = storage.getState();
+            if (files.some(file => !artifacts[file.id])) applyArtifacts(files);
+        };
+        seed();
+        // The Account's own inventory answers after this and holds none of them.
+        const unsubscribe = storage.subscribe(seed);
         const stop = installDemoDispatchSlots(async (actionId, _input, _context, options) => {
             if (actionId === 'artifact.access.grants.list') return { ok: true, result: SHARED_SINCE };
             const view = options?.artifactView;
@@ -93,6 +99,7 @@ function useSeededFiles(homeId: string, result: boolean): boolean {
         }, async () => { throw new Error('server_unreachable'); });
         setReady(true);
         return () => {
+            unsubscribe();
             stop();
             for (const file of files) storage.getState().deleteArtifact(file.id);
         };

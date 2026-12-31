@@ -107,7 +107,7 @@ export function WorkflowRunReuseChoiceView(props: ViewProps) {
                     <GoesTo {...props} />
                     <Again review={review} result={row} />
                     <View style={styles.then}>
-                        <TextLinkButton testID="workflow-run-reuse-then" presentation="inline" size="meta" label={t('repeatResult.reuse.seeThen')} onPress={openThen} />
+                        <TextLinkButton testID="workflow-run-reuse-then" presentation="inline" emphasis="semiBold" size="meta" label={t('repeatResult.reuse.seeThen')} onPress={openThen} />
                         <Text variant="meta" style={styles.quiet}>{t('repeatResult.reuse.seeThenRest')}</Text>
                     </View>
                 </>}
@@ -149,13 +149,13 @@ function Files({ review, files, disabled, onReplaceFiles }: ViewProps) {
     const fromThen = { title: t('repeatResult.reuse.fromThen', { count: kept.length }), kept: review.ranAt === null ? undefined : t('repeatResult.reuse.keptOn', { date: savedDay(review.ranAt) }) };
     const title = t('repeatResult.reuse.itsFiles', { count: files.length });
     return <Group testID="workflow-run-reuse-files" title={title}>
-        {newer.length > 0 ? <CorePluginUiPresentationScope>
+        {newer.length > 0 ? <View style={styles.choices}><CorePluginUiPresentationScope>
             <HappierRadioChoiceList presentation="open" theme={pluginTheme} accessibilityLabel={title} testIDPrefix="workflow-run-reuse-files" disabled={disabled}
                 value={newer.some(({ file }) => file.replacement) ? 'newest' : 'then'}
                 onChange={id => onReplaceFiles(newer.map(({ file, by }) => ({ file, by: id === 'newest' ? by : 'then' })))}
-                options={[{ id: 'then', title: fromThen.title, description: fromThen.kept }, { id: 'newest', title: t('repeatResult.reuse.newest', { count: newer.length }),
+                options={[{ id: 'then', title: fromThen.title, description: fromThen.kept }, { id: 'newest', title: t('repeatResult.reuse.newest', { count: kept.length }),
                     description: newer.map(({ by }) => t('repeatResult.reuse.savedAgain', { name: by.title, date: savedDay(by.savedAt) })).join(' · ') }]} />
-        </CorePluginUiPresentationScope> : kept.length === 0 ? null : <Fact icon="file-text" title={joinList(kept.map(({ name }) => name))}
+        </CorePluginUiPresentationScope></View> : kept.length === 0 ? null : <Fact icon="file-text" title={joinList(kept.map(({ name }) => name))}
             body={[fromThen.title, fromThen.kept].filter(Boolean).join(' · ')} />}
         {shown.filter(({ file }) => file.read?.state === 'gone').map(({ file, name, newest }) => <GoneFile key={file.key} file={file} name={name} newest={newest} saved={saved} disabled={disabled} onReplaceFiles={onReplaceFiles} />)}
         {shown.map(({ file, name }) => file.replacement !== null && file.takes?.state === 'failed' ? <Refusal key={file.key} testID="workflow-run-reuse-file-failed">
@@ -235,7 +235,7 @@ function Again({ review, result }: Readonly<{ review: WorkflowRunReuseReview; re
         </Group> : null}
         {omitted.length + people.length === 0 ? null : <Group testID="workflow-run-reuse-left-out" title={t('repeatResult.reuse.notAgain')}>
             {people.map(person => <Fact key={person.key} out title={person.displayName} body={t('repeatResult.reuse.gotLater')}
-                {...(person.avatar ? { mark: <Avatar id={person.avatar.id} imageUrl={person.avatar.imageUrl} size={28} /> } : { icon: 'users' as const })} />)}
+                {...(person.avatar ? { mark: <Avatar id={person.avatar.id} imageUrl={person.avatar.imageUrl} size={28} monochrome /> } : { icon: 'users' as const })} />)}
             {omitted.map((block, index) => <Fact key={index} icon="minus-circle" title={block.name} out />)}
             {sending === 0 ? null : <Text variant="meta" style={styles.quiet}>{t('repeatResult.reuse.notAgainBody', { count: sending })}</Text>}
         </Group>}
@@ -305,7 +305,7 @@ function Fact(props: Readonly<({ icon: React.ComponentProps<typeof Icon>['name']
         <View style={[styles.mark, props.dashed ? styles.dashed : null]}>{props.icon === undefined ? props.mark : <Icon name={props.icon} size={18} color={theme.colors.text.secondary} />}</View>
         <View style={styles.words}>
             <Text variant="label">{props.title}</Text>
-            {props.body ? <Text variant="meta" style={styles.quiet}>{props.body}</Text> : null}
+            {props.body ? <Text variant="body" style={styles.quiet}>{props.body}</Text> : null}
         </View>
     </View>;
 }
@@ -317,17 +317,18 @@ const styles = StyleSheet.create(theme => ({
     groups: { gap: theme.space.s16 },
     groupsBeside: { flex: 1, minWidth: 0, gap: theme.space.s16 },
     group: { gap: theme.space.s4 },
+    choices: { marginTop: theme.space.s8 },
     face: { position: 'absolute', right: -10, bottom: -8, borderRadius: 18, borderWidth: 2, borderColor: theme.colors.surface.base, backgroundColor: theme.colors.surface.base },
     quiet: { color: theme.colors.text.secondary },
     // Its fill reaches past the text's edge, so the mark lines up with the words above it.
-    fact: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minHeight: 52, paddingVertical: 7, paddingHorizontal: 10, marginHorizontal: -10, borderRadius: 10 },
+    fact: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minHeight: 52, padding: 10, marginHorizontal: -10, borderRadius: 10 },
     filled: { backgroundColor: theme.colors.surface.selected },
     out: { opacity: 0.62 },
     mark: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
     dashed: { borderRadius: 14, borderWidth: 1.5, borderStyle: 'dashed', borderColor: theme.colors.text.tertiary },
     words: { flex: 1, minWidth: 0 },
     then: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 4 },
-    goneFile: { gap: theme.space.s4 },
+    goneFile: { gap: theme.space.s12 },
     gone: { flexDirection: 'row', gap: theme.space.s8, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, backgroundColor: theme.colors.surface.inset },
     goneMark: { height: 20, justifyContent: 'center' },
     goneWords: { flex: 1, minWidth: 0 },
