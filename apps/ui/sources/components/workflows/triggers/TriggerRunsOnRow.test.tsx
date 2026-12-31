@@ -104,12 +104,12 @@ describe('trigger Runs on', () => {
     });
     describe('the choices a schedule on a lent computer was saved with', () => {
         const settingsLine = 'kept-trigger-saved-older';
-        async function renderKeptSchedule(options: Readonly<{ savedAt?: number; roleChanged?: boolean }>) {
+        async function renderKeptSchedule(options: Parameters<typeof keptSchedule>[0]) {
             return renderScreen(keptSchedule(options));
         }
-        function keptSchedule(options: Readonly<{ savedAt?: number; roleChanged?: boolean; revision?: number }>) {
+        function keptSchedule(options: Readonly<{ savedAt?: number; roleChanged?: boolean; revision?: number; startEnded?: boolean }>) {
             if (!home) throw new Error('Expected a bound Home');
-            const shared = createMachineFixture({ id: 'studio', accessClass: 'full', access: {
+            const shared = createMachineFixture({ id: 'studio', accessClass: options.startEnded ? 'restricted' : 'full', access: {
                 custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready',
             } });
@@ -118,6 +118,7 @@ describe('trigger Runs on', () => {
             const now = Date.now();
             const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'harbor', revision: options.revision ?? 6, enabled: true, health: 'available',
                 project, placements: [project], ...(options.roleChanged ? { armedRolesOutdated: true } : {}),
+                ...(options.startEnded ? { scheduleHolds: [{ triggerId: 'timer', reason: 'machine_restricted' }] } : {}),
                 context: { executionTarget: { kind: 'session' }, armedWorkflow: { bodyVersions: {},
                     holder: { kind: 'computer', accountId: 'machine-owner', machineId: shared.id, installationId: 'there' },
                     ...(options.savedAt === undefined ? {} : { savedWorkSettings: { savedAt: options.savedAt, privateSettings: { member: { coordinationHelperQuietReport: { afterMinutes: 2 } } } } }) } },
@@ -156,6 +157,16 @@ describe('trigger Runs on', () => {
             expect(shown).toContain(t('workflows.triggers.custody.roleChanged'));
             expect(shown).toContain(t('common.save'));
             expect(shown).not.toContain(t('workflows.triggers.custody.updateWorkSettings'));
+        });
+        it.each([Date.now(), undefined])('asks for a Save once its Restricted computer has no start for it (choices saved: %s)', async savedAt => {
+            const screen = await renderKeptSchedule({ savedAt, startEnded: true });
+            const shown = words(screen, settingsLine);
+            expect(shown).toContain(t('workflows.triggers.custody.refusals.rearmRequired'));
+            expect(shown).toContain(t('common.save'));
+            expect(shown).not.toContain(t('workflows.triggers.custody.updateWorkSettings'));
+            // The press reaches the save; this Home serves no Workflow, so it is refused and says why.
+            await screen.pressByTestIdAsync(`${settingsLine}-action`);
+            await vi.waitFor(() => expect(words(screen, settingsLine)).not.toBe(shown));
         });
         it('asks for nothing while no choices are kept', async () => {
             const screen = await renderKeptSchedule({});

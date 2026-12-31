@@ -293,7 +293,7 @@ function usePresetCustody(props: Readonly<{
   /** The saved start holds an older version of the Workflow, or of one inside it. */
   outdated?: boolean;
   /** The saved set, whose copy on another person's computer may hold older AI accounts than the person has now. */
-  kept?: Parameters<typeof readKeptAccountsStateV1>[0] & Pick<WorkflowTriggerSetV1, 'armedRolesOutdated' | 'triggers'>;
+  kept?: Parameters<typeof readKeptAccountsStateV1>[0] & Pick<WorkflowTriggerSetV1, 'armedRolesOutdated' | 'triggers' | 'scheduleHolds'>;
   /** The saved set while nothing about it is being edited: when nothing holds its start, it can be saved here as it is. */
   unchangedSet?: WorkflowTriggerSetV1;
   /** Every trigger in the set is off, so a save withdraws the arm instead of requesting one. */
@@ -329,13 +329,15 @@ function usePresetCustody(props: Readonly<{
     && kind !== 'hosted-unavailable' && (kind !== 'hosted-workflow' || hostedWorkflowCustody.choice === 'on') ? props.unchangedSet : undefined;
   const appRequired = readInstalledBrokerClient() === null && (props.unchangedSet ?? props.kept)?.context?.armedWorkflow?.holder?.kind === 'broker';
   const roleChanged = props.kept?.armedRolesOutdated === true && !props.off;
-  const isOlder = roleChanged || props.outdated === true && !props.off;
-  const olderSet = isOlder && (roleChanged || !appRequired) ? props.unchangedSet : undefined;
   const armed = props.kept?.context?.armedWorkflow;
   const keptSchedule = !props.off && armed?.holder?.kind === 'computer'
     && props.kept?.triggers?.some(trigger => trigger.kind === 'schedule' && trigger.enabled);
+  // The Home no longer has the start this schedule was saved with, so a Restricted computer can't run it until it is saved again.
+  const startEnded = keptSchedule === true && props.kept?.scheduleHolds?.some(hold => hold.reason === 'machine_restricted') === true;
+  const isOlder = roleChanged || startEnded || props.outdated === true && !props.off;
+  const olderSet = isOlder && (roleChanged || startEnded || !appRequired) ? props.unchangedSet : undefined;
   const savedWorkSettings = keptSchedule ? armed?.savedWorkSettings : undefined;
-  const settingsSet = savedWorkSettings ? props.unchangedSet : undefined;
+  const settingsSet = savedWorkSettings || startEnded ? props.unchangedSet : undefined;
   const unheld = useSaveUnheldTrigger(unheldSet ?? olderSet ?? settingsSet, accountLifetime, !!settingsSet);
   const ownScope = props.kept?.context?.armedWorkflow?.ownAgents?.length ? scope : null;
   const readOwnAgents = () => ownScope ? getAcpCatalogSnapshot(ownScope)?.data?.definitions : undefined;
@@ -377,8 +379,8 @@ function usePresetCustody(props: Readonly<{
     const workSettings = savedWorkSettings ? t('workflows.triggers.custody.savedWorkSettings', { date: formatSavedDay(savedWorkSettings.savedAt) }) : undefined;
     // An older Role or Workflow asks for a Save, and that Save renews the choices too, so it stays the one action.
     const savedOlder: Pick<TriggerCustody, 'savedOlder'> = isOlder ? { savedOlder: {
-      notice: [t(`workflows.triggers.custody.${roleChanged ? 'roleChanged' : 'olderVersion'}`),
-        ...(!roleChanged && appRequired ? [t('workflows.triggers.custody.refusals.installedAppRequired')] : []),
+      notice: [t(`workflows.triggers.custody.${roleChanged ? 'roleChanged' : startEnded ? 'refusals.rearmRequired' : 'olderVersion'}`),
+        ...(!roleChanged && !startEnded && appRequired ? [t('workflows.triggers.custody.refusals.installedAppRequired')] : []),
         ...(workSettings ? [workSettings] : []), ...(unheld.problem ? [unheld.problem] : [])].join('\n'),
       ...(olderSet ? { action: { label: t('common.save'), busy: unheld.saving, disabled: unheld.saving, onPress: () => { void unheld.save(); } } } : {}),
     } } : workSettings ? { savedOlder: {

@@ -64,6 +64,7 @@ import {
 } from '@happier-dev/protocol/automations/automationApiV3';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { AutomationValidationError } from "./automationValidation";
+import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createAccountTokenForTests } from "@/testkit/lightSqliteHarness";
@@ -522,6 +523,7 @@ describe("automationClaimService (integration)", () => {
         const runKeyCensus = encrypted ? await inTx(tx => readWorkflowRunRecipientCensusInTx(tx, {
             actorAccountId: accountId, runId: randomUUID(),
         })) : null;
+        let material = encrypted && writePolicy && runKeyCensus ? { encryption: encrypted.cliEncryption, writePolicy, runKeyCensus } : null;
         const prepareSave = async (templateVersion: number, keepStartContent: boolean, prompt: string, startPrompt: string) => {
             const source = createAutomationWorkflowRecipeFixture({ templateVersion, directory: "/repo", prompt });
             if (source.workflow.t !== "plain") throw new Error("Expected the Save source definition");
@@ -536,15 +538,15 @@ describe("automationClaimService (integration)", () => {
                     signIns: { accounts: [], defaultsByAgentTargetKey: {}, startContent },
                 },
             };
-            const grant = encrypted && runKeyCensus
+            const grant = material
                 ? await prepareAutomationKeptStartGrantV1({ ...input, mode: "e2ee",
                     computer: { ...computer, installationXWingPublicKey: encodeBase64(recipient.publicKey, "base64url") },
-                    contentRoot: encrypted.cliEncryption.contentRoot, runKeyCensus, randomBytes: tweetnacl.randomBytes,
+                    contentRoot: material.encryption.contentRoot, runKeyCensus: material.runKeyCensus, randomBytes: tweetnacl.randomBytes,
                 })
                 : await prepareAutomationKeptStartGrantV1({ ...input, mode: "plain", computer });
-            const recipe = encrypted && writePolicy ? { ...source, workflow: { t: "encrypted" as const, c: sealAccountScopedBlobCiphertext({
-                kind: "automation_template_payload", writePolicy,
-                material: encrypted.cliEncryption, payload: definition, randomBytes: tweetnacl.randomBytes,
+            const recipe = material ? { ...source, workflow: { t: "encrypted" as const, c: sealAccountScopedBlobCiphertext({
+                kind: "automation_template_payload", writePolicy: material.writePolicy,
+                material: material.encryption, payload: definition, randomBytes: tweetnacl.randomBytes,
             }) } } : source;
             return { grant, recipe, definition, startContent };
         };
@@ -636,8 +638,10 @@ describe("automationClaimService (integration)", () => {
                     expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.id } }))
                         .toMatchObject({ state: "queued" });
 
+                    const recoverySecret = tweetnacl.randomBytes(32);
+                    const content = tweetnacl.box.keyPair();
                     if (journey === "enable encryption") {
-                        const next = createSignedAccountContentBinding();
+                        const next = createSignedAccountContentBinding(content.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret));
                         const binding = verifyAccountContentKeyBindingForAccountPublicKey({
                             accountPublicKeyHex: next.publicKey, contentPublicKey: next.contentPublicKey,
                             contentPublicKeySignature: next.contentPublicKeySig,
@@ -662,16 +666,40 @@ describe("automationClaimService (integration)", () => {
                     expect(after.statusCode, after.body).toBe(404);
                     expect(after.json()).toEqual({ error: "automation_trigger_recipient_unavailable" });
 
-                    if (journey === "sign out everywhere") {
-                        const fresh = await prepareSave(2, false, "New Workflow definition", "New saved start");
-                        await updateAutomation({ accountId, automationId, expectedTemplateVersion: 1,
-                            input: { restrictedArmingGrant: fresh.grant, executionRecipe: fresh.recipe } });
-                        expect(await readSavedGrant()).toMatchObject({ armingGrantId: fresh.grant.armingGrantId });
-                        const restored = await readRecipient();
-                        expect(restored.statusCode, restored.body).toBe(200);
-                        expect(restored.json()).toMatchObject({ armingGrantId: fresh.grant.armingGrantId });
-                        await queue(secondTrigger);
+                    const readHolds = async () => {
+                        const detail = await app.inject({
+                            method: "GET", url: `/v3/automations/${automationId}`, headers: { "x-test-user-id": accountId },
+                        });
+                        expect(detail.statusCode, detail.body).toBe(200);
+                        return (detail.json() as { scheduleHolds?: readonly { reason: string }[] }).scheduleHolds?.map(hold => hold.reason) ?? [];
+                    };
+                    // A Home that switches encryption converts the stored Workflow with it; only the start is gone here.
+                    if (journey === "sign out everywhere") expect(new Set(await readHolds())).toEqual(new Set(["machine_restricted"]));
+                    if (journey === "enable encryption") {
+                        await enrollE2eeFixtureAccount(accountId, recoverySecret);
+                        const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { accountScopedWriteV2At: true } });
+                        material = {
+                            encryption: { type: "dataKey", publicKey: content.publicKey, machineKey: content.secretKey,
+                                contentRoot: deriveAccountContentRootV2(recoverySecret) },
+                            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
+                            runKeyCensus: await inTx(tx => readWorkflowRunRecipientCensusInTx(tx, { actorAccountId: accountId, runId: randomUUID() })),
+                        };
                     }
+                    // Saved again with the sign-in and the encryption the person has now, it runs again.
+                    const fresh = await prepareSave(2, false, "New Workflow definition", "New saved start");
+                    await updateAutomation({ accountId, automationId, expectedTemplateVersion: 1,
+                        input: { restrictedArmingGrant: fresh.grant, executionRecipe: fresh.recipe } });
+                    expect(await readSavedGrant()).toMatchObject({ armingGrantId: fresh.grant.armingGrantId,
+                        keptMaterial: { mode: "e2ee" } });
+                    const restored = await readRecipient();
+                    expect(restored.statusCode, restored.body).toBe(200);
+                    expect(restored.json()).toMatchObject({ armingGrantId: fresh.grant.armingGrantId });
+                    expect(await readHolds()).not.toContain("machine_restricted");
+                    await queue(secondTrigger);
+                    await wake();
+                    const claimed = await claim();
+                    expect(claimed.statusCode, claimed.body).toBe(200);
+                    expect(claimed.json()).toMatchObject({ run: { attempt: 1 }, keptStart: { armingGrantId: fresh.grant.armingGrantId } });
                     return;
                 }
                 const move = await app.inject({

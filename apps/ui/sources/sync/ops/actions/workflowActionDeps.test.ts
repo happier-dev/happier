@@ -3522,6 +3522,30 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); }
     });
 
+    it('sends a new start with every Save of an encrypted Account\'s schedule on a Restricted Machine', async () => {
+        const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true, custodyAccessClass: 'restricted' });
+        try {
+            const added = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
+            expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+            const { set: { automationId, revision }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            // Turning encryption on ends the start the Home held; the schedule stays as it was saved.
+            h.automationRows.set(automationId, { ...h.automationRows.get(automationId)!,
+                scheduleHolds: [{ triggerId: AutomationTriggerIdSchema.parse(triggerId), reason: 'machine_restricted' }] });
+            const saved = await h.execute('workflow.trigger.update', { automationId, expectedRevision: revision, patch: { enabled: true } }, h.context);
+            expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+            const grants = runtimeFetch.mock.calls.flatMap(([url, init]) => new URL(String(url)).pathname.startsWith('/v3/automations')
+                && init?.method && ['POST', 'PUT'].includes(init.method) ? [JSON.parse(String(init.body))?.restrictedArmingGrant].filter(Boolean) : []);
+            expect(h.automationWrites).toEqual([`create:${automationId}`, `reconcile:${automationId}`]);
+            expect(grants).toEqual([
+                expect.objectContaining({ automationId, machineId: 'machine-a', templateVersion: revision }),
+                expect.objectContaining({ automationId, machineId: 'machine-a', templateVersion: revision + 1 }),
+            ]);
+            expect(grants[1].armingGrantId).not.toBe(grants[0].armingGrantId);
+            expect(machineRpc).not.toHaveBeenCalled();
+        } finally { h.account.dispose(); }
+    });
+
     it('refuses to send or save a kept schedule when Home names another X-Wing key', async () => {
         const previousState = storage.getState();
         const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true, namesAnotherXWingKey: true });
