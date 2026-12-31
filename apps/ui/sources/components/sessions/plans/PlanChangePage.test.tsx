@@ -74,6 +74,24 @@ it('opens the newest revision from the saved job address with only the new reque
     expect(home.batches).toHaveLength(1);
 });
 
+it('keeps reading while its Session is not there, and leads back when the Session is gone', async () => {
+    const readSession = vi.fn(async () => Response.json({ error: 'Session not found' }, { status: 404 }));
+    const home = await mountPlanSaveHome({ versioned: true, readSession, readMessages: () => new Promise<Response>(() => {}) });
+    const serverId = home.offer.serverId!;
+    const page = await renderScreen(<PlanChangePage sessionId="not-loaded" serverId={serverId} source={SOURCE} />);
+    expect(page.findByTestId('plan-change-page')).toBeTruthy();
+    expect(page.getTextContent()).not.toContain(t('session.planOutput.changesUnavailable'));
+    await page.unmount();
+
+    storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, accessLevel: 'edit', agentState: null })]);
+    const { WorkspaceRouteBody } = await import('@/app/(app)/session/[id]/plan-change');
+    router.current!.module.router.setParams({ id: 'lead', serverId, from: SOURCE.kind, plan: SOURCE.id });
+    const screen = await renderScreen(<WorkspaceRouteBody />);
+    expect(screen.findByTestId('plan-change-page')).toBeTruthy();
+    await act(async () => { storage.getState().deleteSession('lead', serverId); });
+    await vi.waitFor(() => expect(screen.findByTestId('session-invalid-link')).toBeTruthy());
+});
+
 it.each(['none', 'transcript', 'metadata'] as const)('reads the newest offer through a cold teammate link (retry: %s)', async retry => {
     let fail = retry === 'transcript';
     let deferSession = false;

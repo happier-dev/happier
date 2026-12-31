@@ -47,8 +47,8 @@ export function PlanChangePage(props: PlanChangePageProps) {
 }
 
 function PlanChangeReading({ sessionId, serverId }: PlanChangePageProps) {
-    const machineId = useSessionSelector(sessionId, serverId, session => readSessionOwnerMetadataView(session)?.machineId ?? null);
-    const agentId = useSessionSelector(sessionId, serverId, session => readSessionPresentationAgentId(session));
+    const machineId = useSessionSelector(sessionId, serverId, session => (session ? readSessionOwnerMetadataView(session)?.machineId : null) ?? null);
+    const agentId = useSessionSelector(sessionId, serverId, session => session ? readSessionPresentationAgentId(session) : null);
     const cloudCopyLeftAt = useSessionSelector(sessionId, serverId, session => session?.cloudCopyLeftAt);
     return <ExternalTranscriptLoadIssueBanner sessionId={sessionId} serverId={serverId} machineId={machineId}
         agentId={agentId} cloudCopyLeftAt={cloudCopyLeftAt} fallback={<ActivitySpinner size="small" />} />;
