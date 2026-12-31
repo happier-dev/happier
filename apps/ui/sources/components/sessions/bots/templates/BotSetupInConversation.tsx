@@ -13,7 +13,7 @@ const BotSetupBody = React.lazy(() => import('./BotSetupInConversationBody'));
 
 type Address = Readonly<{ sessionId: string; serverId: string | null }>;
 /** Only its owner sets a Bot up. */
-const readOwnedBotMetadata = (session: Session | null) =>
+export const readOwnedBotMetadata = (session: Session | null) =>
     session && readSessionBotV1(session.metadata?.bot)?.kind === 'bot' && isSessionAccessOwner(session.access, session.accessLevel)
         ? readSessionOwnerMetadataView(session) : null;
 

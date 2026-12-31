@@ -18,7 +18,7 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { BotTemplateFinishSetup, type BotFinishSetupState } from './BotTemplateFinishSetup';
-import { isBotSetupStep, isDeferredSetupItem, nameSetupStep, setupStepAction, setupStepKey, type BotSetupStep } from './botSetupStepWords';
+import { askForSetupStep, isBotSetupStep, isDeferredSetupItem, nameSetupStep, setupStepAction, setupStepKey, type BotSetupStep } from './botSetupStepWords';
 import { ClockFace } from './BotTemplatePictures';
 import { automationWords } from './BotTemplatePreview';
 import { SetupNeedMark } from './SetupNeedMark';
@@ -56,12 +56,12 @@ function BotSetupView({ state, working, asked, onAsked, sessionId, serverId }: B
             <View testID="bot-setup" style={[styles.column, columnStyle]}>
                 {done.map(step => <DoneLine key={setupStepKey(step)} step={step} />)}
                 {!card && later.length > 0 && laterCount > 1 ? (
-                    <QuestionLine testID="bot-setup-later-all" icon="clock"
+                    <QuestionLine testID="bot-setup-later-all" icon="circle"
                         action={{ testID: 'bot-setup-see-them', label: t('botTemplates.setupSeeThem'), onPress: seeThem }}>
                         {t('botTemplates.setupThingsForLater', { count: laterCount })}
                     </QuestionLine>
                 ) : later.map(step => (
-                    <QuestionLine key={setupStepKey(step)} testID={`bot-setup-later:${setupStepKey(step)}`} icon="clock"
+                    <QuestionLine key={setupStepKey(step)} testID={`bot-setup-later:${setupStepKey(step)}`} icon="circle"
                         action={mayAsk(step) ? { testID: `bot-setup-take-up:${setupStepKey(step)}`, label: t('tools.askUserQuestion.doItNow'),
                             onPress: () => setTakenUp(setupStepKey(step)) } : undefined}>
                         {`${t('tools.askUserQuestion.forLater')}: ${nameSetupStep(step)}`}
@@ -78,16 +78,16 @@ function DoneLine({ step }: Readonly<{ step: BotSetupStep }>) {
     const testID = `bot-setup-done:${setupStepKey(step)}`;
     if (step.kind === 'starterAutomation') {
         return (
-            <QuestionLine testID={testID} icon="clock"
+            <QuestionLine testID={testID} icon="check-circle"
                 action={step.open ? { testID: `bot-setup-open:${setupStepKey(step)}`, label: t('common.open'), onPress: step.open } : undefined}>
                 {`${nameSetupStep(step)}: `}
                 <QuestionLineLead>{firstTime(step) ?? t('common.on')}</QuestionLineLead>
             </QuestionLine>
         );
     }
-    const name = nameSetupStep(step);
-    const [before = '', after = ''] = t('botTemplates.setupCanUseNow', { name }).split(name);
-    return <QuestionLine testID={testID} icon="check">{before}<QuestionLineLead>{name}</QuestionLineLead>{after}</QuestionLine>;
+    return <QuestionLine testID={testID} icon="check-circle">
+        {`${nameSetupStep(step)}: `}<QuestionLineLead>{t('botTemplates.setupCanUseNow')}</QuestionLineLead>
+    </QuestionLine>;
 }
 
 const firstDate = (step: Starter) => typeof step.nextRunAt === 'number'
@@ -141,14 +141,16 @@ function Heading(props: Readonly<{ children: React.ReactNode }>) {
 function ConnectionBody({ step }: Readonly<{ step: Connection }>) {
     return (
         <>
-            <Heading>{t('botTemplates.setupCanUse', { name: step.need.name })}</Heading>
-            <Text style={styles.body}>{step.need.purpose}</Text>
-            {step.need.skipConsequence ? (
-                <View style={styles.without}>
-                    <SetupNeedMark kind={step.kind} serviceId={step.kind === 'account' ? step.need.serviceId : undefined} size="column" />
-                    <Text style={styles.withoutText}>{step.need.skipConsequence}</Text>
+            <Heading>{askForSetupStep(step)}</Heading>
+            <View style={styles.need}>
+                <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" aria-hidden style={styles.needMark}>
+                    <SetupNeedMark kind={step.kind} serviceId={step.kind === 'account' ? step.need.serviceId : undefined} size="page" />
                 </View>
-            ) : null}
+                <Text style={styles.needText}>
+                    {step.need.purpose}
+                    {step.need.skipConsequence ? <Text style={styles.needQuiet}>{` ${step.need.skipConsequence}`}</Text> : null}
+                </Text>
+            </View>
         </>
     );
 }
@@ -163,7 +165,7 @@ function StarterBody({ step }: Readonly<{ step: Starter }>) {
     const date = firstDate(step);
     return (
         <>
-            <Heading>{words.title}</Heading>
+            <Heading>{askForSetupStep(step)}</Heading>
             <View style={styles.starter}>
                 <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" aria-hidden>
                     {time ? <ClockFace time={time} size={clockPx} /> : <Icon name={step.schedule ? 'clock' : 'lightning'} size={clockPx / 2} color={theme.colors.text.primary} />}
@@ -180,13 +182,15 @@ function StarterBody({ step }: Readonly<{ step: Starter }>) {
 }
 
 const styles = StyleSheet.create((theme) => ({
-    frame: { alignItems: 'center', width: '100%', paddingHorizontal: theme.space.s16 },
-    column: { width: '100%', paddingVertical: theme.space.s8, gap: theme.space.s8 },
+    frame: { alignItems: 'center', width: '100%' },
+    column: { width: '100%', paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8, gap: theme.space.s8 },
     card: { paddingBottom: { xs: theme.space.s12, md: theme.space.s14 } },
     heading: { ...Typography.variant('heading', 'semiBold'), color: theme.colors.text.primary, marginBottom: theme.space.s4 },
-    body: { ...Typography.variant('body'), color: theme.colors.text.primary },
-    without: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8, marginTop: theme.space.s12 },
-    withoutText: { ...Typography.variant('body'), color: theme.colors.text.secondary, flex: 1, minWidth: 0 },
+    need: { flexDirection: 'row', alignItems: { xs: 'flex-start', md: 'center' }, gap: theme.space.s14, marginTop: theme.space.s8 },
+    // The mark's drawing, not its box, starts on the card's text edge.
+    needMark: { width: 36, alignItems: 'center' },
+    needText: { ...Typography.variant('body'), color: theme.colors.text.primary, flex: 1, minWidth: 0 },
+    needQuiet: { ...Typography.variant('body'), color: theme.colors.text.secondary },
     starter: {
         flexDirection: 'row',
         alignItems: { xs: 'flex-start', md: 'center' },
@@ -198,6 +202,6 @@ const styles = StyleSheet.create((theme) => ({
     starterQuiet: { ...Typography.variant('reading'), color: theme.colors.text.secondary },
     failure: { ...Typography.variant('body'), color: theme.colors.text.secondary, marginTop: theme.space.s12 },
     // The first button's words stand on the card's text edge.
-    foot: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, marginTop: theme.space.s14, marginLeft: -theme.space.s8 },
+    foot: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, marginTop: theme.space.s14, marginLeft: -theme.space.s14 },
     grow: { flex: 1 },
 }));

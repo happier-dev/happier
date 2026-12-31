@@ -4,6 +4,7 @@ import * as React from 'react';
 import type { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Platform } from 'react-native';
 
+import { BotForLaterInHead } from '@/components/sessions/bots/templates/BotForLaterInHead';
 import { SessionWorkUsedInHead } from '@/components/sessions/stayInCharge/SessionWorkUsedInHead';
 import { SessionHeaderActionMenu } from '@/components/sessions/actions/SessionHeaderActionMenu';
 import { resolvePluginSessionHeaderActionPresentations } from '@/components/sessions/actions/pluginHeaderActions';
@@ -479,6 +480,7 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         agentId,
         rightElement: (
             <SessionHeaderActionsRow>
+                {bot ? <BotForLaterInHead sessionId={input.sessionId} serverId={session.serverId ?? null} onPress={openSessionInfo} /> : null}
                 <PendingNavigationPill address={normalizeSessionAddress(session.serverId, input.sessionId)} presentation="header" />
                 <SessionHeaderExternalAgentStatus
                     sessionId={input.sessionId}

@@ -15,6 +15,8 @@ import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transc
 import { ChatListFooterWithKeyboardInset } from '@/components/sessions/transcript/ChatListFrameSlots';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { resolveSessionViewHeaderProps } from '@/components/sessions/shell/view/resolveSessionViewHeaderProps';
+import { BotForLaterInHead } from './BotForLaterInHead';
 import { BotForLaterSection } from './BotForLaterSection';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -120,6 +122,22 @@ describe('a new Bot asks for what it needs', () => {
         expect(page.findByTestId(`bot-for-later:starterAutomation:${bot.starterKey}`)).not.toBeNull();
         expect(page.findByTestId('bot-for-later:account:github')).toBeNull();
         await page.unmount();
+
+        // The window's head leads to the same list, and says nothing once nothing waits there.
+        const navigate = vi.fn();
+        const head = resolveSessionViewHeaderProps({ isDataReady: true, session: storage.getState().sessions[sessionId]!, sessionId,
+            sessionInfoHref: '/bot-info', sessionRunsHref: '', sessionAutomationsHref: '', paneScopeId: sessionId,
+            sessionExecutionRunsSupported: false, showAutomations: false, shouldShowSubagentsButton: false, browserMenuEntryAvailable: false,
+            navigateWithBlurOnWeb: action => action(), handleHeaderExtraItemSelect: () => false, router: { push: vi.fn(), navigate },
+            actionIconColor: '#000', headerTintColor: '#000', statusErrorColor: '#f00', externalSessionRuntime: null });
+        const actions = React.Children.toArray((head.rightElement as React.ReactElement<{ children?: React.ReactNode }>).props.children);
+        const inHead = await renderScreen(<>{actions.filter(child => React.isValidElement(child) && child.type === BotForLaterInHead)}</>);
+        await vi.waitFor(() => expect(inHead.findByTestId('bot-for-later-in-head')).not.toBeNull());
+        await inHead.pressByTestIdAsync('bot-for-later-in-head');
+        expect(navigate).toHaveBeenCalledWith('/bot-info', expect.anything());
+        await act(async () => bot.put([], connected));
+        expect(inHead.findByTestId('bot-for-later-in-head')).toBeNull();
+        await inHead.unmount();
     });
 
     it('says why the morning work could not be turned on, and folds once it is on', async () => {

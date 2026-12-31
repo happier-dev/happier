@@ -192,8 +192,9 @@ describe('W56-C root preload graph detachment and targeted admission reuse cost 
         expect(reachable.has('sources/components/sessions/bots/templates/BotSetupInConversationBody.tsx')).toBe(false);
     });
 
-    it('keeps Bot template setup out of the shared transcript footer until an eligible conversation shows it', () => {
-        const reachable = walkReachable(['sources/components/sessions/transcript/ChatListFrameSlots.tsx']);
+    it('keeps Bot template setup out of the shared transcript footer and head until an eligible conversation shows it', () => {
+        const reachable = walkReachable(['sources/components/sessions/transcript/ChatListFrameSlots.tsx',
+            'sources/components/sessions/bots/templates/BotForLaterInHead.tsx']);
         expect(reachable.has('sources/components/sessions/bots/templates/BotTemplateFinishSetup.tsx')).toBe(false);
         expect(reachable.has('sources/components/sessions/bots/templates/BotSetupInConversationBody.tsx')).toBe(false);
     });

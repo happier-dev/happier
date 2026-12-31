@@ -510,6 +510,10 @@ const styles = StyleSheet.create((theme) => ({
     submitButtonTextQuiet: {
         color: theme.colors.text.primary,
     },
+    laterButtonText: {
+        ...Typography.variant('label', 'medium'),
+        color: theme.colors.text.secondary,
+    },
     submittedContainer: {
         gap: theme.space.s8,
     },
@@ -1143,7 +1147,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     if (putOff && isRunning) {
         return (
             <ToolSectionView>
-                <QuestionLine testID="ask-user-question.for-later" icon="clock"
+                <QuestionLine testID="ask-user-question.for-later" icon="circle"
                     action={canApprovePermissions ? { testID: 'ask-user-question.take-up', label: t('tools.askUserQuestion.doItNow'), onPress: () => setTakenUp(true) } : undefined}>
                     {`${t('tools.askUserQuestion.forLater')}: ${questions.map(question => question.header ?? question.question).join(' · ')}`}
                 </QuestionLine>
@@ -1469,7 +1473,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 accessibilityLabel={t('tools.askUserQuestion.later')} accessibilityState={{ disabled: answerOff, busy: isSubmitting }}
                 style={[styles.submitButton, styles.dismissButton, answerOff && styles.submitButtonDisabled]}
                 onPress={() => { void handleLater(); }} disabled={answerOff} activeOpacity={0.7}>
-                <Text style={[styles.submitButtonText, styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.later')}</Text>
+                <Text style={styles.laterButtonText}>{t('tools.askUserQuestion.later')}</Text>
             </PermissionDecisionButton>
         </ForSessionOwner>
     ) : dismissAction;

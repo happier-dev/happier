@@ -16,11 +16,20 @@ export const setupStepKey = (step: BotSetupStep) => `${step.kind}:${step.key}`;
 
 export const nameSetupStep = (step: BotSetupStep) => step.kind === 'starterAutomation' ? automationWords(step.need).title : step.need.name;
 
+/** What the card asks. A product is asked for by its name; "Messaging channel" or "Your package manager" describes one, so it leads. */
+export function askForSetupStep(step: BotSetupStep): string {
+    const name = nameSetupStep(step);
+    if (step.kind === 'starterAutomation') return t('botTemplates.setupTurnOnNamed', { name });
+    return t(step.kind === 'software' || step.kind === 'channel' ? 'botTemplates.setupCanUseDescribed' : 'botTemplates.setupCanUse', { name });
+}
+
 /** What the person can do about it. */
 export function setupStepAction(step: BotSetupStep, place: 'card' | 'list'): string {
     if (step.kind === 'starterAutomation') return t('common.open');
     const install = step.kind === 'software';
-    if (place === 'list') return t(install ? 'common.install' : 'settingsAccount.connect');
+    // Several kinds to choose from have no one name to connect.
+    const described = step.kind === 'channel' && step.need.providerKinds.length > 1;
+    if (place === 'list' || described) return t(install ? 'common.install' : 'settingsAccount.connect');
     return t(install ? 'botTemplates.setupInstall' : 'botTemplates.setupConnect', { name: step.need.name });
 }
 

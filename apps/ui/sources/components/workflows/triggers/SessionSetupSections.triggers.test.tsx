@@ -406,7 +406,7 @@ async function seedSessionMachine(machineActive: boolean) {
 
 const ROW = 'subject-triggers:set-1:trig-1';
 
-it('saves and reuses one Session-lifetime weekly upkeep automation from the Suggestions switch', async () => {
+it('offers weekly upkeep only until the Bot has it, then keeps it once in the list, on or off', async () => {
   const store = getStorage();
   const session = store.getState().sessions['session-1']!;
   const bot = { ...session, metadata: { ...session.metadata!, bot: { kind: 'bot' as const } } };
@@ -414,18 +414,19 @@ it('saves and reuses one Session-lifetime weekly upkeep automation from the Sugg
   const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
     <AppPaneProvider><SessionAutomationsPane sessionId={bot.id} serverId={home.serverId} /></AppPaneProvider>
   </InjectedAuthProvider>);
-  const control = () => screen.findAllByProps({ testID: 'session-automations-suggestions' })
+  const suggestion = () => screen.findAllByProps({ testID: 'session-automations-suggestions' })
     .find(node => typeof node.props.onValueChange === 'function' && typeof node.props.value === 'boolean');
-  await vi.waitFor(() => expect(control()?.props.disabled).toBe(false));
-  expect(control()?.props.value).toBe(false);
-  await act(async () => { await control()!.props.onValueChange(true); });
-  await vi.waitFor(() => expect(control()?.props.value).toBe(true));
-  expect(rows).toHaveLength(1);
-  expect(rows[0]).toMatchObject({ scopeSessionId: bot.id, triggers: [{ kind: 'schedule', enabled: true }] });
-  await act(async () => { await control()!.props.onValueChange(false); });
-  await vi.waitFor(() => expect(control()?.props.value).toBe(false));
+  await vi.waitFor(() => expect(suggestion()?.props).toMatchObject({ value: false, disabled: false }));
+  await act(async () => { await suggestion()!.props.onValueChange(true); });
+  await vi.waitFor(() => expect(rows).toMatchObject([{ scopeSessionId: bot.id, triggers: [{ kind: 'schedule', enabled: true }] }]));
+  const inList = () => screen.findByTestId(`subject-triggers:${rows[0]!.id}:${rows[0]!.triggers[0]!.id}-switch`);
+  await vi.waitFor(() => expect(inList()?.props).toMatchObject({ value: true, disabled: false }));
+  expect(suggestion()).toBeUndefined();
+  await act(async () => { inList()!.props.onValueChange(false); });
+  await vi.waitFor(() => expect(inList()?.props.value).toBe(false));
   expect(rows).toHaveLength(1);
   expect(rows[0]?.triggers[0]?.enabled).toBe(false);
+  expect(suggestion()).toBeUndefined();
 });
 
 it('shows an off Session-lifetime inline schedule in Automations and turns on the saved trigger', async () => {

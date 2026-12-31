@@ -96,13 +96,13 @@ export function AnsweredQuestion(props: Readonly<{
     const action = onChange ? { testID: 'ask-user-question.change', label: t('common.change'), onPress: open }
         : props.onRemember ? { testID: 'ask-user-question.remember', label: t('tools.askUserQuestion.rememberThis'), onPress: props.onRemember } : undefined;
     return since && !since.question ? (
-        <QuestionLine testID="ask-user-question.answer-line" icon="check" action={action} actionRef={props.rememberRef}>{since.sentence}</QuestionLine>
+        <QuestionLine testID="ask-user-question.answer-line" icon="check-circle" action={action} actionRef={props.rememberRef}>{since.sentence}</QuestionLine>
     ) : <>
         {props.rows.map((row, index) => {
             const last = index === props.rows.length - 1;
             const value = since?.answer ?? (row.value || t('tools.askUserQuestion.answered'));
             return (
-                <QuestionLine key={row.key} testID="ask-user-question.answer-line" icon="check" action={last ? action : undefined} actionRef={last ? props.rememberRef : undefined}>
+                <QuestionLine key={row.key} testID="ask-user-question.answer-line" icon="check-circle" action={last ? action : undefined} actionRef={last ? props.rememberRef : undefined}>
                     <ToolFindText messageId={props.messageId} blockId={`tool-question-${row.qIndex}-answer-label`} text={row.header ?? row.question} />{row.header ? ': ' : ' '}
                     <QuestionLineLead>
                         {since || !row.value ? value : <ToolFindText messageId={props.messageId} blockId={`tool-question-${row.qIndex}-answer`} text={value} />}
