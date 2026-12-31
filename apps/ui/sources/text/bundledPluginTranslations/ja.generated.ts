@@ -3886,7 +3886,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.commentByOn": "{where} への {someone} のコメント",
   "plugins.design.ui.commentModeChanged": "この項目の暗号化設定が変わりました。開き直して新しいコメントを作成してください。入力したテキストは保持されます。",
   "plugins.design.ui.commentOnDesign": "デザインにコメント",
-  "plugins.design.ui.commentPostingNotConfirmed": "投稿を確認できませんでした。もう一度「送信」を押してください。メッセージが二重に投稿されることはありません。",
+  "plugins.design.ui.commentPostingNotConfirmed": "投稿を確認できませんでした。もう一度「{button}」を押してください。メッセージが二重に投稿されることはありません。",
   "plugins.design.ui.commentShort": "コメント",
   "plugins.design.ui.commentThread": "コメントスレッド",
   "plugins.design.ui.comments": "コメント",

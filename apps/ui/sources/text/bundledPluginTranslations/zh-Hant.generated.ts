@@ -3886,7 +3886,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.commentByOn": "{someone} 對 {where} 的留言",
   "plugins.design.ui.commentModeChanged": "此項目的加密設定已變更。請重新開啟並新增留言，已輸入的文字會保留。",
   "plugins.design.ui.commentOnDesign": "對設計留言",
-  "plugins.design.ui.commentPostingNotConfirmed": "無法確認是否已發布。請再次點選「傳送」。你的訊息不會重複發布。",
+  "plugins.design.ui.commentPostingNotConfirmed": "無法確認是否已發布。請再次點選「{button}」。你的訊息不會重複發布。",
   "plugins.design.ui.commentShort": "留言",
   "plugins.design.ui.commentThread": "留言串",
   "plugins.design.ui.comments": "留言",

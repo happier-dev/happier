@@ -3886,7 +3886,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.commentByOn": "{someone} 对 {where} 的评论",
   "plugins.design.ui.commentModeChanged": "此项目的加密设置已更改。请重新打开并新建评论，已输入的文字会保留。",
   "plugins.design.ui.commentOnDesign": "评论设计",
-  "plugins.design.ui.commentPostingNotConfirmed": "未能确认发布。请再次点击“发送”。你的消息不会重复发布。",
+  "plugins.design.ui.commentPostingNotConfirmed": "未能确认发布。请再次点击“{button}”。你的消息不会重复发布。",
   "plugins.design.ui.commentShort": "评论",
   "plugins.design.ui.commentThread": "评论串",
   "plugins.design.ui.comments": "评论",

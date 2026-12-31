@@ -3886,7 +3886,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.commentByOn": "Comentário de {someone} em {where}",
   "plugins.design.ui.commentModeChanged": "A criptografia deste item mudou. Abra-o novamente e comece um novo comentário. Seu texto será mantido.",
   "plugins.design.ui.commentOnDesign": "Comentar o design",
-  "plugins.design.ui.commentPostingNotConfirmed": "A publicação não foi confirmada. Toque em Enviar de novo. Sua mensagem não será publicada duas vezes.",
+  "plugins.design.ui.commentPostingNotConfirmed": "A publicação não foi confirmada. Toque em “{button}” de novo. Sua mensagem não será publicada duas vezes.",
   "plugins.design.ui.commentShort": "Comentário",
   "plugins.design.ui.commentThread": "Conversa de comentários",
   "plugins.design.ui.comments": "Comentários",

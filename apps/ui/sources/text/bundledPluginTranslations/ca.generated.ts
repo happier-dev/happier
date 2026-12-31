@@ -3886,7 +3886,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.commentByOn": "Comentari de {someone} a {where}",
   "plugins.design.ui.commentModeChanged": "El xifratge d’aquest element ha canviat. Torna’l a obrir i comença un comentari nou; el teu text es conserva.",
   "plugins.design.ui.commentOnDesign": "Comenta el disseny",
-  "plugins.design.ui.commentPostingNotConfirmed": "No s’ha confirmat la publicació. Torna a prémer Envia. El teu missatge no es publicarà dues vegades.",
+  "plugins.design.ui.commentPostingNotConfirmed": "No s’ha confirmat la publicació. Torna a prémer «{button}». El teu missatge no es publicarà dues vegades.",
   "plugins.design.ui.commentShort": "Comentari",
   "plugins.design.ui.commentThread": "Fil de comentaris",
   "plugins.design.ui.comments": "Comentaris",
