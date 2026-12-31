@@ -5989,6 +5989,8 @@ const computerUseTranslations = { 'zh-Hant': {
             openingBody: '第一幀畫面到達後會立即顯示在這裡。',
             canSee: '可查看',
             canSeeAndUse: '可查看並使用',
+            openHere: ({ target }) => `${target} 已在此頁面開啟`,
+            openHereDetail: '這不會授予任何智慧體存取權限',
             stoppingDetail: ({ machine }) => `正在釋放 ${machine} 上的滑鼠和鍵盤`,
         },
         strip: {

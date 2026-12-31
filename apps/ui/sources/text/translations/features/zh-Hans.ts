@@ -5968,6 +5968,8 @@ const computerUseTranslations = { 'zh-Hans': {
             openingBody: '第一帧画面到达后会立即显示在这里。',
             canSee: '可查看',
             canSeeAndUse: '可查看并使用',
+            openHere: ({ target }) => `${target} 已在此页面打开`,
+            openHereDetail: '这不会向任何智能体授予访问权限',
             stoppingDetail: ({ machine }) => `正在释放 ${machine} 上的鼠标和键盘`,
         },
         strip: {

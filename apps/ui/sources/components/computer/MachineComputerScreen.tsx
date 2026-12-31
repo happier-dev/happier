@@ -14,9 +14,10 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 
-import { ComputerScreenViewer, computerCaptureNeedsPermission } from './ComputerScreenViewer';
+import { ComputerScreenViewer, computerCaptureNeedsPermission, resolveComputerPresenceCapsule } from './ComputerScreenViewer';
 import { MachineComputerRecordingReview } from './MachineComputerRecordingReview';
 import { useMachineComputerScreen } from './useComputerScreen';
+import { useEscapeTakesControl } from './useEscapeTakesControl';
 import { useMachineComputerVoiceShare } from './useMachineComputerVoiceShare';
 import { useSessionComputerRecording } from './useSessionComputerRecording';
 
@@ -79,6 +80,9 @@ function MachineComputerScreenBody(props: Readonly<{
     });
     const voiceName = t('voicePresence.title');
     const voiceAgent = React.useMemo(() => ({ agentId: null, name: voiceName }), [voiceName]);
+    // The person's own window gives nobody access: only Voice's share, or an action under way, does.
+    const shown = voice.access ? { ...model, access: voice.access, agent: voiceAgent } : { ...model, openHereOnly: !model.agentActing };
+    useEscapeTakesControl(shown.presence.kind === 'agent' && resolveComputerPresenceCapsule(shown).onTakeControl !== undefined, model.onTakeControl);
     const readPublished = React.useCallback(() => registration?.feature.readComputerRecording() ?? null, [registration]);
     const published = React.useSyncExternalStore(registration?.feature.subscribeComputerControlResult ?? noSubscription, readPublished, readPublished);
     const recording = useSessionComputerRecording({
@@ -90,7 +94,7 @@ function MachineComputerScreenBody(props: Readonly<{
     });
     return (
         <>
-            <ComputerScreenViewer {...model} {...(voice.access ? { access: voice.access, agent: voiceAgent } : {})} watchStream={voice.watchStream} inPage compact={compact} testID="machine-computer-screen"
+            <ComputerScreenViewer {...shown} watchStream={voice.watchStream} inPage compact={compact} testID="machine-computer-screen"
                 heldAnnotation={voice.heldAnnotation}
                 onPictureChange={voice.onPictureChange}
                 onFrameChange={voice.onFrameChange}

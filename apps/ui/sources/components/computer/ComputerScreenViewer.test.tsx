@@ -1020,6 +1020,16 @@ describe('ComputerScreenViewer', () => {
     expect(use.agentNote).toBeUndefined();
   });
 
+  it('tells the person who clicked into a window nobody else has that no agent has it, not that one waits', async () => {
+    const human = { kind: 'human', controlEpoch: 1, interruptedCompletion: null } as const;
+    const own = await renderScreen(<ComputerScreenViewer {...props({ access: 'use', openHereOnly: true, presence: human })} />);
+    expect(own.getTextContent()).toContain('computerUse.presentation.openHereDetail');
+    expect(own.getTextContent()).not.toContain('browserPresence.pausedUntilHandBack');
+    expect(own.findByTestId('v-presence-hand-back')).toBeTruthy();
+    const session = await renderScreen(<ComputerScreenViewer {...props({ access: 'use', presence: human })} />);
+    expect(session.getTextContent()).toContain('browserPresence.pausedUntilHandBack');
+  });
+
   it('says in its bar what the person allowed, and names what a stop is letting go of (lab computer LV, K)', async () => {
     const screen = await renderScreen(<ComputerScreenViewer {...props({ access: 'use', presence: { kind: 'stopping', controlEpoch: 1 } })} />);
     expect(screen.findByTestId('v-access')).toBeTruthy();

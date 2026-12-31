@@ -293,7 +293,14 @@ it.each([
     </AuthProvider>);
     await vi.waitFor(() => expect(page.getTextContent())
         .toContain(`computerUse.presentation.${offers === 'window' ? 'agentCanUse' : 'agentCanSee'}(agent=voicePresence.title`));
-    await page.unmount();
+    // Escape takes control exactly where the page offers Take control.
+    const interrupts = () => probe.rpc.mock.calls.filter(([request]) => request.payload?.actionId === 'computer.control.interrupt').length;
+    const escape = () => act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+    expect(page.findByTestId('machine-computer-screen-presence-take-control') !== null).toBe(offers === 'window');
+    if (offers === 'display') {
+        await escape();
+        expect(interrupts()).toBe(0);
+    }
     // It opens by itself once: with the share ended, the person asks for it.
     await act(async () => {
         if (!sharesWindow) return feature.stopSharing(feature.readComputerShare()!);
@@ -301,6 +308,16 @@ it.each([
             'computer:1', { terminal: true, reasonCode: 'target_not_found' });
     });
     expect(feature.readComputerShare()).toBeNull();
+    if (!sharesWindow) {
+        // Voice is gone and no agent ever had it: the page names nobody and offers no control to take.
+        await vi.waitFor(() => expect(page.getTextContent()).toContain('computerUse.presentation.openHere('));
+        expect(page.getTextContent()).toContain('computerUse.presentation.openHereDetail');
+        expect(page.getTextContent()).not.toMatch(/agentCan(Use|See)|presentation\.canSee|seeOnly/);
+        expect(page.findByTestId('machine-computer-screen-presence-take-control')).toBeNull();
+        await escape();
+        expect(interrupts()).toBe(0);
+    }
+    await page.unmount();
     // A window that closed by itself is said; the person's own Stop needs no reason.
     expect(feature.readComputerWindowClosed()).toBe(sharesWindow);
     expect(screen.findByTestId('voice-show-happier')).toBeNull();

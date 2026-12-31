@@ -87,8 +87,9 @@ export function useComputerScreen(props: Readonly<{
     };
 
     // Only while the capsule offers Take control: a see-only share or a machine denying input has none.
+    // A Machine's own page binds Escape itself, because only it knows whether Voice has the window.
     const access = control.selection?.access ?? control.selection?.approvalDisplay.access;
-    useEscapeTakesControl(enabled && control.presence.kind === 'agent' && access !== 'see' && control.inputDenied !== true, control.takeControl);
+    useEscapeTakesControl(enabled && scope.sessionId !== undefined && control.presence.kind === 'agent' && access !== 'see' && control.inputDenied !== true, control.takeControl);
     React.useEffect(() => {
         if (scope.sessionId) noteSessionComputerMachine({ sessionId: scope.sessionId, serverId, accountLifetime, machineId: scope.machineId, machineName: control.machineName });
     }, [accountLifetime, control.machineName, scope.machineId, scope.sessionId, serverId]);

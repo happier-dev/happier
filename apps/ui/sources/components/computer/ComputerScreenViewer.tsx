@@ -155,6 +155,8 @@ export type ComputerScreenViewerProps = Readonly<{
     targetTitle: string | null;
     appName?: string | null;
     access?: 'see' | 'use';
+    /** A Machine's own page while neither Voice nor an agent has the window: nobody to name, allow or take control from. */
+    openHereOnly?: boolean;
     targetKind: 'window' | 'display' | null;
     machineName: string | null;
     /** The Session has a shared target. */
@@ -221,10 +223,11 @@ export type ComputerScreenViewerProps = Readonly<{
 export type { ComputerScreenPicture } from './computerPicture';
 
 /** What the agent is doing on the shared window, in this surface's words. */
-export function resolveComputerAgentTitle(props: Pick<ComputerScreenViewerProps, 'presence' | 'agent' | 'agentActing' | 'access' | 'appName' | 'targetTitle'>): string | undefined {
+export function resolveComputerAgentTitle(props: Pick<ComputerScreenViewerProps, 'presence' | 'agent' | 'agentActing' | 'access' | 'openHereOnly' | 'appName' | 'targetTitle'>): string | undefined {
     if (props.presence.kind !== 'agent') return undefined;
     const agentName = props.agent.name;
     const agentTarget = props.appName ?? props.targetTitle ?? t('computerUse.presentation.tabFallback');
+    if (props.openHereOnly) return t('computerUse.presentation.openHere', { target: agentTarget });
     return props.agentActing
         ? t('computerUse.presentation.agentUsing', { agent: agentName, target: agentTarget })
         : t(props.access === 'see' ? 'computerUse.presentation.agentCanSee' : 'computerUse.presentation.agentCanUse', { agent: agentName, target: agentTarget });
@@ -241,21 +244,24 @@ export function computerCaptureNeedsPermission(props: Pick<ComputerScreenViewerP
  * the person can only watch: the capsule says so once and offers no Take control.
  */
 export function resolveComputerPresenceCapsule(
-    props: Pick<ComputerScreenViewerProps, 'presence' | 'agent' | 'agentActing' | 'access' | 'appName' | 'targetTitle' | 'machineName' | 'checking' | 'inputDenied' | 'onTakeControl' | 'onHandBack' | 'onCheckAgain'>,
+    props: Pick<ComputerScreenViewerProps, 'presence' | 'agent' | 'agentActing' | 'access' | 'openHereOnly' | 'appName' | 'targetTitle' | 'machineName' | 'checking' | 'inputDenied' | 'onTakeControl' | 'onHandBack' | 'onCheckAgain'>,
 ): Omit<BrowserPresenceCapsuleProps, 'testID' | 'compact' | 'placement'> {
     return {
         presence: props.presence,
         agent: props.agent,
         agentTitle: resolveComputerAgentTitle(props),
         agentNote: props.inputDenied ? t('computerUse.presentation.controlNotAllowed')
+            : props.openHereOnly ? t('computerUse.presentation.openHereDetail')
             : props.access === 'see' ? t('computerUse.presentation.seeOnly') : undefined,
         stoppingDetail: props.access === 'see' ? undefined : props.machineName
             ? t('computerUse.presentation.stoppingDetail', { machine: keepHyphenatedNameTogether(props.machineName) }) : undefined,
+        // The person's own click took the mouse; no agent waits for it back.
+        humanDetail: props.openHereOnly ? t('computerUse.presentation.openHereDetail') : undefined,
         // Esc is a layer of its own while the agent acts (`useEscapeTakesControl`).
         takeControlKey: 'Esc',
         checking: props.checking,
         // A see-only share gives the agent no mouse or keyboard, so there is no control to take from it.
-        onTakeControl: props.inputDenied || props.access === 'see' ? undefined : props.onTakeControl,
+        onTakeControl: props.inputDenied || props.openHereOnly || props.access === 'see' ? undefined : props.onTakeControl,
         onHandBack: props.onHandBack,
         onCheckAgain: props.onCheckAgain,
     };
@@ -448,7 +454,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
         };
     }, [actionFailure, recoveryReason]);
     // "You can still stop {agent} here" only holds while the capsule offers Take control on a shared window.
-    const unavailableReason = !props.shared || props.access === 'see' || props.inputDenied ? undefined : props.agentless ? t('computerUse.presentation.unavailableBodyMachine') : t('computerUse.presentation.unavailableBody', { agent: agentName });
+    const unavailableReason = !props.shared || props.openHereOnly || props.access === 'see' || props.inputDenied ? undefined : props.agentless ? t('computerUse.presentation.unavailableBodyMachine') : t('computerUse.presentation.unavailableBody', { agent: agentName });
     const recoveryPermission = recovery?.permission;
     const checkAgain = (onPress: () => void) => ({ label: t('computerUse.permission.checkAgain'), onPress, busy: props.checking, disabled: props.checking });
     const recoveryAction = stopFailed
@@ -655,7 +661,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                     ) : null}
                 </View>
                 {/* What the person allowed, said where the window is named (lab `computer` LV); a phone's bar has no room. */}
-                {props.shared && props.access && !props.compact ? (
+                {props.shared && props.access && !props.openHereOnly && !props.compact ? (
                     <View style={stylesheet.barAccess} testID={`${testID}-access`}>
                         <Icon name={props.access === 'see' ? 'eye' : 'hand'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
                         <Text style={stylesheet.barAccessLabel} numberOfLines={1}>

@@ -6103,6 +6103,8 @@ const computerUseTranslations = { ru: {
             openingBody: 'Оно появится здесь, как только придёт первое изображение.',
             canSee: 'Может видеть',
             canSeeAndUse: 'Может видеть и использовать',
+            openHere: ({ target }) => `${target}: открыто на этой странице`,
+            openHereDetail: 'Это не даёт доступа ни одному агенту',
             stoppingDetail: ({ machine }) => `Освобождает мышь и клавиатуру на ${machine}`,
         },
         strip: {

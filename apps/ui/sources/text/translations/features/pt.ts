@@ -6063,6 +6063,8 @@ const computerUseTranslations = { pt: {
             openingBody: 'Aparece aqui assim que chegar a primeira imagem.',
             canSee: 'Pode ver',
             canSeeAndUse: 'Pode ver e usar',
+            openHere: ({ target }) => `${target} está aberto nesta página`,
+            openHereDetail: 'Isso não dá acesso a nenhum agente',
             stoppingDetail: ({ machine }) => `Liberando o mouse e o teclado em ${machine}`,
         },
         strip: {

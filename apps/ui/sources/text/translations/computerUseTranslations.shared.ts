@@ -222,6 +222,9 @@ export type ComputerUseTranslations = Readonly<{
         /** What the person allowed, as a fact in the viewer's bar. */
         canSee: string;
         canSeeAndUse: string;
+        /** A Machine's own page while neither Voice nor an agent has the window. */
+        openHere: (params: Readonly<{ target: string }>) => string;
+        openHereDetail: string;
         /** While the agent stops: what the Machine is letting go of. */
         stoppingDetail: (params: MachineParams) => string;
     }>;
@@ -465,6 +468,8 @@ export const computerUseTranslationsEnglish = { en: {
             openingBody: 'It appears here as soon as the first picture arrives.',
             canSee: 'Can see',
             canSeeAndUse: 'Can see and use',
+            openHere: ({ target }) => `${target} is open on this page`,
+            openHereDetail: 'This gives no agent access',
             stoppingDetail: ({ machine }) => `Releasing the mouse and keyboard on ${machine}`,
         },
         strip: {

@@ -6028,6 +6028,8 @@ const computerUseTranslations = { ja: {
             openingBody: '最初の画像が届くとすぐにここに表示されます。',
             canSee: '見ることができます',
             canSeeAndUse: '見て使えます',
+            openHere: ({ target }) => `${target} をこのページで開いています`,
+            openHereDetail: 'エージェントにアクセス権は与えられません',
             stoppingDetail: ({ machine }) => `${machine} のマウスとキーボードを解放しています`,
         },
         strip: {

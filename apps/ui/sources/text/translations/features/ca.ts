@@ -6069,6 +6069,8 @@ const computerUseTranslations = { ca: {
             openingBody: 'Apareixerà aquí tan bon punt arribi la primera imatge.',
             canSee: 'Pot veure',
             canSeeAndUse: 'Pot veure i fer servir',
+            openHere: ({ target }) => `${target} està obert en aquesta pàgina`,
+            openHereDetail: 'Això no dona accés a cap agent',
             stoppingDetail: ({ machine }) => `Deixant anar el ratolí i el teclat de ${machine}`,
         },
         strip: {
