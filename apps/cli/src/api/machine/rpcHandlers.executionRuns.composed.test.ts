@@ -10,6 +10,8 @@ import { basename, delimiter, dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { PROJECT_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { invokeHostReviewedChildV1, readHostReviewedChildRootV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -891,13 +893,23 @@ describe('detached execution-run Machine composition', () => {
     const prepare = incoming.get(RPC_METHODS.DAEMON_PROJECTS_PREPARE);
     if (!prepare) throw new Error('Missing production preparation decision registration');
     phase = 'retained setup decision and native setup spawn';
-    const decision = prepare({ workspace: { serverId: 'session-home', machineId: 'machine', workspaceId: 'workspace', rootPath: cwd },
-      phase: 'setup', heldOperationId: heldRunId, expectedEffectDigest: held.operation.setupReview.reviewedEffectDigest, consentScope: 'thisTime' },
+    const setupInput = {
+      workspace: { serverId: 'session-home', machineId: 'machine', workspaceId: 'workspace', rootPath: cwd },
+      phase: 'setup', heldOperationId: heldRunId, expectedEffectDigest: held.operation.setupReview.reviewedEffectDigest, consentScope: 'thisTime',
+    };
+    const actionRequestId = randomUUID();
+    const setupMachineAdmission = { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
+      installationId: f.installation.installationId, role: 'use', encryptionMode: 'plain' } as const;
     // The approving Account is separately admitted; Session-write credentials
     // may observe the Run but cannot supply a human setup decision.
-    { signal: h.signal, callerAuthority: 'present_user', localActionContext: { surface: 'rpc', authority: 'present_user', actionRequestId: randomUUID() },
-      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
-        installationId: f.installation.installationId, role: 'use', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: f.bootstrap.isCurrent });
+    const decision = prepare(setupInput, {
+      signal: h.signal, callerAuthority: 'present_user', machineAdmission: setupMachineAdmission, verifyMachineAdmissionCurrent: f.bootstrap.isCurrent,
+      localActionContext: { surface: 'rpc', authority: 'present_user', actionRequestId, presentUserApproval: {
+        actionId: PROJECT_PREPARE_ACTION_ID_V1, requestId: actionRequestId,
+        decidingAccountId: setupMachineAdmission.actorAccountId,
+        inputDigest: computeActionInputApprovalDigestV1(PROJECT_PREPARE_ACTION_ID_V1, setupInput),
+      } },
+    });
     let decisionResult: unknown;
     void decision.then(result => { decisionResult = result; });
     await vi.waitFor(() => expect(ptyBoundary.spawns, JSON.stringify(decisionResult)).toHaveLength(1), { timeout: 30_000 });
