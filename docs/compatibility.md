@@ -15863,7 +15863,7 @@ responses. A complete result omits the array. Storage authority and retained
 Machine records keep their existing contracts.
 
 Local History status may include `sources[].leavingSoonCount` when totals and
-the source's retention are known. Local History sessions-list accepts optional
+a native retention period or an enabled Happier cleanup period are known. Local History sessions-list accepts optional
 `kept`, `linked`, and exact `projectPath` filters before paging. The existing
 `project` input still searches project text. Optional `projectFacets` reports
 known paths for the whole matching result, with `complete` indicating whether

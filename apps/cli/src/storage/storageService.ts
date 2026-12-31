@@ -29,7 +29,7 @@ import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { scmWorktreeMutationActivity } from '@/scm/worktreeMutationActivity';
 import { runWithScmCommandOperation } from '@/scm/commandOperation';
 import { isDeepStrictEqual } from 'node:util';
-import { storagePolicyUnavailableError } from './storagePolicy';
+import { readStoragePolicy, storagePolicyUnavailableError } from './storagePolicy';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import type { MachineStorageDockerPruneInputV1 } from '@happier-dev/protocol/storage/storageV1';
@@ -101,10 +101,7 @@ export function createStorageService(deps: StorageServiceDeps) {
     // One policy availability owner for every Storage reader. Maintenance skips
     // effects on unknown; protection, projections and effects refuse instead of
     // classifying against presentation defaults (empty protected folders).
-    const readPolicy = (): MachineStoragePolicyV1 | undefined => {
-        const snapshot = deps.resourcesPolicy.read();
-        return snapshot.status === 'ready' ? snapshot.policy.storage : undefined;
-    };
+    const readPolicy = () => readStoragePolicy(deps.resourcesPolicy);
     const subscribePolicy = (listener: () => void) => deps.resourcesPolicy.subscribeKey('storage', listener);
     const requirePolicy = (): MachineStoragePolicyV1 => {
         const policy = readPolicy();
@@ -568,7 +565,7 @@ export function createStorageService(deps: StorageServiceDeps) {
             if (batch.annotationsIncomplete) return 0;
             const items = await operations.reviewAgentCleanup(batch.rows, actor);
             if (!items.length) return 0;
-            const result = await operations.applyAgentCleanup(items, actor, batch.find);
+            const result = await operations.applyAgentCleanup(items, actor, batch.find, batch.isStillDue);
             return result.outcomes.filter(outcome => outcome.status === 'moved').length;
         },
         runScheduledScan: async () => {
@@ -609,7 +606,7 @@ export function createStorageService(deps: StorageServiceDeps) {
         ...operations,
         localHistory: getLocalHistory,
         async localHistoryStatus(request: LocalHistoryStatusInputV1, signal?: AbortSignal) {
-            return (await requireCleanupHistory()).status(request, signal, readPolicy()?.agentSessionCleanup);
+            return (await requireCleanupHistory()).status(request, signal);
         },
         async localHistoryCleanupPreview(request: LocalHistoryCleanupPreviewInputV1, options: { actor: StorageOperationActor; signal?: AbortSignal }) {
             const batch = await prepareAgentCleanup(request, options);
@@ -645,7 +642,7 @@ export function createStorageService(deps: StorageServiceDeps) {
             }
             if (!('policy' in result)) throw storagePolicyUnavailableError();
             try {
-                const applied = batch ? await operations.applyAgentCleanup(batch.items, options.actor, batch.find) : null;
+                const applied = batch ? await operations.applyAgentCleanup(batch.items, options.actor, batch.find, batch.isStillDue) : null;
                 return { olderThanDays, applied };
             } catch (error) {
                 return { olderThanDays, applied: null,

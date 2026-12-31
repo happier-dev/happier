@@ -1,8 +1,10 @@
 import * as childProcess from 'node:child_process';
 import * as fs from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPiExternalSessionsContribution } from '../../../../../packages/plugins/pi/src/agent/externalSessions/contribution';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
 import { MachineStoragePolicyV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { createActivityLog } from '@/daemon/guard/activityLog';
@@ -45,7 +47,7 @@ vi.mock('node:timers', () => ({ setTimeout: (callback: () => void, delay?: numbe
   clearTimeout: (handle: ReturnType<typeof globalThis.setTimeout>) => globalThis.clearTimeout(handle) }));
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, rm: vi.fn(actual.rm), readdir: vi.fn(actual.readdir) };
+  return { ...actual, rm: vi.fn(actual.rm), readdir: vi.fn(actual.readdir), lstat: vi.fn(actual.lstat) };
 });
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -239,61 +241,171 @@ describe('one due-time storage maintenance owner with real retained files', () =
     } finally { off.maintenance.stop(); on.maintenance.stop(); }
   });
 
-  it('previews fixture logs, moves the first batch immediately, and walks once on restart', async () => {
+  async function piHistoryFixture() {
+    const inUse: string[] = [];
     const f = await fixture();
-    const directory = join(scratch, `pi-history-${serial++}`);
-    await fs.mkdir(directory);
-    const old = new Date(Date.now() - 70 * day);
-    async function write(id: string) {
-      const path = join(directory, id);
-      await fs.writeFile(path, 'fixture Agent transcript');
+    const agentDir = join(scratch, `pi-history-${serial++}`);
+    const sessions = join(agentDir, 'sessions');
+    const directory = join(sessions, '--workspace--');
+    await fs.mkdir(directory, { recursive: true });
+    const transcript = 'fixture Agent transcript';
+    async function write(id: string, ageDays = 70) {
+      const old = new Date(Date.now() - ageDays * day);
+      const path = join(directory, `${old.toISOString().replaceAll(/[:.]/g, '-')}_${id}.jsonl`);
+      await fs.writeFile(path, transcript);
       await fs.utimes(path, old, old);
       return path;
     }
-    const first = await write('first.jsonl');
-    const retained = await write('retained.jsonl');
-    const readLog = async (id: string) => {
-      const path = join(directory, id);
-      const stat = await fs.stat(path).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return null;
-        throw error;
-      });
-      return { remoteSessionId: id, exists: stat !== null, paths: [path], mtimeMs: stat?.mtimeMs ?? null,
-        sizeBytes: stat?.size ?? null, subagentTranscripts: null };
-    };
-    const externalSource = { kind: 'piAgentDir' as const, agentDir: directory };
+    const externalSource = { kind: 'piAgentDir' as const, agentDir };
+    const pi = createPiExternalSessionsContribution({ env: { PI_CODING_AGENT_DIR: agentDir } });
+    const nativeHistory = pi.localHistory;
+    if (!nativeHistory) throw new Error('Expected Pi local history');
+    function invocation(signal?: AbortSignal) {
+      return {
+        source: externalSource, signal: signal ?? new AbortController().signal,
+        exec: createUnavailablePluginServices().exec,
+        ripgrep: { run: async () => { throw new Error('Pi metadata does not need ripgrep'); } },
+        managedEndpointRead: async () => { throw new Error('Pi metadata does not need a managed endpoint'); },
+      };
+    }
+    let walks = 0;
     const source: LocalHistorySource = { key: { agentId: 'pi', sourceKey: 'fixture' }, storage: 'files', label: 'Pi',
-      async listMetadata() {
-        return Promise.all((await fs.readdir(directory)).map(async id => {
-          const log = await readLog(id);
-          return { remoteSessionId: id, updatedAtMs: Math.floor(log.mtimeMs ?? 0),
-            logFacts: { primaryPath: log.paths[0], sizeBytes: log.sizeBytes ?? 0 } };
-        }));
+      async listMetadata(signal) {
+        walks++;
+        const result = await pi.listCandidates({
+          ...invocation(signal), logFacts: true, includeTitles: false,
+          maxItems: Number.MAX_SAFE_INTEGER, maxSerializedBytes: Number.MAX_SAFE_INTEGER,
+        });
+        if (!result.ok || result.value.nextCursor) throw new Error('Fixture Pi inventory was incomplete');
+        return result.value.candidates;
       },
-      describe: locators => Promise.all(locators.map(({ remoteSessionId }) => readLog(remoteSessionId))),
+      async describe(candidates, signal, includeCompanions) {
+        const result = await nativeHistory.describeLogs({ ...invocation(signal), candidates, includeCompanions });
+        if (!result.ok) throw new Error(result.message);
+        return result.value.logs;
+      },
       annotation: { agentId: 'pi', source: externalSource, sourceKeyOwner: { sourceKey: 'fixture', resolveSourceKey: () => 'fixture' },
         credentials: { token: 'fixture', encryption: null }, machineId: 'machine' },
     };
-    const walks = () => vi.mocked(fs.readdir).mock.calls.filter(([path]) => path === directory).length;
     const target = { machineId: 'machine', agentId: 'pi' };
     const actor: StorageOperationActor = { accountId: 'custodian', custodianAccountId: 'custodian', kind: 'person',
       assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
-    let volumeRefreshUnavailable = false;
-    function service() {
+    function service(refreshVolumes?: () => Promise<void>) {
       const history = createLocalHistoryService({ machineId: 'machine', activeServerDir: f.home,
-        discover: async () => [source], now: Date.now, publishKeptDueAtMs() {} });
+        discover: async () => [source], now: Date.now, publishKeptDueAtMs() {},
+        readCleanupPeriods: () => f.readPolicy()?.agentSessionCleanup });
       return createStorageService({ machineId: 'machine', homeDir: f.home, activityLog: f.activityLog,
         resourcesPolicy: f.resourcesPolicy, custodianAccountId: actor.accountId, localHistory: async () => history,
         catalog: { happyHomeDir: f.home, activeServerDir: f.home, tempRoot: join(f.home, 'absent-temp'),
-          readProjects: () => ({ status: 'ready', projects: [] }), readInUsePaths: () => ({ reliable: true, paths: [retained] }) },
-        refreshVolumes: async () => {
-          if (volumeRefreshUnavailable) throw Object.assign(new Error('Fixture volume refresh unavailable'), { code: 'EIO' });
-        },
+          readProjects: () => ({ status: 'ready', projects: [] }), readInUsePaths: () => ({ reliable: true, paths: inUse }) },
+        refreshVolumes,
         readVolumes: () => [{ id: 'fixture', label: 'Fixture', mount: scratch, totalBytes: 1_000_000, availableBytes: 500_000 }],
         maintenance: { subscribeVolumes: f.subscribeVolumes, isIdle: f.isIdle, subscribeIdle: f.subscribeIdle,
           isOnPower: f.isOnPower, subscribePower: f.subscribeIdle, logs: f.logs, recordings: f.recordings,
           activityLog: f.activityLog, actorAccountId: 'custodian', onError: error => f.errors.push(error) } });
     }
+    return { f, source, target, actor, write, walks: () => walks, inUse, service };
+  }
+
+  it('publishes the enabled cleanup deadline and leaving-soon totals before the next start', async () => {
+    const { f, service, write } = await piHistoryFixture();
+    await write('soon', 27);
+    await write('later', 1);
+    const running = service();
+    try {
+      const history = await running.localHistory?.();
+      if (!history) throw new Error('Expected local history');
+      await expect(history.list({})).resolves.toMatchObject({ rows: [
+        { remoteSessionId: 'later', leavesAtMs: null },
+        { remoteSessionId: 'soon', leavesAtMs: null },
+      ] });
+      await f.setPolicy({ agentSessionCleanup: { pi: { olderThanDays: 30 } } });
+      await expect.soft(running.localHistoryStatus({ machineId: 'machine', includeTotals: true }))
+        .resolves.toMatchObject({ leavingSoonCount: 1, sources: [{ leavingSoonCount: 1, canKeep: true }] });
+      await expect(history.list({ leavingSoon: true })).resolves.toMatchObject({ rows: [
+        { remoteSessionId: 'soon', leavesAtMs: Date.now() + 3 * day, kept: false },
+      ] });
+    } finally { running.dispose(); }
+  });
+
+  it('keeps a Happier-only record on restart and releases it on Let go', async () => {
+    const { f, source, service, write } = await piHistoryFixture();
+    const path = await write('kept');
+    const neighbor = await write('unkept');
+    await f.setPolicy({ agentSessionCleanup: { pi: { olderThanDays: 30 } } });
+    const items = [{ source: source.key, remoteSessionId: 'kept' }];
+    let running = service();
+    try {
+      const history = await running.localHistory?.();
+      if (!history) throw new Error('Expected local history');
+      await expect.soft(history.keep({ items })).resolves.toEqual({ changed: 1 });
+      await expect(history.due()).resolves.toEqual({ rows: [] });
+      await expect(fs.stat(path)).resolves.toMatchObject({ mtimeMs: Date.now() - 70 * day });
+      running.dispose();
+      running = service();
+      await running.initialize();
+      await expect(fs.stat(neighbor)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.readFile(path, 'utf8')).resolves.toBe('fixture Agent transcript');
+      const reopened = await running.localHistory?.();
+      if (!reopened) throw new Error('Expected local history');
+      await expect(reopened.list({ kept: true })).resolves.toMatchObject({
+        rows: [{ remoteSessionId: 'kept', kept: true, leavesAtMs: null }],
+      });
+      await expect(reopened.letGo({ items })).resolves.toEqual({ changed: 1 });
+      running.dispose();
+      running = service();
+      await running.initialize();
+      await expect(fs.stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { running.dispose(); }
+  });
+
+  it.each(['off', 'longer', 'keep'] as const)('honors %s between real Trash moves', async change => {
+    const { f, source, service, write } = await piHistoryFixture();
+    const ids = ['a', 'b'];
+    const paths = await Promise.all(ids.map(id => write(id)));
+    await f.setPolicy({ agentSessionCleanup: { pi: { olderThanDays: 30 } } });
+    const running = service();
+    const lstat = (await vi.importActual<typeof fs>('node:fs/promises')).lstat;
+    let changed = false;
+    // The first native rename has happened when Trash verifies the new payload's identity.
+    vi.spyOn(fs, 'lstat').mockImplementation((async (...args: Parameters<typeof fs.lstat>) => {
+      const stat = await lstat(...args);
+      if (!changed && basename(String(args[0])) === 'payload') {
+        changed = true;
+        if (change === 'keep') {
+          const history = await running.localHistory?.();
+          if (!history) throw new Error('Expected local history');
+          const present = await Promise.all(paths.map(path => fs.access(path).then(() => true, () => false)));
+          const remoteSessionId = ids[present.indexOf(true)]!;
+          await expect(history.keep({ items: [{ source: source.key, remoteSessionId }] })).resolves.toEqual({ changed: 1 });
+        } else {
+          await f.setPolicy({ agentSessionCleanup: change === 'off' ? {} : { pi: { olderThanDays: 90 } } });
+        }
+      }
+      return stat;
+    }) as typeof fs.lstat);
+    try {
+      await running.initialize();
+      expect(f.errors).toEqual([]);
+      expect(changed).toBe(true);
+      const entries = await running.trashEntries();
+      expect(entries).toHaveLength(1);
+      const moved = entries[0]!.originalPath;
+      expect(paths).toContain(moved);
+      await expect(fs.stat(moved)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.readFile(paths.find(path => path !== moved)!, 'utf8')).resolves.toBe('fixture Agent transcript');
+    } finally { running.dispose(); }
+  });
+
+  it('previews fixture logs, moves the first batch immediately, and walks once on restart', async () => {
+    const { f, target, actor, write, walks, inUse, service: createService } = await piHistoryFixture();
+    const first = await write('first');
+    const retained = await write('retained');
+    inUse.push(retained);
+    let volumeRefreshUnavailable = false;
+    const service = () => createService(async () => {
+      if (volumeRefreshUnavailable) throw Object.assign(new Error('Fixture volume refresh unavailable'), { code: 'EIO' });
+    });
     let running = service();
     try {
       await running.initialize();
@@ -316,7 +428,7 @@ describe('one due-time storage maintenance owner with real retained files', () =
       const enable = { ...target, olderThanDays: 30, expectedCurrentDays: null, reviewedBatch: preview.reviewedBatch };
       const saved = join(scratch, `saved-agent-log-${serial++}`);
       await fs.rename(first, saved);
-      const replacement = await write('replacement.jsonl');
+      const replacement = await write('replacement');
       await expect(running.localHistoryCleanupSet(enable, { actor }))
         .rejects.toMatchObject({ code: 'local_history_batch_changed' });
       await expect(fs.stat(replacement)).resolves.toBeDefined();
@@ -329,7 +441,7 @@ describe('one due-time storage maintenance owner with real retained files', () =
         .resolves.toEqual({ olderThanDays: 45, applied: null });
       expect(walks()).toBe(4);
       running.dispose();
-      const next = await write('next.jsonl');
+      const next = await write('next');
       running = service();
       await running.initialize();
       expect(f.errors).toEqual([]);
@@ -343,7 +455,7 @@ describe('one due-time storage maintenance owner with real retained files', () =
       f.setIdlePower(true, true);
       expect(walks()).toBe(5);
 
-      const afterOptOut = await write('after-opt-out.jsonl');
+      const afterOptOut = await write('after-opt-out');
       const retryPreview = await running.localHistoryCleanupPreview({ ...target, olderThanDays: 30 }, { actor });
       if (!('reviewedBatch' in retryPreview)) throw new Error('Expected a reviewed batch');
       expect(retryPreview.count).toBe(1);

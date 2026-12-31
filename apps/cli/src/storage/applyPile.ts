@@ -16,6 +16,7 @@ export type PileApplyInput = Readonly<{
     items: readonly Readonly<{ ref: PileItemRefV1; expect: string }>[];
     mode: 'trash' | 'delete'; actor: StorageActorV1; custodianAccountId: string; emptyAfter?: boolean;
     removalContext?: StorageWorktreeRemovalContext;
+    shouldStartItem?(ref: PileItemRefV1): boolean;
     assertCurrent?(): Promise<void>;
     assertCurrentAuthority(item: StorageCleanupItem): Promise<void>;
 }>;
@@ -137,7 +138,13 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             return false;
         }
     }
-    for (const checked of reduced) await execute(checked);
+    for (const checked of reduced) {
+        if (input.shouldStartItem?.(checked.ref) === false) {
+            result.outcomes.push({ itemId: checked.ref.itemId, status: 'skipped', reason: { code: 'changed_since_review' } });
+            continue;
+        }
+        await execute(checked);
+    }
     if (acted.length) {
         try { await deps.removeActed?.(input.actor.accountId, acted); }
         catch {

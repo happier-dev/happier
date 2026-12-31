@@ -375,7 +375,7 @@ export function createStorageOperations(input: Readonly<{
         await assertActor(actor); return result;
     }
     async function trashMove(request: Pick<MachineStorageTrashMoveInputV1, 'items' | 'emptyAfter'>, { actor }: ActorOptions,
-        admittedFinder?: FindAgentSessions) {
+        admittedFinder?: FindAgentSessions, shouldStartItem?: (ref: StorageItemRefV1) => boolean) {
         policy();
         await assertActor(actor);
         await deps.refreshVolumes?.();
@@ -388,7 +388,7 @@ export function createStorageOperations(input: Readonly<{
             ? async () => holdIncompleteBatch(initialRows) : finder;
         return applyPile({ items: request.items, mode: 'trash', actor: { accountId: actor.accountId, kind: actor.kind },
             removalContext: actor.removalContext,
-            custodianAccountId: actor.custodianAccountId, emptyAfter: request.emptyAfter,
+            custodianAccountId: actor.custodianAccountId, emptyAfter: request.emptyAfter, shouldStartItem,
             assertCurrent: () => assertActor(actor), assertCurrentAuthority: async item => { await assertEffectActor(actor, item); policy(); } },
             { ...await reviewDeps(actor, undefined, findAgentSessions), trashStore: await getTrash(), resolveAdapter: catalog.resolveAdapter,
                 removeActed: (accountId, ids) => pile.removeActed(accountId, ids, () => assertEffectActor(actor)) });
@@ -619,8 +619,9 @@ export function createStorageOperations(input: Readonly<{
             const reviewed = await itemsCheck(refs, { actor }, async () => rows);
             return reviewed.items.filter(item => item.verdict === 'caution' && item.trashAvailable !== false);
         },
-        async applyAgentCleanup(items: Awaited<ReturnType<typeof itemsCheck>>['items'], actor: StorageOperationActor, find: FindAgentSessions) {
-            return trashMove({ items: items.map(({ ref, expect, verdict }) => ({ ref, expect, claimedVerdict: verdict })) }, { actor }, find);
+        async applyAgentCleanup(items: Awaited<ReturnType<typeof itemsCheck>>['items'], actor: StorageOperationActor,
+            find: FindAgentSessions, shouldStartItem: (ref: StorageItemRefV1) => boolean) {
+            return trashMove({ items: items.map(({ ref, expect, verdict }) => ({ ref, expect, claimedVerdict: verdict })) }, { actor }, find, shouldStartItem);
         },
         async deleteNow(request: MachineStorageDeleteNowInputV1, { actor }: ActorOptions) {
             policy();

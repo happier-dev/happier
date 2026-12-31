@@ -6206,12 +6206,17 @@ still has its native home, link and transcript reads use that home. The daemon
 resolves it from owner metadata and the Agent's native-home declaration. A
 managed reader started for that home is released when the read settles.
 
-Previously saved per-Agent automatic cleanup periods have no effect. The daemon
-refuses cleanup writes, and the page hides their controls. Claude retention can be
+For eligible file-backed Agent history, Happier can move old sessions to
+Trash immediately after the reviewed policy change and on later daemon starts.
+Rows and leaving-soon totals use the same deadline as cleanup. Keep protects a
+session from Happier cleanup without changing the Agent's file; Let go releases
+that protection. Cleanup reads the current period before starting each item, so
+turning it off or lengthening it takes effect after the move already underway.
+Claude retention can be
 lengthened at once. A shorter period first has `local_history.status` count the
 logs Claude would remove at its next start, Kept ones included, and then needs the
-person's approval through the `local_history.setRetention` review. Happier deletes
-nothing itself. Each write re-reads Claude's settings under the settings write
+person's approval through the `local_history.setRetention` review. Claude owns
+that native cleanup. Each write re-reads Claude's settings under the settings write
 lock. A shorter period applies only while the current one still equals the one the
 person saw (`expectedCurrentDays`); a longer one removes nothing and always applies. Claude Keep moves the selected log's timestamp
 forward. Happier persists a private reminder and publishes its next due date.

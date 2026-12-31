@@ -3965,7 +3965,7 @@ export async function startDaemon(
           { readStorageComposerMediaStageFacts }, { readStorageSessionHandoffFacts }, { resolveCanonicalAbsolutePath },
           { readResidentVoiceModelPackPaths }, { readSessionDraftPresence },
           { createStorageWorktreeOperations }, { createLogRetentionOwner }, { createProjectWorkspaceRetirement },
-          { resolveTrackedSessionRuntimeAgentId }, { resolveVendorResumeIdFromSessionMetadata }, { storagePolicyUnavailableError }] = await Promise.all([
+          { resolveTrackedSessionRuntimeAgentId }, { resolveVendorResumeIdFromSessionMetadata }, { readStoragePolicy, storagePolicyUnavailableError }] = await Promise.all([
           import('@/session/creation/managedSessionDirectories'), import('@/workspaces/projectAccountRows'),
           import('./local/services/inventory/terminalRegistry'), import('./resources/readStorageWorktrees'),
           import('@/transfers/staging/composerMediaStageStore'), import('@/session/handoff/state/sessionHandoffSourceExportStore'),
@@ -3989,6 +3989,7 @@ export async function startDaemon(
             machineId: target.machineId, serverId: target.serverId, activeServerDir,
             initialKeptDueAtMs: metadata?.status === 'ready' ? metadata.metadata.keptDueAtMs : undefined,
             readCredentials: async () => credentials === capturedCredentials ? capturedCredentials : null,
+            readCleanupPeriods: () => readStoragePolicy(resourcesPolicy)?.agentSessionCleanup,
             projectItems: async rows => (await storageRoutes!.getService(target)).projectAgentSessionItems(rows),
             async publishKeptDueAtMs(keptDueAtMs) {
               const current = machineResourceTarget();
