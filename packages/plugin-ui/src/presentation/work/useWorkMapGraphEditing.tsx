@@ -290,37 +290,34 @@ export function useWorkMapGraphEditing({
     border: `1px solid ${theme.colors.border}`,
   };
 
-  const edgeRemoveControl = (
-    <>
-      {selectedLine && removeLabel ? (
-        <button
-          type="button"
-          data-testid={`${testIDPrefix}-remove-edge`}
-          style={{ ...overlayStyle, left: selectedLine.middle.x, top: selectedLine.middle.y,
-            transform: 'translate(-50%, -50%)', cursor: 'pointer', whiteSpace: 'nowrap' }}
-          onClick={(event) => { event.stopPropagation(); remove(selectedLine); }}
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape') return;
-            event.stopPropagation();
-            update(null);
-            focusCard(selectedLine.from);
-          }}
-        ><Text role="mapDetail" style={{ color: theme.colors.text }}>{removeLabel}</Text></button>
-      ) : null}
-      {onConnect ? (
-        <span
-          role="status"
-          style={refusedCard ? { ...overlayStyle, left: refusedCard.x, top: refusedCard.y + refusedCard.height, pointerEvents: 'none' }
-            : { position: 'absolute', width: 0, height: 0 }}
-        >{refusedCard && target?.reason ? (
-          <Text role="mapDetail" style={{ color: theme.colors.danger.textForeground ?? theme.colors.danger.foreground }}>{target.reason}</Text>
-        ) : null}</span>
-      ) : null}
-    </>
-  );
+  const edgeRemoveControl = selectedLine && removeLabel ? (
+    <button
+      type="button"
+      data-testid={`${testIDPrefix}-remove-edge`}
+      style={{ ...overlayStyle, left: selectedLine.middle.x, top: selectedLine.middle.y,
+        transform: 'translate(-50%, -50%)', cursor: 'pointer', whiteSpace: 'nowrap' }}
+      onClick={(event) => { event.stopPropagation(); remove(selectedLine); }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        event.stopPropagation();
+        update(null);
+        focusCard(selectedLine.from);
+      }}
+    ><Text role="mapDetail" style={{ color: theme.colors.text }}>{removeLabel}</Text></button>
+  ) : null;
+  // Drawn beside the scrolling chart, not in it: a short chart would cut the sentence off.
+  const refusalNote = onConnect ? (
+    <span
+      role="status"
+      style={refusedCard ? { ...overlayStyle, top: '100%', left: 0, right: 0, marginInline: 'auto', width: 'fit-content', pointerEvents: 'none' }
+        : { position: 'absolute', width: 0, height: 0 }}
+    >{refusedCard && target?.reason ? (
+      <Text role="mapDetail" style={{ color: theme.colors.danger.textForeground ?? theme.colors.danger.foreground }}>{target.reason}</Text>
+    ) : null}</span>
+  ) : null;
 
   return {
     canvasPointerProps, renderConnectionHandle, onCardFocus, onCardKeyDown, moveFocusFrom, target,
-    livePath, edgeHitPaths, edgeRemoveControl, selectedEdgePath: selectedLine?.path ?? null,
+    livePath, edgeHitPaths, edgeRemoveControl, refusalNote, selectedEdgePath: selectedLine?.path ?? null,
   };
 }

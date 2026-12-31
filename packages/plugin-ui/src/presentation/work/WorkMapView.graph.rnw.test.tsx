@@ -122,6 +122,7 @@ describe('Work Map graph editing', () => {
       pointer(handle, 'pointerdown', start);
       pointer(publish, 'pointermove', denied);
       expect(mounted.container.querySelector('[role="status"]')?.textContent).toBe(refusal);
+      expect(mounted.find('graph-scroll')?.querySelector('[role="status"]')).toBeNull();
       pointer(publish, 'pointerup', denied);
       pointer(publish, 'pointerup', denied);
       expect(mounted.onConnect.mock.calls).toEqual([['review', 'draft'], ['review', 'publish']]);

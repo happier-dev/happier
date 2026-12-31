@@ -360,37 +360,40 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
       {...{ dataSet: { mode: view.mode ?? 'view', layout: 'graph' } }}>
       {view.header}
       {web ? (
-        <div
-          data-testid={`${testIDPrefix}-graph-scroll`}
-          style={{ overflow: 'auto', maxHeight: window.height, minWidth: 0, padding: GRAPH_INSET }}
-          onScroll={(event) => setScrollOffset(event.currentTarget.scrollLeft, event.currentTarget.scrollTop)}
-        >
+        <div style={{ position: 'relative', minWidth: 0 }}>
           <div
-            ref={(element) => { canvasRef.current = element; }}
-            data-testid={`${testIDPrefix}-graph-canvas`}
-            role="list"
-            style={{ position: 'relative', width: layout.width, height: layout.height, marginInline: 'auto' }}
-            {...editor.canvasPointerProps}
+            data-testid={`${testIDPrefix}-graph-scroll`}
+            style={{ overflow: 'auto', maxHeight: window.height, minWidth: 0, padding: GRAPH_INSET }}
+            onScroll={(event) => setScrollOffset(event.currentTarget.scrollLeft, event.currentTarget.scrollTop)}
           >
-            <svg width={layout.width} height={layout.height} focusable="false"
-              style={{ position: 'absolute', inset: 0, overflow: 'visible', pointerEvents: 'none' }}>
-              <g aria-hidden="true" fill="none" stroke={theme.colors.border} strokeWidth={stroke}>
-                <path d={layout.spinePath} />
-                <path d={allLines} stroke={theme.colors.secondaryText} opacity={stepped ? 0.12 : hovered === null && focused === null ? 0.4 : 0.2} />
-                {strongLines === '' ? null : <path d={strongLines} stroke={stepped ? theme.colors.text : theme.colors.secondaryText} strokeWidth={stepped ? 2 : 1.5} />}
-                {activeLines !== '' ? <path d={activeLines} stroke={theme.colors.secondaryText} /> : null}
-                {editor.selectedEdgePath === null ? null : <path d={editor.selectedEdgePath} stroke={theme.colors.text} />}
-                {editor.livePath}
-              </g>
-              <g aria-hidden="true" fill={theme.colors.secondaryText}>
-                {layout.spineDots.map(({ x, y }) => <circle key={y} cx={x} cy={y} r={SPINE_DOT_RADIUS} />)}
-              </g>
-              {editor.edgeHitPaths}
-            </svg>
-            {renderCards}
-            {looseNotes}
-            {editor.edgeRemoveControl}
+            <div
+              ref={(element) => { canvasRef.current = element; }}
+              data-testid={`${testIDPrefix}-graph-canvas`}
+              role="list"
+              style={{ position: 'relative', width: layout.width, height: layout.height, marginInline: 'auto' }}
+              {...editor.canvasPointerProps}
+            >
+              <svg width={layout.width} height={layout.height} focusable="false"
+                style={{ position: 'absolute', inset: 0, overflow: 'visible', pointerEvents: 'none' }}>
+                <g aria-hidden="true" fill="none" stroke={theme.colors.border} strokeWidth={stroke}>
+                  <path d={layout.spinePath} />
+                  <path d={allLines} stroke={theme.colors.secondaryText} opacity={stepped ? 0.12 : hovered === null && focused === null ? 0.4 : 0.2} />
+                  {strongLines === '' ? null : <path d={strongLines} stroke={stepped ? theme.colors.text : theme.colors.secondaryText} strokeWidth={stepped ? 2 : 1.5} />}
+                  {activeLines !== '' ? <path d={activeLines} stroke={theme.colors.secondaryText} /> : null}
+                  {editor.selectedEdgePath === null ? null : <path d={editor.selectedEdgePath} stroke={theme.colors.text} />}
+                  {editor.livePath}
+                </g>
+                <g aria-hidden="true" fill={theme.colors.secondaryText}>
+                  {layout.spineDots.map(({ x, y }) => <circle key={y} cx={x} cy={y} r={SPINE_DOT_RADIUS} />)}
+                </g>
+                {editor.edgeHitPaths}
+              </svg>
+              {renderCards}
+              {looseNotes}
+              {editor.edgeRemoveControl}
+            </div>
           </div>
+          {editor.refusalNote}
         </div>
       ) : (
         <ScrollView
