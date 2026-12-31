@@ -224,7 +224,7 @@ describe('DocumentSharedFolderSection', () => {
 
       await screen.update(mount('failed', 'failed-owner'));
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
-      expect(screen.getTextContent()).toContain(t('files.repositoryFolderLoadFailed'));
+      expect(screen.getTextContent()).toContain(t('shareSheet.folders.errors.listFailed'));
     } finally { await screen.unmount(); }
   });
 
@@ -636,7 +636,7 @@ describe('DocumentSharedFolderSection', () => {
     try {
       const failure = 'shared-folder-share.parent.list-error';
       await vi.waitFor(() => expect(screen.findByTestId(failure)).not.toBeNull());
-      expect(screen.getTextContent()).toContain(t('files.repositoryFolderLoadFailed'));
+      expect(screen.getTextContent()).toContain(t('shareSheet.folders.errors.listFailed'));
 
       await screen.pressByTestIdAsync('shared-folder-share.parent.top');
       await vi.waitFor(() => expect(screen.findByTestId('current-session-presentation-notice')).not.toBeNull());

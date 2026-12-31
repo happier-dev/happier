@@ -126,7 +126,7 @@ export function presentSharedFolderFailure(
 /** The folders to choose from couldn't be read: nothing was changed, so an unknown failure speaks of loading. */
 export function presentSharedFolderListFailure(code: ArtifactSharedFolderFailureCode): ShareUiError {
   const failure = presentSharedFolderFailure(code);
-  return failure.code === 'failed' ? { ...failure, message: t('files.repositoryFolderLoadFailed') } : failure;
+  return failure.code === 'failed' ? { ...failure, message: t('shareSheet.folders.errors.listFailed') } : failure;
 }
 
 const nameSharedFolderPerson = (person: ArtifactSharedFolderPersonV1) => person.displayName?.trim() || person.accountId;
