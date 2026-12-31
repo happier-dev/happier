@@ -8,6 +8,7 @@ import { applyProviderCatalogRefreshV1 } from '@happier-dev/protocol/providers/c
 import { ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema, DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
+import { callSocketRpc } from '@happier-dev/sync-client/rpc/callSocketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
@@ -833,24 +834,31 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
         errorCode: RPC_ERROR_CODES.FORBIDDEN,
         failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 },
       } as const;
-      const machineOffline = createRpcCallError({
+      // Home can report a disconnected target without an admission diagnostic.
+      const disconnected = { error: 'RPC target unavailable', errorCode: 'target_unavailable' } as const;
+      const machineOffline = {
         ...machineUnavailable,
         machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
-      });
-      for (const transportError of [machineOffline, createRpcCallError(machineUnavailable)]) {
-        transport.call.mockImplementationOnce(async input => {
+      };
+      for (const acknowledgement of [disconnected, machineOffline, machineUnavailable]) {
+        transport.call.mockImplementationOnce(input => {
           expect(input).toMatchObject({
             machineId: fixture.machineId,
             method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
             request: { sourceCatalog: true },
           });
-          throw transportError;
+          return callSocketRpc({
+            socket: { connected: true, emit: () => undefined,
+              emitWithAck: async () => ({ ok: false, effectAttempted: false, ...acknowledgement }) },
+            target: { kind: 'machine', id: input.machineId },
+            method: input.method, params: input.request, content: { mode: 'plain' },
+          });
         });
         const refused = await admit();
         expect(refused).toMatchObject({ ok: false, error: {
           code: 'provider_gateway_machine_offline', retryable: true, action: 'retry',
           machineId: fixture.machineId, connectionId: request.connectionId,
-          failureCause: machineUnavailable.failureCause,
+          failureCause: 'failureCause' in acknowledgement ? acknowledgement.failureCause : { errorCode: acknowledgement.errorCode },
         } });
         if (refused.ok) throw new Error('Expected the offline Gateway to refuse admission');
         expect(describeProviderRefusalV1(refused.error)).toBe(
@@ -867,7 +875,7 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
       transport.call.mockImplementationOnce(async input => {
         expect(input).toMatchObject({ machineId: fixture.machineId, method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION });
         expect(input.request).not.toHaveProperty('sourceCatalog');
-        throw machineOffline;
+        throw createRpcCallError(machineOffline);
       });
       expect(await admit(fixture.machineId)).toMatchObject({ ok: false, error: {
         code: 'machine_offline', retryable: true, machineId: fixture.machineId, connectionId: request.connectionId,
