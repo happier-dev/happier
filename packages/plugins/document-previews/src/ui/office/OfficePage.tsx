@@ -84,7 +84,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const current = message && message.of === selection ? message : null;
     const unselect = useRef(() => {});
     // The place stays named while it stands in the message; once that is sent, or the place taken out, it is no longer pointed at.
-    const [inMessage, setInMessage] = useState<Readonly<{ composer: ComposerRefV1; key: string }> | null>(null);
+    const [inMessage, setInMessage] = useState<Readonly<{ composer: ComposerRefV1; key: string; place: string }> | null>(null);
     useEffect(() => {
         if (!inMessage) return;
         const watching = new AbortController();
@@ -100,6 +100,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         return () => watching.abort();
     }, [context.hostApi, inMessage]);
     const delta = review?.state === 'prepared' ? review.change?.changes[review.index] : undefined;
+    const framed = pointed ?? (selection && JSON.stringify(selection.place) === inMessage?.place ? selection : null);
     const paragraph = file.format === 'docx' && delta?.place.format === 'docx' ? delta : null;
     const paragraphNamed = paragraph?.place.format === 'docx' && office.changedParagraph?.paragraph === paragraph.place.paragraph
         ? paragraphWords(copy, office.changedParagraph.name) : undefined;
@@ -203,11 +204,11 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                 cells: [...pointed.cells ?? []], outline: [...parts?.labels ?? []],
             }, target ?? context.surface.target);
         })().catch(() => ({ status: 'failed' as const }));
-        // On a phone the message field takes the bar's room; on a wide page the place stays named where it is.
+        // On a phone the message field takes the bar's room and the place keeps its frame; on a wide page it stays named where it is.
         if (result.status === 'applied') {
             setMessage(null);
             if (narrow) setDismissed(JSON.stringify(pointed.place));
-            if ('composer' in result) setInMessage({ composer: result.composer, key: result.attachmentKey });
+            if ('composer' in result) setInMessage({ composer: result.composer, key: result.attachmentKey, place: JSON.stringify(pointed.place) });
             return;
         }
         if (result.status === 'cancelled') { setMessage(null); return; }
@@ -243,7 +244,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                 ? <LoadingState title={copy('reading')} testID="document-preview-loading" />
                 : <div className="office-quick"><DocumentPreviewContents preview={content.preview} format={file.format}
                     DocumentPage={HostedOfficeQuickDocument} signal={context.signal} /></div>)}
-            {ready && file.format === 'docx' && pointed && (!editing || narrow) && !fieldInPlace ? <OfficeParagraphFrame rects={pointed.rects} /> : null}
+            {ready && file.format === 'docx' && framed && (!editing || narrow) && !fieldInPlace ? <OfficeParagraphFrame rects={framed.rects} /> : null}
             <div className="office-selection-place" style={seat} data-floating={seat ? true : undefined}>
                 <OfficeSelectionBar
                     place={ready && pointed && !editing ? officePlaceWords(copy, pointed.place, undefined, pointed.paragraph) : null}

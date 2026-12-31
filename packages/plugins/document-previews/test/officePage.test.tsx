@@ -448,7 +448,7 @@ it('puts a copy of a kept letter beside the message when only a colleague\'s com
                 readComposer: async () => ({ status: 'ready', snapshot: { revision: 1 } }) } as unknown as RenderContext['hostApi'],
         })));
         await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
-        await page.select({ kind: 'paragraph', place, rects: [], cells: [] });
+        await page.select({ kind: 'paragraph', place, rects: [{ x: 14, y: 20, width: 200, height: 48 }], cells: [] });
         await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="office-add-to-message"]')!.click(); });
         return container;
     };
@@ -478,6 +478,16 @@ it('puts a copy of a kept letter beside the message when only a colleague\'s com
     expect(wide.querySelector('[data-testid="office-add-to-message"]')).toBeNull();
     await act(async () => { wide.querySelector<HTMLElement>('.office-viewer')!.click(); });
     expect(wide.querySelector('[data-testid="office-add-to-message"]')).not.toBeNull();
+    // On a phone the message field takes the bar's room; the place keeps its frame until the message is sent.
+    window.matchMedia = vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    applyComposer.mockClear();
+    const phone = await point({ ...kept, writable: true });
+    await settle(() => expect(message).toBeDefined());
+    await settle(() => expect(phone.querySelector('[data-testid="office-add-to-message"]')).toBeNull());
+    expect(phone.querySelector('.office-paragraph-frame')).not.toBeNull();
+    await act(async () => { message!({ attachments: [] }); });
+    await settle(() => expect(phone.querySelector('.office-paragraph-frame')).toBeNull());
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
     attach.mockClear();
     // Somebody who can't save the letter sends no copy of it anywhere.
     await point(kept);

@@ -18,6 +18,8 @@
 
 /* The field takes the place of the frame, in the same line and, where the letter names none, in the same black. The dark sheet turns its colours. */
 .office-page[data-format=docx] .office-typing-in-place { border-color: #007aff; border-radius: 6px; color: #000; }
+/* What the turning makes of this is the frame's own blue in the dark. */
+.office-page[data-format=docx][data-theme=dark] .office-viewer:not([data-pictures]) ~ .office-typing-in-place { border-color: #083383; }
 
 /* The paragraph as it was, in the letter itself: the bar beside it goes on from the new one. */
 .office-docx-before { box-sizing: border-box; color: var(--w-before); animation: office-fade .42s backwards; }

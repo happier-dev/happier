@@ -152,6 +152,8 @@ export type HappierSelectionActionBarProps = Readonly<{
    */
   progress?: number | null;
   actions: readonly HappierSelectionActionBarAction[];
+  /** False leaves out the line between the label and the verbs, where a narrow bar needs its room for a name. */
+  divided?: boolean;
   /** Omitted for a bar that stands for as long as its page does (a decision bar): nothing to leave. */
   dismiss?: Readonly<{
     /** Spoken name of the ✕; printed instead of the glyph with `presentation: 'label'`. */
@@ -511,7 +513,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
       <View onLayout={onLayout} style={rowStyle}>
         {presented.label !== undefined ? <View style={countBoxStyle}>{countFace(labels)}</View> : null}
         {labels === 'shown' && presented.count !== undefined ? statusFace() : null}
-        {presented.label !== undefined && presented.actions.length > 0 ? divider : null}
+        {props.divided !== false && presented.label !== undefined && presented.actions.length > 0 ? divider : null}
         {listed.map((action) => <View key={action.id} style={actionBoxStyle(geometry, wordsOf(action, labels))}
           {...(labels === 'shown' && onLabeledVerbLayout ? { onLayout: (event: LayoutChangeEvent) => onLabeledVerbLayout(action.id, event.nativeEvent.layout.width) } : {})}
         >{actionFace(action, labels)}</View>)}
@@ -622,7 +624,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         {countNode}
         {/* The status yields beside the count: it truncates, so ⋯ and ✕ stay inside the bar. */}
         {statusFace(presented.statusTestID)}
-        {presented.label !== undefined && (layout.inline.length > 0 || layout.overflow.length > 0) ? divider : null}
+        {props.divided !== false && presented.label !== undefined && (layout.inline.length > 0 || layout.overflow.length > 0) ? divider : null}
         <VerbStrip scrolling={layout.scrolling} horizontal scrollerRef={scroller} testID={`${props.testID ?? 'selection-bar'}:verbs`}
           style={{ flexShrink: layout.scrolling ? 1 : 0, minWidth: 0, flexGrow: capsule ? 1 : 0 }}
           onLayout={event => { viewport.current = event.nativeEvent.layout.width; if (tabStop) reveal(tabStop); }}
