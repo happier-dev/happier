@@ -25,7 +25,7 @@ import { SessionEffectiveAccessV1Schema, type SessionEffectiveAccessV1 } from '@
 import { SessionTurnLifecycleStatusV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnLifecycleStatusV1';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import type { SessionMessageV1, SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageRowV1, SessionMessageV1, SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import {
   callSocketRpc, createHappierSocket, fetchSessionMessagesPage, followSession,
   openSessionStateValue, openSessionStoredContent, repairSessionMessagesTargets,
@@ -397,7 +397,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     sessionId: params.sessionId, scope: 'all', afterSeq, limit, signal: captured,
     requestJson: (path, requestSignal) => params.read(path, requestSignal ?? captured),
   });
-  const openRows = async (rows: readonly (SessionMessageV1 & { openFailure?: TranscriptOpenedFollowOutputV1['items'][number]['openFailure'] })[], captured: AbortSignal) => {
+  const openRows = async (rows: readonly (SessionMessagePageRowV1 & { openFailure?: TranscriptOpenedFollowOutputV1['items'][number]['openFailure'] })[], captured: AbortSignal) => {
     const context: SessionStoredContentContext = selected === 'action' ? { mode: 'plain' } : content;
     const opened = await Promise.all(rows.map(async (row): Promise<OpenedSessionMessage> => ({ ...row,
       opened: row.openFailure ? { status: row.openFailure } : await openSessionStoredContent(context, row.content) })));

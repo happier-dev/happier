@@ -612,7 +612,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     ? params.timeoutAfterInputMs === undefined ? { kind: 'no_deadline' }
       : { kind: 'after_input', timeoutMs: params.timeoutAfterInputMs }
     : { kind: 'absolute_deadline', deadlineMs: params.deadlineMs };
-  const enrolled = signedStart ? undefined : await openEnrolledStepSession({ ...params, signal }).catch((error: unknown) => {
+  const enrolled = signedStart ? undefined : await openEnrolledStepSession(params).catch((error: unknown) => {
     if (timedOut()) return undefined;
     throw error;
   });

@@ -1724,8 +1724,8 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                         phase: action, errorClass: 'ManagedMachineControllerError',
                         errorCode: error.code, httpStatus: error.status ?? null,
                     });
-                    return { ...failure, failureCause,
-                        details: { ...(options.requestId ? { requestId: options.requestId } : {}), ...error.details } };
+                    return projectNativeJsonValueForTransport({ ...failure, failureCause,
+                        details: { ...(options.requestId ? { requestId: options.requestId } : {}), ...error.details } });
                 };
                 let rawAdmission: ReturnType<typeof ManagedAdmissionOutputV1Schema.parse>;
                 try {

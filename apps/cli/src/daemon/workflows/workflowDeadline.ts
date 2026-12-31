@@ -73,6 +73,7 @@ export function createWorkflowObservationClock(initial: ObservationDeadline | un
         timer.resume(remainingMs);
         return retained;
       }
+      return undefined;
     },
     dispose() {
       disposed = true;
