@@ -1,12 +1,11 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createNativeInactiveGoalAdapter } from '@/agent/catalog/nativeInactiveSessionControlAdapters';
 import { commonRouteParams } from '@/agent/catalog/nativeInactiveSessionControlAdapters.testkit';
-import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { accessSync } from 'node:fs';
-import { build } from 'esbuild';
+import { pathToFileURL } from 'node:url';
 import { PassThrough, Readable } from 'node:stream';
 import { userInfo } from 'node:os';
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents';
@@ -15,6 +14,7 @@ import { FIRST_PARTY_INSTALL_HOME_ENV_KEY } from '@happier-dev/cli-common/firstP
 import * as processBoundary from '@happier-dev/cli-common/process';
 import { managedJavaScriptRuntimeBinPath } from '@happier-dev/cli-common/agents/managedJavaScriptRuntime';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { observeAgentIsolationMemberLaunchReadiness, type AgentIsolationReadinessSystem } from '@/daemon/agentIsolation/agentIsolationReadiness';
@@ -79,19 +79,23 @@ vi.mock('node:child_process', async importOriginal => {
 });
 beforeAll(async () => {
     fixtureRoot = await mkdtemp(join(tmpdir(), 'member-cli-native-child-'));
-    await mkdir(join(fixtureRoot, 'dist'));
-    await mkdir(join(fixtureRoot, 'scripts'));
-    await copyFile(resolve('scripts/process_tree.cjs'), join(fixtureRoot, 'scripts/process_tree.cjs'));
-    // This dependency uses legacy CommonJS escapes that cannot enter an ESM
-    // bundle. Keep its real, dependency-free package beside the disposable child.
-    await cp(dirname(createRequire(import.meta.url).resolve('qrcode-terminal/package.json')),
-        join(fixtureRoot, 'node_modules', 'qrcode-terminal'), { recursive: true });
-    fixtureBinary = join(fixtureRoot, 'dist', 'happier.mjs');
-    await build({ entryPoints: [resolve('src/testkit/process/agentIsolationRealUidChild.ts')],
-        outfile: fixtureBinary, bundle: true, platform: 'node', format: 'esm', target: 'node22',
-        external: ['*.node', 'qrcode-terminal'], conditions: ['happier-source'], tsconfig: resolve('tsconfig.json'),
-        banner: { js: `#!${process.execPath}\nimport { createRequire as fixtureRequire } from 'node:module'; const require = fixtureRequire(import.meta.url);` }, logLevel: 'silent' });
-    await chmod(fixtureBinary, 0o755);
+    const transformDir = join(fixtureRoot, 'transforms');
+    await mkdir(transformDir);
+    const fixtureEntry = resolve('src/plugins/runtime/exec/system/tools/agentCliBinding.member.child.ts');
+    const sourceRuntime = pathToFileURL(resolve('../../packages/cli-common/registerSourceRuntime.mjs'));
+    // RunAs is mapped to this test's UID, so the child can load the same source
+    // as the test. The real-UID integration fixture owns its standalone bundle.
+    fixtureBinary = await writeExecutableShim({
+        dir: fixtureRoot,
+        fileName: 'happier.mjs',
+        contents: `#!${process.execPath}
+process.argv[1] = ${JSON.stringify(fixtureEntry)};
+process.env.HAPPIER_SOURCE_RUNTIME_ONE_SHOT = '1';
+process.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR = ${JSON.stringify(transformDir)};
+await import(${JSON.stringify(sourceRuntime.href)});
+await import(${JSON.stringify(pathToFileURL(fixtureEntry).href)});
+`,
+    });
 });
 afterAll(async () => { await rm(fixtureRoot, { recursive: true, force: true }); });
 
@@ -148,7 +152,10 @@ it.skipIf(process.platform !== 'linux').each(['owner', 'managed', 'missing', 'ja
                     processEnv, delegate: { async resolve() { throw new Error('No alternate resolution'); } },
                     ...(outcome === 'owner' ? {} : { memberLaunch: memberLaunch(home) }),
                 });
-                const selection = service.resolve({ toolId: 'codex-cli', purpose: 'Start Codex', signal: new AbortController().signal });
+                const selection = service.resolve({
+                    toolId: 'codex-cli', purpose: 'Start Codex', signal: new AbortController().signal,
+                    ...(outcome === 'managed' || outcome === 'javascript' ? { preferredPath: owner } : {}),
+                });
                 if (outcome !== 'owner') expect(() => accessSync(managed)).toThrowError(expect.objectContaining({ code: 'EACCES' }));
                 if (outcome === 'missing' || outcome === 'javascriptMissingRuntime') {
                     await expect(selection).rejects.toMatchObject({ code: 'agent_cli_not_runnable', retryable: false,
@@ -159,8 +166,6 @@ it.skipIf(process.platform !== 'linux').each(['owner', 'managed', 'missing', 'ja
                     if (javascript) await expect(selection).resolves.toMatchObject({ launch: { executablePath: runner, args: [managed] } });
                 }
                 if (outcome === 'managed' || outcome === 'javascript') {
-                    await expect(service.resolve({ toolId: 'codex-cli', purpose: 'Start Codex', preferredPath: owner }))
-                        .resolves.toMatchObject({ executablePath: managed });
                     const controller = new AbortController();
                     const cancellation = new Error('Tool resolution cancelled');
                     controller.abort(cancellation);
