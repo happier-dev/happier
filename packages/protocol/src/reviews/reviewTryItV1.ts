@@ -2,7 +2,7 @@ import { BrowserEvidenceSessionMediaReferenceV1Schema, BrowserRecordingActionCha
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { BrowserHttpUrlV1Schema } from '../browser/url.js';
+import { BrowserHttpOriginV1Schema, BrowserHttpUrlV1Schema } from '../browser/url.js';
 
 const Id = z.string().check(z.minLength(1));
 const Count = z.number().check(z.int(), z.minimum(1));
@@ -160,6 +160,33 @@ export const ReviewTryItStepResultV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type ReviewTryItStepResultV1 = z.infer<typeof ReviewTryItStepResultV1Schema>;
 
+export const ReviewTryItComparisonAddressV1Schema = lazyZodSchema(() => z.pick(ReviewTryItStepRefV1Schema, {
+  reviewId: true, roundOrdinal: true, reviewerId: true,
+}));
+export type ReviewTryItComparisonAddressV1 = z.infer<typeof ReviewTryItComparisonAddressV1Schema>;
+
+const ReviewTryItComparisonBaseUrlV1Schema = lazyZodSchema(() => z.string().check(z.url(), z.refine(value => {
+  const url = URL.canParse(value) ? new URL(value) : null;
+  return url !== null && (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password;
+})));
+
+export const ReviewTryItComparisonLinkV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: Id, baseUrl: z.pipe(ReviewTryItComparisonBaseUrlV1Schema, z.transform(value => {
+    const url = new URL(value);
+    url.search = '';
+    url.hash = '';
+    return url.href;
+  })),
+}));
+export type ReviewTryItComparisonLinkV1 = z.infer<typeof ReviewTryItComparisonLinkV1Schema>;
+
+export const ReviewTryItComparisonStartV1Schema = lazyZodSchema(() => z.extend(ReviewTryItComparisonAddressV1Schema, {
+  baseUrl: ReviewTryItComparisonBaseUrlV1Schema,
+  machineId: z.optional(Id),
+  cwd: z.optional(Id),
+}));
+export type ReviewTryItComparisonStartV1 = z.infer<typeof ReviewTryItComparisonStartV1Schema>;
+
 /** One tester's result in one round, kept with that reviewer's outcome. */
 export const ReviewTryItReportV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -171,6 +198,9 @@ export const ReviewTryItReportV1Schema = lazyZodSchema(() => z.strictObject({
   scenarios: z.array(z.strictObject({ scenarioId: Id, title: Id })),
   steps: z.array(ReviewTryItStepResultV1Schema),
   recordings: z.array(ReviewTryItRecordingV1Schema),
+  comparison: z.optional(ReviewTryItComparisonLinkV1Schema),
+  /** The admitted app origin, used when a withheld navigation is replayed. */
+  appOrigin: z.optional(BrowserHttpOriginV1Schema),
   /** Transcript address for this tester's exact admitted turn. Contains no message content. */
   sourceTurn: z.optional(z.strictObject({
     sessionId: Id, invocationRecordId: Id,
@@ -227,4 +257,20 @@ export function findReviewTryItStepV1(report: ReviewTryItReportV1, address: Revi
     match = step;
   }
   return match;
+}
+
+export type ReviewTryItMomentV1 = Readonly<{
+  recording: ReviewTryItRecordingV1;
+  startMs: number;
+  atMs: number;
+}>;
+
+/** The latest retained chapter for the original Browser or other recorded target. */
+export function readReviewTryItMomentV1(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1): ReviewTryItMomentV1 | null {
+  for (const moment of [...step.moments].reverse()) {
+    const recording = report.recordings.find(item => item.recordingId === moment.recordingId && item.targetId === step.targetId);
+    const chapter = recording?.mediaRef && recording.chapters.find(item => item.chapterId === moment.chapterId);
+    if (recording && chapter) return { recording, startMs: chapter.startOffsetMs, atMs: chapter.endOffsetMs };
+  }
+  return null;
 }

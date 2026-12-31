@@ -279,6 +279,28 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
         } finally { await runtime.dispose(); }
     });
 
+    it('correlates two same-kind Browser requests in a retained Run film by the original request IDs', async () => {
+        const runtime = await setup({ automationChapters: true });
+        try {
+            const handle = await runtime.recording.routes.beginRunFilm!(start, 'admitted-requester');
+            runtime.setNow(1_100);
+            runtime.frame();
+            runtime.setNow(1_200);
+            await expect(automate(runtime, 'run-request-one')).resolves.toMatchObject({ status: 'succeeded' });
+            runtime.setNow(1_300);
+            await expect(automate(runtime, 'run-request-two')).resolves.toMatchObject({ status: 'succeeded' });
+            runtime.setNow(1_400);
+            const [first, second] = runtime.automation.getTimeline({ browserSessionId: 'session', viewId: 'view' }).entries;
+            const film = await handle.finish();
+            expect(film).toMatchObject({ kind: 'captured', chapters: [
+                { chapterId: first?.timelineEntryId, automationRequestId: 'run-request-one', startOffsetMs: 200 },
+                { chapterId: second?.timelineEntryId, automationRequestId: 'run-request-two', startOffsetMs: 300 },
+            ] });
+            expect(runtime.attachments).toEqual([]);
+            if (film.kind === 'captured') await film.discard();
+        } finally { await runtime.dispose(); }
+    });
+
     it('saves Browser event IDs and dispatcher Action IDs without URL paths or click labels', async () => {
         const runtime = await setup({ automationChapters: true });
         try {
@@ -310,6 +332,7 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             const saved = parseSessionMediaMessageMeta(runtime.attachments[0]?.happier)?.inlineMedia?.[0]
                 ?.browserRecording?.actionChapters;
             expect(saved).toEqual(stored.actionChapters);
+            expect(saved?.[0]).not.toHaveProperty('automationRequestId');
             expect(saved).toMatchObject([
                 { chapterId: entries[0]?.timelineEntryId, actionId: 'browser.automation.navigate' },
                 { chapterId: entries[1]?.timelineEntryId },

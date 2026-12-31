@@ -1,6 +1,6 @@
 import { AccountNoticeListItemsV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { WorkflowTurnPurposeV1Schema } from './workflowTurnPurposeV1.js';
-import { BrowserRecordingActionChapterV1Schema, BrowserRecordingOutcomeReasonV1Schema } from '../browser/recording/v1.js';
+import { BrowserRecordingOutcomeReasonV1Schema, BrowserWorkflowFilmActionChapterV1Schema } from '../browser/recording/v1.js';
 import { BinaryBlobReferenceV1Schema } from '../storage/binaryBlobV1.js';
 import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from './workflowDefinitionRefV1.js';
@@ -1968,14 +1968,16 @@ export function projectWorkflowFinalResultDeliverableTextV1(
   }
 }
 
+export const WorkflowInvocationFilmDroppedReasonV1Schema = lazyZodSchema(() => z.literal('passed'));
+export const WorkflowInvocationFilmNotKeptReasonV1Schema = lazyZodSchema(() => z.union([
+  BrowserRecordingOutcomeReasonV1Schema,
+  z.enum(['capture_unavailable', 'storage_unavailable', 'quota_exceeded']),
+]));
 export const WorkflowInvocationFilmV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('saving') }),
-  z.strictObject({ status: z.literal('kept'), chapters: z.array(BrowserRecordingActionChapterV1Schema),
+  z.strictObject({ status: z.literal('kept'), chapters: z.array(BrowserWorkflowFilmActionChapterV1Schema),
     download: BinaryBlobReferenceV1Schema }),
-  z.strictObject({ status: z.literal('dropped'), reason: z.literal('passed') }),
-  z.strictObject({ status: z.literal('not_kept'), reason: z.union([
-    BrowserRecordingOutcomeReasonV1Schema,
-    z.enum(['capture_unavailable', 'storage_unavailable', 'quota_exceeded']),
-  ]) }),
+  z.strictObject({ status: z.literal('dropped'), reason: WorkflowInvocationFilmDroppedReasonV1Schema }),
+  z.strictObject({ status: z.literal('not_kept'), reason: WorkflowInvocationFilmNotKeptReasonV1Schema }),
 ]));
 export type WorkflowInvocationFilmV1 = z.infer<typeof WorkflowInvocationFilmV1Schema>;

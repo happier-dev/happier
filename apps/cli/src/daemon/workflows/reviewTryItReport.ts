@@ -8,7 +8,7 @@ import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItVi
 import type { ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { BrowserAutomationReviewCheck } from '../browser/automation/actions';
 import type { BrowserAutomationReviewEvidence } from '../browser/automation/service';
-import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
@@ -160,10 +160,13 @@ export function joinReviewTryItReport(input: Readonly<{
   const scenarioTitles = new Map((input.retry ?? scenarios).filter(scenario => coveredScenarios.has(scenario.scenarioId))
     .map(({ scenarioId, title }) => [scenarioId, redactTranscriptSecrets(title)]));
   const machineName = [...views.values()].find(view => view.machineName)?.machineName;
+  const hasWithheldNavigation = steps.some(step => step.actions.some(action =>
+    action.withheldOperand?.protection === 'unobserved' && readBrowserVoiceActionBindingV1(action.actionId)?.kind === 'navigate'));
   const report: ReviewTryItReportV1 = { v: 1, targets, recordings, notCovered, steps,
     ...(tryIt.app.name ? { appName: tryIt.app.name } : {}),
     ...(tryIt.signIn?.name ? { signInName: tryIt.signIn.name } : {}),
     ...(machineName ? { machineName } : {}),
+    ...(hasWithheldNavigation ? { appOrigin: new URL(tryIt.app.url).origin } : {}),
     scenarios: [...scenarioTitles].map(([scenarioId, title]) => ({ scenarioId, title })) };
   const evidence = new Map<string, ReviewTryItStepRefV1>();
   const findings = (Array.isArray(answer?.findings) ? answer.findings : []).map(readRecord)

@@ -62,6 +62,11 @@ export const WorkflowReviewCaptureRequestV1Schema = lazyZodSchema(() => z.strict
   scenarios: z.array(reviewCaptureScenario()).check(z.minLength(1)),
 }));
 export type WorkflowReviewCaptureRequestV1 = z.infer<typeof WorkflowReviewCaptureRequestV1Schema>;
+export const WorkflowReviewCaptureReasonV1Schema = lazyZodSchema(() => z.enum([
+  'unsupported_target', 'missing_steps', 'needs_agent', 'needs_saved_secret',
+  'protected_operand', 'session_operand_unavailable', 'needs_check',
+]));
+
 export const WorkflowReviewCaptureResultV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('review'),
   drafts: z.array(z.strictObject({
@@ -77,8 +82,7 @@ export const WorkflowReviewCaptureResultV1Schema = lazyZodSchema(() => z.strictO
     unresolved: z.array(z.strictObject({
       stepId: z.optional(reviewCaptureId()), occurrence: z.optional(reviewCaptureOrdinal()),
       name: z.string(),
-      reason: z.enum(['unsupported_target', 'missing_steps', 'needs_agent', 'needs_saved_secret',
-        'protected_operand', 'session_operand_unavailable', 'needs_check']),
+      reason: WorkflowReviewCaptureReasonV1Schema,
       suggestedInput: z.optional(z.string()),
       /** Zero-based position in the Review step's recorded Actions. */
       actionIndex: z.optional(z.number().check(z.int(), z.nonnegative())),

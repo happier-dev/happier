@@ -5,6 +5,9 @@ import { projectReviewResultEvidenceV1 } from './reviewListV1.js';
 import { presentReviewRoundQualityV1 } from './reviewQualityPresentationV1.js';
 import { ReviewReviewerOutcomeV1Schema } from './reviewPublicationEvidence.js';
 import { ArtifactJsonCreateHttpInputV1Schema } from '../artifacts/artifactMutationHttpV1.js';
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
+import { REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { dispatchReviewBeforeAfterV1 } from '../actions/executor/review/beforeAfter.js';
 
 function fixture() {
   let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
@@ -28,6 +31,51 @@ function fixture() {
 }
 
 describe('durable Review rounds', () => {
+  it('preserves the Review opener refusal before a comparison starts any effects', async () => {
+    const f = fixture();
+    const failureCause = { phase: 'artifacts.read', errorClass: 'Error', errorCode: 'artifact_encryption_material_unavailable',
+      httpStatus: 409, nativeErrorReason: 'recipient_key_unavailable' } as const;
+    const refusal = { ok: false, errorCode: 'artifact_encryption_material_unavailable',
+      error: 'artifact_encryption_material_unavailable', failureCause } as const;
+    f.transport.read = async () => { throw createActionExecuteFailureError(refusal); };
+    const result = await dispatchReviewBeforeAfterV1(REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1,
+      { reviewId: 'shared-review', roundOrdinal: 1, reviewerId: 'tester', baseUrl: 'http://base.test/' },
+      { reviewRecords: () => f.records }, {}, async () => { throw new Error('Review read should precede child execution'); });
+    expect(result).toMatchObject({ ok: false, errorCode: refusal.errorCode, failureCause, effectAttempted: false });
+    expect(f.writes()).toBe(0);
+  });
+
+  it('admits a comparison only for editors and keeps its link on the addressed tester', async () => {
+    const f = fixture();
+    const address = { reviewId: 'comparison-review', roundOrdinal: 1, reviewerId: 'tester' };
+    const tryIt = { v: 1, targets: [], scenarios: [], steps: [], recordings: [], notCovered: [] };
+    const header = { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: address.reviewId, title: 'Review' };
+    const body = JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+      reviewerIds: ['tester'], runs: [], reviewerOutcomes: [{ reviewerId: 'tester', outcome: 'completed', tryIt }],
+    }] });
+    await f.records.start({ reviewId: address.reviewId, title: 'Review', subjectKind: 'repository',
+      sourceKind: 'direct', reviewerIds: ['tester'], startedAt: 1, initialState: 'completed' });
+    const row = (await f.transport.read(address.reviewId))!;
+    await f.transport.update({ artifactId: address.reviewId, header, body, expectedRevision: row.revision });
+    const read = f.transport.read;
+    let access: 'view' | 'edit' = 'view';
+    f.transport.read = async id => { const row = await read(id); return row && { ...row, access }; };
+    const comparison = { runId: 'base-run', baseUrl: 'http://base.test/' };
+    let starts = 0;
+    const start = async () => {
+      starts++;
+      return { ok: true as const, comparison: { ...comparison, baseUrl: 'http://base.test/?private=query#fragment' } };
+    };
+    await expect(f.records.startTryItComparison(address, start)).rejects.toMatchObject({ code: 'artifact_view_only' });
+    expect(starts).toBe(0);
+    access = 'edit';
+    expect(await f.records.startTryItComparison(address, start)).toEqual({ ok: true, comparison });
+    expect((await createReviewRecordPortV1(f.transport).read(address.reviewId))?.rounds[0]?.reviewerOutcomes?.[0]?.tryIt)
+      .toEqual({ ...tryIt, comparison });
+    expect((await f.transport.read(address.reviewId))?.body).not.toContain('private=query');
+    expect(starts).toBe(1);
+  });
+
   it('reopens a persisted reviewer summary written before extensions were added', () => {
     const artifactId = 'legacy-review';
     const legacySummary = {

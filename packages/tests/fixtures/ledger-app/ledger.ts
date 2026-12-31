@@ -26,6 +26,8 @@ export async function serveLedger(dataPath: string) {
 <h1>Invoices</h1>
 <label for="invoice-status">Invoice status</label>
 <input id="invoice-status">
+<label for="private-pin">Private PIN</label>
+<input id="private-pin" type="password" autocomplete="one-time-code">
 <button id="save-filter" type="button" ${ledger.saveButtonOffset === undefined ? '' : `style="display: block; margin-left: ${ledger.saveButtonOffset}px"`}>${ledger.saveButton === 'renamed' ? 'Keep filter' : 'Save filter'}</button>
 ${ledger.saveButton === 'duplicate' ? '<button id="save-filter-copy" type="button">Save filter</button>' : ''}
 <p id="filter-summary" role="status"></p>

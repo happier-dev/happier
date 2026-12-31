@@ -1,12 +1,17 @@
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1, readBrowserVoiceActionBindingV1 } from '../actions/actionIdsBrowser.js';
 import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '../actions/specs/browser.js';
 import { BrowserAutomationActionRequestV1Schema, BrowserCheckPayloadV1Schema, hasPortableBrowserAutomationOperandsV1, readBrowserPrintablePressKey, type BrowserAutomationActionRequestV1 } from '../browser/automation/v1.js';
-import { type JsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
-import type { ReviewTryItActionV1, ReviewTryItReportV1, ReviewTryItStepResultV1 } from '../reviews/reviewTryItV1.js';
-import type { WorkflowReviewCaptureRequestV1, WorkflowReviewCaptureResultV1 } from './workflowDiscussionCaptureV1.js';
-import type { WorkflowActionLeafV1, WorkflowActionValueReferenceV1, WorkflowInputDefinition } from './workflowV1.js';
+import { readRecord } from '../inputs/inputRecords.js';
+import { type JsonObject, type JsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+import { reviewTryItStepAddressKeyV1, type ReviewTryItActionV1, type ReviewTryItReportV1, type ReviewTryItStepAddressV1, type ReviewTryItStepResultV1 } from '../reviews/reviewTryItV1.js';
+import { WorkflowReviewCaptureReasonV1Schema, type WorkflowReviewCaptureRequestV1, type WorkflowReviewCaptureResultV1 } from './workflowDiscussionCaptureV1.js';
+import type { WorkflowActionLeafV1, WorkflowActionValueReferenceV1, WorkflowDefinitionV1, WorkflowInputDefinition } from './workflowV1.js';
 
 type CaptureDraft = WorkflowReviewCaptureResultV1['drafts'][number];
+type ComparisonCapture = { baseUrl: URL; appOrigin?: string; omissions: Record<string, JsonValue> };
+const comparisonOmissionsInput = 'comparison_omissions';
 type ReviewReplayOperand = { field: string; value: string; inputValue?: JsonValue };
 export type ReviewCapturedRequest = { request: BrowserAutomationActionRequestV1; operand: ReviewReplayOperand | null };
 export type ReviewCapturedRequests = ReadonlyMap<ReviewTryItActionV1, ReviewCapturedRequest>;
@@ -19,6 +24,11 @@ function stringInput(name: string, description: string): WorkflowInputDefinition
 
 export function reviewCaptureScenarioKey({ scenarioId, targetId, row, attempt }: CaptureDraft['scenario']): string {
   return JSON.stringify([scenarioId, targetId, row, attempt]);
+}
+
+export function reviewComparisonBlockIdV1(step: ReviewTryItStepAddressV1, actionIndex: number): string {
+  const identity = JSON.stringify([reviewTryItStepAddressKeyV1(step), actionIndex]);
+  return `step_${bytesToHex(sha256(utf8ToBytes(identity)))}`;
 }
 
 /** An absent result marks a malformed call. Null marks a valid call without a withheld operand. */
@@ -60,21 +70,22 @@ function readStoredBrowserRequest(action: ReviewTryItActionV1): BrowserAutomatio
 function replayBrowserStep(step: ReviewTryItStepResultV1, inputs: WorkflowInputDefinition[],
   actions: WorkflowActionLeafV1[], unresolved: CaptureDraft['unresolved'],
   recoveredRequests: ReviewCapturedRequests, proposedOperands: NonNullable<CaptureDraft['proposedOperands']>,
-  addSavedSecretInput: () => string): void {
+  addSavedSecretInput: () => string, comparison?: ComparisonCapture): void {
   const stepEvidence = { stepId: step.stepId, occurrence: step.occurrence, name: step.title };
   if (!step.actions.length) unresolved.push({ ...stepEvidence, reason: 'needs_agent' });
   let replaysObservedCheck = false;
   for (const [actionIndex, action] of step.actions.entries()) {
     const evidence = { ...stepEvidence, actionIndex };
     if (action.actionId === 'browser.automation.secret.fill' || action.actionId === 'computer.secret.fill') {
-      unresolved.push({ ...evidence, reason: 'needs_saved_secret', suggestedInput: addSavedSecretInput() });
+      unresolved.push({ ...evidence, reason: 'needs_saved_secret',
+        ...(!comparison ? { suggestedInput: addSavedSecretInput() } : {}) });
       continue;
     }
     const recovered = recoveredRequests.get(action);
-    if (action.withheldOperand && !recovered?.operand) {
+    if (action.withheldOperand && (action.withheldOperand.protection === 'protected' || !recovered?.operand)) {
       const reason = action.withheldOperand.protection === 'protected' ? 'protected_operand' : 'session_operand_unavailable';
       const kind = readBrowserVoiceActionBindingV1(action.actionId)?.kind;
-      unresolved.push({ ...evidence, reason, ...(reason === 'protected_operand' && (kind === 'type' || kind === 'setValue')
+      unresolved.push({ ...evidence, reason, ...(!comparison && reason === 'protected_operand' && (kind === 'type' || kind === 'setValue')
         ? { suggestedInput: addSavedSecretInput() } : {}) });
       continue;
     }
@@ -90,9 +101,28 @@ function replayBrowserStep(step: ReviewTryItStepResultV1, inputs: WorkflowInputD
       unresolved.push({ ...evidence, reason: 'needs_agent' });
       continue;
     }
-    const id = `step_${actions.length + 1}`;
+    const id = comparison ? reviewComparisonBlockIdV1(step, actionIndex) : `step_${actions.length + 1}`;
     let payloadBinding: WorkflowActionLeafV1['input'][string] = literal(operands.data);
-    if (recovered?.operand) {
+    if (recovered?.operand && comparison) {
+      const name = `${id}_operand`;
+      const { value } = recovered.operand;
+      let inputValue = operands.data;
+      if (actionKind === 'navigate') {
+        const original = URL.parse(value);
+        if (!original || original.origin !== comparison.appOrigin) {
+          unresolved.push({ ...evidence, reason: 'needs_agent' });
+          continue;
+        }
+        const destination = new URL(comparison.baseUrl.origin);
+        destination.pathname = original.pathname;
+        destination.search = original.search;
+        inputValue = { url: destination.href };
+      }
+      inputs.push({ name, valueType: 'json', required: true, description: `Value for ${step.title}` });
+      proposedOperands.push({ stepId: step.stepId, occurrence: step.occurrence, requestId: action.requestId,
+        inputName: name, value, inputValue });
+      payloadBinding = input(name);
+    } else if (recovered?.operand) {
       const name = `${id}_operand`;
       const fields: Record<string, WorkflowActionValueReferenceV1> = Object.fromEntries(
         Object.entries(payload).map(([key, value]) => [key, literal(StrictJsonValueSchema.parse(value))]));
@@ -103,19 +133,27 @@ function replayBrowserStep(step: ReviewTryItStepResultV1, inputs: WorkflowInputD
       inputs.push(inputValue === undefined ? definition : { ...definition, valueType: 'json' });
       proposedOperands.push({ stepId: step.stepId, occurrence: step.occurrence, requestId: action.requestId,
         inputName: name, value, ...(inputValue === undefined ? {} : { inputValue }) });
+    } else if (actionKind === 'navigate' && comparison) {
+      payloadBinding = { kind: 'object', fields: { url: input('app_url') } };
     } else if (actionKind === 'navigate') {
       const name = `${id}_url`;
       inputs.push(stringInput(name, `URL for ${step.title}`));
       payloadBinding = { kind: 'object', fields: { url: input(name) } };
     } else if (actionKind === 'check') {
       const expectation = BrowserCheckPayloadV1Schema.parse(payload).expect;
+      if (expectation.kind === 'url' && comparison) {
+        unresolved.push({ ...evidence, reason: 'needs_agent' });
+        continue;
+      }
       if (expectation.kind === 'url') {
         const name = `${id}_expected`;
         inputs.push({ name, valueType: 'json', required: true, description: `URL expectation for ${step.title}` });
         payloadBinding = { kind: 'object', fields: { expect: input(name) } };
       }
     }
-    actions.push({ kind: 'action', id, name: step.title, actionId: action.actionId, input: {
+    actions.push({ kind: 'action', id, name: step.title, actionId: action.actionId,
+      ...(comparison && action.actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 ? { onFailure: { then: 'continue' } } : {}),
+      input: {
       v: literal(1),
       requestedBy: literal('system'),
       actionKind: literal(actionKind),
@@ -131,8 +169,8 @@ function replayBrowserStep(step: ReviewTryItStepResultV1, inputs: WorkflowInputD
   }
 }
 
-export function captureWorkflowReviewV1(request: WorkflowReviewCaptureRequestV1, report: ReviewTryItReportV1,
-  recoveredRequests: ReviewCapturedRequests = new Map()): WorkflowReviewCaptureResultV1 {
+export function captureWorkflowReviewV1(request: Pick<WorkflowReviewCaptureRequestV1, 'scenarios'>, report: ReviewTryItReportV1,
+  recoveredRequests: ReviewCapturedRequests = new Map(), comparison?: ComparisonCapture): WorkflowReviewCaptureResultV1 {
   const titles = new Map(report.scenarios.map(scenario => [scenario.scenarioId, scenario.title]));
   const targets = new Map(report.targets.map(target => [target.targetId, target.kind]));
   const steps = new Map(request.scenarios.map(scenario => [reviewCaptureScenarioKey(scenario), [] as ReviewTryItStepResultV1[]]));
@@ -155,7 +193,29 @@ export function captureWorkflowReviewV1(request: WorkflowReviewCaptureRequestV1,
     const actions: WorkflowActionLeafV1[] = [];
     const unresolved: CaptureDraft['unresolved'] = [];
     const proposedOperands: NonNullable<CaptureDraft['proposedOperands']> = [];
-    for (const step of selected) replayBrowserStep(step, inputs, actions, unresolved, recoveredRequests, proposedOperands, addSavedSecretInput);
+    let stopped: CaptureDraft['unresolved'][number]['reason'] | undefined;
+    for (const step of selected) {
+      if (comparison && stopped) {
+        comparison.omissions[reviewTryItStepAddressKeyV1(step)] = stopped;
+        continue;
+      }
+      const actionStart = actions.length;
+      const inputStart = inputs.length;
+      const operandStart = proposedOperands.length;
+      const unresolvedStart = unresolved.length;
+      replayBrowserStep(step, inputs, actions, unresolved, recoveredRequests, proposedOperands, addSavedSecretInput, comparison);
+      if (!comparison) continue;
+      const omitted = unresolved.slice(unresolvedStart).filter(issue => issue.reason !== 'needs_check');
+      stopped = omitted.find(issue => issue.actionIndex === undefined
+        || step.actions[issue.actionIndex]?.actionId !== BROWSER_AUTOMATION_CHECK_ACTION_ID_V1)?.reason;
+      if (stopped) {
+        actions.length = actionStart;
+        inputs.length = inputStart;
+        proposedOperands.length = operandStart;
+      }
+      const reason = stopped ?? (actions.length === actionStart ? omitted[0]?.reason : undefined);
+      if (reason) comparison.omissions[reviewTryItStepAddressKeyV1(step)] = reason;
+    }
     if (!actions.some(action => action.actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1)) {
       const expected = selected.at(-1)?.expected;
       unresolved.push({ name, reason: 'needs_check', ...(expected === undefined ? {} : { expected }) });
@@ -171,4 +231,56 @@ export function captureWorkflowReviewV1(request: WorkflowReviewCaptureRequestV1,
       ] }, ...actions],
     } };
   }) };
+}
+
+export function selectReviewComparisonScenariosV1(report: ReviewTryItReportV1): CaptureDraft['scenario'][] {
+  const targets = new Set(report.targets.filter(target => target.kind === 'browser').map(target => target.targetId));
+  const selections = new Map<string, CaptureDraft['scenario']>();
+  for (const { scenarioId, targetId, row, attempt } of report.steps) {
+    if (!targets.has(targetId)) continue;
+    const scenario = { scenarioId, targetId, ...(row === undefined ? {} : { row }), attempt };
+    selections.set(reviewCaptureScenarioKey(scenario), scenario);
+  }
+  return [...selections.values()];
+}
+
+export function readReviewComparisonOmissionV1(inputs: JsonObject | undefined, step: ReviewTryItStepAddressV1) {
+  const reason = WorkflowReviewCaptureReasonV1Schema.safeParse(
+    readRecord(inputs?.[comparisonOmissionsInput])[reviewTryItStepAddressKeyV1(step)]);
+  return reason.success ? reason.data : undefined;
+}
+
+export function captureReviewComparisonWorkflowV1(
+  report: ReviewTryItReportV1, recovered: ReviewCapturedRequests, baseUrl: string,
+  scenarios = selectReviewComparisonScenariosV1(report),
+): { definition: WorkflowDefinitionV1; inputs: JsonObject } | null {
+  const omissions: Record<string, JsonValue> = {};
+  const { drafts } = captureWorkflowReviewV1({ scenarios }, report, recovered, {
+    baseUrl: new URL(baseUrl), appOrigin: report.appOrigin, omissions,
+  });
+  type Parallel = Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'parallel' }>;
+  const branches: Parallel['branches'][number][] = [];
+  const definitions = [stringInput('app_url', 'Address to open for this test')];
+  const inputs: Record<string, JsonValue> = { app_url: baseUrl };
+  for (const [index, draft] of drafts.entries()) {
+    if (!draft.definition) continue;
+    const [setup, ...actions] = draft.definition.blocks;
+    if (setup?.kind !== 'group') continue;
+    const suffix = index + 1;
+    branches.push({ id: `scenario_${suffix}`, name: draft.name, blocks: [
+      { ...setup, id: `open_app_${suffix}`, body: setup.body.map(block => ({ ...block, id: `open_page_${suffix}` })) },
+      ...actions,
+    ] });
+    definitions.push(...draft.definition.inputs.slice(1));
+    for (const operand of draft.proposedOperands ?? []) inputs[operand.inputName] = operand.inputValue ?? operand.value;
+  }
+  if (!branches.length) return null;
+  if (Object.keys(omissions).length) {
+    definitions.push({ name: comparisonOmissionsInput, valueType: 'json', required: true });
+    inputs[comparisonOmissionsInput] = omissions;
+  }
+  return { definition: {
+    version: 1, purpose: 'test', inputs: definitions, defaults: {},
+    blocks: [{ kind: 'parallel', id: 'comparison', failurePolicy: 'collect_outcomes', maxConcurrent: 1, branches }],
+  }, inputs };
 }

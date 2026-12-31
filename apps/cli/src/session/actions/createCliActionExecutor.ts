@@ -71,7 +71,7 @@ import { prepareRunStartPresetV1 } from '@happier-dev/protocol/actions/executor/
 import { ExecutionRunStartInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { publishesReviewDecisionV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { WORKFLOW_RUN_EDIT_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_EDIT_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, isReviewTryItComparisonActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { canUseLocalRuntimeReviewAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 
 type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>[0]
@@ -345,7 +345,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
       || isReviewTriageRunActionV1(actionId, runActionId)
       // Review record writes spend this executor's Account only without a requester
       // authorization; with one, the transport signs for the requester's own Account.
-      || (isReviewRecordWriteActionIdV1(actionId) || isReviewNewRoundRunActionV1(actionId, runActionId))
+      || (isReviewRecordWriteActionIdV1(actionId) || isReviewTryItComparisonActionIdV1(actionId)
+        || isReviewNewRoundRunActionV1(actionId, runActionId))
         && !context?.externalActionExecutionAuthorization)
       && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId, { id: actionId, input })) {
       // The raw comment port spends this executor's Account credentials. Machine

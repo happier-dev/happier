@@ -84,7 +84,8 @@ import { TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/t
 import { MachinePresetActionInputSchemasV1, MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { isMachinePresetFiniteOperationActionIdV1, MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1,
+    REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, isReviewTryItComparisonActionIdV1, isReviewTryItComparisonWorkflowEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAccountApiTokenApprovalProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewBindingV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -2836,7 +2837,8 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         reviewTeamVisibility: !isScopedReviewStartTargetV1(binding) && isReviewedReviewTeamVisibilityPurpose(binding, effectActionId, proof),
         reviewWorkflowAction: !isScopedReviewStartTargetV1(binding) && binding.actionId === REVIEW_START_ACTION_ID_V1 && effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1
             || binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
-                && (effectActionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1),
+                && (effectActionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1)
+            || isReviewTryItComparisonWorkflowEffectV1(binding.actionId, effectActionId),
         projectSessionDefaults: isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, effectActionId),
         quietReportHomeRead: binding.actionId === SETTINGS_GET_ACTION_ID_V1 && effectActionId === HOME_GOVERNANCE_GET_ACTION_ID_V1
             && binding.quietReportHomeRead !== undefined && 'authentication' in binding && !!binding.sessionActionOrigin
@@ -6567,6 +6569,21 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         return list.success && list.data.state === 'active' && list.data.anchorDocArtifactId !== undefined
             && list.data.anchorSessionId === undefined && list.data.creationLocalId === undefined && list.data.limit === undefined
             && isAccountActionHttpOperation('discussion.list', proof);
+    }
+    if (isReviewTryItComparisonActionIdV1(root) && verified.effectActionId === root) {
+        if (isReadOnlyArtifactHttpPurpose(proof) || isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+        if (root !== REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1) return false;
+        // Replay may read its source conversation on the requester's own signed computer.
+        // Session routes still apply the requester's access to the actual Session.
+        if (isSessionTranscriptSourceHttpRead(proof)
+            || proof.sessionRouteTarget && isExactSessionDetailHttpRead(proof, proof.sessionRouteTarget.sessionId)) {
+            return 'authentication' in verified.binding && verified.effectiveAuthority === 'present_user'
+                && !verified.binding.restrictedTarget && isRequesterOwnMachineRequest(verified);
+        }
+        if (isArtifactRecipientKeyPreparationHttpPurpose(proof)) return await isStoredReviewHttpPath(proof.path);
+        const write = readArtifactJsonUpdateHttpPurpose(proof, true);
+        return write?.update.body !== undefined && decodeArtifactKindV1(write.update.kind).kindHint === REVIEW_ARTIFACT_KIND_V1
+            && await isStoredReviewHttpPath(proof.path);
     }
     if (isReviewRecordWriteActionIdV1(root) && verified.effectActionId === root) {
         if (isReviewInitialRunActionIdV1(root) && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {

@@ -40,7 +40,7 @@ import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_APPLY_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_APPLY_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewTryItComparisonActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { importBrowserProfileCookiesV1 } from '@happier-dev/protocol/browser/profile/v1';
 import { importCliSavedSecretPasskeysForOperation } from './cliActionDeps/browserProfileLogins';
@@ -2639,7 +2639,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const sealedWorkflow = readAcceptedSealedReviewWorkflow(context);
       const sealedStart = isProvenLimitedTokenReview(authorization, REVIEW_START_ACTION_ID_V1) ? authorization.binding : sealedWorkflow;
       const reviewCredentials = sealedWorkflow ? params.installedCredentials ?? params.credentials : params.installedCredentials;
-      const store = sealedStart && reviewCredentials
+      const comparison = binding && isReviewTryItComparisonActionIdV1(binding.actionId);
+      const requesterStore = comparison && binding.accountId === homeAccountId ? roleArtifactStore : undefined;
+      const store = requesterStore ?? (sealedStart && reviewCredentials
         ? createCredentialedAccountArtifactStore(reviewCredentials, {
           serverIdentityId: sealedStart.serverIdentityId, getAccountEncryptionMode: async () => 'e2ee',
         })
@@ -2653,7 +2655,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
         ...(params.admittedAccountEncryptionMode === undefined ? {}
           : { getAccountEncryptionMode: async () => params.admittedAccountEncryptionMode! }),
-      }) : roleArtifactStore;
+      }) : roleArtifactStore);
       // Contributed Review records use the native effect so the transport can select requester Account custody.
       const effectActionId = binding?.actionId === ACTION_INVOKE_ACTION_ID_V1 && 'authentication' in binding
         ? REVIEW_START_ACTION_ID_V1

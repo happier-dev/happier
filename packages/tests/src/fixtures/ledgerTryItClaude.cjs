@@ -81,7 +81,19 @@ async function tryLedger({ prompt, address: { sessionId, serverId, machineId, op
     await automate('waitFor', { locator: '#filter-summary' }),
     await automate('check', { locator: '#filter-summary', expect: { kind: 'text', match: 'contains', value: 'Saved filter: open' } }),
   ];
-  if (first.at(-1).result.check?.met !== true || second.at(-1).result.check?.met !== false) {
+  const compareReload = [
+    await automate('check', { locator: '#filter-summary', expect: { kind: 'text', match: 'contains', value: 'All invoice statuses' } }),
+    await automate('waitFor', { locator: '#invoices' }),
+  ];
+  const invoiceList = [
+    await automate('check', { locator: '#invoices', expect: { kind: 'text', match: 'contains', value: 'Northwind' } }),
+  ];
+  if (
+    first.at(-1).result.check?.met !== true
+    || second.at(-1).result.check?.met !== false
+    || compareReload[0].result.check?.met !== true
+    || invoiceList.at(-1).result.check?.met !== true
+  ) {
     throw new Error('Browser check did not reproduce the Ledger regression');
   }
   const stop = readyCall('after its last step', { '<recordingId from the start>': recording.recording.recordingId });
@@ -90,6 +102,12 @@ async function tryLedger({ prompt, address: { sessionId, serverId, machineId, op
   const round = prompt.match(/"text":"Review [^,]+, round (\d+)\\n/)?.[1];
   if (!round) throw new Error('Review prompt did not identify its round');
   const pin = '4729';
+  const protectedPin = [
+    await automate('type', { locator: '#private-pin', text: pin }, 'ledger-protected-pin'),
+  ];
+  const afterProtectedPin = [
+    await automate('check', { locator: '#invoices', expect: { kind: 'text', match: 'contains', value: 'Northwind' } }),
+  ];
   const keyedPin = [];
   for (const [index, key] of [...pin].entries()) {
     keyedPin.push(await automate('press', { locator: '#invoice-status', key }, `ledger-pin-key-${index + 1}`));
@@ -120,6 +138,16 @@ async function tryLedger({ prompt, address: { sessionId, serverId, machineId, op
         verdict: 'passed', requestIds: first.map(step => step.automationRequestId) },
       { stepId: 'reload', title: 'Reload Ledger', targetId,
         verdict: 'failed', requestIds: second.map(step => step.automationRequestId) },
+      { stepId: 'compare-reload', title: 'Check the reloaded list', targetId,
+        verdict: 'passed', requestIds: compareReload.map(step => step.automationRequestId) },
+    ] }, { scenarioId: 'invoice-list', title: 'Invoice list', steps: [
+      { stepId: 'invoices', title: 'Show invoices', targetId,
+        verdict: 'passed', requestIds: invoiceList.map(step => step.automationRequestId) },
+    ] }, { scenarioId: 'protected-input', title: 'Protected input', steps: [
+      { stepId: 'protected-pin', title: 'Enter the protected PIN', targetId,
+        verdict: 'passed', requestIds: protectedPin.map(step => step.automationRequestId) },
+      { stepId: 'after-protected-pin', title: 'Continue after the protected PIN', targetId,
+        verdict: 'passed', requestIds: afterProtectedPin.map(step => step.automationRequestId) },
     ] }, { scenarioId: 'exact-input', title: 'Enter form values', steps: [
       { stepId: 'private-pin', title: 'Enter the PIN', targetId, verdict: 'passed',
         requestIds: [...keyedPin, exactPin, cleared].map(step => step.automationRequestId) },

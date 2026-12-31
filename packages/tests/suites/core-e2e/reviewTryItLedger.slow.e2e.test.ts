@@ -1,26 +1,43 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest';
 
+import { REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 as compareStart, REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1 as compareGet, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readReviewWorkflowStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import type { ReviewBeforeAfterReadV1 } from '@happier-dev/protocol';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
-import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowReviewCaptureResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowReviewCaptureResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { resolveCliHomeStoragePaths } from '../../../../apps/cli/src/configuration/homeStoragePaths';
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import { serveLedger } from '../../fixtures/ledger-app/ledger';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { startLedgerApp } from '../../src/testkit/ledgerApp';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startSessionMcpAgent } from '../../src/testkit/sessionMcpAgent';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
+import { waitForApi } from '../../src/testkit/timing';
+
+function requireResult(result: ActionExecuteResult, action: string) {
+  if (!result.ok) throw new Error(`${action} refused: ${result.errorCode}`);
+  return result.result;
+}
+
+function requireComparison(result: ActionExecuteResult, action: string) {
+  if (!result.ok) throw new Error(`${action} refused: ${JSON.stringify(result)}`);
+  return result.result;
+}
 
 const run = createRunDirs({ runLabel: 'review-try-it-ledger' });
 let ledger: Awaited<ReturnType<typeof startLedgerApp>>;
@@ -48,7 +65,7 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
   const owner = await home.createAccount(`ledger-${encryptionMode}`,
     encryptionMode === 'plain' ? { encryptionMode: 'plain' } : {});
   const machine = await home.enrollDaemon(owner, { workspaceDir: ledger.projectDir });
-  await owner.withPersonActionClient(async execute => {
+  const { guest, guestId, ownerId, tester, capture, expectOpen } = await owner.withPersonActionClient(async execute => {
     const context = { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } as const };
     async function act(actionId: Parameters<typeof execute>[0], input: unknown, target = context.externalActionTarget) {
       const result = await execute(actionId, input, { externalActionTarget: target });
@@ -100,6 +117,7 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
       .toMatchObject({ review: { reviewId, state: 'completed' }, contentArtifact: { id: reviewId } });
     const report = outcomes?.find(item => item.reviewerId === 'step-1-reviewer-1')?.tryIt;
     expect(report).toMatchObject({
+      appOrigin: new URL(ledger.url).origin,
       targets: [{ targetId: 'ledger', machineId: machine.target.machineId }],
       steps: [
         { stepId: 'save', verdict: 'passed', actions: expect.arrayContaining([expect.objectContaining({ actionId: 'browser.automation.check' })]) },
@@ -109,6 +127,10 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
             expect.objectContaining({ actionId: 'browser.automation.check' }),
           ]),
           moments: expect.arrayContaining([expect.objectContaining({ chapterId: expect.any(String) })]) },
+        { stepId: 'compare-reload', verdict: 'passed' },
+        { stepId: 'invoices', verdict: 'passed' },
+        { stepId: 'protected-pin', verdict: 'passed' },
+        { stepId: 'after-protected-pin', verdict: 'passed' },
         { stepId: 'private-pin', verdict: 'passed' },
         { stepId: 'private-input', verdict: 'passed' },
       ],
@@ -122,6 +144,11 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
       expect(action.withheldOperand).toEqual({ protection: 'unobserved' });
       expect(action.input).toBeUndefined();
     }
+    const protectedActions = report?.steps.find(step => step.stepId === 'protected-pin')?.actions ?? [];
+    expect(protectedActions).toEqual(expect.arrayContaining([expect.objectContaining({
+      actionId: 'browser.automation.type', withheldOperand: { protection: 'protected' },
+    })]));
+    for (const action of protectedActions) expect(action.input).toBeUndefined();
     const privateActions = report?.steps.find(step => step.stepId === 'private-input')?.actions;
     expect.soft(privateActions).toMatchObject([
       { actionId: 'browser.automation.type', withheldOperand: { protection: 'unobserved' } },
@@ -217,7 +244,7 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
       }));
     }
 
-    const replayActions = new Set(definition.blocks.flatMap(block => block.kind === 'group' ? block.body : [block])
+    const replayActions = new Set(walkWorkflowBlocks(definition.blocks)
       .flatMap(block => block.kind === 'action' ? [block.actionId] : []));
     for (const actionId of replayActions) {
       expect(await act('actions.policy.set', { actionId, audience: 'agent', mode: 'allowed' })).toMatchObject({ mode: 'allowed' });
@@ -274,10 +301,185 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
       }));
       await otherTester.stop();
     }
-    await tester.stop();
-    await act('session.archive', { sessionId: tester.sessionId });
-    expectOpen(await act('workflow.definition.capture', capture));
-    await act('session.delete', { sessionId: tester.sessionId });
-    expectOpen(await act('workflow.definition.capture', capture));
+    return { guest, guestId, ownerId, tester, capture, expectOpen };
+  });
+  expect(guestId).not.toBe(ownerId);
+  const address = { reviewId: capture.reviewId, roundOrdinal: capture.roundOrdinal, reviewerId: capture.reviewerId };
+  const baseFile = join(testDir, 'ledger-base.json');
+  await writeFile(baseFile, ledger.baseData);
+  const closedBase = await serveLedger(baseFile);
+  await closedBase.stop();
+  const base = await serveLedger(baseFile);
+  onTestFinished(() => base.stop());
+  expect(new URL(base.url).origin).not.toBe(new URL(ledger.url).origin);
+  const start = (baseUrl: string) => ({ ...address, baseUrl, machineId: machine.target.machineId, cwd: ledger.projectDir });
+
+  async function readComparison(execute: Parameters<Parameters<typeof guest.withPersonActionClient>[0]>[0]) {
+    return requireComparison(await execute(compareGet, address), 'open Before/After comparison') as ReviewBeforeAfterReadV1;
+  }
+  const reload = { scenarioId: 'saved-filters', stepId: 'reload', targetId: 'ledger', occurrence: 1, attempt: 1 };
+  const compareReload = { ...reload, stepId: 'compare-reload' };
+  const invoices = { scenarioId: 'invoice-list', stepId: 'invoices', targetId: 'ledger', occurrence: 1, attempt: 1 };
+  const protectedPin = { scenarioId: 'protected-input', stepId: 'protected-pin', targetId: 'ledger', occurrence: 1, attempt: 1 };
+  const afterProtectedPin = { ...protectedPin, stepId: 'after-protected-pin' };
+  const failedRunId = await owner.withPersonActionClient(async execute => {
+    const failed = requireComparison(await execute(compareStart, start(closedBase.url)), 'start comparison against an unreachable base');
+    expect(failed).toMatchObject({ runId: expect.any(String), baseUrl: closedBase.url });
+    const { runId } = failed as { runId: string };
+    expect(requireResult(await execute('workflow.run.wait', { runId, conditions: ['terminal'] }),
+      'wait for unreachable base')).toMatchObject({ observation: 'terminal' });
+    expect(WorkflowRunGetResultV1Schema.parse(requireResult(
+      await execute('workflow.run.get', { runId }), 'open the owner’s unreachable-base Run')).run)
+      .toMatchObject({ id: runId, ownerAccountId: ownerId });
+    const opened = await readComparison(execute);
+    expect(opened.base).toMatchObject({ url: closedBase.url, revision: null, run: { id: runId } });
+    expect.soft(opened.steps.find(step => step.address.scenarioId === invoices.scenarioId && step.address.stepId === invoices.stepId))
+      .toMatchObject({ address: invoices, before: { kind: 'unavailable', reason: 'workflow_not_set_up' },
+        after: { kind: 'session_recording' } });
+    return runId;
+  });
+
+  const replay = await owner.withPersonActionClient(async execute => requireComparison(
+    await execute(compareStart, start(base.url)), 'start the comparison as the source Session owner'));
+  expect(replay).toMatchObject({ runId: expect.any(String), baseUrl: base.url });
+  const { runId } = replay as { runId: string };
+  expect(runId).not.toBe(failedRunId);
+
+  const settled = await owner.withPersonActionClient(async execute => {
+    const run = WorkflowRunGetResultV1Schema.parse(requireResult(await execute('workflow.run.get', { runId }), 'open the ordinary Run'));
+    expect(run.run).toMatchObject({ id: runId, ownerAccountId: ownerId });
+    expect(requireResult(await execute('workflow.run.wait', { runId, conditions: ['terminal'] }), 'wait for the good base'))
+      .toMatchObject({ observation: 'terminal', run: { state: 'failed' } });
+    const history = WorkflowInvocationListResultV1Schema.parse(requireResult(await execute('workflow.run.invocations.list', {
+      runId, includeContent: true,
+    }), 'read the base replay history'));
+    const scenarioBlock = run.authoredDefinition.blocks.find(block => block.kind === 'parallel');
+    expect(scenarioBlock).toMatchObject({ kind: 'parallel', failurePolicy: 'collect_outcomes', maxConcurrent: 1 });
+    if (scenarioBlock?.kind !== 'parallel') throw new Error('Comparison did not retain its scenario branches');
+    expect(scenarioBlock.branches).toHaveLength(4);
+    const authoredActions = walkWorkflowBlocks(run.authoredDefinition.blocks).filter(block => block.kind === 'action');
+    const authoredChecks = authoredActions.filter(block => block.actionId === 'browser.automation.check');
+    expect(authoredChecks.length).toBeGreaterThan(0);
+    for (const check of authoredChecks) expect(check.onFailure).toEqual({ then: 'continue' });
+    const replayedType = authoredActions.find(block => block.name === 'Save the Open filter'
+      && block.actionId === 'browser.automation.type');
+    expect(replayedType).toBeDefined();
+    expect(history.invocationDetails?.find(row => row.progress.invocationPath.blockId === replayedType?.id))
+      .toMatchObject({ index: { lifecycle: 'completed' },
+        progress: { execution: { kind: 'action', actionId: 'browser.automation.type' } } });
+    const compareReloadCheck = authoredChecks.find(block => block.name === 'Check the reloaded list');
+    const compareReloadWait = authoredActions.find(block => block.name === 'Check the reloaded list'
+      && block.actionId === 'browser.automation.waitFor');
+    expect(compareReloadCheck).toBeDefined();
+    expect(compareReloadWait).toBeDefined();
+    expect(history.invocationDetails?.find(row => row.progress.invocationPath.blockId === compareReloadCheck?.id))
+      .toMatchObject({ index: { lifecycle: 'failed' }, progress: { result: { check: { met: false } } } });
+    expect(history.invocationDetails?.find(row => row.progress.invocationPath.blockId === compareReloadWait?.id))
+      .toMatchObject({ index: { lifecycle: 'completed' } });
+    let opened: ReviewBeforeAfterReadV1 | undefined;
+    await waitForApi(async () => {
+      opened = await readComparison(execute);
+      return ['reload', 'invoices'].every(stepId =>
+        opened?.steps.find(step => step.address.stepId === stepId)?.before.kind === 'workflow_film');
+    }, { failFast: true, context: 'both the failed and fully passing scenarios publish their retained films' });
+    if (!opened) throw new Error('Comparison was not reopened');
+    return opened;
+  });
+  expect(settled.base).toMatchObject({ url: base.url, revision: null, run: { id: runId, state: 'failed' } });
+  for (const address of [{ ...reload, stepId: 'save' }, reload, compareReload, invoices]) {
+    expect.soft(settled.steps.find(step => step.address.scenarioId === address.scenarioId && step.address.stepId === address.stepId))
+      .toMatchObject({ address, before: { kind: 'workflow_film' },
+        after: { kind: 'session_recording', sessionId: tester.sessionId } });
+  }
+  for (const address of [protectedPin, afterProtectedPin]) {
+    expect.soft(settled.steps.find(step => step.address.scenarioId === address.scenarioId && step.address.stepId === address.stepId))
+      .toMatchObject({ address, before: { kind: 'unavailable', reason: 'protected_operand' } });
+  }
+  const save = settled.steps.find(step => step.address.stepId === 'save');
+  const reloaded = settled.steps.find(step => step.address.stepId === 'reload');
+  if (save?.before.kind !== 'workflow_film' || reloaded?.before.kind !== 'workflow_film'
+    || save.after.kind !== 'session_recording' || reloaded.after.kind !== 'session_recording') {
+    throw new Error('The saved filter steps did not retain both picture moments');
+  }
+  expect(save.before.atMs).toBeLessThan(reloaded.before.atMs);
+  expect(save.after.atMs).toBeLessThan(reloaded.after.atMs);
+  expect(await owner.withPersonActionClient(readComparison)).toEqual(settled);
+
+  const filmUrl = new URL(`/v3/workflow-runs/${runId}/files/${reloaded.before.download.blobId}`, home.server.baseUrl);
+  const downloaded = await fetch(filmUrl, { headers: { Authorization: `Bearer ${owner.auth.token}` } });
+  expect(downloaded.status).toBe(200);
+  expect((await downloaded.arrayBuffer()).byteLength).toBeGreaterThan(0);
+  expect((await fetch(filmUrl, { headers: { Authorization: `Bearer ${guest.auth.token}` } })).status).toBe(404);
+  // A computer refuses a person without access to it, before the Review is asked.
+  const outsider = await home.createAccount('ledger-review-outsider', encryptionMode === 'plain' ? { encryptionMode: 'plain' } : {});
+  for (const person of [guest, outsider]) {
+    await person.withPersonActionClient(async execute => {
+      const denied = await execute(compareStart, start(base.url));
+      expect.soft(denied, JSON.stringify(denied)).toMatchObject({ ok: false, errorCode: 'access_denied' });
+    });
+  }
+  await owner.withPersonActionClient(async execute => {
+    requireResult(await execute('machines.access.grant.set', {
+      ...machine.target, principal: { kind: 'account', accountId: guestId }, level: 'view', accessClass: 'full',
+    }), 'grant access to the installed Account’s Machine');
+    if (encryptionMode === 'e2ee') expect(requireResult(await execute('machines.access.prepareKeys', machine.target),
+      'prepare Machine keys for the requester')).toEqual({ kind: 'prepared' });
+  });
+  const runIds = async (execute: Parameters<typeof readComparison>[0]) => WorkflowRunListResultV1Schema.parse(requireResult(
+    await execute('workflow.run.list', {}), 'list requester Runs')).runs.map(item => item.id).sort();
+  if (encryptionMode === 'plain') await guest.withPersonActionClient(async execute => {
+    const before = await runIds(execute);
+    const denied = await execute(compareStart, start(base.url));
+    expect.soft(denied, JSON.stringify(denied)).toMatchObject({ ok: false, errorCode: 'artifact_view_only' });
+    expect.soft(await runIds(execute)).toEqual(before);
+  });
+  await owner.withPersonActionClient(async execute => {
+    requireResult(await execute('artifact.access.grants.set', {
+      artifactId: address.reviewId, principal: { kind: 'account', accountId: guestId }, accessLevel: 'edit',
+    }), 'grant Review edit access');
+  });
+
+  if (encryptionMode === 'e2ee') await guest.withPersonActionClient(async execute => {
+    const before = await runIds(execute);
+    const denied = await execute(compareStart, start(base.url));
+    expect.soft(denied, JSON.stringify(denied)).toMatchObject({
+      ok: false,
+      errorCode: PQ_ACCOUNT_FOREIGN_MACHINE,
+      effectAttempted: false,
+    });
+    expect.soft(await runIds(execute)).toEqual(before);
+  });
+
+  if (encryptionMode === 'plain') await guest.withPersonActionClient(async execute => {
+    const unavailable = await readComparison(execute);
+    expect(unavailable.base).toMatchObject({ kind: 'unavailable', reason: 'run_not_found' });
+    expect(unavailable.steps.find(step => step.address.scenarioId === reload.scenarioId && step.address.stepId === reload.stepId))
+      .toMatchObject({ address: reload, before: { kind: 'unavailable', reason: 'run_not_found' },
+        after: { kind: 'session_recording' } });
+  });
+  const guestRunId = encryptionMode === 'plain' ? await guest.withPersonActionClient(async execute => {
+    const failed = requireComparison(await execute(compareStart, start(closedBase.url)), 'start comparison against an unreachable base');
+    expect(failed).toMatchObject({ runId: expect.any(String), baseUrl: closedBase.url });
+    const { runId } = failed as { runId: string };
+    expect(requireResult(await execute('workflow.run.wait', { runId, conditions: ['terminal'] }),
+      'wait for unreachable base')).toMatchObject({ observation: 'terminal' });
+    expect(WorkflowRunGetResultV1Schema.parse(requireResult(
+      await execute('workflow.run.get', { runId }), 'open the guest’s Run')).run)
+      .toMatchObject({ id: runId, ownerAccountId: guestId });
+    const opened = await readComparison(execute);
+    expect(opened.base).toMatchObject({ url: closedBase.url, revision: null, run: { id: runId } });
+    expect.soft(opened.steps.find(step => step.address.scenarioId === invoices.scenarioId && step.address.stepId === invoices.stepId))
+      .toMatchObject({ address: invoices, before: { kind: 'unavailable', reason: 'workflow_not_set_up' },
+        after: { kind: 'session_recording' } });
+    return runId;
+  }) : undefined;
+  if (guestRunId !== undefined) expect(guestRunId).not.toBe(runId);
+
+  await owner.withPersonActionClient(async execute => {
+    requireResult(await execute('session.stop', { sessionId: tester.sessionId }), 'stop source Session');
+    requireResult(await execute('session.archive', { sessionId: tester.sessionId }), 'archive source Session');
+    expectOpen(requireResult(await execute('workflow.definition.capture', capture), 'open capture after archive'));
+    requireResult(await execute('session.delete', { sessionId: tester.sessionId }), 'delete source Session');
+    expectOpen(requireResult(await execute('workflow.definition.capture', capture), 'open capture after deletion'));
   });
 });

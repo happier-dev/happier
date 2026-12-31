@@ -49,6 +49,8 @@ describe('An Action asked for by a page from another person\'s computer', () => 
     ['a new Session there with the person\'s sign-in', 'session.spawn_new', { machineId: PAGE, path: '/work' }],
     ['a Run there with the person\'s sign-in', 'execution.run.start', { sessionId: 'shared', intent: 'delegate', instructions: 'go',
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }],
+    ['a Before and After comparison there in the person\'s name', 'review.tryIt.compare.start', { machineId: PAGE, reviewId: 'review',
+      roundOrdinal: 1, reviewerId: 'tester', baseUrl: 'http://base.test/' }],
     ['a document made from a file there', 'artifact.publish_from_file', { machineId: PAGE, path: '/work/a.md' }],
     ['one of the person\'s documents for that computer', 'artifact.export', { machineId: PAGE, artifactId: 'doc', path: '/work' }],
     ['one of the person\'s sign-ins for a Session there', 'session.connected_services_auth.set', { sessionId: 'shared',

@@ -1,5 +1,5 @@
 import type { ExternalActionRequestEnvelope } from './externalActionApi.js';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isCrewRowRunActionV1, isExecutionRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1,
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isCrewRowRunActionV1, isExecutionRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1,
   SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_ACTION_IDS_V1, WORKFLOW_READ_ACTION_IDS, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isMachineTerminalOpenOrRestartActionIdV1 } from './specs/machineTerminalActionIdsV1.js';
 import { isProjectWorkerExecutionActionIdV1 } from './projectActionIdsV1.js';
@@ -188,7 +188,7 @@ export function isManagedWakeStartedForRequesterActionId(actionId: string): bool
 export function readsAccountContentOnMachineV1(actionId: string): boolean {
   return isAgentStartActionV1(actionId) || isExecutionRunStartActionIdV1(actionId) || actionId === SESSION_HANDOFF_ACTION_ID_V1
     || actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 || actionId === WORKFLOW_RUN_START_ACTION_ID_V1
-    || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
+    || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 || actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1;
 }
 
 /**

@@ -37,12 +37,14 @@ import { tryNormalizeExecutionBackendOptionValue, readReviewNarratorOptions } fr
 import { resolveReviewNarratorPolicy, reviewScopeForInput } from '../../../reviews/reviewEngines.js';
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '../../../execution/runs/responseSchemas.js';
-import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isReviewNarrationActionIdV1, type ActionId } from '../../actionIds.js';
+import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isReviewNarrationActionIdV1, isReviewTryItComparisonActionIdV1, type ActionId } from '../../actionIds.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../../actionIdsReviewHumanV1.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { isOwnWorkflowStepV1, readInitiatingActionCallerV1 } from '../../invocationAuthority.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
+import { dispatchReviewBeforeAfterV1 } from './beforeAfter.js';
+import type { ReviewTryItComparisonAddressV1 } from '../../../reviews/reviewTryItV1.js';
 import { captureReviewComparisonV1, dispatchReviewRoundAction, readAdmittedImprovePlacementV1, readImproveCorrectionRoundV1, readReviewDocumentEditionV1, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
 import { isWorkspacePathWithinRootV1, normalizeWorkspaceRootPathV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
@@ -179,6 +181,9 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
   beforeApplyQuestion?: true;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, ctx, parsed, data, executeHostChild, workflowSessionScope } = inv;
+  if (isReviewTryItComparisonActionIdV1(actionId)) {
+    return await dispatchReviewBeforeAfterV1(actionId, parsed.data as ReviewTryItComparisonAddressV1, deps, ctx, executeHostChild);
+  }
   if (actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1) return await dispatchReviewSettlementAction({ deps, ctx, data: parsed.data });
   if (actionId === REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1) {
     return await dispatchReviewPublicationPreviewV1({ deps, ctx, data: parsed.data, executeHostChild });

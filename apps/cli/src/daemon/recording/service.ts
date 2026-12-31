@@ -1,4 +1,4 @@
-import type { BrowserRecordingActionChapterV1, RecordingAutomaticFailureV1 } from '@happier-dev/protocol/browser/recording/v1';
+import type { BrowserRecordingActionChapterV1, BrowserWorkflowFilmActionChapterV1, RecordingAutomaticFailureV1 } from '@happier-dev/protocol/browser/recording/v1';
 import { logger } from '@/ui/logger';
 import { readActionFailureCauseV1, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -33,6 +33,7 @@ type BrowserRecordingTarget = Readonly<{ browserSessionId: string; viewId: strin
 
 export type TimedRecordingActionChapter = Readonly<{
   chapter: Omit<BrowserRecordingActionChapterV1, 'startOffsetMs' | 'endOffsetMs' | 'targetSummary'>;
+  automationRequestId?: string;
   startedAtMs: number;
   finishedAtMs: number;
 }>;
@@ -121,7 +122,11 @@ export type BrowserRecordingDaemonService<R extends RecordingSession = BrowserRe
   getRecordingStatus(recordingId: string): R | null;
   readCaptureRequesterAccountId(recordingId: string): string | undefined;
   listRecordingsForView(input: Q): readonly R[];
-  readRetainedCaptureForRequester(recordingId: string, requesterAccountId: string): R | null;
+  readRetainedCaptureForRequester(recordingId: string, requesterAccountId: string): Readonly<{
+    recording: R;
+    path: string;
+    chapters: readonly BrowserWorkflowFilmActionChapterV1[];
+  }> | null;
   listRetainedCapturesForRequester(requesterAccountId: string): readonly R[];
   getStorageRecording(recordingId: string): BrowserRecordingStorageRecord | null;
   listStorageRecordings(): readonly BrowserRecordingStorageRecord[];
@@ -305,7 +310,12 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   const adaptersByCaptureKind = new Map(
     input.captureAdapters.map((adapter) => [adapter.captureKind, adapter]),
   );
-  type RetainedCapture = Readonly<{ path: string; cleanup: () => Promise<void>; requesterAccountId: string }>;
+  type RetainedCapture = Readonly<{
+    path: string;
+    cleanup: () => Promise<void>;
+    requesterAccountId: string;
+    chapters: readonly BrowserWorkflowFilmActionChapterV1[];
+  }>;
   const sessionsById = new Map<string, Readonly<{ recording: R; capture?: RetainedCapture; captureRequesterAccountId?: string }>>();
   const storageChangeListeners = new Set<(failure: RecordingAutomaticFailureV1 | undefined, recordingId: string) => void>();
   const sessionOrder: string[] = [];
@@ -366,12 +376,14 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     return sessionsById.get(recordingId)?.captureRequesterAccountId;
   }
 
-  function readRetainedCaptureForRequester(recordingId: string, requesterAccountId: string): R | null {
-    const entry = sessionsById.get(recordingId);
-    if (!entry?.capture || entry.captureRequesterAccountId !== requesterAccountId) return null;
-    const { recording } = entry;
-    return recording.expiresAtMs === undefined || recording.expiresAtMs > Date.now() ? recording : null;
-  }
+  const readRetainedCaptureForRequester: BrowserRecordingDaemonService<R, S, Q>['readRetainedCaptureForRequester'] =
+    (recordingId, requesterAccountId) => {
+      const entry = sessionsById.get(recordingId);
+      if (!entry?.capture || entry.captureRequesterAccountId !== requesterAccountId) return null;
+      const { recording, capture } = entry;
+      if (recording.expiresAtMs !== undefined && recording.expiresAtMs <= Date.now()) return null;
+      return { recording, path: capture.path, chapters: capture.chapters };
+    };
 
   function projectStorageRecording(recording: R | null): BrowserRecordingStorageRecord | null {
     if (!recording) return null;
@@ -531,14 +543,14 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       const offset = (atMs: number) => Math.min(lastOffsetMs, Math.max(0, atMs - originMs));
       const active = activeAdapterByRecordingId.get(recording.recordingId);
       const lastPictureAtMs = originMs + lastOffsetMs;
-      const actionChapters = active?.chapters
+      const capturedChapters = active?.chapters
         ?.filter(({ startedAtMs, finishedAtMs }) => finishedAtMs >= originMs && startedAtMs <= lastPictureAtMs)
         .sort((a, b) => a.startedAtMs - b.startedAtMs)
-        .map(({ chapter, startedAtMs, finishedAtMs }) => ({
-          ...chapter,
-          startOffsetMs: offset(startedAtMs),
-          endOffsetMs: offset(finishedAtMs),
-        })) ?? recording.actionChapters;
+        .map(({ chapter, automationRequestId, startedAtMs, finishedAtMs }) => ({
+          chapter: { ...chapter, startOffsetMs: offset(startedAtMs), endOffsetMs: offset(finishedAtMs) },
+          automationRequestId,
+        }));
+      const actionChapters = capturedChapters?.map(({ chapter }) => chapter) ?? recording.actionChapters;
       // Capture has ended. Decide its cause once, before persistence can outlive a later hold.
       const stopped = { ...recording, actionChapters, stoppedAtMs, outcomeReason: control?.hasConfidentialityHold() ? 'policy_revoked' as const
         : stopInput.sourceEnded ? 'session_closed' as const : 'user_stopped' as const };
@@ -549,7 +561,9 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         if (artifact.source.kind !== 'local-file' || !artifact.cleanup || !requesterAccountId) {
           throw new RecordingSaveError('workspace_write_failed');
         }
-        capture = { path: artifact.source.path, cleanup: artifact.cleanup, requesterAccountId };
+        capture = { path: artifact.source.path, cleanup: artifact.cleanup, requesterAccountId,
+          chapters: capturedChapters?.map(({ chapter, automationRequestId }) => automationRequestId === undefined
+            ? chapter : { ...chapter, automationRequestId }) ?? actionChapters };
       } else {
         mediaRef = await input.mediaWriter.persistRecording({ recording: stopped, artifact, captureStopped: true,
           context: active?.context });
@@ -934,7 +948,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     readRetainedCaptureForRequester,
 
     listRetainedCapturesForRequester(requesterAccountId) {
-      return sessionOrder.flatMap(recordingId => readRetainedCaptureForRequester(recordingId, requesterAccountId) ?? []);
+      return sessionOrder.flatMap(recordingId => readRetainedCaptureForRequester(recordingId, requesterAccountId)?.recording ?? []);
     },
 
     listRecordingsForView(viewInput) {

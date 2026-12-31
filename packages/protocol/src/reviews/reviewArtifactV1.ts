@@ -1,7 +1,10 @@
 import { z } from '../zodRuntimePolicy.js';
 import { readActionErrorCodeV1 } from '../actions/actionErrorClassV1.js';
-import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { ActionActorV1Schema, type ActionActorV1 } from '../actions/actionActorV1.js';
+import { ARTIFACT_VIEW_ONLY_V1, type ArtifactCallerAccessV1 } from '../artifacts/artifactAccessV1.js';
+import { hasResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import { ReviewTryItComparisonLinkV1Schema, type ReviewTryItComparisonAddressV1, type ReviewTryItComparisonLinkV1 } from './reviewTryItV1.js';
 import { REVIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import type { ArtifactOwnerV1 } from '../artifacts/artifactOwnerV1.js';
 import { ArtifactProjectSourceV1Schema, nameArtifactProjectSourceV1 } from '../artifacts/artifactProjectSourceV1.js';
@@ -252,7 +255,7 @@ function medianReviewerScore(reviewers: readonly ReviewRoundReviewerQualityV1[])
 
 type Revision = Readonly<{ headerVersion: number; bodyVersion: number }>;
 type Opened = Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: unknown; revision: Revision;
-  update?: ReviewArtifactTransportV1['update'] }>;
+  access?: ArtifactCallerAccessV1; update?: ReviewArtifactTransportV1['update'] }>;
 /** Internal mutation result; only reviewRound crosses an Action or Workflow boundary. */
 export type ReviewRecordStartResultV1 = Readonly<{ reviewRound: ReviewRoundBindingV1;
   retryFromRuns?: Readonly<Record<string, string>>;
@@ -362,7 +365,7 @@ function readFailedTryItRound(reviewId: string, source: ReviewArtifactV1['rounds
     if (!steps.length) continue;
     const recordingIds = new Set(steps.flatMap(step => step.moments.map(moment => moment.recordingId)));
     const scenarioIds = new Set(steps.map(step => step.scenarioId));
-    const { sourceTurn: _sourceTurn, ...report } = tryIt;
+    const { sourceTurn: _sourceTurn, comparison: _comparison, ...report } = tryIt;
     carried.push({ reviewerId, displayName, agentId, engineId, outcome, tryIt: {
       ...report, steps, recordings: report.recordings.filter(recording => recordingIds.has(recording.recordingId)),
       scenarios: report.scenarios.filter(scenario => scenarioIds.has(scenario.scenarioId)),
@@ -379,7 +382,8 @@ function mergeRetriedTryItReport(carried: ReviewTryItReportV1 | undefined, curre
   const recordings = new Set(steps.flatMap(step => step.moments.map(moment => moment.recordingId)));
   const scenarios = new Map([...carried.scenarios, ...current.scenarios].map(scenario => [scenario.scenarioId, scenario]));
   const targets = new Map([...carried.targets, ...current.targets].map(target => [target.targetId, target]));
-  return { ...current, steps: [...steps, ...current.steps], scenarios: [...scenarios.values()], targets: [...targets.values()],
+  const appOrigin = current.appOrigin ?? carried.appOrigin;
+  return { ...current, ...(appOrigin ? { appOrigin } : {}), steps: [...steps, ...current.steps], scenarios: [...scenarios.values()], targets: [...targets.values()],
     recordings: [...current.recordings, ...carried.recordings.filter(recording => recordings.has(recording.recordingId))] };
 }
 
@@ -429,6 +433,40 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
     transport.withUpdate ? transport.withUpdate(artifactId, operation, { signal })
       : transport.read(artifactId, { signal }).then(row => operation(row, transport.update));
   return {
+    async startTryItComparison(address: ReviewTryItComparisonAddressV1,
+      start: (report: ReviewTryItReportV1, review: ReviewArtifactV1) => Promise<{ ok: true; comparison: ReviewTryItComparisonLinkV1 } | ActionExecuteFailure>,
+      signal?: AbortSignal) {
+      return withUpdate(address.reviewId, async (row, update) => {
+        if (!row) refused('artifact_not_found');
+        if (!hasResourceAccessLevelV1(row.access ?? null, 'edit')) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: ARTIFACT_VIEW_ONLY_V1,
+            error: ARTIFACT_VIEW_ONLY_V1, effectAttempted: false });
+        }
+        const record = openReviewArtifactV1(row);
+        const round = record.rounds.find(item => item.ordinal === address.roundOrdinal);
+        const tester = round?.reviewerOutcomes?.find(item => item.reviewerId === address.reviewerId);
+        const report = tester?.tryIt;
+        if (!report) refused('artifact_content_unavailable');
+        signal?.throwIfAborted();
+        const started = await start(report, record);
+        if (!started.ok) return started;
+        const comparison = ReviewTryItComparisonLinkV1Schema.parse(started.comparison);
+
+        const rounds = record.rounds.map(item => item !== round ? item : {
+          ...item,
+          reviewerOutcomes: item.reviewerOutcomes?.map(outcome => outcome !== tester ? outcome : {
+            ...outcome, tryIt: { ...report, comparison },
+          }),
+        });
+        // The accepted Run remains visible if this exact revision loses its write.
+        const saved = await update({ artifactId: address.reviewId, header: row.header,
+          body: content({ ...record, rounds }).body, expectedRevision: row.revision, signal });
+        if (!saved.ok) throw createActionExecuteFailureError({
+          ok: false, errorCode: saved.errorCode, error: saved.errorCode, effectAttempted: true,
+        });
+        return { ok: true as const, comparison };
+      }, signal);
+    },
     async read(reviewId: string, signal?: AbortSignal): Promise<ReviewArtifactV1 | null> {
       const row = await transport.read(reviewId, { signal });
       return row ? openReviewArtifactV1(row) : null;

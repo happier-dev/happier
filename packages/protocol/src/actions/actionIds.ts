@@ -185,6 +185,8 @@ export const SESSION_SUBAGENTS_CONTROL_ACTION_ID = 'sessions.subagents.control' 
 export const REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1 = 'review.creation_audience.preview' as const;
 export const REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1 = 'review.publication.preview' as const;
 export const REVIEW_GET_ACTION_ID_V1 = 'review.get' as const;
+export const REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 = 'review.tryIt.compare.start' as const;
+export const REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1 = 'review.tryIt.compare.get' as const;
 /** Review reads that a Home route answers. Publication Preview is composed by the executor and has no route. */
 export const HOME_REVIEW_READ_ACTION_IDS_V1 = ['reviews.list', REVIEW_GET_ACTION_ID_V1, 'review.history.list',
   REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1] as const;
@@ -246,6 +248,17 @@ export function isReviewRecordWriteActionIdV1(actionId: string): actionId is typ
   return actionId === REVIEW_START_ACTION_ID_V1 || actionId === REVIEW_IMPORT_ACTION_ID_V1 || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
     || actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1 || actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1;
 }
+export function isReviewTryItComparisonActionIdV1(actionId: string): actionId is
+  typeof REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 | typeof REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1 {
+  return actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 || actionId === REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1;
+}
+
+export function isReviewTryItComparisonWorkflowEffectV1(root: string, effect: string): boolean {
+  return root === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 && effect === WORKFLOW_RUN_START_ACTION_ID_V1
+    || root === REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1
+      && (effect === WORKFLOW_RUN_GET_ACTION_ID_V1 || effect === 'workflow.run.invocations.list' || effect === 'workflow.run.invocations.get');
+}
+
 /** Both actions admit a child reviewer Run from a retained occurrence. */
 export function isReviewRunStartActionIdV1(actionId: string): boolean {
   return actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 || actionId === REVIEW_FOLLOW_UP_ACTION_ID_V1;
@@ -1192,6 +1205,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   collection_space_membership: ['collection.space.membership.set'],
   intent_start: [
     'review.start',
+    REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1,
     REVIEW_IMPORT_ACTION_ID_V1,
     REVIEW_PREPARE_ROUND_ACTION_ID_V1,
     REVIEW_SETTLE_ROUND_ACTION_ID_V1,
@@ -1205,7 +1219,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     SIDE_QUESTION_START_ACTION_ID,
     'voice_agent.start',
   ],
-  review_reads: [...HOME_REVIEW_READ_ACTION_IDS_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1],
+  review_reads: [...HOME_REVIEW_READ_ACTION_IDS_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1],
   review_comments: [
     REVIEW_COMMENT_CREATE_ACTION_ID_V1,
     'reviews.comments.list',

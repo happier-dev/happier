@@ -223,6 +223,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     const listeners = chapterListenersByView.get(browserViewKey(runtime.view));
     if (!listeners || runtime.inputControl.hasConfidentialityHold()) return;
     const timed: TimedRecordingActionChapter = {
+      automationRequestId: entry.automationRequestId,
       startedAtMs,
       finishedAtMs,
       chapter: {

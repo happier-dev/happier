@@ -4,6 +4,8 @@ import {
   retriedReviewTryItExpectationsV1,
   REVIEW_TRY_IT_VERDICT_ORDER_V1,
   worstReviewTryItVerdictV1,
+  normalizeReviewTryItStepAddressV1,
+  readReviewTryItMomentV1,
   type ReviewTryItRecordingV1,
   type ReviewTryItReportV1,
   type ReviewTryItStepAddressV1,
@@ -172,10 +174,7 @@ export function tryItKeyStep(result: TryItResult): ReviewTryItStepResultV1 {
   return result.steps.find(step => step.verdict === result.verdict && result.verdict !== 'passed') ?? result.steps.at(-1)!;
 }
 
-export function tryItAddress(step: ReviewTryItStepResultV1): ReviewTryItStepAddressV1 {
-  return { scenarioId: step.scenarioId, stepId: step.stepId, targetId: step.targetId, ...(step.row === undefined ? {} : { row: step.row }),
-    occurrence: step.occurrence, attempt: step.attempt };
-}
+export const tryItAddress = normalizeReviewTryItStepAddressV1;
 
 export function sameTryItStep(left: ReviewTryItStepAddressV1, right: ReviewTryItStepAddressV1): boolean {
   return left.scenarioId === right.scenarioId && left.stepId === right.stepId && left.targetId === right.targetId
@@ -224,17 +223,8 @@ export function selectTryItExpectation(expectation: TryItExpectation, preferredR
 /** What a player needs of a recording: how long it is and what was carried out in it. */
 export type TryItTimeline = Pick<ReviewTryItRecordingV1, 'durationMs' | 'chapters'>;
 
-/** Where a step stands in the recording: it begins at `startMs`, and `atMs` shows what it led to. */
-export type TryItMoment = Readonly<{ recording: ReviewTryItRecordingV1; startMs: number; atMs: number }>;
-
-export function readTryItMoment(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1): TryItMoment | null {
-  for (const moment of [...step.moments].reverse()) {
-    const recording = report.recordings.find(item => item.recordingId === moment.recordingId);
-    const chapter = recording?.mediaRef && recording.chapters.find(item => item.chapterId === moment.chapterId);
-    if (recording && chapter) return { recording, startMs: chapter.startOffsetMs, atMs: chapter.endOffsetMs };
-  }
-  return null;
-}
+export const readTryItMoment = readReviewTryItMomentV1;
+export type TryItMoment = NonNullable<ReturnType<typeof readTryItMoment>>;
 
 /** The end of a recording that stopped before the step was tried: the last thing it still shows. */
 export function readTryItRecordingEnd(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1, recording: ReviewTryItRecordingV1 | null): number | null {

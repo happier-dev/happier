@@ -414,6 +414,34 @@ describe('admitted read-root requester reads', () => {
                 expect(response.json(), label).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
             };
 
+            const restrictedKeys = tweetnacl.sign.keyPair();
+            const restricted = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id,
+                metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey, accessClass: 'restricted',
+                installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(restrictedKeys.publicKey) } });
+            const restrictedBound = { machineId: restricted.id, installationId: restricted.installationId!, privateKey: restrictedKeys.secretKey };
+            const compare = {
+                actionId: 'review.tryIt.compare.start',
+                input: { reviewId: 'review-1', roundOrdinal: 1, reviewerId: 'reviewer-1', baseUrl: 'https://example.test' },
+                credential: accountToken,
+                withSessionOrigin: false,
+            };
+            for (const path of ['/v2/sessions/' + otherSession.id, '/v1/sessions/' + otherSession.id + '/messages']) {
+                expectHttpAdmitted(await mintAndGetHttp(compare, path), 'comparison reads the requester Session on their own computer');
+                expectHttpPurposeRefused(await mintAndGetHttp({ ...compare, bound: foreignBound }, path),
+                    'comparison grants the foreign computer no requester Session read');
+                expectHttpPurposeRefused(await mintAndGetHttp({ ...compare, bound: restrictedBound }, path),
+                    'comparison grants a restricted computer of one\'s own no Session read');
+                expectHttpPurposeRefused(await mintAndGetHttp({ ...compare, withSessionOrigin: true }, path),
+                    'comparison started by an Agent reads no other Session');
+                // A terminal doesn't even get the authorization to start one: the refusal comes before any read.
+                await expect(mintAndGetHttp({ ...compare, credential: terminalToken }, path)).rejects.toThrow('machine_reach_denied');
+                expectHttpPurposeRefused(await mintAndGetHttp({ ...compare, bound: foreignBound, actionId: 'review.tryIt.compare.get',
+                    input: { reviewId: 'review-1', roundOrdinal: 1, reviewerId: 'reviewer-1' } }, path),
+                    'reading a comparison on a foreign computer reads no Session');
+            }
+            expectHttpPurposeRefused(await mintAndGetHttp(compare, '/v2/sessions'),
+                'comparison grants no Session list');
+
             const envListInput = { serverId: homeId };
             // RT6: Session-origin and standalone-terminal read roots cannot GET another requester Session's transcript route.
             for (const mode of [

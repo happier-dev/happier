@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,13 +26,14 @@ export async function startLedgerApp(options: Readonly<{ saveButton?: 'renamed' 
     await git('add', 'ledger.ts', 'ledger.json');
     await git('commit', '--quiet', '-m', 'Add Ledger');
     const baseCommit = await git('rev-parse', 'HEAD');
+    const baseData = await readFile(dataPath);
     await writeData({ fault: 'filter-lost-on-reload', ...(options.saveButton && { saveButton: options.saveButton }) });
     await git('commit', '--quiet', '-am', 'Introduce filter reload regression');
     const headCommit = await git('rev-parse', 'HEAD');
     const app = await serveLedger(dataPath);
 
     return {
-      projectDir, baseCommit, headCommit, url: app.url,
+      projectDir, baseCommit, baseData, headCommit, url: app.url,
       editSaveButtonOffset: (saveButtonOffset: number) => writeData({ fault: 'filter-lost-on-reload',
         ...(options.saveButton && { saveButton: options.saveButton }), saveButtonOffset }),
       stop: async () => {

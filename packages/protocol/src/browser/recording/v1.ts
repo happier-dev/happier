@@ -166,6 +166,12 @@ export const BrowserRecordingActionChapterV1Schema = lazyZodSchema(() => z.stric
   })));
 export type BrowserRecordingActionChapterV1 = z.infer<typeof BrowserRecordingActionChapterV1Schema>;
 
+/** A private Workflow film can join back to the admitted Browser Action that made a chapter. */
+export const BrowserWorkflowFilmActionChapterV1Schema = lazyZodSchema(() => z.safeExtend(BrowserRecordingActionChapterV1Schema, {
+  automationRequestId: z.optional(IdSchema),
+}));
+export type BrowserWorkflowFilmActionChapterV1 = z.infer<typeof BrowserWorkflowFilmActionChapterV1Schema>;
+
 // Shared capture lifecycle facts. Source identity and navigation belong to their adapters.
 export const RecordingSessionFieldsV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
