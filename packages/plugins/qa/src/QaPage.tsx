@@ -126,7 +126,7 @@ function QaPage({ subPath, signal }: RenderContext) {
         if (currentMapProject) lastMapProject.current = currentMapProject;
     }, [currentMapProject]);
     const pictureNames = useMemo(() => [...inView], [inView]);
-    const app = useAppMap(project, active && view === 'app', pictureNames);
+    const app = useAppMap(project, active && view === 'app', pictureNames, location?.featureName);
     const { ready, retry, unavailable } = app;
     const testsRead = project !== undefined && overview.tests.has(project.key);
     const testsComplete = testsRead && !testsPartialIn(overview, project);

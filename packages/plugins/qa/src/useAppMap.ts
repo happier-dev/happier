@@ -30,7 +30,12 @@ async function read(
 }
 
 /** The pages of one Project's app. The screen supplies the names of the tiles currently in view. */
-export function useAppMap(project: QaProject | undefined, visible: boolean, visiblePictures: readonly string[] = []) {
+export function useAppMap(
+    project: QaProject | undefined,
+    visible: boolean,
+    visiblePictures: readonly string[] = [],
+    featureName?: string,
+) {
     const host = usePluginHostApi();
     const account = useSurfaceContext().accountScope;
     const target = project?.target?.kind === 'machine' ? project.target : undefined;
@@ -48,6 +53,7 @@ export function useAppMap(project: QaProject | undefined, visible: boolean, visi
         ? { kind: 'machine', machineId, project: { machineId, directory, workspaceRefId: workspaceId } } as const : undefined,
     [directory, machineId, workspaceId]);
 
+    // Map and feature addresses share the mounted page. Read again when its selection changes.
     useEffect(() => {
         if (!visible || offline || !external || !workspaceId) return;
         const controller = new AbortController();
@@ -67,7 +73,7 @@ export function useAppMap(project: QaProject | undefined, visible: boolean, visi
             controller.abort();
             pageRead.current = undefined;
         };
-    }, [checkout, external, host, offline, reading, visible, workspaceId]);
+    }, [checkout, external, featureName, host, offline, reading, visible, workspaceId]);
 
     const current = reply?.checkout === checkout ? reply.result : undefined;
     const prior = retained?.checkout === checkout && retained.result.state === 'ready' ? retained.result : undefined;

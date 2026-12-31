@@ -61,8 +61,9 @@ async function open(answer: (input: { workspaceId: string; pictures?: string[] }
     let show!: (active: boolean) => void;
     function Page({ context }: { context: RenderContext }) {
         const [active, setActive] = useState(true);
+        const [hostApi] = useState(() => ({ ...context.hostApi, executeAction }));
         show = setActive;
-        return <>{renderSurface({ ...context, activity: { active }, hostApi: { ...context.hostApi, executeAction } })}</>;
+        return <>{renderSurface({ ...context, activity: { active }, hostApi })}</>;
     }
     await act(async () => {
         fixture = await createPluginUiTestkit({
@@ -183,6 +184,26 @@ it('gives the map and its feature an address Home can reopen and take Back from'
     await press('qa.feature.back');
     expect(byId('qa.feature')).toBeNull();
     expect(direct.locations.at(-1)?.subPath).toBe('app/storefront');
+});
+
+it('shows edited feature text and picture when the feature is opened again', async () => {
+    const { host } = await open(answerWith([FILTER]));
+    const featureImage = () => byId('qa.feature.picture')?.querySelector('img')?.getAttribute('src');
+    await openMap();
+    await vi.waitFor(() => expect(byId('qa.map.filter')).not.toBeNull());
+    await press('qa.map.filter');
+    await vi.waitFor(() => expect(featureImage()).toBe('data:image/png;base64,iVBORw=='));
+    await press('qa.feature.back');
+
+    const updated = { ...FILTER, worksWhen: 'the new filter survives reopening.' };
+    host.answer = input => {
+        const result = answerWith([updated])(input);
+        if (result.state !== 'ready' || !result.pictures) return result;
+        return { ...result, pictures: result.pictures.map(picture => ({ ...picture, pngBase64: 'aW1hZ2U=' })) };
+    };
+    await press('qa.map.filter');
+    await vi.waitFor(() => expect(byId('qa.feature')?.textContent).toContain(updated.worksWhen));
+    await vi.waitFor(() => expect(featureImage()).toBe('data:image/png;base64,aW1hZ2U='));
 });
 
 it('says that the computer did not answer when it refuses the read, and never calls the files unreadable', async () => {
