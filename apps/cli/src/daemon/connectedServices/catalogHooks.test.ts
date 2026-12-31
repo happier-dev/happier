@@ -469,7 +469,10 @@ describe('connected-service catalog hooks', () => {
       },
       nextBinding: {
         source: 'native' as const,
+        selection: 'native',
         serviceId: 'happier.agent.codex/openai-codex' as const,
+        profileId: null,
+        groupId: null,
       },
       fromBindings: { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'old' } } },
       toBindings: { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'native' as const } } },

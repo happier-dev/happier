@@ -100,7 +100,7 @@ it.each([
     } } as const);
     const guestBindings = bindingsFor('guest-pick');
     const credentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
-    let homeSession: ReturnType<typeof createSessionRecordFixture> | undefined;
+    let homeSession: (ReturnType<typeof createSessionRecordFixture> & { agentStateVersion: number }) | undefined;
     let failedBirth: unknown;
     const trackedSessions: TrackedSessionMap = new Map();
     const registry = new ConnectedServiceRuntimeRegistry();
@@ -249,9 +249,9 @@ it.each([
                 writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
                 metadata: { ...request.metadata, claudeSessionId: vendorResumeId }, agentState: request.state,
             });
-            homeSession = createSessionRecordFixture({ id: sessionId, tag: request.tag, share: null, encryptionMode: 'plain',
+            homeSession = { ...createSessionRecordFixture({ id: sessionId, tag: request.tag, share: null, encryptionMode: 'plain',
                 active: true, metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
-                ownerMetadata: fields.ownerMetadata, agentState: fields.agentState });
+                ownerMetadata: fields.ownerMetadata, agentState: fields.agentState }), agentStateVersion: 0 };
             return { ...createPlainSessionFixture({ id: sessionId }),
                 sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
                 launchWitness: { accountEncryptionMode: 'plain', rawSession: V2SessionByIdResponseSchema.parse({ session: homeSession }).session } };

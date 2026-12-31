@@ -758,6 +758,7 @@ describe('origin workflow current-state pull', () => {
         if (operation.operation === 'invocations.get') return { invocation: { index: producerIndex,
           contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(producer) } };
         if (operation.operation === 'delivery.ack' && operation.runId === runId) {
+          if (typeof operation.revision !== 'number') throw new Error('Expected a numeric delivery acknowledgement revision');
           acknowledgedRevision = operation.revision;
           return { acknowledgedRevision };
         }

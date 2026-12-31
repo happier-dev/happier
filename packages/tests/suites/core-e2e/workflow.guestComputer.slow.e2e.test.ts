@@ -18,6 +18,7 @@ import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type 
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import type { ConnectedServiceBindingSelectionV2, ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
@@ -72,7 +73,9 @@ import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 const FEATURES = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
 const SERVICE = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
-const onAccount = (binding: Readonly<Record<string, string>>) => ({ v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(SERVICE)]: { source: 'connected', ...binding } } });
+const onAccount = (binding: ConnectedServiceBindingSelectionV2): ConnectedServiceBindingsV2 => ({
+  v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(SERVICE)]: binding },
+});
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const modes = ['plain', 'encrypted'] as const;
 type Mode = typeof modes[number];
@@ -117,7 +120,7 @@ async function connectAccount(person: Person, replaces?: Readonly<{ ref: Readonl
       ...(replaces ? { expectedConfigurationRevision: null } : {}) })) });
   expect(saved.status, JSON.stringify(saved.data)).toBe(200);
   const { credentialRevision } = QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(saved.data);
-  return { key, ref, credentialRevision, choice: onAccount({ selection: 'profile', profileId: ref.accountId }) };
+  return { key, ref, credentialRevision, choice: onAccount({ source: 'connected', selection: 'profile', profileId: ref.accountId }) };
 }
 
 /** Whose Session the Home keeps, and which kind of key copy its owner holds. */
@@ -832,7 +835,7 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
   await part('a step without an account to use', async () => {
     // This Pool has no account to use, and a step may name none. It stops, and no Agent starts on somebody else's sign-in in its place.
     if (mode === 'encrypted') await guest.withPersonActionClient(async execute => {
-      for (const [blocked, reason] of [[step('pool', pool, fresh, onAccount({ selection: 'group', groupId: 'pool' })), 'connected_account_not_lendable'],
+      for (const [blocked, reason] of [[step('pool', pool, fresh, onAccount({ source: 'connected', selection: 'group', groupId: 'pool' })), 'connected_account_not_lendable'],
         [step('none', none, fresh), 'requester_agent_credential_required']] as const) {
         const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', startInput([blocked])));
         const stopped = await settle(execute, run.id, 'terminal');

@@ -326,7 +326,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
   const repeatUntilHomeAnswersImplementation: NonNullable<PendingSession['repeatUntilHomeAnswers']> =
     async (_id, exchange) => await exchange();
   const repeatUntilHomeAnswers = vi.fn<NonNullable<PendingSession['repeatUntilHomeAnswers']>>(repeatUntilHomeAnswersImplementation);
-  const runPendingInputWithAdmission: NonNullable<PendingSession['runPendingInputWithAdmission']> =
+  const runPendingInputWithAdmission: ReturnType<ApiSessionClient['bindExecutionRunPendingInput']>['runPendingInputWithAdmission'] =
     async (signal, operation) => signal.aborted ? undefined : await operation();
   // This online Session boundary acknowledges the publication before the host
   // admits another input; use the same publisher for held-publication scenarios.

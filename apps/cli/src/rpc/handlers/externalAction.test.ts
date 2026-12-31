@@ -136,7 +136,7 @@ describe('registerExternalActionRpcHandler', () => {
       executor: { execute: async () => { throw new Error('Retired identity must prevent execution'); } },
     });
     const receive = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!;
-    const context = { authorization: ACTION_API_SERVER_ORIGIN };
+    const context = { authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal };
     const admittedBeforeStop = receive(dispatch('before-shutdown'), context);
     await resolvingAccount.promise;
     admission.beginShutdown();

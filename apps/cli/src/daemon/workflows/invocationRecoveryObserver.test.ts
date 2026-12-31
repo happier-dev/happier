@@ -398,12 +398,12 @@ describe('exact Workflow recovery observation', () => {
     const owner = createProductionWorkflowConversationOwner({ credentials, machineId: 'coordinator-machine',
       createFreshConversation: unused, resolveSharedRunConversation: unused, resolveProducerConversation: unused,
       resolveExistingSessionConversation: params => resolveWorkflowSessionConversation({ credentials, ...params }) });
-    const request: Parameters<typeof owner.prepare>[0] = { runId: 'run-1',
+    const request = { runId: 'run-1',
       step: { kind: 'step', id: 'participant', document: { text: 'Give an opinion', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
       invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'participant', scope: [] },
         logicalInvocationRecordId: 'current', attempt: '0' },
       execution: selected.selection, executionTarget: selected.executionTarget,
-      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } };
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } satisfies Parameters<typeof owner.prepare>[0];
     {
       // Canonical accepted selection and authenticated Session metadata feed the
       // real conversation, resume, nonce and exact RPC owners without a local
@@ -1248,7 +1248,7 @@ describe('exact Workflow recovery observation', () => {
       resolveExistingSessionConversation: params => resolveWorkflowSessionConversation({ credentials: accountACredentials, ...params }),
     });
 
-    const originRequest: Parameters<typeof ownerA.prepare>[0] = {
+    const originRequest = {
       runId: 'run-auth-carry',
       step: {
         kind: 'step',
@@ -1269,7 +1269,7 @@ describe('exact Workflow recovery observation', () => {
       originSessionId: sessionId,
       onOriginInputOffered: async () => {},
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
-    };
+    } satisfies Parameters<typeof ownerA.prepare>[0];
     const materializeRequest = (text: string, originSessionId = sessionId): Parameters<WorkflowStepExecutor>[0] => ({
       ...originRequest,
       originSessionId,

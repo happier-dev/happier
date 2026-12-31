@@ -255,7 +255,7 @@ describe('resolveExecutionRunLauncherBackendChoices', () => {
         const claude = 'agent:happier.agent.claude/claude';
         const capabilities = { structuredNarration: false };
         const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['claude'],
-            bringsOwnAgents: true, backendEnabledByTargetKey: { [codex]: false }, reviewEngines: [
+            executionRunsBackends: null, bringsOwnAgents: true, backendEnabledByTargetKey: { [codex]: false }, reviewEngines: [
                 { engineId: 'codex', value: codex, label: 'Codex', enabled: true, capabilities },
                 { engineId: 'claude', value: claude, label: 'Claude', enabled: true, capabilities },
             ] });
@@ -277,7 +277,7 @@ describe('resolveExecutionRunLauncherBackendChoices', () => {
 
         it('shows missing Machine sign-in only when a Review would use it and discovery supplied no readiness', () => {
             const capabilities = { structuredNarration: false };
-            const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: [],
+            const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: [], executionRunsBackends: null,
                 reviewEngines: [{ engineId: 'claude', label: 'Claude', enabled: true, capabilities }],
                 machineAgents: [machineAgent({ state: 'needsSignIn', signIn: { status: 'signedOut', via: null,
                     nativeLogin: 'terminal', connectedServices: [] } })],
