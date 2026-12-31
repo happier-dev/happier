@@ -3,6 +3,8 @@ import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protoco
 import { WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { z } from 'zod/mini';
 
+import { t } from '@/text';
+
 import {
     EMPTY_EXPERIMENT_START_DRAFT, listExperimentComparisonVersions, readExperimentAim, readExperimentAimTimes, readExperimentNumber,
     type ExperimentAim, type ExperimentStartDraft, type ExperimentStartSubject,
@@ -44,8 +46,19 @@ const inputsSchema = z.object({
     readingAfterDays: z.optional(z.number()),
     endsAtMs: z.optional(z.number()),
     shares: z.optional(z.array(z.number()).check(z.minLength(2))),
+    /** What the site counts, in its own terms: what is good enough has to name the same. */
+    comparison: z.optional(z.object({ goal: z.object({ id: z.string(), kind: z.string(), unit: z.string() }) })),
     now: z.optional(z.object({ value: z.union([z.number(), z.string()]), unit: z.string() })),
 });
+
+type SiteGoal = Readonly<{ id: string; kind: string; unit: string }>;
+
+const times = (value: number, factor: number) => String(Number((value * factor).toPrecision(12)));
+
+/** The number the window shows: a share of visitors, which the site counts from 0 to 1, stands there as "10 of 100". */
+function showTarget(goal: Measured, site: SiteGoal | undefined): string {
+    return site?.kind === 'rate' && goal.unit === site.unit ? times(Number(goal.target), 100) : goal.target;
+}
 
 function isMeasured(condition: WorkflowGoalConditionV1): condition is Measured {
     return condition.kind === 'measure';
@@ -107,13 +120,15 @@ export function readExperimentStart(inputs: unknown, known?: Readonly<{ heading?
     const goal = data.goodEnough && isMeasured(data.goodEnough) ? data.goodEnough : conditions.filter(isMeasured).find((condition) => !condition.mustStay);
     if (goal?.comparator === 'eq') return null;
     const objective = data.objective ?? goal?.name ?? '';
-    const unit = goal?.unit ?? data.now?.unit ?? '';
+    const site = data.answer ? data.comparison?.goal : undefined;
+    const target = goal && showTarget(goal, site);
+    const unit = site?.kind === 'rate' ? t('visitorVersions.ofHundredPlain') : site?.unit ?? goal?.unit ?? data.now?.unit ?? '';
     const versions = (data.versions ?? []).map((version) => ({ id: version.revision, name: version.name ?? version.revision.slice(0, 7) }));
     return {
         subject: { // Without a number that is good enough the window asks from the beginning; what is known already stands in it.
-            heading: goal === undefined ? null : known?.heading ?? (findTarget(objective, goal.target) < 0 ? objective : goal.name), now: known?.now ?? null, ...(data.now ? { stated: `${data.now.value} ${data.now.unit}`.trim() } : {}), ...(checks.length ? { checks } : {}), versions, ...(data.answer ? { visitors: {} } : {}) },
+            heading: goal === undefined ? null : known?.heading ?? (findTarget(objective, target!) < 0 ? objective : goal.name), now: known?.now ?? null, ...(data.now ? { stated: `${data.now.value} ${data.now.unit}`.trim() } : {}), ...(checks.length ? { checks } : {}), versions, ...(data.answer ? { visitors: {} } : {}) },
         draft: {
-            ...EMPTY_EXPERIMENT_START_DRAFT, objective, unit, ...(goal ? { comparator: goal.comparator, goodEnough: goal.target } : {}),
+            ...EMPTY_EXPERIMENT_START_DRAFT, objective, unit, ...(goal ? { comparator: goal.comparator, goodEnough: target } : {}),
             measurement: data.measurement ?? null, ...(data.aimFor === undefined ? {} : readAim(data.aimFor, unit)), ...(data.boldness ? { boldness: data.boldness } : {}), ...(data.mode ? { way: data.mode } : {}),
             versions: versions.map((version) => version.id),
             ...(data.mode === 'compare' && versions[0] ? { baselineVersion: versions[0].id } : {}),
@@ -143,15 +158,18 @@ export function readExperimentMeasurement(inputs: unknown) {
 }
 
 /** The good-enough number, with as many decimals as were typed. */
-function writeGoal(draft: ExperimentStartDraft, from: Measured | undefined): Measured {
-    const target = String(readExperimentNumber(draft.goodEnough) ?? 0);
+function writeGoal(draft: ExperimentStartDraft, from: Measured | undefined, site: SiteGoal | undefined): Measured {
+    const typed = readExperimentNumber(draft.goodEnough) ?? 0;
+    const share = site?.kind === 'rate';
+    const target = share ? times(typed, 0.01) : String(typed);
     const decimals = target.split('.')[1]?.length ?? 0;
     const objective = draft.objective.trim();
     const base: Measured = from ?? {
         kind: 'measure', id: 'goal', name: objective, mustStay: false, proof: 'self', measure: objective, subject: objective, unit: draft.unit.trim(),
         comparator: draft.comparator, target, precision: decimals + 1,
     };
-    return { ...base, comparator: draft.comparator, unit: draft.unit.trim(), target, precision: Math.max(base.precision, decimals) };
+    // A share is compared to a hundredth of a visitor in 100, so 9.6 isn't rounded up to 10.
+    return { ...base, comparator: draft.comparator, ...(site ? { measure: site.id } : {}), unit: site?.unit ?? draft.unit.trim(), target, precision: Math.max(base.precision, decimals, share ? 4 : 0) };
 }
 
 /** Conditions the person kept stay exactly as they were proposed; new words become a condition somebody else checks. */
@@ -175,9 +193,11 @@ export function writeExperimentStartInputs(subject: ExperimentStartSubject, draf
     const before = parsed.success ? parsed.data : undefined;
     const goalBefore = before?.conditions?.filter(isMeasured).find((condition) => !condition.mustStay)
         ?? (before?.goodEnough && isMeasured(before.goodEnough) ? before.goodEnough : undefined);
-    const goal = writeGoal(draft, goalBefore);
+    const site = draft.answerFrom === 'visitors' ? before?.comparison?.goal : undefined;
+    const goal = writeGoal(draft, goalBefore, site);
     const words = draft.objective.trim();
-    const at = goalBefore === undefined || goalBefore.target === goal.target ? -1 : findTarget(words, goalBefore.target);
+    const [shownBefore, shown] = [goalBefore && showTarget(goalBefore, site), showTarget(goal, site)];
+    const at = shownBefore === undefined || shownBefore === shown ? -1 : findTarget(words, shownBefore);
     const others = (before?.conditions ?? []).filter((condition) => !condition.mustStay && condition !== goalBefore);
     const versionsBefore = Array.isArray(original.versions) ? original.versions as readonly unknown[] : [];
     const chosen = listExperimentComparisonVersions(subject, draft).flatMap((id) => {
@@ -190,7 +210,7 @@ export function writeExperimentStartInputs(subject: ExperimentStartSubject, draf
         ...Object.fromEntries(Object.entries(original).filter(([key]) => !VISITOR_INPUTS.has(key))),
         ...(visitors ? { answer: original.answer, winner: visitors.winner, nextRound: visitors.next, maxRounds: Number(visitors.maxRounds), roundDays: visitors.roundDays,
             readingAfterDays: visitors.laterDays, endsAtMs: visitors.endsAtMs, shares: visitors.shares } : {}),
-        objective: at < 0 ? words : `${words.slice(0, at)}${goal.target}${words.slice(at + goalBefore!.target.length)}`,
+        objective: at < 0 ? words : `${words.slice(0, at)}${shown}${words.slice(at + shownBefore!.length)}`,
         conditions: [goal, ...others, ...writeMustStay(draft, before?.conditions ?? [])],
         measurement: draft.measurement?.trim() ?? '',
         mode: draft.way,

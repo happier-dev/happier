@@ -107,7 +107,7 @@ export function ExperimentStartForm(props: Readonly<{
                                     inputMode="decimal" placeholder="2" testID="experiment-start-enough" />
                             </View>
                             <View style={styles.unit}>
-                                <FieldTextInput value={draft.unit} onChangeText={(next) => onChange({ unit: next })} accessibilityLabel={t('experiments.unitLabel')}
+                                <FieldTextInput value={draft.unit} editable={!byVisitors} onChangeText={(next) => onChange({ unit: next })} accessibilityLabel={t('experiments.unitLabel')}
                                     placeholder={t('experiments.unitPlaceholder')} testID="experiment-start-unit" />
                             </View>
                         </View>

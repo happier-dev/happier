@@ -11,6 +11,7 @@ import type { ExperimentVisitorStop } from '@/sync/domains/workflows/experimentV
 import { t } from '@/text';
 
 import { describeExperimentHeadline, EXPERIMENT_VISITOR_WORDS } from './experimentCopy';
+import { readExperimentStart, writeExperimentStartInputs } from './experimentStartInputs';
 import { readExperimentView } from './experimentViewFromRun';
 import { readExperimentVisitorView } from './experimentVisitorRun';
 import type { ExperimentView } from './experimentView';
@@ -97,18 +98,18 @@ function visitorRun(winner: Winner = 'person') {
         return made;
     }
     /** The site’s own finished reading: one clear winner, or versions nobody can tell apart. */
-    async function read(nowMs: number, outcome: 'winner' | 'close' | 'refused' = 'winner') {
+    async function read(nowMs: number, outcome: 'winner' | 'close' | 'refused' = 'winner', value = 0.09, goodEnough: unknown = GOOD_ENOUGH) {
         const { testId, round, allocationRevision } = started!;
         const best = outcome === 'winner' ? shown[0]! : null;
         const counted = { choice: winner === 'results' && best ? { kind: 'keep', versionId: best } : { kind: 'ask' }, result: {
             testId, round, allocationRevision, readAt: nowMs, case: best ? 'one-winner' : 'too-close', keepVersion: best, qualifyingVersions: best ? [best] : [], gaps: [],
             versions: ['original', ...shown].map((version) => ({ version, assigned: 100 })), arrival: [], display: [], limits: [], cohorts: [],
-            goals: [{ id: 'signup', unit: 'rate', purpose: 'main', versions: ['original', ...shown].map((version, index) => ({ version, value: index === 1 ? 0.09 : 0.03, n: 100, range: null })), contrasts: [] }],
+            goals: [{ id: 'signup', unit: 'rate', purpose: 'main', versions: ['original', ...shown].map((version, index) => ({ version, value: index === 1 ? value : 0.03, n: 100, range: null })), contrasts: [] }],
         } };
         const listed = { ...item, ...(outcome === 'refused' ? { countedCloseRefusal: 'analytics_store_unavailable' } : { countedResults: [counted] }) };
         const inner = [{ kind: 'iteration' as const, blockId: 'visitor-reading', index: 0 }];
         put('visitor-reading-list', round + 1, { items: [listed] }, 'completed', undefined, inner);
-        return phase(nowMs, 'visitor-read', round + 1, { phase: 'visitor_read', address, list: { items: [listed] } as never, started: started as never, baselineVersionId: 'original', endsAtMs: END, comparison, goodEnough: GOOD_ENOUGH }, inner);
+        return phase(nowMs, 'visitor-read', round + 1, { phase: 'visitor_read', address, list: { items: [listed] } as never, started: started as never, baselineVersionId: 'original', endsAtMs: END, comparison, goodEnough: goodEnough as never }, inner);
     }
     async function ask(nowMs: number, round: number, reading: Awaited<ReturnType<typeof read>>, made: Awaited<ReturnType<typeof make>>, nextRound: 'ask' | 'continue' = 'ask') {
         const question = await phase(nowMs, 'visitor-question', round, { phase: 'visitor_question', address, winner, nextRound, endsAtMs: END, versions: shown.map((id) => ({ id, branch: id, share: 25 })), baselineVersionId: 'original',
@@ -177,6 +178,19 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         expect(measure).toMatchObject({ lowerIsBetter: false, target: 0.1, targetIncluded: true });
         expect([measure.format(before.value!), measure.formatBare(tries[0]!.value!), measure.formatTarget(measure.target!)]).toEqual([t('visitorVersions.ofHundred', { count: 3 }), '9', `gte ${t('visitorVersions.ofHundred', { count: 10 })}`]);
         expect(tries[0]!.verdict!.said).toContain(EXPERIMENT_VISITOR_WORDS.said('little_better'));
+    });
+
+    it.each([[0.12, true], [0.0996, false]] as const)('ends as good enough at the number that was drawn as "10 of 100": %s', async (value, met) => {
+        const drawnGoal = { ...GOOD_ENOUGH, measure: 'Sign-ups', unit: 'of 100', target: '10', precision: 0 };
+        const proposed = { objective: 'Get at least 10 of 100 visitors to sign up', conditions: [drawnGoal], goodEnough: drawnGoal, mode: 'keep_trying', answer: address, comparison, winner: 'person', nextRound: 'ask', maxRounds: 3, ...timing, shares: [50, 25, 25] };
+        const start = readExperimentStart(proposed, undefined, DAY)!;
+        expect(start.draft).toMatchObject({ goodEnough: '10', unit: t('visitorVersions.ofHundredPlain') });
+        const written = writeExperimentStartInputs(start.subject, start.draft, proposed, DAY);
+        // Opened again it stands there as it was drawn.
+        expect(readExperimentStart(written, undefined, DAY)!.draft).toMatchObject({ goodEnough: '10', unit: start.draft.unit, objective: proposed.objective });
+        const run = visitorRun();
+        await run.first();
+        expect(await run.read(5 * DAY, 'winner', value, written.goodEnough)).toMatchObject({ goalMet: met });
     });
 
     it('claims to measure nothing before a visitor saw a version', async () => {
