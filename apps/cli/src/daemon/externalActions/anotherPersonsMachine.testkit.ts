@@ -1,18 +1,20 @@
 import { randomBytes } from 'node:crypto';
-import fastify from 'fastify';
+import fastify, { type FastifyInstance } from 'fastify';
 import nacl from 'tweetnacl';
 import { vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import type { RuntimeActionExecute } from '@happier-dev/protocol';
+import type { ActionExecutorContext, RuntimeActionExecute } from '@happier-dev/protocol';
+import type { ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
-  ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
+  ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, projectExternalActionContributedActionEnvelopeV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectCarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1, type RequestedSecretAnswerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
@@ -22,16 +24,20 @@ import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createDaemonShutdownCancellationDomains } from '@/daemon/startup/shutdownCancellationDomains';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
-import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import type { OpenWorktreeCheckout } from '@/plugins/runtime/invocation/services/worktreeCheckout';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { registerAccountArtifactRoutes, registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from './daemonExternalActionTargetResolver';
+import { createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from './createDaemonExternalActionContributedInvoker';
 import { executeExternalAction } from './executeExternalAction';
 import { readOwnInstallationRecipient } from './openInstalledControllerCodec';
 import { createDaemonExternalActionExecution, createRequesterAccountOperationContext } from './execution';
@@ -48,6 +54,12 @@ const requestId = 'decide-carried-ask';
 const target = { kind: 'machine' as const, machineId };
 
 type PluginFixtures = Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['plugins'];
+type SealExtras = Readonly<{ approvedAsk?: NonNullable<ReturnType<typeof projectCarriedAskV1>>['approvedAsk'];
+  secretAnswer?: RequestedSecretAnswerV1;
+  /** The requester's own Projects on this Machine, as their App reads them. */
+  projectRows?: ProjectRequestRowsV1;
+  /** The plugin code in their App that asks, instead of the App itself. */
+  pluginInvocation?: NonNullable<ExternalActionRequestEnvelope['pluginInvocation']> }>;
 type Decision = Readonly<{ openedAskDigest?: string; secretAnswer?: RequestedSecretAnswerV1 }>;
 
 function unmounted<T>(name: string): T {
@@ -55,7 +67,7 @@ function unmounted<T>(name: string): T {
   return new Proxy(unavailable, { get: unavailable }) as T;
 }
 
-type SealedDecision = Readonly<{ actionId: ActionId; authorization: ReturnType<typeof sealExternalActionRequesterAccountContextV1>;
+type SealedDecision = Readonly<{ actionId: ActionId; role: MachineAccessRoleV1; authorization: ReturnType<typeof sealExternalActionRequesterAccountContextV1>;
   envelope: ExternalActionRequestEnvelope; material: Parameters<typeof openExternalActionResponseV2>[0]['material'] }>;
 
 const tokenFor = (accountId: string, signature: string) =>
@@ -70,6 +82,10 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
   mode: 'plain' | 'e2ee';
   signerId?: string;
   plugins?: PluginFixtures;
+  /** The bundled Plugins this Machine runs, under its owner's sign-in. */
+  bundledPlugins?: Readonly<{ pluginIds: readonly string[]; openWorktreeCheckout: OpenWorktreeCheckout }>;
+  /** What else the Home serves. */
+  homeRoutes?(app: FastifyInstance): void;
   /** Other Actions the Home confirms as signed. */
   signedActionIds?: readonly ActionId[];
   /** The Machine's own Browser and desktop owner. */
@@ -84,7 +100,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
   /** What the requester's App sends once. */
   sealDecision(decision?: Decision): Promise<SealedDecision>;
   /** Any other Action the requester's App signs, with the role the Home admitted. */
-  sealAction(actionId: ActionId, input: unknown, role: MachineAccessRoleV1): Promise<SealedDecision>;
+  sealAction(actionId: ActionId, input: unknown, role: MachineAccessRoleV1, extras?: SealExtras): Promise<SealedDecision>;
   deliver(sealed: SealedDecision): Promise<unknown>;
 }>) => Promise<T>): Promise<T> {
   const { mode } = input;
@@ -127,7 +143,13 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
       const response = await app.inject({ method: 'GET', url: `${url.pathname}${url.search}` });
       return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
     });
-    const runtime = input.plugins && await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    input.homeRoutes?.(app);
+    const installed: StoredCredentials = { token: tokenFor(custodianId, 'custodian-signature'), encryption: null };
+    const runtime = input.bundledPlugins ? await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { ...input.bundledPlugins, resolveCurrentMachineId: () => machineId,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
+        scopedActionRuntime: { credentials: installed, actionsSettingsProvider: createActionSettingsProvider() } } })
+      : input.plugins && await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { resolveCurrentMachineId: () => machineId,
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }) },
       plugins: input.plugins });
@@ -146,7 +168,6 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         : decodePlainArtifactStoredContent(row())) as { body: string }).body);
 
       // The requester's own sign-in reaches this Machine sealed to its installation, without their Account root.
-      const installed: StoredCredentials = { token: tokenFor(custodianId, 'custodian-signature'), encryption: null };
       const authentication = { kind: 'account' as const, tokenEpoch: 1 };
       const decisionInput = { artifactId, decision: 'approve' as const, serverIdentityId: homeId, originServerId: serverId };
       const signer = { serverIdentityId: homeId, accountId: signerId, requestId, target, authentication };
@@ -160,40 +181,49 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
           ...(decision.openedAskDigest ? { bodySha256: decision.openedAskDigest } : {}) } } : {}) };
         return await sealAction('approval.request.decide', actionInput, 'manage', { approvedAsk: carried?.approvedAsk, secretAnswer: decision.secretAnswer });
       };
-      const sealAction = async (actionId: ActionId, actionInput: unknown, role: MachineAccessRoleV1, extras: Readonly<{
-        approvedAsk?: NonNullable<ReturnType<typeof projectCarriedAskV1>>['approvedAsk']; secretAnswer?: RequestedSecretAnswerV1 }> = {}): Promise<SealedDecision> => {
+      const sealAction = async (actionId: ActionId, actionInput: unknown, role: MachineAccessRoleV1, extras: SealExtras = {}): Promise<SealedDecision> => {
         const binding = { ...signer, actionId };
         const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
+        const plugin = extras.pluginInvocation ? { pluginInvocation: extras.pluginInvocation } : {};
         const envelope = encrypted ? sealExternalActionRequestV2({ input: actionInput, writePolicy: 'invocation',
-          projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, material, randomBytes: nacl.randomBytes, binding })
-          : ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target, input: actionInput });
+          projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, material, randomBytes: nacl.randomBytes, binding, ...plugin })
+          : ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target, input: actionInput, ...plugin });
+        const pluginBinding = extras.pluginInvocation?.kind === 'mountedPluginSurface' ? extras.pluginInvocation.mountedBinding : extras.pluginInvocation?.clientActionBinding;
+        const pluginCaller: ActionExecutorContext['actionCaller'] = pluginBinding && { kind: 'plugin', pluginId: pluginBinding.pluginId,
+          contributionLocalId: pluginBinding.contributionLocalId, occurrenceId: pluginBinding.occurrenceId, sourceCustody: pluginBinding.sourceCustody };
+        const contributedAction = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope });
         const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'decide-root', binding: {
           ...binding, custodianAccountId: custodianId, accountEncryptionMode: mode,
           machineId, installationId: installation.installationId,
           admittedMachineRole: role, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          ...(contributedAction ? { contributedActionId: formatQualifiedPluginActionId(contributedAction) } : {}),
           ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
           ...(envelope.v === 2 && envelope.approvalDecisionAdmission ? { approvalDecisionAdmission: envelope.approvalDecisionAdmission } : {}),
         } });
         const invocation = projectExternalActionRequesterInvocationV1({ actionId,
           account: { accountId: signerId, serverId: homeId }, target,
-          context: { surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user' },
+          context: pluginCaller ? { surface: 'ui', actionCaller: pluginCaller, authority: 'account_automation' }
+            : { surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user' },
           requesterPolicy: { requestId, input: actionInput, settings: { v: 1, actions: {} }, settingsVersion: 1,
-            ...(extras.approvedAsk ? { approvedAsk: extras.approvedAsk } : {}) } });
+            ...(extras.approvedAsk ? { approvedAsk: extras.approvedAsk } : {}),
+            ...(extras.projectRows ? { settingsWithheld: true, projectRows: extras.projectRows } : {}) } });
         if (!invocation || 'ok' in invocation) throw new Error('Requester policy was not admitted');
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
           credentials: await encodeRequesterCredentials(requester),
           ...(encrypted ? { accountProofKeys: resolveAccountProofKeys(requester), transportMaterial: material } : {}),
           ...(extras.secretAnswer ? { secretAnswer: extras.secretAnswer } : {}),
           invocation, ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
-        return { actionId, authorization, envelope, material };
+        return { actionId, role, authorization, envelope, material };
       };
 
       const resolveCurrentMachineExecutionOriginContext = async () => ({ serverIdentityId: homeId, machineId });
       const isCallerCurrent = async () => true;
+      const operations = input.bundledPlugins && createHostActionOperationRuntime({ machineId, serverId, resolveAccountId: async () => custodianId });
       const createExternal = createDaemonExternalActionExecution({
         params: { machineId, serverId, serverBaseUrl: endpoint, credentials: installed,
           ...(input.runtimeActionExecute ? { runtimeActionExecute: input.runtimeActionExecute } : {}),
-          getApiMachineForSessions: () => new Proxy({ getMachineEncryptionMode: () => 'plain' as const },
+          getApiMachineForSessions: () => new Proxy({ getMachineEncryptionMode: () => 'plain' as const,
+            ...(operations ? { observeActionExecution: operations.observeExecution, runActionOperation: operations.runActionOperation } : {}) },
             { get: (own, key) => key === 'then' ? undefined : key in own ? Reflect.get(own, key) : vi.fn() }) as never,
           resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({ features: {},
             capabilities: { serverIdentity: { serverIdentityId: homeId } } }) }),
@@ -208,7 +238,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
           credentials: installed, serverId, serverApiUrl: endpoint, machineId, isSessionCallerCurrent: isCallerCurrent }),
         externalActionIngressOwner: undefined,
         externalActionContributedApprovalReplay: null,
-        observeContributedPluginExecution: unmounted('pluginExecution'),
+        observeContributedPluginExecution: operations?.observePluginExecution ?? unmounted('pluginExecution'),
         relayDiscussionAgentPublication: unmounted('discussion'),
         externalActionInstallationIdentity: installation,
         ownerRemainder: unmounted('processRemainder'),
@@ -219,15 +249,20 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         localServicesActionFeatureGate: unmounted('localServicesGate'),
         localServicesRuntimeActionRoutes: unmounted('localServicesRoutes'),
         localServicesRuntime: unmounted('localServices'),
-        externalActionContributedInvoker: null,
-        externalActionContributedDefinitionLister: null,
+        externalActionContributedInvoker: input.bundledPlugins ? createDaemonExternalActionContributedInvoker() : null,
+        externalActionContributedDefinitionLister: input.bundledPlugins ? createDaemonExternalActionContributedDefinitionLister() : null,
         externalActionTranscriptFollowLeaseRegistry: null,
       });
       /** The signed request enters where the Home hands it to this daemon. */
-      const deliver = async ({ actionId, authorization, envelope, material }: SealedDecision): Promise<unknown> => {
+      const deliver = async ({ actionId, role, authorization, envelope, material }: SealedDecision): Promise<unknown> => {
         const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
           principal: { accountId: signerId, authority: 'present_user', authentication },
           currentMachineId: machineId, currentServerId: serverId, currentServerHttpBaseUrl: endpoint, currentAccountId: custodianId,
+          ...(input.bundledPlugins ? { machineAdmission: { actorAccountId: signerId, custodianAccountId: custodianId, machineId,
+            installationId: installation.installationId, role, encryptionMode: mode },
+            resolvePluginExecutionOriginContext: resolveCurrentMachineExecutionOriginContext,
+            acquirePluginRuntimeRegistryLease: () => acquireAuthoritativePluginRuntimeRegistryLease({
+              happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController }) } : {}),
           currentInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: installation.privateKey,
           verifyExecutionAuthorization: async () => true, resolveTarget: async request => request.target ?? null, executor: unmounted('installedExecutor'),
           prepareRequesterAccountContext: request => runWithServerHttpBaseUrl(endpoint, () => prepareInstalledRequesterAccountActionContext({

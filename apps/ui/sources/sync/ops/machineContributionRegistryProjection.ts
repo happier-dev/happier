@@ -70,6 +70,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
 import { readHttpRequestHeaderRevisions, readsRequestPluginData } from '@/sync/api/plugins/data/requestPluginData';
+import { readProjectRequestRowsScopeV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -1155,15 +1156,16 @@ export async function machinePluginStructuredMessageActionExecute(
             ? projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, actionInput) : undefined;
         const environmentDatabase = isEnvironmentDatabaseAdmissionV1(admission);
         // The raw Machine RPC asks for Manage. A guest's Action that its owner opens to Machine Use goes through Home's
-        // signed admission, which reads that declaration; whoever manages the Machine keeps the direct RPC.
+        // signed admission, which reads that declaration; whoever manages the Machine keeps the direct RPC, unless the work needs their own data (below).
         const machineUseAction = !!machineRequest && !!mounted && !!action && !selectedRead
             && readContributedActionMachineAdmissionV1(action) === 'use' && !canManageMachine(resolveServerScopedMachine(storage.getState(),
                 resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId), machineId));
-        // Its computer needs this person's selected data in the sealed request.
+        // Their computer needs this person's own Project folders or selected data in the sealed request.
         const requestedWork = action && { kind: 'actions' as const, contribution: action, input: actionInput?.input ?? null };
-        const carriesPluginData = !!machineRequest && !!mounted && !!requestedWork && !selectedRead && !!opts.accountLifetime
+        const carriesPersonData = !!machineRequest && !!mounted && !!requestedWork && !selectedRead && !!opts.accountLifetime
             && isUiAccountActionForeignMachine(opts.accountLifetime.scope, machineId)
-            && (readHttpRequestHeaderRevisions(requestedWork) !== null
+            && (readProjectRequestRowsScopeV1(ACTION_INVOKE_ACTION_ID_V1, actionInput, machineId) !== undefined
+                || readHttpRequestHeaderRevisions(requestedWork) !== null
                 || readsRequestPluginData(opts.accountLifetime.scope, requestedWork)
                     && await isEncryptedAccount(opts.accountLifetime.scope.serverId, opts.signal));
         const telemetryCarrier = readEnvironmentTelemetryActionCarrier(admission, actionInput?.input);
@@ -1184,12 +1186,12 @@ export async function machinePluginStructuredMessageActionExecute(
                 && !(automaticEnvironmentRead && payload.invocation.kind === 'clientPluginAction')))) {
             return { supported: false, reason: 'error' };
         }
-        if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || machineUseAction || carriesPluginData
+        if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || machineUseAction || carriesPersonData
             || environmentDatabase || environmentTelemetry) {
             // A mounted selected database read requires the same Home admission as
             // an ordinary signed Action. A refused selection cannot fall through to Machine RPC.
             if (!actionInput || (selectedRead ? !mounted
-                : !machineUseAction && !carriesPluginData && !environmentDatabase && !automaticEnvironmentRead && payload.requiredReadOnly)) return {
+                : !machineUseAction && !carriesPersonData && !environmentDatabase && !automaticEnvironmentRead && payload.requiredReadOnly)) return {
                 supported: true, result: { ok: false, code: 'plugin_action_unavailable' },
             };
             const serverId = resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId);
@@ -1210,10 +1212,10 @@ export async function machinePluginStructuredMessageActionExecute(
                 const target = { kind: 'machine' as const, machineId };
                 // The Account source was admitted on the app. Its finite Environment read
                 // carries the same Account at the automation ceiling, without transferring custody.
-                // `machineUseAction` and `carriesPluginData` go through Home only because the Machine RPC can't carry them. Their own page
+                // `machineUseAction` and `carriesPersonData` go through Home only because the Machine RPC can't carry them. Their own page
                 // that calls its own plugin speaks for the person in front of it, as over that RPC: with its plugin as the
                 // caller, the plugin would apply its rules for Agents to the person.
-                const personsPage = !opts.foreignPage && (machineUseAction || carriesPluginData) && payload.executionSurface === 'ui'
+                const personsPage = !opts.foreignPage && (machineUseAction || carriesPersonData) && payload.executionSurface === 'ui'
                     && mounted?.kind === 'mountedPluginSurface' && mounted.mountedBinding.pluginId === action?.pluginId;
                 const pluginInvocation = automaticEnvironmentRead || personsPage || (environmentDatabase || environmentTelemetry)
                     && opts.presentedByPerson ? undefined : mounted;
