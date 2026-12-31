@@ -1088,8 +1088,9 @@ export function createDiscussionActionDeps(options: Readonly<{
             const salt = prior?.salt ?? createDiscussionParticipantLaunchSaltV1();
             const { name, ...publicSelection } = projectDiscussionModelParticipantDisplayV1(launch);
             const row = name ? shared?.row ?? await getSummary(discussionId) : undefined;
-            const nameContent = name && row ? row.encryptionMode === 'plain' ? { t: 'plain' as const, v: name }
-              : sealSessionStoredContent({ ...cryptoContext(await openKeyForWrite(row)), payload: { discussionId, participantSlotId, name } })
+            const nameKey = name && row ? await openKeyForWrite(row) : undefined;
+            const nameContent = name && nameKey ? nameKey.mode === 'plain' ? { t: 'plain' as const, v: name }
+              : sealSessionStoredContent({ ...cryptoContext(nameKey), payload: { discussionId, participantSlotId, name } })
               : undefined;
             const sealed = DiscussionSealedParticipantLaunchV1Schema.parse({
               kind: 'sealed', ...publicSelection, ...(nameContent ? { name: nameContent } : {}),

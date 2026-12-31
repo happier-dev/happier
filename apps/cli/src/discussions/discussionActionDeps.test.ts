@@ -1109,17 +1109,17 @@ describe('Home Discussion resource transport', () => {
     }, launchUnavailable: true }] });
     expect(roster).not.toHaveProperty('participants.0.launch');
   });
-  it('keeps an encrypted inviter’s Crew references out of a plain Discussion and reuses the admitted identity on retry', async () => {
+  it('keeps an encrypted inviter’s Crew references out of a plain Discussion owned by another Account and reuses the admitted identity on retry', async () => {
     const participantSlotId = 'crew-slot';
     const launch = { kind: 'crew_member' as const, crewId: 'private-crew', crewRowId: 'private-row',
       display: { name: 'Visible reviewer', agentIdentity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
-    const envelope = { discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [] };
+    const envelope = { discussionId, ownerAccountId: 'account-2', access: 'edit', grants: [] };
     const writes: unknown[] = [];
     let stored: unknown;
     axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
       const url = new URL(request.url);
       if (readDiscussionCurrentnessFixture(url)) return { status: 200, data: currentness('e2ee') };
-      if (url.pathname === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: wireSummary() } };
+      if (url.pathname === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: { ...wireSummary(), ownerAccountId: 'account-2', access: 'edit' } } };
       if (url.pathname === `/v1/discussions/${discussionId}/participants`) return { status: 200, data: {
         ...envelope, participants: stored ? [stored] : [],
       } };
@@ -1159,6 +1159,31 @@ describe('Home Discussion resource transport', () => {
     expect(writes).toHaveLength(2);
     await expect(dispatch({ actionId: 'discussion.participants.list', input: { discussionId }, context }))
       .resolves.toMatchObject({ participants: [{ display: launch.display }] });
+  });
+
+  it('refuses a model invite when Home reports a plain Discussion owned by this Account while its keys are active', async () => {
+    const participantSlotId = 'own-plain-slot';
+    const launch = { kind: 'crew_member' as const, crewId: 'private-crew', crewRowId: 'private-row',
+      display: { name: 'Visible reviewer', agentIdentity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
+    const envelope = { discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [] };
+    const writes: unknown[] = [];
+    axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
+      const url = new URL(request.url);
+      if (readDiscussionCurrentnessFixture(url)) return { status: 200, data: currentness('e2ee') };
+      if (url.pathname === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: wireSummary() } };
+      if (url.pathname === `/v1/discussions/${discussionId}/participants`) return { status: 200, data: {
+        ...envelope, participants: [],
+      } };
+      if (url.pathname === `/v1/discussions/${discussionId}/participants/invite` && request.data) {
+        writes.push(JSON.parse(request.data).participant.launch);
+        return { status: 200, data: { ...envelope, changed: true } };
+      }
+      throw new Error(`Unexpected Discussion request ${request.method} ${url.pathname}`);
+    });
+    const result = await action({ credentials })({ actionId: 'discussion.invite', context,
+      input: { discussionId, participant: { kind: 'model', participantSlotId, launch } } });
+    expect(result).toMatchObject({ ok: false, errorCode: 'account_mode_downgrade_unverified' });
+    expect(writes).toHaveLength(0);
   });
 
   it('preserves a definite present-user refusal instead of reporting unknown invitation outcome', async () => {
