@@ -1404,7 +1404,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(request.envelope.requestId === undefined ? {} : { requestId: request.envelope.requestId }),
             }) : null;
         const shutdownRefusal = result?.kind === 'invalid_request' && 'machineAvailabilityDiagnostic' in result
-            ? result.machineAvailabilityDiagnostic : undefined;
+            ? readMachineAvailabilityDiagnosticV1(result.machineAvailabilityDiagnostic) : undefined;
         if (forwarded.kind === 'failed' || !forwarded.value.ok || shutdownRefusal) {
             // Read only plaintext admission and transport diagnostics.
             const diagnostic = shutdownRefusal ?? (forwarded.kind === 'ready' && !forwarded.value.ok && 'machineAvailabilityDiagnostic' in forwarded.value
