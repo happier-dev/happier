@@ -375,7 +375,8 @@ export function createVoiceBrowserWork(host: Readonly<{
     async function settleOutcome(next: Submit, result: ActionExecuteResult, by: 'voice' | 'tap', allowReview: boolean): Promise<VoiceBrowserActionResult> {
         const page = readPageResult(result);
         const interaction = page?.interactionResult;
-        const cause = page?.resultSummary.interruptionCause;
+        const cause = page?.resultSummary.interruptionCause
+            ?? (page?.status === 'canceled' && page.resultSummary.completion === 'uncertain' ? page.errorCode : undefined);
         const interruption = cause ? { interruptionCause: cause } : {};
         if (interaction?.kind === 'submission' && interaction.outcome === 'accepted') {
             submit = null;

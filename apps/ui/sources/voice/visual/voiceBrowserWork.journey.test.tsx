@@ -14,7 +14,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import { BrowserAutomationActionRequestV1Schema, BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { VoiceWaitingApprovals } from '@/components/voice/presence/VoiceWaitingApproval';
@@ -316,7 +316,6 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     afterAll(() => vi.restoreAllMocks());
 
     it.each(['Hosted', 'Local'] as const)('delivers Browser row context and disabled controls to the %s model', async engine => {
-        const { BrowserAutomationActionResultV1Schema } = await import('@happier-dev/protocol/browser/automation/v1');
         const { BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsBrowser');
         const { VOICE_ACTION_EXECUTE_TOOL_NAME, VOICE_ACTION_FUNCTION_NAME } = await import('@happier-dev/protocol/voice/actions');
         const { encodeOpenAiToolResult } = await import('../../../../../packages/plugins/openai/src/ui/voice/protocol');
@@ -1816,6 +1815,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         let taking: Promise<unknown> | undefined;
         try {
             allowSpokenApproval(true);
+            if (lostActivationReply) document.querySelector('form')!.method = 'post';
             await act(async () => { await draft.fill('#to', 'nora@example.test'); });
             let asked!: Awaited<ReturnType<typeof draft.askToSend>>;
             await act(async () => { asked = await draft.askToSend(); });
@@ -1851,7 +1851,19 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
                     ...(!lostActivationReply ? { summary: clicked ? `${t('browserTool.clickedPage')}. ${t('voicePresence.browserWork.unconfirmed')}`
                         : `${t('voicePresence.browserWork.notSent')}. ${t('errors.personHadControl')}` } : {}) });
             if (clicked && !lostActivationReply) expect(JSON.stringify(await deciding)).toContain('"interruptionCause":"human_interrupted"');
-            if (lostActivationReply) expect((await deciding)?.summary).not.toContain(t('voicePresence.browserWork.notSent'));
+            if (lostActivationReply) {
+                expect((await deciding)?.summary).not.toContain(t('voicePresence.browserWork.notSent'));
+                const clickCalls = machineEffect.mock.calls.flatMap(([input], index) =>
+                    BrowserAutomationActionRequestV1Schema.parse(input).actionKind === 'click' ? [machineEffect.mock.results[index]!] : []);
+                expect(clickCalls).toHaveLength(1);
+                const machineResult = BrowserAutomationActionResultV1Schema.parse(await clickCalls[0]!.value);
+                expect(machineResult).toMatchObject({
+                    status: 'canceled', errorCode: 'human_interrupted', resultSummary: { completion: 'uncertain' },
+                });
+                expect(await deciding).toMatchObject({
+                    errorDetails: { status: 'unconfirmed', interruptionCause: machineResult.errorCode },
+                });
+            }
             const outcome = t(confirmed ? 'voicePresence.browserWork.pageAnswered'
                 : clicked ? 'voicePresence.browserWork.unconfirmed' : 'voicePresence.browserWork.notSent');
             await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-hand-back')).not.toBeNull());
