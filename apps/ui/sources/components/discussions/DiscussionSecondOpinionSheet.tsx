@@ -3,6 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_MENU_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import {
+  isDiscussionReviewerOnForeignMachineRefusedV1,
   isDiscussionSecondOpinionSourceGrantRepairableV1 as isRepairableSourceGap,
   resolveDiscussionSecondOpinionSourceGrantsV1,
   type DiscussionSecondOpinionSourceV1,
@@ -54,6 +55,7 @@ import { useMachineListForServer } from '@/sync/domains/state/storage';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { useExecutableParticipantLabel } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { useDiscussionParticipantProfiles } from './useDiscussionParticipantProfiles';
 import { useOpenDiscussion } from './useOpenDiscussion';
@@ -585,6 +587,7 @@ function ReadsSheet(
             divider={index > 0}
             serverId={props.serverId}
             viewerAccountId={props.viewerAccountId}
+            accountLifetime={props.accountLifetime}
           />)}
         <ReadRow row={discussionRow} divider={reviewers.length > 0} />
         {addedPeople.length > 0 ? <ReadRow divider row={{
@@ -617,17 +620,31 @@ function ReviewerReadRow(
     divider: boolean;
     serverId: string;
     viewerAccountId: string;
+    accountLifetime: ServerAccountScopeLifetime;
   }>,
 ) {
   const { reviewer } = props;
   const name =
     useExecutableParticipantLabel(reviewer.selection, props.serverId) ??
     t('session.collaboration.discussion.heldParticipant');
+  // The Home's code doesn't say why. Name the other person's computer only when this App knows it is one and the Account is encrypted.
+  const refusedStart = isDiscussionReviewerOnForeignMachineRefusedV1(reviewer);
+  const machineId = refusedStart ? newReviewerMachineId([reviewer.selection]) : null;
+  const isShared = useMachineListForServer(props.serverId, refusedStart, true, 'launch')
+    ?.find(candidate => candidate.id === machineId)?.isShared === true;
+  const foreignMachine = useAccountEncryptionMode({ enabled: refusedStart && isShared, binding: props.accountLifetime }) === 'e2ee';
   const ungrantable = !reviewer.disclosure.ok && reviewer.disclosure.reason === 'destination_runtime_not_allowed'
     && props.unreadablePeople.length > 0 && !reviewer.canGrantSource;
   const runnerReads = reviewer.runtimeAccountId === null || !reviewer.missingSourceAccountIds.includes(reviewer.runtimeAccountId);
   const row: ReadRowModel =
-    ungrantable
+    foreignMachine
+      ? {
+          icon: 'warning',
+          warning: true,
+          title: t('session.collaboration.discussion.secondOpinion.cannotAskTitle', { name }),
+          body: t('errors.pqAccountForeignMachine'),
+        }
+      : ungrantable
       ? {
           icon: 'warning',
           warning: true,

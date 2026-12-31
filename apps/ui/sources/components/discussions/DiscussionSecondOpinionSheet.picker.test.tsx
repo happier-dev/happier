@@ -7,9 +7,11 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { createDeferred, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createLegacyAccountEncryptionCurrentnessFixture, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionListQuerySourceHarness, type SessionListQuerySourceHarness } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { encodeBase64 } from '@/encryption/base64';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineReadBatchResponseFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -85,9 +87,17 @@ function setSharing(serverId: string, enabled: boolean, workflowHomeId?: string)
 }
 
 async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opinion' | 'discuss'; pane?: boolean; sheet?: boolean; longList?: boolean;
-  sourceText?: string; selectedQuote?: string; selectedQuoteFormat?: 'markdown'; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off' | 'role-off'>>; sharedWorkflow?: boolean; pageCover?: boolean } = {}) {
+  sourceText?: string; selectedQuote?: string; selectedQuoteFormat?: 'markdown'; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off' | 'role-off'>>; sharedWorkflow?: boolean; pageCover?: boolean; encrypted?: boolean } = {}) {
   await setUpBoundary(options.sharedWorkflow ? { secondaryServerIdentityId: workflowHomeId } : undefined);
   const serverId = boundary.serverIds[1]!;
+  if (options.encrypted) {
+    const secret = new Uint8Array(32).fill(7);
+    boundary.http.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+    boundary.http.answer(serverId, '/v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 1 } });
+    boundary.http.answer(serverId, '/v2/account/settings', { body: { content: null, version: 0 } });
+    const accountId = boundary.accountId(serverId);
+    await boundary.http.switchAccount(serverId, accountId, { token: createAccountTokenForTests(accountId), secret: encodeBase64(secret, 'base64url') });
+  }
   const sourceText = options.sourceText ?? 'The source answer.';
   setSharing(serverId, options.sharingEnabled ?? true, options.sharedWorkflow ? workflowHomeId : undefined);
   const sessionIds = ['source-session', 'reviewer-session', 'unopened-session', ...(options.longList ? ['extra-reviewer-1', 'extra-reviewer-2', 'extra-reviewer-3', 'extra-reviewer-4', 'extra-reviewer-5'] : [])];
@@ -409,6 +419,48 @@ it('names the person who gets to read the Session, not the reviewer who already 
     const text = screen.getTextContent();
     expect(text).toContain(grantTitle(t('accountDisplay.unnamed')));
     expect(text.split(beforeName).slice(1).filter(rest => rest.includes(afterName))).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+it.each([
+  { account: 'encrypted', place: 'another person\'s', named: true },
+  { account: 'encrypted', place: 'their own', named: false },
+  { account: 'plain', place: 'another person\'s', named: false },
+])('says why a refused new reviewer can\'t be asked ($account Account, $place computer; names the computer: $named), until that reviewer is gone', async ({ account, place, named }) => {
+  const { screen, serverId, previewPath } = await mount({ pane: true, encrypted: account === 'encrypted' });
+  act(() => storage.setState(state => ({ machineListByServerId: { ...state.machineListByServerId,
+    [serverId]: (state.machineListByServerId[serverId] ?? []).map(machine => ({ ...machine, isShared: place !== 'their own' })) } })));
+  const [foreignText, generalText] = [t('errors.pqAccountForeignMachine'), t('session.collaboration.discussion.secondOpinion.disclosure.notAllowed')];
+  const viewer = boundary.accountId(serverId);
+  const source = { kind: 'session', message: { kind: 'session', session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } };
+  boundary.http.answer(serverId, `POST ${previewPath}`, { select: input => {
+    const request = input as { reviewers: Array<{ selection: { kind: string } }> };
+    return { body: { ok: true, value: DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [viewer],
+      sourceContentReady: true, discussionAudienceAccountIds: [viewer], missingDiscussionSourceAccountIds: [],
+      discussionDisclosure: { ok: true }, canGrantSource: true, reviewers: request.reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read',
+        runtimeAccountId: reviewer.selection.kind === 'session' ? viewer : null, audienceAccountIds: [viewer], missingSourceAccountIds: [], canGrantSource: true,
+        disclosure: reviewer.selection.kind === 'session' ? { ok: true } : { ok: false, reason: 'destination_runtime_not_allowed' } })) }) } };
+  } });
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewers-more')).not.toBeNull());
+    await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+    await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
+    const work = 'start-as-row:preset:builtin:work';
+    await vi.waitFor(() => expect(screen.findByTestId(work)).not.toBeNull());
+    await screen.pressByTestIdAsync(work);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(named ? foreignText : generalText));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    expect(screen.getTextContent()).toContain(named ? foreignText : generalText);
+    expect(screen.getTextContent()).not.toContain(named ? generalText : foreignText);
+    expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true);
+    await vi.waitFor(() => expect(screen.findByTestId(work)).not.toBeNull());
+    await screen.pressByTestIdAsync(work);
+    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain(named ? foreignText : generalText));
+    // This fixture's Sessions are plain, so only the plain Account can ask one of them instead.
+    if (account === 'encrypted') return;
+    await screen.pressByTestIdAsync('contextual-start-who-filter:all');
+    await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
   } finally { await screen.unmount(); }
 });
 

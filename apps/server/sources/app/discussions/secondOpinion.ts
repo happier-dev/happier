@@ -2,6 +2,8 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import { DiscussionSecondOpinionPreviewInputV1Schema, type DiscussionSecondOpinionPreviewInputV1,
     type DiscussionSecondOpinionPreviewV1 } from '@happier-dev/protocol/discussions/secondOpinion';
+import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DiscussionAnchorV1Schema } from '@happier-dev/protocol/discussions/replyTargets';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -18,6 +20,7 @@ import { readArtifactForCallerInTx, resolveArtifactAccessInTx, resolveArtifactAu
 import { resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect,
     validateResourceGrantAccountPrincipalsInTx, type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { discussionContextStorageAdapter, discussionGrantStorageAdapter, isDiscussionAccountCredentialAdmittedInTx } from './access';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
@@ -273,6 +276,17 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
             }) };
     }
 
+    // An encrypted Account's new reviewer can't start on another person's computer. Its later start asks this same owner.
+    const foreignMachineIds = new Set<string>();
+    if (actorEncryptionMode === 'e2ee') {
+        for (const machineId of new Set(request.reviewers.flatMap(({ selection }) => selection.kind === 'session' ? []
+            : [(selection.kind === 'agent' ? selection.placement : selection.launch).executionTarget.machineId]))) {
+            const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: input.actorAccountId, machineId,
+                rpcMethod: RPC_METHODS.SESSION_SPAWN_NEW });
+            if (admission.kind === 'denied' && admission.code === PQ_ACCOUNT_FOREIGN_MACHINE) foreignMachineIds.add(machineId);
+        }
+    }
+
     const preparedReviewers = request.reviewers.map(reviewer => {
         let runtimeAccountId: string | null = null;
         let audience = discussionAudience;
@@ -288,6 +302,9 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
             else if (!session.audienceAccountIds.every(accountId => discussionAudience.includes(accountId))) {
                 disclosure = { ok: false, reason: 'destination_runtime_not_allowed' };
             }
+        } else if (foreignMachineIds.has(
+            (reviewer.selection.kind === 'agent' ? reviewer.selection.placement : reviewer.selection.launch).executionTarget.machineId)) {
+            disclosure = { ok: false, reason: 'destination_runtime_not_allowed' };
         }
         return { reviewer, runtimeAccountId, audience, disclosure };
     });

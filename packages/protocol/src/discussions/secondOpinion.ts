@@ -87,6 +87,15 @@ export function isDiscussionSecondOpinionSourceGrantRepairableV1(audience: Reado
     && (audience.disclosure.ok || audience.disclosure.reason === 'destination_audience_broader');
 }
 
+/** Only a new reviewer's computer gets this reason: it is another person's, and this Account is encrypted. */
+export function isDiscussionReviewerOnForeignMachineRefusedV1(reviewer: Readonly<{
+  selection: Readonly<{ kind: DiscussionSecondOpinionReviewerV1['selection']['kind'] }>;
+  disclosure: DiscussionSecondOpinionPreviewV1['discussionDisclosure'];
+}>): boolean {
+  return reviewer.selection.kind !== 'session' && !reviewer.disclosure.ok
+    && reviewer.disclosure.reason === 'destination_runtime_not_allowed';
+}
+
 /** Shared by the preview's Ask gate and execution. This plans real grants; it never commits them. */
 export function resolveDiscussionSecondOpinionSourceGrantsV1(preview: DiscussionSecondOpinionPreviewV1):
   | Readonly<{ ok: true; accountIds: string[] }>

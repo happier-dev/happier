@@ -20,7 +20,9 @@ import {
   DiscussionSecondOpinionSourceV1Schema,
   DiscussionSecondOpinionReviewerV1Schema,
   DiscussionSecondOpinionPreviewV1Schema,
+  isDiscussionReviewerOnForeignMachineRefusedV1,
 } from './secondOpinion.js';
+import { PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 
 /** One retained draft supplies the same resource, quote and question identities on every retry. */
 export const DiscussionSecondOpinionRetryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -51,7 +53,10 @@ export const DiscussionSecondOpinionStartInputV1Schema = lazyZodSchema(() => z.s
   z.refine(value => value.intent === 'preview' && value.reviewers.length === 0 || value.question.trim().length > 0,
   actionInputRefinementMessage('A reviewer question must contain text', ['question'])), z.refine(value => value.intent !== 'ask' || value.reviewers.length > 0 || (value.participants?.length ?? 0) > 0,
   actionInputRefinementMessage('Ask requires at least one reviewer or person', ['reviewers'])), z.refine(value => value.intent !== 'ask' || value.confirmedPreview !== undefined,
-  actionInputRefinementMessage('Ask requires the returned preview as confirmedPreview', ['confirmedPreview']))));
+  actionInputRefinementMessage('Ask requires the returned preview as confirmedPreview', ['confirmedPreview'])),
+  // Nobody is asked to approve a reviewer the preview already said can't start there.
+  z.refine(value => value.intent !== 'ask' || !value.confirmedPreview?.reviewers.some(isDiscussionReviewerOnForeignMachineRefusedV1),
+  actionInputRefinementMessage(PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE, ['reviewers']))));
 export type DiscussionSecondOpinionStartInputV1 = z.infer<typeof DiscussionSecondOpinionStartInputV1Schema>;
 
 /** The confirmed Discussion audience includes the people asked and the readers admitted alongside them. */

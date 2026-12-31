@@ -26,6 +26,7 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionPostInputV1Schema, DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionSecondOpinionStartInputV1Schema, DiscussionSecondOpinionStartResultV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
+import { PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { resolveDiscussionSecondOpinionSourceGrantsV1 } from '@happier-dev/protocol/discussions/secondOpinion';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionMessageContentV1Schema, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
@@ -42,7 +43,8 @@ import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/session
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createSecondOpinionSourceFixture, discussionSecondOpinionSecurityContracts } from './secondOpinionSecurity.testkit';
 import { writeSessionPublicShare } from '@/app/share/storedContentPublicShare';
-import { createPlainSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, createPlainSessionOwnerMetadataEnvelopeV1, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 const document = (text: string) => ({ v: 1 as const, parts: [{ t: 'text' as const, text }] });
@@ -730,6 +732,70 @@ describe('Second opinion source admission (SQLite)', () => {
         expect(await createDiscussion({ authentication, actorAccountId: owner.id, request: { ...request, creationLocalId: crypto.randomUUID() } }))
             .toEqual({ ok: false, error: 'discussion_content_unavailable' });
         expect(await db.discussion.count({ where: { ownerAccountId: owner.id } })).toBe(1);
+    });
+    it.each([
+        { mode: 'e2ee', place: 'colleague', caller: 'ui', refused: true }, { mode: 'e2ee', place: 'colleague', caller: 'agent', refused: true },
+        { mode: 'e2ee', place: 'own', caller: 'ui', refused: false }, { mode: 'e2ee', place: 'own', caller: 'agent', refused: false },
+        { mode: 'plain', place: 'colleague', caller: 'ui', refused: false }, { mode: 'plain', place: 'colleague', caller: 'agent', refused: false },
+    ] as const)('says before the Ask whether a new reviewer can start on the chosen computer ($mode Account, $place computer, asked by $caller)', async ({ mode, place, caller, refused }) => {
+        const { owner, reader, source, answer } = await fixture();
+        if (mode === 'e2ee') await createRotatedE2eeAccount({ existingAccountId: owner.id });
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: place === 'own' ? owner.id : reader.id, installationId: crypto.randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            daemonState: encodePlainMachineStoredContent({ status: 'running' }), active: true, dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
+        if (place === 'colleague') expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: reader.id, machineId: machine.id,
+            principal: { kind: 'account', accountId: owner.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+        const executionTarget = { serverId: 'home', machineId: machine.id };
+        const directory = { kind: 'path' as const, path: '/work' };
+        const mutations: string[] = [];
+        // The HTTP and transcript ports only. The preview, its admission and the executor are real.
+        const executor = createActionExecutor({
+            discussionAction: async ({ actionId, input }) => {
+                if (actionId === 'discussion.second_opinion.start') return previewDiscussionSecondOpinion({ actorAccountId: owner.id, authentication,
+                    request: projectDiscussionSecondOpinionPreviewInputV1(DiscussionSecondOpinionStartInputV1Schema.parse(input)) });
+                mutations.push(actionId);
+                return { ok: false, errorCode: 'unavailable', error: 'unavailable' };
+            },
+            sessionTranscriptGet: async () => ({ ok: true, sessionId: source.id, items: [{ id: answer.id, semanticRole: 'assistant', role: 'assistant',
+                kind: 'message', createdAt: 1, text: 'Private answer' }], hasMore: false, nextCursor: null,
+                diagnostics: { rawRowsScanned: 1, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 } }),
+            approvalsCreate: async () => { mutations.push('approval'); return { artifactId: 'approval' }; },
+        } as ActionExecutorDeps);
+        const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: Object.fromEntries(['discussion.second_opinion.start',
+            'discussion.create', 'discussion.invite', 'discussion.post', 'session.transcript.get'].map(id => [id, ['ui']])) });
+        const context = caller === 'ui' ? { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home', actionsSettings }
+            : { surface: 'agent' as const, authority: 'account_automation' as const, serverId: 'home', actionsSettings: normalizeActionsSettingsV1({ v: 1 }), runtimeAccountId: owner.id, defaultSessionId: source.id,
+                defaultSessionMachineId: 'machine', actionRequestId: 'ask-opinion',
+                actionCaller: { kind: 'session' as const, sessionId: source.id, starterDepth: 0, turnDepth: 0 } };
+        const request = { intent: 'preview', title: 'Second opinion', question: 'What would you change?',
+            source: { kind: 'session', message: { kind: 'session', session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } },
+            reviewers: [
+                { participantSlotId: 'model', selection: { kind: 'model', launch: { executionTarget, directory,
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } },
+                { participantSlotId: 'role', selection: { kind: 'agent', choice: { kind: 'role', roleId: 'reviewer' }, placement: { executionTarget, directory } } },
+            ],
+            retry: { creationLocalId: crypto.randomUUID(), quoteLocalId: crypto.randomUUID(), questionLocalId: crypto.randomUUID() } };
+        const previewed = await executor.execute('discussion.second_opinion.start', request, context);
+        const disclosure = refused ? { ok: false, reason: 'destination_runtime_not_allowed' } : { ok: true };
+        expect(previewed, JSON.stringify(previewed)).toMatchObject({ ok: true, result: { status: 'preview', preview: { reviewers: [{ disclosure }, { disclosure }] } } });
+        if (!previewed.ok) throw new Error(previewed.errorCode);
+        const shown = DiscussionSecondOpinionStartResultV1Schema.parse(previewed.result);
+        if (shown.status !== 'preview') throw new Error('Expected the preview');
+        const one = { ...request, reviewers: request.reviewers.slice(0, 1), intent: 'ask', confirmedPreview: { ...shown.preview, reviewers: shown.preview.reviewers.slice(0, 1) } };
+        const asked = await executor.execute('discussion.second_opinion.start', one, context);
+        if (!refused) {
+            expect(mutations, JSON.stringify(asked)).toEqual([caller === 'agent' ? 'approval' : 'discussion.create']);
+            return;
+        }
+        expect(asked).toMatchObject({ ok: false });
+        expect(JSON.stringify(asked)).toContain(PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE);
+        // A preview confirmed before the Account was encrypted or the computer changed hands stops at the same point.
+        if (caller === 'ui') expect(await executor.execute('discussion.second_opinion.start', { ...one, confirmedPreview: { ...one.confirmedPreview,
+            reviewers: one.confirmedPreview.reviewers.map(reviewer => ({ ...reviewer, disclosure: { ok: true } })) } }, context))
+            .toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine', effectAttempted: false });
+        expect(mutations).toEqual([]);
+        expect(await db.discussion.count({ where: { ownerAccountId: owner.id } })).toBe(0);
     });
     it('exposes the closed read-only preview route and previews a model without creating its Session', async () => {
         const { owner, source, answer } = await fixture();

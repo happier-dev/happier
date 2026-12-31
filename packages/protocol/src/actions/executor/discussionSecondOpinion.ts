@@ -1,12 +1,13 @@
 import { DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionInviteResultV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema,
   type DiscussionCreateInputV1 } from '../../discussions/actions.js';
 import { DiscussionSecondOpinionStartInputV1Schema, projectConfirmedSecondOpinionParticipantsV1, readDiscussionSecondOpinionReviewerLaunchV1, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
-import { DiscussionSecondOpinionPreviewResponseV1Schema, resolveDiscussionSecondOpinionSourceGrantsV1, type DiscussionSecondOpinionPreviewInputV1,
+import { DiscussionSecondOpinionPreviewResponseV1Schema, isDiscussionReviewerOnForeignMachineRefusedV1, resolveDiscussionSecondOpinionSourceGrantsV1, type DiscussionSecondOpinionPreviewInputV1,
   type DiscussionSecondOpinionPreviewV1, type DiscussionSecondOpinionSourceV1 } from '../../discussions/secondOpinion.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { locateDocPassageV1 } from '../../artifacts/artifactPassageV1.js';
 import { DocReadResultV1Schema } from '../../artifacts/artifactCollaborationActionsV1.js';
 import { projectSessionSpawnNewRefusalFailureV1, SessionSpawnNewResultV1Schema } from '../../sessions/creation/sessionSpawnNewResultV1.js';
+import { createPqAccountForeignMachineFailure } from '../../sessions/creation/sessionMachineEncryptionAdmission.js';
 import type { DiscussionAddressV1 } from '../../discussions/references.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actionExecutionResult.js';
 import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
@@ -207,7 +208,8 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
       return { ok: true, result: { status: 'preview_changed', preview: current, grantedAccountIds } };
     }
     const grants = resolveDiscussionSecondOpinionSourceGrantsV1(current);
-    if (!grants.ok) return failure(grants.errorCode);
+    if (!grants.ok) return current.reviewers.some(isDiscussionReviewerOnForeignMachineRefusedV1)
+      ? createPqAccountForeignMachineFailure() : failure(grants.errorCode);
     for (const accountId of grants.accountIds) {
       const grant = request.source.kind === 'session'
         ? await child('session.access.grant.set', { sessionId: request.source.message.session.sessionId,
