@@ -1,4 +1,4 @@
-import { useId, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { Badge, Button } from '@happier-dev/plugin-ui';
 
 import { officePlaceKey } from '../../office/address.js';
@@ -69,11 +69,11 @@ function useTypedField({ typing, state }: Props, editable: Editable) {
 }
 
 /** The field in the file, exactly over what is typed. */
-type InPlaceProps = Props & Readonly<{ rect: OfficeRect; look?: OfficeTextLook }>;
+type InPlaceProps = Props & Readonly<{ rect: OfficeRect; look?: OfficeTextLook; onField: (field: HTMLElement | null) => void }>;
 
-export function OfficeTypingInPlace({ rect, look, ...props }: InPlaceProps) {
+export function OfficeTypingInPlace({ rect, look, onField, ...props }: InPlaceProps) {
     const editable = props.state.editing?.editable;
-    return editable?.ok ? <InPlace {...props} editable={editable} rect={rect} look={look} /> : null;
+    return editable?.ok ? <InPlace {...props} editable={editable} rect={rect} look={look} onField={onField} /> : null;
 }
 
 /** The field stands around the text's own box, so the words stay where they are when it opens. */
@@ -96,9 +96,14 @@ function lineStyle(rect: OfficeRect, look: OfficeTextLook | undefined): CSSPrope
     };
 }
 
-function InPlace({ editable, rect, look, typing, state }: InPlaceProps & Readonly<{ editable: Editable }>) {
+function InPlace({ editable, rect, look, onField, typing, state }: InPlaceProps & Readonly<{ editable: Editable }>) {
     const field = useTypedField({ typing, state }, editable);
-    if (editable.input === 'lines') return <textarea className="office-typing-in-place" style={lineStyle(rect, look)} {...field} />;
+    const element = useRef<HTMLTextAreaElement>(null);
+    useLayoutEffect(() => {
+        onField(element.current);
+        return () => onField(null);
+    }, []);
+    if (editable.input === 'lines') return <textarea ref={element} className="office-typing-in-place" style={lineStyle(rect, look)} {...field} />;
     // A cell's words stand at its foot, so what is typed doesn't jump.
     return <input className="office-typing-in-place" autoComplete="off" {...field}
         style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, paddingTop: Math.max(0, rect.height - 15) }} />;

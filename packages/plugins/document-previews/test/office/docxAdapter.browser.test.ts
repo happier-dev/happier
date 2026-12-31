@@ -347,6 +347,41 @@ test('on a phone a change comes into view with its earlier words, and what is po
             const { rects } = window.word.selection!;
             return Math.max(...rects.map(rect => rect.y + rect.height)) <= document.getElementById('word')!.clientHeight;
         })).toBe(true);
+
+        // The page's field stands over the paragraph and grows before the letter does.
+        await word.evaluate(element => {
+            const field = Object.assign(document.createElement('textarea'), { id: 'field' });
+            Object.assign(field.style, { position: 'absolute', height: '60px' });
+            element.after(field);
+            window.word.adapter.followField!(field);
+        });
+        const below = () => page.evaluate(() => {
+            const word = document.getElementById('word')!;
+            const place = word.querySelector('.office-docx-place')!.getBoundingClientRect();
+            return word.getBoundingClientRect().bottom - place.top - document.getElementById('field')!.offsetHeight;
+        });
+        await expect.poll(below).toBeGreaterThan(10);
+        await page.evaluate(() => { document.getElementById('field')!.style.height = '140px'; });
+        await expect.poll(below).toBeGreaterThan(10);
+
+        // Taken out, the paragraph is not pointed at in newer bytes either, until somebody points again.
+        await page.evaluate(async () => {
+            const { adapter } = window.word;
+            document.getElementById('field')!.remove();
+            adapter.followField!(null);
+            adapter.clearSelection!();
+            await adapter.open(new Uint8Array(await (await fetch('/letter.docx')).arrayBuffer()));
+        });
+        await page.waitForTimeout(500);
+        expect(await page.evaluate(() => window.word.selection)).toBeNull();
+        const again = (await word.boundingBox())!;
+        await page.mouse.click(again.x + 60, again.y + 100);
+        await expect.poll(() => page.evaluate(() => window.word.selection?.place.format)).toBe('docx');
+        await page.evaluate(() => window.word.adapter.clearSelection!());
+        expect(await page.evaluate(() => window.word.selection)).toBeNull();
+        await page.waitForTimeout(600);
+        await page.mouse.click(again.x + 60, again.y + 100);
+        await expect.poll(() => page.evaluate(() => window.word.selection?.place.format)).toBe('docx');
     });
 }, 60_000);
 

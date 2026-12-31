@@ -14,7 +14,7 @@ import { wordScreenPage } from './wordScreenPage.js';
 type DocxPlace = Extract<OfficePlace, { format: 'docx' }>;
 type DocxMark = OfficeMark & { place: DocxPlace };
 type DocxOverlayProps = ComponentProps<NonNullable<DocxPluginDefinition<readonly KeptSpace[]>['overlay']>>;
-type MountedEditor = { element: HTMLDivElement; root: Root };
+type MountedEditor = { element: HTMLDivElement; root: Root; pointed: boolean; latestRead: number };
 type WordStyleResolver = ReturnType<typeof import('@betteroffice/docx/styles').createStyleResolver>;
 type WordUtils = typeof import('@betteroffice/docx/utils');
 type WordLook = Omit<OfficeTextLook, 'rect' | 'padding'> & {
@@ -136,20 +136,30 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         const scroll = active?.element.querySelector<HTMLElement>(scrollSelector);
         const parts = scroll && [spoken === 'place' ? '.office-docx-place' : '[data-current=true]:is(.office-docx-mark, .office-docx-before)'].flatMap(part => [...scroll.querySelectorAll(part)]);
         if (!scroll || !parts?.length) return;
+        // The browser follows the cursor by moving the page's own frame. The letter moves instead.
+        const stage = container.parentElement;
+        if (field && stage?.scrollTop) {
+            const before = scroll.scrollTop;
+            scroll.scrollTop += stage.scrollTop;
+            stage.scrollTop -= scroll.scrollTop - before;
+        }
         const frame = scroll.getBoundingClientRect();
         const boxes = parts.map(part => part.getBoundingClientRect());
-        const top = Math.min(...boxes.map(box => box.top)) - revealAir - frame.top;
-        const bottom = Math.max(...boxes.map(box => box.bottom)) + revealAir - frame.top;
+        const first = Math.min(...boxes.map(box => box.top));
+        const top = first - revealAir - frame.top;
+        // The field grows at once; the letter under it only after a pause.
+        const bottom = Math.max(first + (field?.offsetHeight ?? 0), ...boxes.map(box => box.bottom)) + revealAir - frame.top;
         const fits = bottom - top <= scroll.clientHeight;
         if (fits ? top < 0 : top > scroll.clientHeight - 2 * revealAir || bottom < 2 * revealAir) scroll.scrollTop += top;
         else if (fits && bottom > scroll.clientHeight) scroll.scrollTop += bottom - scroll.clientHeight;
     }
     // The bar and the card take their room from the letter: what they speak of must not end up behind its edge.
     let height = 0;
-    const room = new ResizeObserver(() => {
+    let field: HTMLElement | null = null;
+    const room = new ResizeObserver(entries => {
         const before = height;
         height = container.clientHeight;
-        if (height < before) reveal();
+        if (height < before || entries.some(entry => entry.target === field)) reveal();
     });
     room.observe(container);
     function updateLayers(value: typeof layers) {
@@ -312,7 +322,6 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             const staged = new AbortController();
             edition = staged;
             const opening = staged.signal;
-            const previousPlace = layers.place;
             api = undefined;
             publish(null);
             const [{ DocxEditor, defineDocxPlugin }, fonts, { canRenderFont }, { reportWordFonts, wordStandIns }] = await Promise.all([
@@ -335,11 +344,11 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 element.style.visibility = 'hidden';
                 element.inert = true;
             }
-            const mount = { element, root: createRoot(container.appendChild(element)) };
-            let latestRead = 0;
             // The viewer puts its cursor into the first paragraph by itself; only a person points at one.
-            let pointed = false;
-            for (const type of ['pointerdown', 'keydown']) element.addEventListener(type, () => { pointed = true; }, { capture: true, once: true });
+            const mount: MountedEditor = { element, root: createRoot(container.appendChild(element)), pointed: false, latestRead: 0 };
+            for (const type of ['pointerdown', 'keydown']) element.addEventListener(type, () => { mount.pointed = true; }, { capture: true });
+            // Pressing where the cursor still stands changes no selection.
+            element.addEventListener('click', () => { if (active === mount && !layers.place) void select(); }, { capture: true });
             let formatting: Promise<WordFormatting> | undefined;
             const readOwnFormatting = (instance: DocxEditorRef) => formatting ??= Promise.all([
                 instance.readDocument(), import('@betteroffice/docx/styles'), import('@betteroffice/docx/utils'),
@@ -350,17 +359,17 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 const instance = api;
                 if (!instance || opening.aborted) return;
                 if (paraId === undefined) spoken = 'place';
-                const revision = ++latestRead;
+                const revision = ++mount.latestRead;
                 const id = paraId === undefined ? (await instance.readSelectionInfo())?.paraId : paraId;
                 const paragraph = id ? docxParagraphIndex(id) : null;
                 const result = paragraph === null ? null : await instance.readParagraphs({
                     story: 'body', view: 'accepted', paraIds: [docxParagraphAt(paragraph).paraId],
                 });
-                if (opening.aborted || revision !== latestRead) return;
+                if (opening.aborted || revision !== mount.latestRead) return;
                 const resolved = result?.ok ? result.paragraphs[0] : undefined;
                 const place: DocxPlace | null = paragraph !== null && resolved ? { format: 'docx', paragraph, text: resolved.text } : null;
                 const source = place ? await readOwnFormatting(instance).catch(() => undefined) : undefined;
-                if (opening.aborted || revision !== latestRead) return;
+                if (opening.aborted || revision !== mount.latestRead) return;
                 updateLayers({
                     ...layers, place,
                     paragraphLook: place && source ? paragraphLook(source.document, source.styles, source.utils, place.paragraph) : undefined,
@@ -380,7 +389,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 overlay: props => createElement(Overlay, { ...props, mount }),
                 async onEvent(_context, event) {
                     if (event.type === 'document-change') formatting = undefined;
-                    if (pointed && (event.type === 'selection-change' || event.type === 'document-change')) await select();
+                    if (mount.pointed && (event.type === 'selection-change' || event.type === 'document-change')) await select();
                 },
             })];
             try {
@@ -418,6 +427,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                                 element.style.removeProperty('visibility');
                                 element.inert = false;
                                 if (old) unmount(old);
+                                const previousPlace = layers.place;
                                 updateLayers({ ...layers, sessionId, place: null, paragraphLook: undefined, paragraphName: undefined });
                                 finish();
                                 if (previousPlace) void select(docxParagraphAt(previousPlace.paragraph).paraId).catch(() => {
@@ -446,6 +456,19 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             selectionListeners.add(listener);
             listener(selection);
             return () => { selectionListeners.delete(listener); };
+        },
+        clearSelection() {
+            if (active) {
+                active.pointed = false;
+                active.latestRead++;
+            }
+            updateLayers({ ...layers, place: null, paragraphLook: undefined, paragraphName: undefined });
+            publish(null);
+        },
+        followField(next) {
+            if (field) room.unobserve(field);
+            field = next;
+            if (field) room.observe(field);
         },
         onParts: () => () => {},
         async showPart() {},

@@ -91,6 +91,8 @@ export type OfficeAdapter = Readonly<{
     onSelect(listener: (selection: OfficeSelection | null) => void): () => void;
     /** Takes the viewer's own frame around the selection away, until somebody points again. */
     clearSelection?(): void;
+    /** Keeps the page's own field over the document in view while it grows; null once it is gone. */
+    followField?(field: HTMLElement | null): void;
     onParts(listener: (parts: OfficeParts) => void): () => void;
     showPart(index: number): Promise<void>;
     goTo(place: OfficePlace): Promise<void>;

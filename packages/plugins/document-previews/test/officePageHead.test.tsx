@@ -44,7 +44,9 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
     let revision = 'rev1';
     let bytes = letter?.bytes ?? workbook('12');
     let value = '12';
-    let select: ((selection: OfficeSelection) => void) | undefined;
+    let select: ((selection: OfficeSelection | null) => void) | undefined;
+    let changed: (() => void) | undefined;
+    let at: OfficeSelection | null = null;
     const saveOpenableContent = vi.fn<NonNullable<OfficeDocumentOptions['host']['saveOpenableContent']>>(async request => {
         expect(request.expectedRevision).toBe(revision);
         bytes = new Uint8Array(Buffer.from(request.base64, 'base64'));
@@ -68,6 +70,7 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
     const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => () => ({
         async open(content) { await waiting?.opened; value = Buffer.from(content).toString('utf8'); },
         onSelect(listener) { select = listener; return () => { select = undefined; }; },
+        clearSelection() { at = null; select?.(null); },
         find,
         onParts: () => () => {}, showPart: async () => {}, goTo: async () => {}, mark: () => {}, dispose: () => {},
         async read() { return { ok: true, input: letter ? 'lines' : 'text', typed: value, shown: value }; },
@@ -77,7 +80,11 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
     });
     return {
         saveOpenableContent,
-        select: () => act(async () => { select?.({ kind: 'cells', place, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }); }),
+        /** Somebody else wrote the file. */
+        arrive: (text: string) => act(async () => { bytes = workbook(text); revision = 'changed'; changed?.(); }),
+        select: () => act(async () => { at = { kind: 'cells', place, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }; select?.(at); }),
+        /** The viewer goes back to the place it had in the edition before. */
+        returnToPlace: () => act(async () => { if (at) select?.(at); }),
         /** The viewer names a pointed paragraph with the words it holds by now. */
         selectParagraph: () => act(async () => { select?.({ kind: 'paragraph', place: { format: 'docx', paragraph: 0, text: value }, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }); }),
         async open(head: Partial<RenderContext['hostApi']> = {}) {
@@ -85,7 +92,7 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
             const root = createRoot(container);
             roots.set(root, container);
             const element = <T extends HTMLElement = HTMLElement>(id: string) => container.querySelector<T>('[data-testid="' + id + '"]');
-            await act(async () => root.render(officeSurface({ file: openedFile, loadAdapter, ...letter && { file: letter.file, makeTrackedCopy: letter.makeTrackedCopy } })({
+            await act(async () => root.render(officeSurface({ file: openedFile, loadAdapter, watchFile(listener) { changed = listener; return () => { changed = undefined; }; }, ...letter && { file: letter.file, makeTrackedCopy: letter.makeTrackedCopy } })({
                 surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'riverbank' } }),
                 plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
                 hostApi: { ...host, ...head, async readResource() { throw new Error('Unexpected Resource read'); } } as RenderContext['hostApi'],
@@ -274,6 +281,27 @@ it("opens the pointed place for typing from a phone's bar", async () => {
     expect(page.element('office-type')?.textContent).toBe('');
     await page.press('office-type');
     await vi.waitFor(() => expect(page.element<HTMLInputElement>('office-typing-field')?.value).toBe('12'));
+});
+
+it.each(['wide', 'narrow'] as const)('speaks of the change alone once it arrives, until somebody points again (%s)', async width => {
+    pageIs(width);
+    const waiting: Waiting = { opened: Promise.resolve(), change: null };
+    const file = fileFixture(undefined, undefined, waiting);
+    const page = await file.open();
+    await file.select();
+    await vi.waitFor(() => expect(page.element('office-add-to-message')).not.toBeNull());
+    waiting.change = {
+        changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source, before: { sha256: 'a'.repeat(64) }, after: { sha256: 'b'.repeat(64) },
+        changes: [{ place, label: 'Prices', before: 12, after: 13 }], consequences: [], notices: [],
+    };
+    await file.arrive('13');
+    await vi.waitFor(() => expect(page.element('office-change-card')).not.toBeNull());
+    await file.returnToPlace();
+    await vi.waitFor(() => expect(page.element('office-add-to-message')).toBeNull());
+    // A further correction starts by pointing.
+    await file.select();
+    await vi.waitFor(() => expect(page.element('office-add-to-message')).not.toBeNull());
+    expect(page.element('office-change-card')).not.toBeNull();
 });
 
 it.each(['wide', 'narrow'] as const)('leaves the field and its cursor alone while the paragraph it stands on changes (%s)', async width => {

@@ -83,7 +83,6 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const pointed = selection && JSON.stringify(selection.place) !== dismissed ? selection : null;
     const current = message && message.of === selection ? message : null;
     const unselect = useRef(() => {});
-    unselect.current = () => { setDismissed(selection && JSON.stringify(selection.place)); office.clearSelection(); };
     // The place stays named while it stands in the message; once that is sent, or the place taken out, it is no longer pointed at.
     const [inMessage, setInMessage] = useState<Readonly<{ composer: ComposerRefV1; key: string }> | null>(null);
     useEffect(() => {
@@ -145,6 +144,15 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const localTyping = !hostedHead && typed && typing ? { state: typed, typing } : null;
     const editing = typed?.editing ?? null;
     const editable = editing?.editable;
+    unselect.current = () => {
+        // Somebody types there by now.
+        if (editing) return;
+        setDismissed(selection && JSON.stringify(selection.place));
+        office.clearSelection();
+    };
+    // The card speaks of the change from here on, until somebody points again.
+    const waitingChange = review?.change?.changeId;
+    useEffect(() => { if (waitingChange) unselect.current(); }, [waitingChange]);
     const editingKey = editing?.place ? officePlaceKey(editing.place) : undefined;
     // On a phone a cell or a slide's text is typed under the file: drawn that small, its letters are too small to type in. A letter is drawn in its own size.
     const fieldInPlace = typed?.phase.kind === 'ready' && editable?.ok && (!narrow || file.format === 'docx')
@@ -248,7 +256,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                     }} onDismiss={dismiss} />
             </div>
             {typed && typing && pointed && fieldInPlace ? <OfficeTypingInPlace key={editingKey}
-                typing={typing} state={typed} rect={pointed.look?.rect ?? around(pointed.rects)} look={pointed.look} /> : null}
+                typing={typing} state={typed} rect={pointed.look?.rect ?? around(pointed.rects)} look={pointed.look} onField={office.followField} /> : null}
         </div>
         {viewer.status === 'failed' ? <div className="office-note"><ErrorState layout="line" kind="unavailable" accessibilitySemantics="status" testID="office-viewer-failed"
             title={copy(viewer.code === 'office_viewer_slow' ? 'officePage.viewerSlow' : 'officePage.quickView')} onRetry={office.startViewer} /></div>
