@@ -689,11 +689,14 @@ async function startReview(request: ReviewRequest = {}) {
       : undefined;
     if (sessionRpc && executionRuns) {
       registerExecutionRunActionRpcHandlers(sessionRpc, {
-        defaultSessionId: sessionId, machineId, serverId: homeId, runtimeAccountId: requesterId,
+        defaultSessionId: sessionId, machineId, serverId: homeId,
+        runtimeAccountId: restrictedAttachedReview ? undefined : requesterId,
         executor: createExecutionRunRpcActionExecutor({ manager: executionRuns,
-          context: { sessionId, cwd, machineId, serverId: homeId, runtimeAccountId: requesterId,
+          context: { sessionId, cwd, machineId, serverId: homeId,
+            // Match the scoped Session created by the App: the host has the guest as
+            // its principal, but the installed Account supplies its transport bearer.
+            ...(restrictedAttachedReview ? { guestSessionRequesterAccountId: requesterId } : { runtimeAccountId: requesterId }),
             readHomeServerIdentityId: () => homeId,
-            // A Restricted Session holds no sign-in of its person, so it can't name them.
             readRequesterWorkAttributionV1: async () => restrictedAttachedReview ? null
               : { serverId: homeId, accountId: requesterId, machineId, installationId: installation.installationId } },
           policy: resolveExecutionRunPolicy({ defaults: {

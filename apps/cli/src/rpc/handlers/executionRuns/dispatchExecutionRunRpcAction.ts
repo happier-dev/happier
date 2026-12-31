@@ -2093,12 +2093,16 @@ export function createExecutionRunRpcActionExecutor(
     execute: async (actionId, input, callerContext) => {
       const host = params.context;
       const starter = callerContext?.admittedSessionRunStarter;
-      // Only the daemon's private Session call carries the admitted guest's start.
+      const guestRequester = host.guestSessionRequesterAccountId;
+      // The private Session channel restored this Review's scoped loan for the guest.
+      // The Session has no signed-in runtime Account to match in that case.
+      const scopedReviewStart = guestRequester !== undefined && readRecord(input).intent === 'review'
+        && readRequesterReviewKey(callerContext?.externalActionExecutionAuthorization)?.runSignIns !== undefined;
       const admittedGuestStart = actionId === EXECUTION_RUN_START_ACTION_ID_V1 && callerContext?.bypassApprovals === true
         && !callerContext.agentAuthoredContent && (!callerContext.actionCaller || callerContext.actionCaller.kind === 'host')
-        && starter && !starter.useSessionSelection && starter.sessionId === host.sessionId && starter.accountId === host.runtimeAccountId
+        && starter && !starter.useSessionSelection && starter.sessionId === host.sessionId
+        && starter.accountId === (scopedReviewStart ? guestRequester : host.runtimeAccountId)
         && resolveExecutionRunScope(input, { ...callerContext, defaultSessionId: starter.sessionId }) === starter.sessionId;
-      const guestRequester = host.guestSessionRequesterAccountId;
       const restrictedStart = callerContext?.admittedRestrictedSessionRunStart;
       const guestHomeId = host.readHomeServerIdentityId?.();
       const requesterCause = callerContext?.actionRequestAttributionV1;
