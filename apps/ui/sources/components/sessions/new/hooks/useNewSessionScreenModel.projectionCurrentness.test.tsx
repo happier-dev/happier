@@ -709,7 +709,7 @@ describe('useNewSessionScreenModel (Agent projection currentness)', () => {
         const profile = AIBackendProfileSchema.parse({
             id: 'review-profile', name: 'Review profile', compatibility: {},
         });
-        const scope = { serverId: serverState.id, accountId: 'configured-agent-profile-test' };
+        const scope = { serverId: serverState.id, accountId: 'currentness-account' };
         const previousScope = getStorage().getState().settingsScope;
         getStorage().setState({ settingsScope: scope });
         // Publish an admitted retained Profile through its real scoped owner;
