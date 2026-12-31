@@ -1696,7 +1696,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             && isWorkspaceSyncRelationshipWriteActionId(binding.actionId)
             ? WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1[binding.actionId].safeParse(params.input) : undefined;
         const targetMachineId = relationship?.success ? relationship.data.targetMachineId : undefined;
-        const targetEndpointId = targetMachineId && targetMachineId !== binding.machineId
+        const targetEndpointId = targetMachineId && targetMachineId !== receivingMachineId
             ? await readWorkspaceSyncTargetEndpointOnDevice(account, targetMachineId, params.signal) : undefined;
         preparedSync = await prepareWorkspaceSyncRequestOnDevice({ account, actionId: binding.actionId,
             actionInput: params.input, requestId: binding.requestId, signal: params.signal });

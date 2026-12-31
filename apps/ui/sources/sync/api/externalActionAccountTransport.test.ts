@@ -1950,7 +1950,7 @@ describe('captured Account Action response decoding', () => {
         expect(root.accountId).not.toBe(custodian.accountId);
         const authorization = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
         const actionPath = `/v1/actions/${actionId}`;
-        const execution = { ok: true, result: { runId: 'plain-run' } };
+        const execution = { ok: true, result: { runId: 'plain-run', callId: 'call', sidechainId: 'sidechain' } };
         await installOwnCodexAccount(captured, 'plain');
         const model = answerBorrowedCodexPool({ teamId: 'lending-team', resourceId: 'lent-sign-in' }, 'brokered', 'Main',
             { personalMember: true, withdrawn: choice === 'withdrawn' });
