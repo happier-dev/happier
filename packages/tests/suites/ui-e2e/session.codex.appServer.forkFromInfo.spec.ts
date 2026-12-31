@@ -1,198 +1,24 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
-import { selectCodexAppServer } from '../../src/testkit/uiE2e/codexRoutingSettings';
 import { setSessionReplayEnabled } from '../../src/testkit/uiE2e/ensureSessionReplayForkEnabled';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { startCliAuthLoginForTerminalConnect, type StartedCliTerminalConnect } from '../../src/testkit/uiE2e/cliTerminalConnect';
 import { approveTerminalConnect } from '../../src/testkit/uiE2e/approveTerminalConnect';
-import { openNewSessionMachineSelection } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
+import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
+import { spawnSessionFromDaemon } from '../../src/testkit/uiE2e/spawnSessionFromDaemon';
 import {
     createAccountAndReachConnectMachineState,
     gotoCommittedWithRetries,
     gotoDomContentLoadedWithPathFallback,
-    gotoDomContentLoadedWithRetries,
     normalizeLoopbackBaseUrl,
 } from '../../src/testkit/uiE2e/pageNavigation';
-import { waitForDaemonMachineId } from '../../src/testkit/uiE2e/daemonMachineId';
-import { queryServerLightDb } from '../../src/testkit/serverLightDb';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
-
-function resolveServerLightSqliteDbPath(params: { suiteDir: string }): string {
-    return resolve(join(params.suiteDir, 'server-light-data', 'happier-server-light.sqlite'));
-}
-
-function readLatestChildSessionIdFromServerLightDb(params: { suiteDir: string; parentSessionId: string }): string {
-    const dbPath = resolveServerLightSqliteDbPath({ suiteDir: params.suiteDir });
-    try {
-        const id = queryServerLightDb(dbPath, 'select id from Session order by createdAt desc limit 25;')
-            .map((entry) => (typeof entry?.id === 'string' ? entry.id.trim() : ''))
-            .find((candidate) => candidate.length > 0 && candidate !== params.parentSessionId);
-        if (typeof id === 'string' && id.trim()) return id.trim();
-    } catch {
-        // ignore - pollers can retry
-    }
-    throw new Error(`Failed to read child session id from server light sqlite db: ${dbPath}`);
-}
-
-async function waitForForkedChildSessionId(params: {
-    suiteDir: string;
-    parentSessionId: string;
-    timeoutMs?: number;
-}): Promise<string> {
-    const timeoutMs = params.timeoutMs ?? 120_000;
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < timeoutMs) {
-        try {
-            const id = readLatestChildSessionIdFromServerLightDb({
-                suiteDir: params.suiteDir,
-                parentSessionId: params.parentSessionId,
-            });
-            if (id && id !== params.parentSessionId) return id;
-        } catch {
-            // retry
-        }
-        await new Promise((resolveDelay) => setTimeout(resolveDelay, 250));
-    }
-    return readLatestChildSessionIdFromServerLightDb({
-        suiteDir: params.suiteDir,
-        parentSessionId: params.parentSessionId,
-    });
-}
-
-function parseSessionIdFromUrl(url: string): string {
-    const pathname = new URL(url).pathname;
-    const parts = pathname.split('/').filter(Boolean);
-    const sessionId = parts[0] === 'session' ? parts[1] : null;
-    if (!sessionId) {
-        throw new Error(`failed to parse session id from url: ${url}`);
-    }
-    return sessionId;
-}
-
-async function writeFakeCodexAppServerScript(params: { scriptPath: string }): Promise<void> {
-    const script = [
-        '#!/usr/bin/env node',
-        'import readline from "node:readline";',
-        'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });',
-        'let turnCounter = 0;',
-        'for await (const line of rl) {',
-        '  if (!line.trim()) continue;',
-        '  const msg = JSON.parse(line);',
-        '  if (msg.method === "initialize") {',
-        '    process.stdout.write(JSON.stringify({ id: msg.id, result: { serverInfo: { name: "fake-codex-app-server", version: "0.0.0" } } }) + "\\n");',
-        '    continue;',
-        '  }',
-        '  if (msg.method === "initialized") continue;',
-        '  if (msg.method === "thread/start") {',
-        '    process.stdout.write(JSON.stringify({ id: msg.id, result: { threadId: "thread-started", model: "gpt-5.4", serviceTier: null } }) + "\\n");',
-        '    continue;',
-        '  }',
-        '  if (msg.method === "thread/fork") {',
-        '    process.stdout.write(JSON.stringify({ id: msg.id, result: { threadId: "thread-forked", model: "gpt-5.4", serviceTier: null } }) + "\\n");',
-        '    continue;',
-        '  }',
-        '  if (msg.method === "thread/resume") {',
-        '    process.stdout.write(JSON.stringify({ id: msg.id, result: { threadId: msg.params?.threadId ?? "thread-forked", model: msg.params?.model ?? "gpt-5.4", serviceTier: Object.prototype.hasOwnProperty.call(msg.params ?? {}, "serviceTier") ? msg.params.serviceTier : null } }) + "\\n");',
-        '    continue;',
-        '  }',
-        '  if (msg.method === "collaborationMode/list") {',
-        '    process.stdout.write(JSON.stringify({ id: msg.id, result: [{ name: "Default", mode: "default", reasoning_effort: null }] }) + "\\n");',
-        '    continue;',
-        '  }',
-        '  if (msg.method === "model/list") {',
-        '    process.stdout.write(JSON.stringify({ id: msg.id, result: [{ id: "gpt-5.4", displayName: "GPT-5.4", isDefault: true }] }) + "\\n");',
-        '    continue;',
-        '  }',
-        '  if (msg.method === "turn/start") {',
-        '    turnCounter += 1;',
-        '    const turnId = `turn-${turnCounter}`;',
-        '    const threadId = msg.params?.threadId ?? "thread-started";',
-        '    process.stdout.write(JSON.stringify({ id: msg.id, result: { turn: { id: turnId }, threadId } }) + "\\n");',
-        '    setTimeout(() => {',
-        '      process.stdout.write(JSON.stringify({ method: "turn/started", params: { threadId, turn: { id: turnId } } }) + "\\n");',
-        '    }, 5);',
-        '    setTimeout(() => {',
-        '      process.stdout.write(JSON.stringify({ method: "item/completed", params: { item: { id: `msg-${turnCounter}`, type: "agentMessage", text: `FAKE_CODEX_INFO_FORK_OK_${turnCounter}` } } }) + "\\n");',
-        '    }, 10);',
-        '    setTimeout(() => {',
-        '      process.stdout.write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { id: turnId } } }) + "\\n");',
-        '    }, 15);',
-        '    continue;',
-        '  }',
-        '  process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32601, message: "method not found" } }) + "\\n");',
-        '}',
-    ].join('\n');
-    await writeFile(params.scriptPath, script, { encoding: 'utf8', mode: 0o755 });
-}
-
-async function setCodexBackendModeToAppServer(page: Page, uiBaseUrl: string): Promise<void> {
-    await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/settings/agents/codex`, '/settings/agents/codex');
-    await selectCodexAppServer(page);
-}
-
-async function createCodexSessionFromComposer(params: {
-    page: Page;
-    uiBaseUrl: string;
-    machineId: string;
-    prompt: string;
-}): Promise<string> {
-    const { page, uiBaseUrl, machineId, prompt } = params;
-
-    await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/new`);
-    await expect(page.getByTestId('new-session-composer-input')).toHaveCount(1, { timeout: 60_000 });
-    await expect(page.getByTestId('agent-input-agent-chip')).toHaveCount(1, { timeout: 60_000 });
-    const agentChip = page.getByTestId('agent-input-agent-chip').first();
-    try {
-        await agentChip.click({ timeout: 15_000 });
-    } catch {
-        await agentChip.click({ timeout: 15_000, force: true });
-    }
-    const inlineCodexOption = page.getByTestId('new-session-agent:codex');
-    if ((await inlineCodexOption.count()) > 0) {
-        await inlineCodexOption.click();
-    } else {
-        const pickerDialog = page.getByRole('dialog').last();
-        const codexOption = pickerDialog.getByTestId('new-session-agent:codex').first();
-        if ((await codexOption.count()) > 0) {
-            await expect(codexOption).toBeVisible({ timeout: 60_000 });
-            await codexOption.click();
-        } else {
-            const codexTextOption = pickerDialog.getByText('Codex', { exact: true }).first();
-            await expect(codexTextOption).toBeVisible({ timeout: 60_000 });
-            await codexTextOption.click();
-        }
-    }
-
-    await expect(page.getByTestId('agent-input-machine-chip')).toHaveCount(1, { timeout: 60_000 });
-    await openNewSessionMachineSelection({ page, uiBaseUrl });
-    await expect(page.getByTestId(`new-session-machine:${machineId}`)).toHaveCount(1, { timeout: 120_000 });
-    await page.getByTestId(`new-session-machine:${machineId}`).click();
-
-    await page.waitForURL((url) => url.pathname.endsWith('/new'), { timeout: 60_000 });
-    await expect(page.getByTestId('new-session-composer-input')).toHaveCount(1, { timeout: 60_000 });
-    await page.getByTestId('new-session-composer-input').fill(prompt);
-    await expect(page.getByTestId('new-session-composer-send')).toHaveCount(1, { timeout: 60_000 });
-    await page.getByTestId('new-session-composer-send').click();
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < 120_000) {
-        try {
-            const currentUrl = page.url();
-            if (currentUrl.includes('/session/') && !currentUrl.endsWith('/info')) {
-                return parseSessionIdFromUrl(currentUrl);
-            }
-        } catch {
-            // retry until URL settles on a concrete session route
-        }
-        await page.waitForTimeout(250);
-    }
-    throw new Error(`Timed out waiting for session route after submit (url=${page.url()})`);
-}
 
 test.describe('ui e2e: Codex app-server fork from session info', () => {
     test.describe.configure({ mode: 'serial' });
@@ -251,8 +77,13 @@ test.describe('ui e2e: Codex app-server fork from session info', () => {
         const testDir = resolve(join(suiteDir, 't1-codex-app-server-fork-from-info'));
         await mkdir(testDir, { recursive: true });
 
-        const fakeCodexAppServerPath = resolve(join(testDir, 'fake-codex-app-server.mjs'));
-        await writeFakeCodexAppServerScript({ scriptPath: fakeCodexAppServerPath });
+        const fakeReply = 'FAKE_CODEX_INFO_FORK_OK';
+        const requestLogPath = resolve(join(testDir, 'codex-requests.jsonl'));
+        const fakeCodexAppServerPath = await writeFakeCodexAppServerScript({
+            dir: testDir,
+            requestLogPath,
+            assistantReply: fakeReply,
+        });
 
         const cliLogin: StartedCliTerminalConnect = await startCliAuthLoginForTerminalConnect({
             testDir,
@@ -265,6 +96,7 @@ test.describe('ui e2e: Codex app-server fork from session info', () => {
                 CI: '1',
                 HAPPIER_DISABLE_CAFFEINATE: '1',
                 HAPPIER_VARIANT: 'dev',
+                HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
             },
         });
 
@@ -285,44 +117,48 @@ test.describe('ui e2e: Codex app-server fork from session info', () => {
                 HAPPIER_WEBAPP_URL: uiBaseUrl,
                 HAPPIER_DISABLE_CAFFEINATE: '1',
                 HAPPIER_VARIANT: 'dev',
+                HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+                HAPPIER_MACHINE_RPC_WORKING_DIRECTORY: testDir,
+                CODEX_HOME: resolve(join(cliHomeDir, '.codex')),
+                HAPPIER_CODEX_BACKEND_MODE: 'appServer',
+                HAPPIER_CODEX_PATH: fakeCodexAppServerPath,
                 HAPPIER_CODEX_APP_SERVER_BIN: fakeCodexAppServerPath,
                 HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '10000',
             },
         });
 
-        await setCodexBackendModeToAppServer(page, uiBaseUrl);
         await setSessionReplayEnabled({ page, uiBaseUrl, enabled: false });
+        const parentSessionId = await spawnSessionFromDaemon({ daemon, directory: testDir, agent: 'codex' });
+        const parentPath = `/session/${encodeURIComponent(parentSessionId)}`;
+        await page.setViewportSize({ width: 390, height: 844 });
+        await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}${parentPath}`, parentPath, 180_000);
+        const composer = page.getByTestId('session-composer-input');
+        await expect(composer).toBeVisible({ timeout: 120_000 });
+        await composer.fill(`codex-app-server-info-parent ${run.runId}`);
+        await page.getByTestId('session-composer-send').click();
+        await expect(page.getByText(fakeReply)).toBeVisible({ timeout: 180_000 });
 
-        const machineId = await waitForDaemonMachineId({ cliHomeDir });
-        const parentSessionId = await createCodexSessionFromComposer({
-            page,
-            uiBaseUrl,
-            machineId,
-            prompt: `codex-app-server-info-parent ${run.runId}`,
-        });
-
-        await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/session/${parentSessionId}`, `/session/${parentSessionId}`, 180_000);
-        await expect(page.getByTestId('transcript-chat-list')).toHaveCount(1, { timeout: 120_000 });
-        await expect(page.getByText('FAKE_CODEX_INFO_FORK_OK_1')).toHaveCount(1, { timeout: 180_000 });
-
-        await page.getByTestId('session-header-avatar').click();
-        await page.waitForURL((url) => url.pathname.endsWith(`/session/${parentSessionId}/info`), { timeout: 60_000 });
+        const infoButton = page.getByTestId('session-header-info-button');
+        await expect(infoButton).toBeVisible({ timeout: 60_000 });
+        await infoButton.click();
+        await page.waitForURL((url) => url.pathname === `${parentPath}/info`, { timeout: 60_000 });
         await expect(page.getByTestId('session-info-screen')).toHaveCount(1, { timeout: 60_000 });
         await expect(page.getByTestId('session-info-fork-session')).toHaveCount(1, { timeout: 60_000 });
 
         await page.getByTestId('session-info-fork-session').click();
+        await expect(page.getByTestId('session-fork-strategy-replay')).toBeDisabled();
+        await page.getByTestId('session-fork-strategy-native').click();
 
-        const childSessionId = await waitForForkedChildSessionId({
-            suiteDir,
-            parentSessionId,
-            timeoutMs: 120_000,
-        });
-        await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/session/${childSessionId}`, `/session/${childSessionId}`, 180_000);
-        await expect(page.getByTestId('transcript-chat-list')).toHaveCount(1, { timeout: 120_000 });
-
-        const transcript = page.locator('[data-testid="transcript-chat-list"]:visible').first();
-        await expect(transcript.locator(`[data-testid="transcript-fork-divider:${parentSessionId}:${childSessionId}"]`)).toHaveCount(1, {
+        await page.waitForURL(
+            (url) => /^\/session\/[^/]+$/u.test(url.pathname) && url.pathname !== parentPath,
+            { timeout: 120_000 },
+        );
+        const childSessionId = decodeURIComponent(new URL(page.url()).pathname.slice('/session/'.length));
+        await expect(page.getByTestId(`transcript-fork-divider:${parentSessionId}:${childSessionId}`)).toBeVisible({
             timeout: 120_000,
         });
+        expect(await readFakeCodexAppServerRequestLog(requestLogPath)).toEqual(expect.arrayContaining([
+            expect.objectContaining({ method: 'thread/fork' }),
+        ]));
     });
 });
