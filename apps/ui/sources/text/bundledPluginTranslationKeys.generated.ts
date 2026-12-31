@@ -5692,6 +5692,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.typing.notSaved'
     | 'plugins.documentPreviews.typing.nowOriginal'
     | 'plugins.documentPreviews.typing.nowUnknown'
+    | 'plugins.documentPreviews.typing.readOnly'
     | 'plugins.documentPreviews.typing.save'
     | 'plugins.documentPreviews.typing.saveCopy'
     | 'plugins.documentPreviews.typing.savedBy'
@@ -18325,6 +18326,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.typing.notSaved",
   "plugins.documentPreviews.typing.nowOriginal",
   "plugins.documentPreviews.typing.nowUnknown",
+  "plugins.documentPreviews.typing.readOnly",
   "plugins.documentPreviews.typing.save",
   "plugins.documentPreviews.typing.saveCopy",
   "plugins.documentPreviews.typing.savedBy",

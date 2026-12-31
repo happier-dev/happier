@@ -5682,6 +5682,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.notSaved": "変更は保存されませんでした",
   "plugins.documentPreviews.typing.nowOriginal": "ファイルは元のままです。変更は入っていません。",
   "plugins.documentPreviews.typing.nowUnknown": "変更が保存されたか確認できませんでした。",
+  "plugins.documentPreviews.typing.readOnly": "未保存：このコンピューターではここに変更を加えられません",
   "plugins.documentPreviews.typing.save": "保存",
   "plugins.documentPreviews.typing.saveCopy": "コピーを保存",
   "plugins.documentPreviews.typing.savedBy": "{name}さんが保存",

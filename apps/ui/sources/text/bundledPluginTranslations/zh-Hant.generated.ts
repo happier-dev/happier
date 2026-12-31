@@ -5682,6 +5682,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.notSaved": "你的變更未儲存",
   "plugins.documentPreviews.typing.nowOriginal": "檔案保持原樣，其中沒有你的變更。",
   "plugins.documentPreviews.typing.nowUnknown": "無法確認你的變更是否已儲存。",
+  "plugins.documentPreviews.typing.readOnly": "未儲存：這台電腦不允許在此處變更",
   "plugins.documentPreviews.typing.save": "儲存",
   "plugins.documentPreviews.typing.saveCopy": "儲存副本",
   "plugins.documentPreviews.typing.savedBy": "{name} 儲存的內容",

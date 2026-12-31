@@ -5682,6 +5682,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.notSaved": "El teu canvi no s’ha desat",
   "plugins.documentPreviews.typing.nowOriginal": "El fitxer és com abans. El teu canvi no hi és.",
   "plugins.documentPreviews.typing.nowUnknown": "No s’ha pogut comprovar si el teu canvi s’ha desat.",
+  "plugins.documentPreviews.typing.readOnly": "Sense desar: aquest ordinador no permet canvis aquí",
   "plugins.documentPreviews.typing.save": "Desa",
   "plugins.documentPreviews.typing.saveCopy": "Desa una còpia",
   "plugins.documentPreviews.typing.savedBy": "{name} ha desat això",
