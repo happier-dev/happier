@@ -12340,6 +12340,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.returned.newer'
     | 'plugins.triage.tasks.returned.notSent'
     | 'plugins.triage.tasks.returned.notSentGone'
+    | 'plugins.triage.tasks.returned.notSentReason'
     | 'plugins.triage.tasks.returned.noteMissing'
     | 'plugins.triage.tasks.returned.seeChanges'
     | 'plugins.triage.tasks.returned.sendBack'
@@ -12347,7 +12348,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.returned.unsure'
     | 'plugins.triage.tasks.returned.waitsForMerge'
     | 'plugins.triage.tasks.returned.whatChange'
-    | 'plugins.triage.tasks.review.addedAtSave'
     | 'plugins.triage.tasks.review.findings.one'
     | 'plugins.triage.tasks.review.findings.other'
     | 'plugins.triage.tasks.review.origin'
@@ -25042,6 +25042,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.returned.newer",
   "plugins.triage.tasks.returned.notSent",
   "plugins.triage.tasks.returned.notSentGone",
+  "plugins.triage.tasks.returned.notSentReason",
   "plugins.triage.tasks.returned.noteMissing",
   "plugins.triage.tasks.returned.seeChanges",
   "plugins.triage.tasks.returned.sendBack",
@@ -25049,7 +25050,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.returned.unsure",
   "plugins.triage.tasks.returned.waitsForMerge",
   "plugins.triage.tasks.returned.whatChange",
-  "plugins.triage.tasks.review.addedAtSave",
   "plugins.triage.tasks.review.findings.one",
   "plugins.triage.tasks.review.findings.other",
   "plugins.triage.tasks.review.origin",
