@@ -1001,6 +1001,37 @@ describe('workflow project target control', () => {
         show.mockRestore();
     });
 
+    it.each([
+        ['Review on Linux', 'review', 'linux', '/srv/remote-user', '~/repo', '/srv/remote-user/repo'],
+        ['Review with an absolute folder', 'review', 'linux', '/srv/remote-user', '/projects/repo', '/projects/repo'],
+        ['Hunt', undefined, 'linux', '/srv/remote-user', '~/repo', '/srv/remote-user/repo'],
+        ['Run on Windows', 'run', 'win32', String.raw`D:\Users\Remote`, String.raw`~\repo/child`, String.raw`D:\Users\Remote\repo\child`],
+    ] as const)('uses the selected Machine folder when typing a path for %s', async (_title, purpose, platform, homeDir, typed, expected) => {
+        const { WorkflowStartPlacementPicker } = await import('./WorkflowProjectTargetControl');
+        const machine = MACHINES[1]!;
+        const otherMachine = { ...machine, metadata: { ...machine.metadata!, homeDir, platform } };
+        const target = { machineId: otherMachine.id, directory: '/old-folder' };
+        const onChange = vi.fn();
+        const input = new EventTarget();
+        const screen = await renderScreen(<WorkflowStartPlacementPicker
+            target={target} onChange={onChange} machines={[MACHINES[0]!, otherMachine]}
+            machineName="Remote box" machineHomeDir="/home/local-user"
+            machinePoolPurpose={purpose} picker="folder" testIDPrefix="workflow-editor"
+            args={{ maxHeight: 600, requestClose: () => {} } as never}
+        />, { wrapper: ModalHost, createNodeMock: element => element.type === 'TextInput' ? {
+            focus() {},
+            addEventListener: input.addEventListener.bind(input),
+            removeEventListener: input.removeEventListener.bind(input),
+        } : {} });
+        try {
+            await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', typed); });
+            await act(async () => {
+                input.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter' }));
+            });
+            expect(onChange).toHaveBeenLastCalledWith({ machineId: otherMachine.id, directory: expected });
+        } finally { await screen.unmount(); }
+    });
+
     it('closes the folder picker when the host moves to another Machine, applying nothing', async () => {
         const onChange = vi.fn();
         const opened = { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' };

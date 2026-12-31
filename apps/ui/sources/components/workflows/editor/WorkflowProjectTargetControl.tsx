@@ -56,6 +56,7 @@ import {
 } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { t } from '@/text';
+import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { hasUnresolvedRequesterDirectories, resolveDefaultDirectoryForMachine, resolveMachineHomeDirectory } from '@/utils/sessions/machineDefaultDirectory';
 import { useMachineOwnIsolationStatus } from '@/hooks/machine/useMachineOwnIsolationStatus';
@@ -598,11 +599,12 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         // A folder or repository already chosen for a cloud computer or another Pool stays chosen.
         onChangePool?.(workflowPoolProject({ homeId, poolId: chosen.poolId }, pool?.sessionPlacement ?? presetPlacement ?? undefined));
     }, [onChangePool, pool, presetPlacement]);
-    const latest = React.useRef({ target, pool, serverId, workspaceRefs, onChange, onChangePool });
-    latest.current = { target, pool, serverId, workspaceRefs, onChange, onChangePool };
+    const latest = React.useRef({ target, pool, serverId, machineHomeDir, workspaceRefs, onChange, onChangePool });
+    latest.current = { target, pool, serverId, machineHomeDir, workspaceRefs, onChange, onChangePool };
     const moveToDirectory = React.useCallback((openedFor: WorkflowAuthoringTarget, directory: string) => {
         if (latest.current.target !== openedFor) return;
-        latest.current.onChange?.(setWorkflowProjectDirectory({ current: openedFor, directory,
+        const selectedDirectory = resolveAbsolutePath(directory, latest.current.machineHomeDir);
+        latest.current.onChange?.(setWorkflowProjectDirectory({ current: openedFor, directory: selectedDirectory,
             serverId: latest.current.serverId, workspaceRefs: latest.current.workspaceRefs }));
     }, []);
     const selectPath = React.useCallback((directory: string) => {
