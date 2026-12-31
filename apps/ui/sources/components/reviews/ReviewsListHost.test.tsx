@@ -12,6 +12,7 @@ import '@/sync/ops/actions/defaultActionExecutor';
 import { renderScreen as renderBareScreen } from '@/dev/testkit/render/renderScreen';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { createSessionFixture } from '@/dev/testkit';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -667,6 +668,69 @@ describe('/reviews live host', () => {
             expect(homes.requests.slice(before).filter(request => request.path === '/v1/artifacts/read')).toEqual([]);
         } finally { await screen.unmount(); await connection.dispose(); }
     });
+    it.each([1440, 390])('tells Reviews of one folder apart by who asked, with the reviewers as marks and no state beside an outcome (%s)', async width => {
+        vi.mocked(Dimensions.get).mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
+        const serverUrl = `https://review-askers-${width}.example`;
+        const serverId = await homes.addHome({ serverUrl, name: 'Review askers', accountId: 'alice', currentAccount: true });
+        const title = 'master \u00B7 Working tree changes \u00B7 shop';
+        const person = { actorKind: 'person', accountId: 'alice' };
+        const reviews = [
+            { reviewId: 'own', sourceSessionId: 'cart-session', requestedBy: person, asker: 'Fix the cart total' },
+            { reviewId: 'agent', sourceSessionId: null, requestedBy: { actorKind: 'agent', sessionId: 'login-session' }, asker: 'Tidy the login page' },
+            { reviewId: 'page', sourceSessionId: null, requestedBy: person, asker: t('sessionsList.library.starter.you') },
+            { reviewId: 'colleague', sourceSessionId: 'cart-session', requestedBy: { actorKind: 'person', accountId: 'bob' }, asker: null },
+        ];
+        const items = reviews.map(({ reviewId, sourceSessionId, requestedBy }): ReviewListResponseV1['items'][number] => {
+            homes.artifacts(serverId).replaceStoredRow({ id: reviewId, ownerAccountId: 'alice', access: 'owner',
+                publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1,
+                createdAt: 1, updatedAt: 2, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title, requestedBy }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [{
+                    ordinal: 1, reviewerIds: ['step-1-reviewer-1'], reviewerDisplayNames: { 'step-1-reviewer-1': 'Claude' },
+                    reviewerAgentIds: { 'step-1-reviewer-1': 'happier.agent.claude/claude' }, runs: [], startedAt: 1, finishedAt: 2, state: 'completed',
+                }] }) }) });
+            return { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'comparison', sourceKind: 'direct',
+                ...(sourceSessionId ? { sourceSessionId } : {}), state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2,
+                createdAt: 1, updatedAt: 2, counts: { total: 2, needsDecision: 2 },
+                needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: true,
+                    requestedVerdict: false, pendingDecisions: true, canSubmitVerdict: false },
+                roundEvidence: { contentArtifact: ArtifactHttpReadV1Schema.parse(homes.artifacts(serverId).read(reviewId)),
+                    rounds: [{ roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: true }] } };
+        });
+        homes.answer(serverId, 'POST /v1/reviews/list', { body: { items, cursor: null } });
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
+        const previousSessions = storage.getState().sessions;
+        storage.setState({ sessions: { ...previousSessions, ...Object.fromEntries([['cart-session', 'Fix the cart total'], ['login-session', 'Tidy the login page']]
+            .map(([id, name]) => [id, createSessionFixture({ id, serverId, metadata: { path: '/shop', host: 'computer', summary: { text: name!, updatedAt: 1 } } })])) } });
+        const before = homes.requests.length;
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive>
+            <WorkspaceRouteBody />
+        </PluginSurfaceFocusEligibilityProvider>);
+        try {
+            await reportCollectionLayout(screen, 'reviews:list');
+            const row = (id: string) => screen.findHostByTestId(`reviews:row:${id}`);
+            const label = (id: string) => row(id)?.props.accessibilityLabel as string;
+            await waitForHomeGovernance(() => expect(label('own')).toContain(title));
+            for (const { reviewId, asker } of reviews) {
+                if (asker) expect(label(reviewId)).toContain(asker);
+                expect(label(reviewId)).toContain('Claude');
+                expect(label(reviewId)).not.toContain(t('reviewWalkthrough.collection.stateCompleted'));
+            }
+            // Another person's Review is never put down to the viewer or to a Session.
+            expect(label('colleague')).not.toContain('Fix the cart total');
+            expect(label('colleague')).not.toContain(t('sessionsList.library.starter.you'));
+            const text = screen.getTextContent();
+            // The lab's phone row says the outcome only.
+            for (const name of ['Fix the cart total', 'Tidy the login page']) {
+                if (width === 1440) expect(text).toContain(name);
+                else expect(text).not.toContain(name);
+            }
+            expect(text).not.toContain('Claude');
+            expect(screen.root.findAll(node => node.props.agentId === 'claude').length > 0).toBe(width === 1440);
+            expect(text).not.toContain(t('reviewWalkthrough.collection.stateCompleted'));
+            expect(homes.requests.slice(before).filter(request => /principals|cart-session|login-session|artifacts\/read/.test(request.path)).map(request => request.path)).toEqual([]);
+        } finally { await screen.unmount(); await connection.dispose(); storage.setState({ sessions: previousSessions }); }
+    });
     it('uses the existing SCM observations for two mounted Reviews and drops evidence when an observation goes away', async () => {
         const serverUrl = 'https://review-observations.example';
         const serverId = await homes.addHome({ serverUrl, name: 'Review observations', accountId: 'alice', currentAccount: true });
@@ -1061,10 +1125,9 @@ describe('/reviews live host', () => {
             const pendingLabel = t('reviewWalkthrough.detail.glanceToDecide', { count: 1 });
             expect(screen.getTextContent()).toContain(pendingLabel);
             expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.findingsCount', { count: 3 }));
-            const byline = `${t('reviewWalkthrough.collection.subjectRepository')} · ${t('reviewWalkthrough.collection.stateCompleted')}`;
             // The list is ordered by the last change, so that is the time each row says.
             expect(screen.findHostByTestId('reviews:row:review-live')?.props.accessibilityLabel)
-                .toBe(`${t('detailsSurface.review.title')} · ${pendingLabel} · ${byline} · ${formatShortRelativeTimeAt(changedAt, Date.now())}`);
+                .toBe(`${t('detailsSurface.review.title')} · ${pendingLabel} · ${t('reviewWalkthrough.collection.subjectRepository')} · ${formatShortRelativeTimeAt(changedAt, Date.now())}`);
             // A loaded page with more behind it is never stated as the count: the phone sheet's way back is a plain Done.
             expect(readMountedCollectionFilter(screen.root, 'reviews-space-filter-open').doneLabel).toBe(t('sessionsList.filtersDone'));
             await screen.update(page(true, true));

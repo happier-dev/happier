@@ -51,6 +51,7 @@ import {
     type ReviewsCollectionView,
 } from './list/useReviewsCollectionView';
 import { reviewRowFact, ReviewRowFactText } from './list/reviewRowFact';
+import { ReviewRowOrigin, reviewRowReviewers, useReviewRowAskers } from './list/reviewRowOrigin';
 import { useReviewWaits } from './list/useReviewWaits';
 import { reviewSubjectIcon } from './list/reviewSubjectLabel';
 import { ReviewsEmptyInvitation } from './habit/ReviewsEmptyInvitation';
@@ -169,6 +170,7 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
     // The Artifact owner opens the sealed titles and subject kinds.
     const { titles, comparisonSubjects } = view;
     const waits = useReviewWaits(scope);
+    const askerOf = useReviewRowAskers(items, scope);
     const anatomy = React.useMemo((): CollectionAnatomy<ReviewRow> => {
         const factCache = new WeakMap<ReviewRow, ReturnType<typeof reviewRowFact>>();
         const rowFactOf = (item: ReviewRow) => {
@@ -185,10 +187,25 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
         // No fact, no lead: an empty lead would still draw its separator.
         const factOf = (item: ReviewRow) => rowFactOf(item)
             ? <ReviewRowFactText item={item} waits={waits(item) === true} suffix={narrowRows ? roundOf(item) : undefined} /> : null;
-        // A fact that already says the state ("Couldn't finish") is not repeated in the byline. The glyph shows the kind,
-        // so the visible byline leads with the state ("Running · Round 3"); the row's name still says the kind (J5 D6).
-        const bylineOf = (item: ReviewRow) => [rowFactOf(item)?.saysState || (item.state === 'running' && waits(item) === null) ? null : reviewStateLabel(item.state), roundOf(item)]
-            .filter(Boolean).join(' · ');
+        // An outcome ("Nothing to fix") already says the Review finished, so only a row without one says its state.
+        const stateOf = (item: ReviewRow) => rowFactOf(item) || (item.state === 'running' && waits(item) === null)
+            ? null : reviewStateLabel(item.state);
+        // In the outcome's place and type, so the rows' ends read alike.
+        const stateTextOf = (item: ReviewRow) => {
+            const state = stateOf(item);
+            return state ? <Text variant="meta" style={{ color: glyphColor }} numberOfLines={1}>{state}</Text> : null;
+        };
+        // The glyph shows the kind, so a narrow byline leads with the state ("Running · Round 3"); the row's name still
+        // says the kind (J5 D6).
+        const bylineOf = (item: ReviewRow) => [stateOf(item), roundOf(item)].filter(Boolean).join(' · ');
+        // A wide row says who asked and who reviews under its name, and how it stands at its end (lab list-home).
+        const originOf = (item: ReviewRow) => {
+            const asker = askerOf(item);
+            const reviewers = reviewRowReviewers(item);
+            const round = roundOf(item);
+            return asker || round || reviewers.some(reviewer => reviewer.agentId !== null)
+                ? <ReviewRowOrigin asker={asker} reviewers={reviewers} round={round} /> : null;
+        };
         return {
             wrapItem: (item, children) => <WorkspaceDestinationRow href={reviewViewRoute(item.reviewId)} existingMenu
                 entityTitle={titleOf(item)} entityItem={scope ? { kind: 'artifact', scope, artifactId: item.reviewId } : null}>
@@ -203,14 +220,16 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
             // Until its sealed title opens, the title's place holds the skeleton bar, never "Review" (U8 R8 L3).
             titlePending: item => titles.has(item.reviewId) && titles.get(item.reviewId) === undefined,
             columnTitles: { title: reviewLabel },
-            accessibilityLabel: item => [titleOf(item), rowFactOf(item)?.label, reviewSubjectLabel(item.subjectKind), bylineOf(item), ageOf(item)]
+            accessibilityLabel: item => [titleOf(item), rowFactOf(item)?.label, reviewSubjectLabel(item.subjectKind), bylineOf(item),
+                askerOf(item)?.name, reviewRowReviewers(item).map(reviewer => reviewer.name).join(', '), ageOf(item)]
                 .filter(Boolean).join(' · '),
-            byline: item => narrowRows && rowFactOf(item) ? null : bylineOf(item),
-            ...(narrowRows ? { bylineLead: factOf } : { reason: factOf }),
+            ...(narrowRows
+                ? { bylineLead: factOf, byline: (item: ReviewRow) => rowFactOf(item) ? null : bylineOf(item) }
+                : { reason: (item: ReviewRow) => factOf(item) ?? stateTextOf(item), byline: originOf }),
             age: ageOf,
             testID: item => `${surface === 'hub' ? 'reviews:home:row' : surface === 'column' ? 'reviews:column:row' : 'reviews:row'}:${item.reviewId}`,
         };
-    }, [comparisonSubjects, glyphColor, narrowRows, reviewLabel, scope, surface, titles, waits]);
+    }, [askerOf, comparisonSubjects, glyphColor, narrowRows, reviewLabel, scope, surface, titles, waits]);
     const rowSecondaryActions = React.useMemo((): readonly ReviewRowSecondaryAction[] => {
         const actions: ReviewRowSecondaryAction[] = [
             ...view.spaces.filter(space => resolveReviewSpaceAddEligibility(space, view.activeSpace?.id ?? null) === 'allowed').map(space => ({

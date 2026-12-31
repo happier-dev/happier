@@ -13,6 +13,10 @@ export type OpenedReviewListRow = Omit<ReviewListResponseV1['items'][number], 'r
     /** Opened evidence for the current edition. SCM observations can change without reopening the Artifact. */
     evidenceInput?: Pick<Parameters<typeof projectReviewResultEvidenceV1>[0], 'address' | 'record' | 'facts'>;
     openedTitle?: string;
+    /** Who asked for the Review and who reviews its current round, from the opened record. */
+    requestedBy?: ReviewArtifactV1['requestedBy'];
+    openedRound?: Pick<ReviewArtifactV1['rounds'][number], 'reviewerIds' | 'reviewerDisplayNames'
+        | 'reviewerAgentIds' | 'reviewerEngineIds' | 'tryItReviewerIds'>;
     roundComparisons?: readonly Readonly<{
         roundOrdinal: number;
         comparison: NonNullable<ReturnType<typeof readReviewRoundRangeV1>>;
@@ -56,6 +60,7 @@ async function openReviewListPage(scope: ServerAccountScope, page: ReviewListRes
     const items = page.items.map(({ roundEvidence, ...row }) => {
         if (!roundEvidence) return row;
         const record = records.get(row.reviewId);
+        const currentRound = record?.rounds.find(({ ordinal }) => ordinal === row.currentRoundOrdinal);
         let evidenceInput: OpenedReviewListRow['evidenceInput'];
         for (const facts of roundEvidence.rounds) {
             const address = { reviewId: row.reviewId, roundOrdinal: facts.roundOrdinal };
@@ -76,9 +81,14 @@ async function openReviewListPage(scope: ServerAccountScope, page: ReviewListRes
             evidence,
             ...(evidenceInput?.record?.rounds[0]?.comparisonCapture?.input.source.kind === 'pullRequest' ? { evidenceInput } : {}),
             ...(record
-                ? { openedTitle: record.title, comparisonSubjectKind: record.comparisonSubjectKind,
+                ? { openedTitle: record.title, comparisonSubjectKind: record.comparisonSubjectKind, requestedBy: record.requestedBy,
                     rounds: record.rounds.map(({ ordinal, state, finishedAt, subject }) => ({ ordinal, state, finishedAt, subject })) }
                 : {}),
+            ...(currentRound ? { openedRound: {
+                reviewerIds: currentRound.reviewerIds, reviewerDisplayNames: currentRound.reviewerDisplayNames,
+                reviewerAgentIds: currentRound.reviewerAgentIds, reviewerEngineIds: currentRound.reviewerEngineIds,
+                tryItReviewerIds: currentRound.tryItReviewerIds,
+            } } : {}),
             ...(includeRoundComparisons && record ? {
                 roundComparisons: record.rounds.flatMap(round => {
                     const comparison = readReviewRoundRangeV1(round);
