@@ -72,7 +72,7 @@ export function joinReviewTryItReport(input: Readonly<{
     .map(step => ({ step, address: normalizeReviewTryItStepAddressV1({ ...step, scenarioId }), requestIds: [...new Set(step.requestIds)] })))
     .filter(({ address }) => !retryKeys || addedIds.has(address.scenarioId) || retryKeys.has(reviewTryItStepAddressKeyV1({ ...address, attempt: 1 })));
   const claimsByAddress = indexUnique(claims, claim => reviewTryItStepAddressKeyV1(claim.address));
-  const claimsByRequest = indexUnique(claims.flatMap(claim => claim.requestIds), id => id);
+  const claimsByRequest = indexUnique(claims.flatMap(claim => claim.requestIds.map(id => ({ id, address: claim.address }))), claim => claim.id);
   const actionsByTarget = new Map(targets.map(({ targetId }) => [
     targetId, new Map(views.get(targetId)?.actions.map(action => [action.requestId, action] as const)),
   ]));
@@ -181,12 +181,14 @@ export function joinReviewTryItReport(input: Readonly<{
     scenarios: [...scenarioTitles].map(([scenarioId, title]) => ({ scenarioId, title })) };
   const evidence = new Map<string, ReviewTryItStepRefV1>();
   const findings = (Array.isArray(answer?.findings) ? answer.findings : []).map(readRecord)
-    .flatMap(finding => typeof finding.id === 'string' ? [{ id: finding.id, step: finding.tryItStep }] : []);
+    .flatMap(finding => typeof finding.id === 'string' ? [{ id: finding.id, step: finding.tryItStep, proof: readRecord(finding.test).testResultRef }] : []);
   for (const [id, finding] of indexUnique(findings, finding => finding.id)) {
     if (!finding) continue;
     const parsed = ReviewTryItModelStepRefV1Schema.safeParse(finding.step);
-    if (!parsed.success) continue;
-    const address = normalizeReviewTryItStepAddressV1(parsed.data);
+    // A tester that names no step may still name the request that proves its finding, and one step holds that request.
+    const proven = finding.step === undefined && typeof finding.proof === 'string' ? claimsByRequest.get(finding.proof)?.address : undefined;
+    const address = parsed.success ? normalizeReviewTryItStepAddressV1(parsed.data) : proven;
+    if (!address) continue;
     if (linkableAddresses.has(reviewTryItStepAddressKeyV1(address))) evidence.set(id, { ...round, reviewerId, ...address });
   }
   return { tryIt: report, evidence };

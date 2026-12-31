@@ -191,6 +191,23 @@ describe('Try it report', () => {
     expect(evidence.get('lost')).toMatchObject({ scenarioId: 'filter', stepId: 'reload' });
   });
 
+  it('links a finding to the step that holds the request it names as proof', () => {
+    const check = (requestId: string): ReviewTryItViewFacts['actions'][number] => ({ requestId, actionId: 'browser.automation.check',
+      status: 'succeeded', check: { met: false, expected: 'saved', observed: 'missing' } });
+    const step = (stepId: string, requestIds: string[]) => ({ stepId, targetId: 'desktop', title: stepId, verdict: 'failed', requestIds });
+    const { evidence } = joinReviewTryItReport({ round, reviewerId, machineId: 'machine', tryIt,
+      views: new Map([['desktop', { actions: [check('after-reload'), check('shared')], recordings: [] }]]),
+      answer: { findings: [
+        { id: 'named', test: { kind: 'test', testResultRef: 'after-reload' } },
+        { id: 'shared', test: { kind: 'test', testResultRef: 'shared' } },
+        { id: 'unknown', test: { kind: 'test', testResultRef: 'unit-tests' } },
+        { id: 'wrong-step', tryItStep: { stepId: 'reload' }, test: { kind: 'test', testResultRef: 'after-reload' } },
+      ], tryIt: { notCovered: [], scenarios: [{ scenarioId: 'filter', title: 'Saved filter survives a reload', steps: [
+        step('reload', ['after-reload']), step('one', ['shared']), step('two', ['shared'])] }] } } });
+    expect([...evidence.keys()]).toEqual(['named']);
+    expect(evidence.get('named')).toMatchObject({ scenarioId: 'filter', stepId: 'reload', targetId: 'desktop' });
+  });
+
   it('joins only the step’s view, keeps recorder moments, and uses the host check', () => {
     const round = { reviewId: 'ledger-review', roundOrdinal: 2 };
     const address = { scenarioId: 'saved-filters', stepId: 'reload', targetId: 'phone', row: 'open', occurrence: 2, attempt: 3 };
