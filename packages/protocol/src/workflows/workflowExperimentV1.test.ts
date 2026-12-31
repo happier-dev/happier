@@ -115,6 +115,30 @@ describe('Experiment choice', () => {
     await expect(experiment({ phase: 'select', baseline: base.readings,
       trials: [{ 'what-counts-now': rule, evaluate: evaluated, 'ask-me': 'leave_out' }] })).resolves.toEqual({});
   });
+  it.each([
+    ['a try no better than where the round began', 1.4, 1.8, 'did_not_hold'],
+    ['a try better than where the round began', 1.4, 1.4, 'held'],
+    ['the version it began from, when no try was better', 2.6, 1.8, 'held'],
+  ])('confirms a continued round for %s', async (_name, tried, confirmed, status) => {
+    const base = comparisonVersion(0, 3.4);
+    const began = comparisonVersion(1, 1.8);
+    const next = comparisonVersion(2, tried);
+    const row = (key: string, version: typeof base) => [{ results: { [key]: version.readings[0] } }];
+    const start = await experiment({ phase: 'read_baseline', conditions: [speed],
+      baseline: row('baseline-evidence', base), retained: row('retained-evidence', began) });
+    const rule = await experiment({ phase: 'rule', objective: 'Speed up the home page', conditions: [speed],
+      goodEnough: null, aimFor: '', measurement: './measure', confirmation: '', confirmationReset: '', repeats: 1,
+      misses: 0, strikes: 3, boldness: 'careful', round: 0, starting: start.starting });
+    const evaluated = await experiment({ phase: 'evaluate', rule, round: 0, baseline: row('baseline-evidence', base),
+      measurements: row('measure-evidence', next), build: { idea: 'next', change: 'next', lesson: 'lesson' } });
+    const selected = await experiment({ phase: 'select', baseline: row('baseline-evidence', base),
+      trials: [{ 'what-counts-now': rule, evaluate: evaluated }] });
+    const kept = tried < 1.8 ? 2 : 1;
+    expect(selected).toMatchObject({ revision: String(kept + 1).repeat(40) });
+    await expect(experiment({ phase: 'confirm', selection: selected.selection,
+      measurements: row('confirm-measure-evidence', comparisonVersion(kept, confirmed, '-again')) }))
+      .resolves.toMatchObject({ status, keptVersion: { status: status === 'held' ? 'kept' : 'none' } });
+  });
   it('carries the leave-out lesson when there was no earlier incumbent', async () => {
     const better = comparisonVersion(1, 1.8);
     const rule = await experiment({ phase: 'rule', objective: 'Speed up the home page', conditions: [speed],

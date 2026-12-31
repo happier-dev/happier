@@ -553,7 +553,11 @@ export async function executeWorkflowExperimentV1(
     const selected = admittedRuleSchema.safeParse(trial['what-counts-now']);
     const kept = workspaceVersion.safeParse(trial.evaluate.incumbent);
     if (!selected.success || !kept.success) return {};
-    return selectForConfirmation(selected.data, kept.data, readings(input.baseline ?? [], 'baseline'));
+    // A try of a continued round must beat the version that round began from, not the very first one.
+    const first = input.trials?.[0];
+    const beganFrom = kept.data.round === undefined || !isObject(first) ? undefined
+      : admittedRuleSchema.safeParse(first['what-counts-now']).data?.previous?.incumbent?.readings;
+    return selectForConfirmation(selected.data, kept.data, beganFrom ?? readings(input.baseline ?? [], 'baseline'));
   }
   if (input.phase === 'confirm' || input.phase === 'plan_confirmation_check') {
     const { conditions, repeats, incumbent, baseline, explicitlyChosen, measurementSource } = input.selection;
