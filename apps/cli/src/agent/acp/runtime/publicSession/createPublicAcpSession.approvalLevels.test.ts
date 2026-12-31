@@ -55,7 +55,7 @@ const AGENTS = {
 } as const;
 
 async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string | null, permission: AgentPermissionIntentV1,
-  native: Readonly<{ modes?: readonly string[]; resume?: boolean }> = {}) {
+  native: Readonly<{ modes?: readonly string[]; resume?: boolean; workspaceWrites?: 'ask' }> = {}) {
   const agent = { ...AGENTS[agentId], ...native };
   const modePath = join(dir, 'mode');
   const peer = writeAcpTestAgentScript({ dir, fileName: 'peer.mjs', source: `
@@ -86,7 +86,8 @@ async function openAgent(dir: string, agentId: keyof typeof AGENTS, mode: string
   let modeSource: Parameters<typeof publications.services.modes.bind>[0] | undefined;
   let time = 1;
   let configuration = { mode: { value: mode, updatedAtMs: time }, model: { value: null, updatedAtMs: time },
-    permissionIntent: { value: permission, updatedAtMs: time }, options: {} };
+    permissionIntent: { value: permission, updatedAtMs: time }, options: {},
+    ...(native.workspaceWrites ? { workspaceWrites: native.workspaceWrites } : {}) };
   const session = await createPublicAcpSession({ ...(native.resume ? { kind: 'resume', providerSessionId: 'native' } : { kind: 'create' }), cwd: dir, sessionId: `host-${agentId}`, configuration }, {
     transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'peer' } },
     definition: { mcp: { policy: 'drop' }, ...('flag' in agent
@@ -222,6 +223,25 @@ describe('native approval levels sent as a Mode', () => {
       } finally { await reopened.session.dispose(); }
       const restored = await openAgent(dir, 'fx', 'full-access', 'default', { resume: true });
       try { expect(restored.nativeMode()).toBe('auto'); } finally { await restored.session.dispose(); }
+    });
+  });
+
+  it.each([
+    ['devin', 'ask'],
+    ['fx', 'auto'],
+  ] as const)('keeps %s below Full access while its Role asks before changes', async (agentId, askingMode) => {
+    await withTempDir('approval-levels-', async dir => {
+      for (const resume of [false, true]) {
+        const agent = await openAgent(dir, agentId, null, 'yolo', { workspaceWrites: 'ask', resume });
+        try {
+          expect(agent.nativeMode()).toBe(askingMode);
+          // Each message repeats the Session's permission and the Role's limit.
+          for (let message = 0; message < 2; message += 1) {
+            await expect(agent.choose({ permission: 'yolo' })).resolves.toMatchObject({ status: 'applied' });
+            expect(agent.nativeMode()).toBe(askingMode);
+          }
+        } finally { await agent.session.dispose(); }
+      }
     });
   });
 

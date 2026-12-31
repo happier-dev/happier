@@ -713,6 +713,8 @@ function mergeConfigurationSnapshot(
     model: selectNewer(current?.model, update.model),
     permissionIntent: selectNewer(current?.permissionIntent, update.permissionIntent),
     options: Object.freeze(mergedOptions),
+    // Every update names the Role's present limit, so it has no time of its own.
+    ...(update.workspaceWrites === undefined ? {} : { workspaceWrites: update.workspaceWrites }),
   });
 }
 
