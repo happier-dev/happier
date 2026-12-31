@@ -188,7 +188,7 @@ export function deriveRevenueCatFacts(
     options: Readonly<{ sandboxEarnsSupporter?: boolean; supporterRefunds?: readonly RevenueCatSupporterRefund[] }> = {},
 ): DerivedBillingFacts & {
     planCandidates: readonly DerivedPlanFacts[]; subscriberTerms: readonly SubscriberTerm[];
-    paid: DerivedPaidPlans & { plans: readonly RevenueCatPaidPlan[] }; refundedPaidPlans: readonly RevenueCatPaidPlan[];
+    paid: Omit<DerivedPaidPlans, "plans"> & Readonly<{ plans: readonly RevenueCatPaidPlan[] }>; refundedPaidPlans: readonly RevenueCatPaidPlan[];
     standaloneSupporterPurchase: StoreSupporterPurchase | null;
     refundedStandaloneSupporterPurchaseDates: readonly number[];
     queue: Readonly<{ livePlanSubscriptionCount: number; cancelling: boolean; cancelAt: string | null }>;
