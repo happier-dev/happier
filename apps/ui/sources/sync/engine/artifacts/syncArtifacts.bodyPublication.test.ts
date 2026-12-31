@@ -95,7 +95,7 @@ describe('Artifact body hydration publications', () => {
 
         expect(requests).toEqual([{ artifactIds: [artifact.id], projection: 'headers' }]);
         expect(accepts).toEqual([ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1]);
-        expect(store.getState().artifacts[artifact.id]?.acceptedVersions).toEqual(acceptedVersions);
+        expect(store.getState().artifacts[artifact.id]).toHaveProperty('acceptedVersions', acceptedVersions);
 
         const olderHome = async (_path: string, init?: RequestInit) => {
             const input = ArtifactReadHeadersBatchInputV1Schema.parse(JSON.parse(String(init?.body)));
