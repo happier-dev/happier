@@ -309,6 +309,7 @@ details; this list is the overview.
   public-link review exception applies to review Discussions created by the Home. This rule does not rewrite
   older comments. Unsent drafts still use the writer’s protected draft storage.
   Whether an item is unencrypted is the Home's word. The App keeps the mode you saw when you opened the item; a comment by the CLI or an Agent follows what the Home says when it is written.
+  A dishonest Home could also present one of your own standalone Discussions as a comment on an unencrypted item, and read what you write there next.
 - **The owner of a plugin's item gives its key to later members.** Somebody who joins a Team
   after you shared a saved query or a connection with it can open the item once your App or CLI
   has opened it again or listed the Team's items. At the first share, the Home could put another
