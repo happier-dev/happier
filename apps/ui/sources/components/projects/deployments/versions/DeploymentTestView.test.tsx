@@ -599,7 +599,7 @@ describe('a test with visitors', () => {
         const actions = createDeploymentVersionActions({ scope: { serverId: 'home', accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }, 'project');
         const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
         // Only a test somebody chose not to count goes without its goal.
-        const start = vi.fn(actions.start).mockResolvedValueOnce(settleDeploymentVersionActionResult(
+        const start = vi.fn(actions.start).mockResolvedValueOnce(await settleDeploymentVersionActionResult(
             { ok: false, error: 'counted_filter_requires_plaintext', errorCode: 'counted_filter_requires_plaintext' }, async () => {}));
         await act(async () => { void openTestStart({ change, version: draft, actions: { start }, counted: true, numbers: createVisitorStartNumbers() }); });
         expect(sheet.getTextContent()).toContain('50 of 100');
@@ -667,7 +667,9 @@ describe('a test with visitors', () => {
             const counted = home.execute.mock.calls.find(([id]) => id === 'deployment.version.start')?.[1];
             expect(started, JSON.stringify(started)).toMatchObject({ status: 'refused', reason: 'countedFilterRequiresPlaintext' });
             expect(counted).toMatchObject(scopedVisitorStartInput);
-            expect(DeploymentVersionStartInputV1Schema.parse(counted).counted?.comparison.versions.map(row => row.needed)).toEqual([null, null]);
+            const admitted = DeploymentVersionStartInputV1Schema.parse(counted).counted;
+            if (admitted?.kind !== 'hosted') throw new Error('Expected a test the Home counts');
+            expect(admitted.comparison.versions.map(row => row.needed)).toEqual([null, null]);
             await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.filter.byHand')).not.toBeNull());
             await sheet.pressByTestIdAsync('visitor-start.filter.byHand');
             await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false));

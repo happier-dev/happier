@@ -161,7 +161,7 @@ function oldFlag(flag: DeploymentChangeView): DeploymentChangeView {
 const US = { people: [{ id: 'account-nora', name: 'Nora', avatarUrl: null }, { id: 'account-sam', name: 'Sam', avatarUrl: null }], more: null };
 
 function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
-    const [change, setChange] = React.useState(() => {
+    const [change, setChange] = React.useState<DeploymentChangeView>(() => {
         const flag = createVisitorFlags()[state === 'flag-half' ? 1 : state === 'flag-number' ? 2 : 0]!;
         if (state.startsWith('flag-page')) return pageFlag(state);
         if (GUARDED[state]) return guardedFlag(flag, state, GUARDED[state]);

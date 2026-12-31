@@ -88,12 +88,12 @@ function preparePrivateDraft(
     };
 }
 
-function pagePublication(audience: Audience, serving: Serving | DeploymentVersionServingV1 | null, revision: number | undefined): PageEditorRecordSnapshot['publication'] {
+function pagePublication(audience: Audience, serving: DeploymentVersionServingV1 | null, revision: number | undefined): PageEditorRecordSnapshot['publication'] {
     if (!audience || revision === undefined) return null;
-    const test = serving && 'test' in serving && serving.test?.state === 'running' ? serving.test : null;
-    if (test) {
+    const test = serving?.test;
+    if (test?.state === 'running') {
         // The running test alone decides who sees the change, whatever the rules around it say.
-        const changed = test.shares.reduce((sum, { versionId, percent }) => versionId === serving?.originalVersionId ? sum : sum + percent, 0);
+        const changed = test.shares.reduce((sum, { versionId, percent }) => versionId === serving.originalVersionId ? sum : sum + percent, 0);
         const share = Math.round(changed * (test.participation ?? 100) / 100);
         return { revision, audience: 'share', share: Math.min(99, Math.max(1, share)), named: [] };
     }
@@ -176,7 +176,7 @@ export function createPageEditorRecordTransport(
 
         const { revision } = receipt.result;
         const currentServing = current?.row.serving ?? null;
-        const serving = publication ? publicationServing(publication.serving, currentServing) : currentServing;
+        const serving = publication ? { ...publicationServing(publication.serving, currentServing), test: currentServing?.test ?? null } : currentServing;
         const groupNames = new Map(current?.row.audience?.groups.map(group => [group.id, group.name]));
         const audience = publication && serving ? projectDeploymentVersionAudiencesV1(serving, groupNames).audience : current?.row.audience;
         opened = { ok: true, result: { row: { ...current?.row, revision, serving, audience,

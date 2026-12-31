@@ -39,7 +39,7 @@ import { createHostedAnalyticsService } from './hostedAnalyticsService';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { deploymentEnvironmentPrincipalSelect } from './deploymentEnvironmentDeployers';
 import {
-    DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DeploymentVersionHistoryKindV1Schema, DeploymentVersionAudienceViewV1Schema, projectDeploymentVersionAudiencesV1,
+    DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, type DeploymentVersionWriteResultV1Schema, DeploymentVersionHistoryKindV1Schema, DeploymentVersionAudienceViewV1Schema, projectDeploymentVersionAudiencesV1,
     DeploymentVersionStoredStepsV1Schema, DeploymentVersionStepHistoryKindV1Schema, DeploymentVersionAskerV1Schema,
     DeploymentVersionStepGuardReadingV1Schema, type DeploymentVersionStepGuardReadingV1,
     type DeploymentVersionAskerV1, type DeploymentVersionDecisionAudienceV1, type DeploymentVersionHistoryKindV1,
@@ -300,14 +300,18 @@ function settledCountedReading(reading: DeploymentVersionCountedResultV1, goal: 
     };
 }
 
+type DeploymentVersionChangeRefusal = DeploymentFailure
+    | Readonly<{ ok: false; error: 'credential_scope_denied'; authorizationRefusal: 'effect_family' }>;
+type DeploymentVersionChangeResult = z.infer<typeof DeploymentVersionWriteResultV1Schema> | DeploymentVersionChangeRefusal;
+
 class DeploymentPublicationStartRefused extends Error {
-    constructor(readonly result: Extract<Awaited<ReturnType<typeof changeDeploymentVersionInTx>>, { error: string }>) {
+    constructor(readonly result: DeploymentVersionChangeRefusal) {
         super(result.error);
     }
 }
 
 export async function changeDeploymentVersion(actor: string, authentication: DeploymentAuthentication, change: DeploymentVersionChange,
-    signal = new AbortController().signal, workflowOrigin?: VerifiedWorkflowStepRun) {
+    signal = new AbortController().signal, workflowOrigin?: VerifiedWorkflowStepRun): Promise<DeploymentVersionChangeResult> {
     const pageFiles = new DeploymentWriteEffect<void>();
     const roundReading = new DeploymentWriteEffect<CountedRoundReading>();
     const nowMs = Date.now();
@@ -341,7 +345,7 @@ export async function changeDeploymentVersion(actor: string, authentication: Dep
 export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authentication: DeploymentAuthentication,
     change: DeploymentVersionChange, nowMs = Date.now(), fileEffect = new DeploymentWriteEffect<void>(),
     roundReading = new DeploymentWriteEffect<CountedRoundReading>(), signal = new AbortController().signal,
-    deferPageFiles?: (write: () => void) => void, workflowOrigin?: VerifiedWorkflowStepRun) {
+    deferPageFiles?: (write: () => void) => void, workflowOrigin?: VerifiedWorkflowStepRun): Promise<DeploymentVersionChangeResult> {
     const { serverId, environmentId, key, expectedRevision } = change.input;
     const publishesPage = change.kind === 'save' && change.input.serving?.versions.some(version => version.value.kind === 'page');
     if (publishesPage) {
