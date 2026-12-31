@@ -136,13 +136,15 @@ export function readLeaveSentence(followers: readonly TaskFollower[] | null): st
 }
 
 /** The Task's Session at work, as its own transcript shows it. The whole screen opens the Session. */
-export function TaskLiveScreen(props: Readonly<{ session: SessionAddress; label: string; onOpen: () => void }>) {
+export function TaskLiveScreen(props: Readonly<{ session: SessionAddress; label: string; onOpen: () => void; height?: number;
+    /** What the screen is headed with instead of the Session's own title. */
+    title?: string }>) {
     const { serverId, sessionId } = props.session;
     const { session, awareness } = useSessionAwareness(sessionId, serverId);
     const state = session && awareness ? presentSessionAwarenessV1({ ...awareness, viewer: session.viewer }).state : null;
     return <View>
-        <OpenScreen testID="task-person:live-screen" height={252}>
-            <ScreenBar agentId={session ? readSessionPresentationAgentId(session) : null} title={sessionDisplayTitle(session ?? null, serverId) ?? t('common.loading')}
+        <OpenScreen testID="task-person:live-screen" height={props.height ?? 252}>
+            <ScreenBar agentId={session ? readSessionPresentationAgentId(session) : null} title={props.title ?? sessionDisplayTitle(session ?? null, serverId) ?? t('common.loading')}
                 working={state === 'thinking' || state === 'background_active' ? <ActivitySpinner size="small" animationEnabled={awareness?.freshness === 'live'} /> : undefined} />
             <View style={styles.live} pointerEvents="none" aria-hidden>
                 <React.Suspense fallback={null}><SessionInPane sessionId={sessionId} serverId={serverId} active focused={false} composer={false} /></React.Suspense>

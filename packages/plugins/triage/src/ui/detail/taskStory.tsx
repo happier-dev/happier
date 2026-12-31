@@ -42,9 +42,9 @@ const NO_REFRESH: TriageDetailRefresh = async () => {};
 export const TRIAGE_TASK_STORY_TEST_ID_V1 = 'triage-task-story';
 export const TRIAGE_TASK_ACTIVITY_TEST_ID_V1 = 'triage-task-activity';
 
-/** What the page of a Task opens with: the messages it was made from until somebody starts it, then what came back. */
+/** What the page of a Task opens with: the messages it was made from until somebody starts it, the work while it runs, then what came back. */
 export type TriageTaskTopV1 = Readonly<{
-  kind: 'quotes' | 'returned' | null;
+  kind: 'quotes' | 'running' | 'returned' | null;
   /** The card of a Task on its own. A part of a job and a Task given to a person draw theirs inside their story. */
   card: React.ReactNode;
   ask: TriageAskForChangeV1;
@@ -54,13 +54,15 @@ export type TriageTaskTopV1 = Readonly<{
  * The one decision about a Task's top. Beside a list the card stands over the Task's properties, on a phone under them,
  * so the page's head and its story both draw from this.
  */
-export function TriageTaskTopScope({ task, review, own, unstarted, readyForReview, agentName, agentMark, acceptedBy, mergeFailure, narrow, children }: Readonly<{
+export function TriageTaskTopScope({ task, review, own, unstarted, running, readyForReview, agentName, agentMark, acceptedBy, mergeFailure, narrow, children }: Readonly<{
   task: TriageEditTaskPlacementV1;
   review: InternalTaskDetailDataV1 | null;
   /** Neither a job, nor a part of one, nor given to a person. */
   own: boolean;
   /** Nobody has worked on it yet. */
   unstarted: boolean;
+  /** An agent works on it now: what the host needs to show that work. */
+  running?: Omit<TaskPersonTopProps, 'ask'> | undefined;
   readyForReview: boolean;
   agentName: string | undefined;
   agentMark: React.ReactNode;
@@ -75,11 +77,12 @@ export function TriageTaskTopScope({ task, review, own, unstarted, readyForRevie
   // Its Session takes the Task while the person's words are on their way: the card keeps the result until they arrived.
   const kind = ask.sending !== null || readyForReview || review?.state === 'ready_for_review'
     || (review?.state === 'completed' && (review.runLink !== undefined || review.earlierResult !== undefined)) ? 'returned'
-    : own && unstarted && quotes.length > 0 ? 'quotes' : null;
+    : own && running !== undefined && review?.state === 'started' ? 'running'
+      : own && unstarted && quotes.length > 0 ? 'quotes' : null;
   const card = !own ? null : kind === 'quotes' ? <TriageDiscussionQuotesCard quotes={quotes} accounts={task.linkedDiscussion?.read?.quoteAuthorAccounts} />
     // Without a result to show, a yes or a message that wasn't sent still has its line.
-    : <TriageTaskReturned review={review} showResult={kind === 'returned'} complete={task.complete} agentName={agentName} acceptedBy={acceptedBy}
-      mergeFailure={mergeFailure ?? null} ask={ask} narrow={narrow} own={{ agentMark }} />;
+    : <>{kind === 'running' && running !== undefined ? <TaskPersonTop {...running} /> : null}<TriageTaskReturned review={review} showResult={kind === 'returned'} complete={task.complete} agentName={agentName} acceptedBy={acceptedBy}
+      mergeFailure={mergeFailure ?? null} ask={ask} narrow={narrow} own={{ agentMark }} /></>;
   return children({ kind, card, ask });
 }
 

@@ -15,6 +15,7 @@ import { t } from '@/text';
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import { shareRecipientReadinessLabels } from '../shareRecipientReadinessLabels';
 import { FormerTaskSession } from './FormerTaskSession';
+import { TaskAgentWork } from './TaskAgentWork';
 import type { TaskFollower } from './TaskFollowing';
 import { TaskPersonView, type TaskPersonAnswer } from './TaskPersonView';
 import { useFormerTaskSessions } from './useFormerTaskSessions';
@@ -23,8 +24,16 @@ import type { VisibleTaskRecipient, VisibleTaskRecipientLeftOut } from './useVis
 
 const openSharing = (target: SessionAddress) => { showSessionShareSheet({ target, focusTarget: 'access' }); };
 
-/** A Task given to a person, as its page's first thing. Any other Task shows only `otherwise`. */
-export function TaskPersonTop(props: TaskPersonTopProps & Readonly<{ accountLifetime: ServerAccountScopeLifetime }>) {
+type Props = TaskPersonTopProps & Readonly<{ accountLifetime: ServerAccountScopeLifetime }>;
+
+/** The work itself, as a Task's first thing: what a person was asked to do, or an agent's Session while it works. */
+export function TaskPersonTop(props: Props) {
+    if (props.ask !== undefined) return <AskedTaskTop {...props} />;
+    return props.claim === undefined ? props.otherwise : <TaskAgentWork scope={props.taskRef.scope} claim={props.claim} />;
+}
+
+/** A Task given to a person. */
+function AskedTaskTop(props: Props) {
     const { accountLifetime, ...task } = props;
     const { scope } = task.taskRef;
     const { person, agents, agentId, take, decline, write, openWork, worker, audience, audienceFailed, sharing, leave, stopSharing, shareAgain } = useTaskPersonTop(task);

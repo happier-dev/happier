@@ -1993,6 +1993,17 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // Beside a list, a Task's own card stands between its title and its properties; the page then scrolls as one, however
   // long the card is, as a pushed detail's title and facts already do.
   const topLeadsPage = (top: TriageTaskTopV1) => props.pushed !== true && top.card !== null && top.kind !== null && tabSelection.value === 'overview';
+  // The host's own top of a Task: what a person was asked to do, or the agent's Session while it works.
+  const personTop = taskReview === null || personTaskRef === null || snapshot === undefined || props.exactRead?.taskVersion === undefined ? null : {
+    taskRef: personTaskRef, title: snapshot.title, state: INTERNAL_TASK_STATES_V1.find(state => state === taskReview.state),
+    done: taskReview.state === 'completed', version: props.exactRead.taskVersion,
+    responsible: props.exactRead.taskFields?.assigneeIds?.[0],
+    hasAgentClaim: activeClaim !== undefined, canEdit: canWriteTask, onFoot: setPersonFoot,
+    ...(activeClaim === undefined ? {} : { claim: activeClaim }),
+    ...(taskReview.claim === undefined || activeClaim !== undefined ? {} : { releasedClaim: taskReview.claim.attemptBinding }),
+    linkedSessionIds,
+    ...(takeAndDeliver === undefined ? {} : { takeAndDeliver }),
+  };
   const renderDetailBody = (task: TriageEditTaskPlacementV1, top: TriageTaskTopV1) => {
     const headInStory = props.pushed === true || topLeadsPage(top);
     // A task's whole-body source detail becomes the story's Notes chapter; any other source keeps its whole detail.
@@ -2030,16 +2041,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         agentAtWork={agentAtWork}
         claimRelease={claimRelease}
         questionSessionId={questionSessionId}
-        {...(taskReview?.ask === undefined || personTaskRef === null || snapshot === undefined || props.exactRead?.taskVersion === undefined ? {} : { person: {
-          taskRef: personTaskRef, title: snapshot.title, state: INTERNAL_TASK_STATES_V1.find(state => state === taskReview.state),
-          done: taskReview.state === 'completed', version: props.exactRead.taskVersion,
-          responsible: props.exactRead.taskFields?.assigneeIds?.[0], ask: taskReview.ask,
-          hasAgentClaim: activeClaim !== undefined, canEdit: canWriteTask, onFoot: setPersonFoot,
-          ...(activeClaim === undefined ? {} : { claim: activeClaim }),
-          ...(taskReview.claim === undefined || activeClaim !== undefined ? {} : { releasedClaim: taskReview.claim.attemptBinding }),
-          linkedSessionIds,
-          ...(takeAndDeliver === undefined ? {} : { takeAndDeliver }),
-        } })}
+        {...(taskReview?.ask === undefined || personTop === null ? {} : { person: { ...personTop, ask: taskReview.ask } })}
         acceptedBy={taskAcceptedBy}
         returnedBy={returnedAgent?.displayName}
         // The agent section holds a place only for work to show or an agent entry to offer, so the story draws no
@@ -2394,6 +2396,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       // A Task by itself, not a job or a part of one: its menu is the one the page's own head draws.
       const ordinaryTask = isTask && job.model === null && (!isInternalTaskReferenceV1(row.entryRef) || task.relations.subTasks === null);
       return <TriageTaskTopScope task={task} review={taskReview} own={ordinaryTask && job.path.length === 0 && isInternalTaskReferenceV1(row.entryRef) && !hasAsk}
+        running={activeClaim === undefined || personTop === null || pause !== undefined ? undefined : personTop}
         unstarted={taskStart === 'first' && (taskReview?.state === 'unstarted' || taskReview?.state === 'backlog') && taskReview.hasEarlierWork !== true && linkedSessionIds.length === 0}
         readyForReview={startedTaskGroup === 'ready_for_review'} narrow={props.pushed === true}
         agentName={returnedAgent?.displayName} acceptedBy={taskAcceptedBy} mergeFailure={ownMerge === undefined ? null : mergeFailure}

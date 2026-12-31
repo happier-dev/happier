@@ -54,8 +54,8 @@ afterEach(async () => {
 });
 
 /** The page around the story: beside a list its head draws the top's card, on a phone the story does. */
-function TaskPage({ own = false, unstarted = false, ...props }: Omit<React.ComponentProps<typeof TriageTaskStory>, 'top'> & Readonly<{ own?: boolean; unstarted?: boolean }>) {
-  return <TriageTaskTopScope task={props.task} review={props.review ?? null} own={own} unstarted={unstarted} readyForReview={false}
+function TaskPage({ own = false, unstarted = false, running, ...props }: Omit<React.ComponentProps<typeof TriageTaskStory>, 'top'> & Pick<React.ComponentProps<typeof TriageTaskTopScope>, 'running'> & Readonly<{ own?: boolean; unstarted?: boolean }>) {
+  return <TriageTaskTopScope task={props.task} review={props.review ?? null} own={own} unstarted={unstarted} running={running} readyForReview={false}
     agentName={props.returnedBy} agentMark={<Text value="Agent mark" />} acceptedBy={props.acceptedBy} mergeFailure={props.mergeFailure ?? null} narrow={props.narrow === true}>
     {top => <>{props.narrow === true ? null : top.card}<Text value="Properties" /><TriageTaskStory {...props} top={top} /></>}
   </TriageTaskTopScope>;
@@ -389,6 +389,32 @@ it.each([
   for (const words of absent) expect(document.body.textContent).not.toContain(words);
   expect((await fixture.queryAllByRole('button')).filter(button => button.name === 'Mark as done')).toHaveLength(1);
 });
+
+it.each([
+  ['beside a list, over its properties', false, ['Agent at work', 'Properties', 'Notes']],
+  ['on a phone, under them', true, ['Properties', 'Agent at work', 'Notes']],
+] as const)('opens a Task on its own with the agent’s work while it runs, then with what came back: %s', async (_case, narrow, order) => {
+  const running = { taskRef: { taskId: 'task-7', ownerAccountId: 'owner', scope: { serverId: 'home', accountId: 'owner' } },
+    title: 'Check the draft', done: false, version: 3, hasAgentClaim: true, claim: { sessionId: 'worker' }, canEdit: true, onFoot: () => {} };
+  const page = (state: string, own = true) => mountNode(<WorkHost><TaskPage own={own} narrow={narrow} task={placement(true)} entryRef={HAPPIER_TASK}
+    notes={null} renderAgentStep={() => null} running={running} returnedBy="Codex"
+    review={{ state, earlierResult: { by: { sessionId: 'worker' }, version: 3, report: 'Both emails are written.' } }} /></WorkHost>, `running-${state}-${own}-${narrow}`);
+  await page('started');
+  inOrder(...order);
+  await mounted.pop()!.dispose();
+  for (const other of [() => page('ready_for_review'), () => page('started', false)]) {
+    await other();
+    expect(document.body.textContent).not.toContain('Agent at work');
+    await mounted.pop()!.dispose();
+  }
+});
+
+/** Stands in for the App's own screen of an agent at work. */
+function WorkHost(props: React.PropsWithChildren) {
+  const host = useOptionalPluginUiPresentationHost()!;
+  return <PluginUiPresentationHostProviderInternal host={{ ...host, renderTaskPersonTop: ({ ask, claim }) =>
+    ask === undefined && claim !== undefined ? <Text value="Agent at work" /> : null }}>{props.children}</PluginUiPresentationHostProviderInternal>;
+}
 
 it('leaves the result of an accepted Task to its changes, and keeps it where there are none to follow', async () => {
   const accepted = (pullRequestUrl?: string) => ({ state: 'completed',

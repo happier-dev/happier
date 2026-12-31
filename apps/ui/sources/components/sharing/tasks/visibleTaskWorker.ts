@@ -18,23 +18,26 @@ export type VisibleTaskWorker =
     | { kind: 'none' }
     | { kind: 'open'; session: SessionAddress; responsibleAccountId: string }
     | { kind: 'locked'; session: SessionAddress; responsibleAccountId: string; reason: string }
-    | { kind: 'unavailable'; responsibleAccountId: string; reason: string };
+    /** `retryable`: the Home didn't answer, which says nothing about who may see it. */
+    | { kind: 'unavailable'; responsibleAccountId?: string; reason: string; retryable?: true };
 
 export async function readVisibleTaskWorker({
     scope,
-    responsibleAccountId,
+    responsibleAccountId: expectedAccountId,
     claim,
     isCurrent,
     signal,
 }: Readonly<{
     scope: ServerAccountScope;
+    /** The person the Task was given to; without one, whoever owns the Session works on it. */
     responsibleAccountId?: string;
     claim?: TodoClaimAttemptBindingV1;
     isCurrent?: () => boolean;
     signal?: AbortSignal;
 }>): Promise<VisibleTaskWorker> {
-    if (!claim || !responsibleAccountId) return { kind: 'none' };
-    const unavailable = (reason: string): VisibleTaskWorker => ({ kind: 'unavailable', responsibleAccountId, reason });
+    if (!claim) return { kind: 'none' };
+    const unavailable = (reason: string, retryable?: true): VisibleTaskWorker => ({ kind: 'unavailable', reason,
+        ...(expectedAccountId === undefined ? {} : { responsibleAccountId: expectedAccountId }), ...(retryable ? { retryable } : {}) });
 
     try {
         return await runWithServerAccountScopeRequestGuard({
@@ -56,14 +59,15 @@ export async function readVisibleTaskWorker({
                     hydrateMessages: false,
                 });
                 guard.check();
-                if (route.kind === 'awaiting_push') return unavailable(route.errorCode);
-                if (route.kind !== 'available') return unavailable(route.errorCode ?? route.cause);
+                if (route.kind === 'awaiting_push') return unavailable(route.errorCode, true);
+                if (route.kind !== 'available') return unavailable(route.errorCode ?? route.cause, route.kind === 'retryable_failure' ? true : undefined);
 
                 const session = storage.getState().sessions[sessionId];
                 if (!session?.ownerAccountId || !areServerProfileIdentifiersEquivalent(session.serverId, scope.serverId)) {
                     return unavailable('session_owner_unavailable');
                 }
-                if (session.ownerAccountId !== responsibleAccountId) return unavailable(TASK_WORKER_RESPONSIBILITY_MISMATCH);
+                const responsibleAccountId = session.ownerAccountId;
+                if (expectedAccountId !== undefined && responsibleAccountId !== expectedAccountId) return unavailable(TASK_WORKER_RESPONSIBILITY_MISMATCH);
                 const blocked = readBlockedSessionContentAvailability(readSessionContentAvailability(session));
                 const address = { serverId: scope.serverId, sessionId };
                 if (blocked) return { kind: 'locked', session: address, responsibleAccountId, reason: blocked };
@@ -71,6 +75,6 @@ export async function readVisibleTaskWorker({
             });
         });
     } catch (error) {
-        return unavailable(readActionErrorCodeV1(error) ?? 'action_failed');
+        return unavailable(readActionErrorCodeV1(error) ?? 'action_failed', true);
     }
 }

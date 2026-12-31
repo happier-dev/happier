@@ -254,18 +254,24 @@ function Working(props: TaskPersonViewProps & Readonly<{ person: Extract<PersonO
 
 /** They work on it, and how stays with them: the blinds are down, with what they said on them. */
 function OnIt({ person, name, locked, followed }: Readonly<{ person: Extract<PersonOnTask, { kind: 'waiting' | 'onIt' | 'mine' | 'givenBack' }>; name: string; locked?: SessionAddress; followed?: React.ReactNode }>) {
-    const { theme } = useUnistyles();
     const mine = person.kind === 'mine';
+    return <ClosedWork title={mine ? t('sessionWork.cameBack.person.youOnIt') : t('sessionWork.cameBack.person.onIt', { name })}
+        said={person.line} quiet={mine ? t('sessionWork.cameBack.person.onlyYouSee') : t('sessionWork.cameBack.person.onlyResult')} locked={locked} followed={followed} />;
+}
+
+/** Work that this reader can't see: who is on it, and what they get to know. */
+export function ClosedWork({ height = 252, title, said, quiet, locked, followed }: Readonly<{ height?: number; title: string; said?: string; quiet: string; locked?: SessionAddress; followed?: React.ReactNode }>) {
+    const { theme } = useUnistyles();
     return <View testID="task-person:on-it" style={styles.stack}>
-        <ClosedScreen height={252}>
+        <ClosedScreen height={height}>
             <View style={styles.said}>
-                <Text variant="body" emphasis="semiBold" style={styles.centered}>{mine ? t('sessionWork.cameBack.person.youOnIt') : t('sessionWork.cameBack.person.onIt', { name })}</Text>
-                {person.line ? <Text variant="lead" style={styles.centered}>{t('sessionWork.cameBack.person.said', { line: person.line })}</Text> : null}
+                <Text variant="body" emphasis="semiBold" style={styles.centered}>{title}</Text>
+                {said ? <Text variant="lead" style={styles.centered}>{t('sessionWork.cameBack.person.said', { line: said })}</Text> : null}
             </View>
         </ClosedScreen>
         {locked ? <TaskReadAlongLine locked={locked} /> : followed ? null : <View style={styles.byline}>
             <Icon name="lock" size={14} color={theme.colors.text.secondary} />
-            <Text variant="meta" style={styles.quiet}>{mine ? t('sessionWork.cameBack.person.onlyYouSee') : t('sessionWork.cameBack.person.onlyResult')}</Text>
+            <Text variant="meta" style={styles.quiet}>{quiet}</Text>
         </View>}
         {followed}
     </View>;
