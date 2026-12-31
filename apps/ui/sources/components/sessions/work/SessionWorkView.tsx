@@ -550,7 +550,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         job: spendingJob,
         sessionId: props.sessionId, agentId: sessionAgentId, reportIds: sources?.reportIds,
         recordingPrivacyWithheld: sources?.recordingPrivacyWithheld === true,
-        archivedReports, scope: canConfigureReviewer ? lifetime?.scope ?? null : null,
+        archivedReports, lifetime: canConfigureReviewer ? lifetime ?? null : null,
     });
     // The lead this Session reports to is the pane's first fact, its "Managed by" row (lab P1w); the
     // header line says what is going on under it.

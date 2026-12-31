@@ -55,12 +55,13 @@ const billed = (amount: number) => t('stayInCharge.usedBilled', { amount: format
 
 function WorkMenu({ scope, inHead = false, job }: Readonly<{ scope: ServerAccountScope; inHead?: boolean; job?: WorkSpendingJob | null }>) {
     const address = { sessionId: 'lead', serverId: scope.serverId };
+    const lifetime = React.useMemo(() => ({ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }), [scope]);
     const agentActivity = useSessionAgentActivity(address);
     const sources = useSessionWorkSourcesOwner({ ...address, accountScope: scope, agentActivity, ownerMetadata: null });
     const { action, amount, page, close } = useSessionWorkUsed({
         sessionId: address.sessionId, agentId: 'claude', reportIds: sources.reportIds,
         recordingPrivacyWithheld: sources.recordingPrivacyWithheld === true,
-        archivedReports: { coverageComplete: true, readingMembership: false }, scope, job,
+        archivedReports: { coverageComplete: true, readingMembership: false }, lifetime, job,
     });
     return <>
         {action ? <Pressable testID="work-used-action" onPress={action.onPress} /> : null}
@@ -361,7 +362,7 @@ describe('What it used', () => {
             installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
             const address = { ownerAccountId: home.scope.accountId, taskId: 'job' };
             // The Home's Task, as the live list tells it after each change.
-            let saved: WorkSpendingJob = { address, mine: true, limit: null, reached: false, held: false };
+            let saved: WorkSpendingJob = { address, title: 'Checkout', mine: true, limit: null, reached: false, held: false };
             const answers: (() => void)[] = [];
             editTask.mockReset().mockImplementation(async (_action: string, input: { fields: { workSpendingLimit?: WorkSpendingJob['limit']; hold?: null } }) => {
                 await new Promise<void>(resolve => answers.push(resolve));
@@ -431,6 +432,84 @@ describe('What it used', () => {
             await screen.unmount();
         } finally {
             await home.dispose();
+        }
+    });
+
+    /** Work's page of a job that its spending limit holds; `answer` is what the Home says to each Action. */
+    async function openHeldJob(answer: (action: string) => unknown) {
+        const home = await setupHome();
+        installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
+        const held: WorkSpendingJob = { address: { ownerAccountId: home.scope.accountId, taskId: 'job' }, title: 'Checkout', mine: true, reached: true, held: true,
+            limit: { amount: '300000', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' } };
+        editTask.mockReset().mockImplementation(async (action: string) => answer(action));
+        const page = (job: WorkSpendingJob) => <WorkMenu scope={home.scope} job={job} />;
+        const screen = await renderScreenWithHappierUi(page(held));
+        await screen.pressByTestIdAsync('work-used-action');
+        await expect.poll(() => screen.findByTestId('session-work-limit-allow')).not.toBeNull();
+        return {
+            screen,
+            allow: () => screen.pressByTestIdAsync('session-work-limit-allow'),
+            show: (change: Partial<WorkSpendingJob>) => screen.update(page({ ...held, ...change })),
+            amount: () => screen.findByTestId('session-work-limit-amount')?.props.children,
+            sent: (action: string) => editTask.mock.calls.filter(call => call[0] === action).map(call => call[1]),
+            close: async () => { await screen.unmount(); await home.dispose(); },
+        };
+    }
+    const allowed = { ok: true, result: { status: 'applied', clearedHold: { at: 4, by: { kind: 'person', accountId: 'me' } } } };
+    const arrived = { ok: true, result: { status: 'accepted', localId: 'note' } };
+    const NOTIFY = 'session-work-notify-lead:job';
+
+    it('tells the lead once the limit lets work go on, and offers another try only when that did not arrive', async () => {
+        let note: unknown = { ok: false, errorCode: 'session_input_unauthorized', error: 'refused' };
+        const work = await openHeldJob(action => action === 'session.message.send' ? note : allowed);
+        try {
+            await work.allow();
+            await expect.poll(() => work.screen.findByTestId(NOTIFY)).not.toBeNull();
+            const [message] = work.sent('session.message.send');
+            expect(message).toMatchObject({ sessionId: 'lead', reply: 'none', message: t('stayInCharge.allowNotice', { names: 'Checkout' }) });
+            await work.show({ held: false });
+            expect(work.screen.getTextContent()).toContain(t('stayInCharge.limitReached'));
+            note = arrived;
+            await work.screen.pressByTestIdAsync(NOTIFY);
+            await expect.poll(() => work.screen.findByTestId(NOTIFY)).toBeNull();
+            expect(work.sent('session.message.send')).toEqual([message, message]);
+            expect(work.sent('tasks.internal.edit').map(({ fields }) => fields)).toEqual([{ hold: null }]);
+        } finally {
+            await work.close();
+        }
+    });
+
+    it.each(['refused', 'uncertain'])('sends the lead nothing when the save is %s, and says so', async status => {
+        const work = await openHeldJob(action => action === 'session.message.send' ? arrived : { ok: true, result: { status, reason: 'task_version_conflict' } });
+        try {
+            await work.allow();
+            await expect.poll(() => work.screen.getTextContent()).toContain(t('session.planOutput.saveConflict'));
+            expect(work.sent('session.message.send')).toEqual([]);
+            expect(work.screen.findByTestId(NOTIFY)).toBeNull();
+            expect(work.screen.findByTestId('session-work-limit-allow')).not.toBeNull();
+        } finally {
+            await work.close();
+        }
+    });
+
+    it('offers Allow again when the job reaches its limit once more, with the amount unchanged', async () => {
+        const work = await openHeldJob(action => action === 'session.message.send' ? arrived : allowed);
+        try {
+            const amount = work.amount();
+            await work.allow();
+            await expect.poll(() => work.sent('session.message.send')).toHaveLength(1);
+            await work.show({ held: false });
+            expect(work.screen.findByTestId('session-work-limit-allow')).toBeNull();
+            expect(work.amount()).toBe(amount);
+            await work.show({});
+            expect(work.screen.getTextContent()).toContain(t('stayInCharge.limitPaused'));
+            expect(work.amount()).toBe(amount);
+            await work.allow();
+            await expect.poll(() => work.sent('session.message.send')).toHaveLength(2);
+            const [first, second] = work.sent('session.message.send');
+            expect(second.localId).not.toBe(first.localId);
+        } finally {
+            await work.close();
         }
     });
 

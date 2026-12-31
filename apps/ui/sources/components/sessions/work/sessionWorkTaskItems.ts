@@ -167,9 +167,10 @@ export function readTaskPieceBases(taskItems: PresentedSessionTaskItems | null |
 
 function readLedJobs({ sessionId, items: { items, linkedRefs } }: PresentedSessionTaskItems) {
     return linkedRefs.flatMap(ref => {
-        const task = items.get(buildWorkBoardItemKeyV1(ref))?.task;
+        const item = items.get(buildWorkBoardItemKeyV1(ref));
+        const task = item?.task;
         const handover = task?.savedTaskHandover;
-        return task && handover?.leadSessionId === sessionId ? [{ task, expectedVersion: handover.expectedVersion }] : [];
+        return item && task && handover?.leadSessionId === sessionId ? [{ task, title: item.title, expectedVersion: handover.expectedVersion }] : [];
     });
 }
 
@@ -183,6 +184,7 @@ export function readSavedTaskHandoverSelections(
 /** The saved job this chat leads, as its Task says it now. */
 export type WorkSpendingJob = Readonly<{
     address: TaskResourceAddressV1;
+    title: string;
     /** Only the job's owner may change its limit. */
     mine: boolean;
     limit: WorkSpendingLimitV1 | null;
@@ -196,12 +198,13 @@ export type WorkSpendingJob = Readonly<{
 export function readWorkSpendingJob(taskItems: PresentedSessionTaskItems | null | undefined): WorkSpendingJob | null | undefined {
     if (!taskItems) return undefined;
     const jobs = readLedJobs(taskItems);
-    const task = (jobs.find(({ task }) => task.workSpendingLimit) ?? jobs[0])?.task;
-    if (!task) return taskItems.items.complete ? null : undefined;
+    const led = jobs.find(({ task }) => task.workSpendingLimit) ?? jobs[0];
+    if (!led) return taskItems.items.complete ? null : undefined;
+    const { task, title } = led;
     // Work saved as a single Task has nothing beneath it that a limit could hold back.
     if (!task.group) return undefined;
     const reachedAt = task.workSpendingLimitReachedAt;
-    return { address: task.address, mine: task.address.ownerAccountId === taskItems.scope.accountId, limit: task.workSpendingLimit ?? null, reached: reachedAt !== undefined,
+    return { address: task.address, title, mine: task.address.ownerAccountId === taskItems.scope.accountId, limit: task.workSpendingLimit ?? null, reached: reachedAt !== undefined,
         held: reachedAt !== undefined && task.hold?.at === reachedAt };
 }
 

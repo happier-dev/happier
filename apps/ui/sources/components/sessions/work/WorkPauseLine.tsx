@@ -108,7 +108,8 @@ export function useWorkHold(lifetime: ServerAccountScopeLifetime | null | undefi
     };
 }
 
-function WorkNoticeRetry({ id, retry, busy }: Readonly<{ id: string; retry: NoticeRetry; busy: boolean }>) {
+/** The work was allowed, yet its lead doesn't know: what kept the message away, and another try with the same one. */
+export function WorkNoticeRetry({ id, retry, busy }: Readonly<{ id: string; retry: NoticeRetry; busy: boolean }>) {
     const { name } = useLeadAgent(retry.sessionId, retry.serverId);
     return <View style={[styles.why, styles.notice]}>
         <Text variant="meta" style={styles.text} accessibilityRole="alert">
