@@ -59,10 +59,17 @@ case "$*" in *MemAvailable*|*memory.max*) echo 64 ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
   mkdirSync(join(base, 'worker-bin'));
   writeFileSync(join(base, 'worker-bin/hostname'), '#!/bin/sh\necho worker\n', { mode: 0o755 });
+  // The worker's load. A busy host of the tests would get no run at all.
+  writeFileSync(join(base, 'worker-bin/cut'), `#!/bin/sh
+case "$*" in *loadavg*) echo 1 ;; *) PATH="\${PATH#*:}"; exec cut "$@" ;; esac
+`, { mode: 0o755 });
   // The outer worker owns its scratch. This checkout launches independent test runs.
   // NODE_OPTIONS: the test runner's own source loader doesn't know the packages of this small repository.
-  const { CI, NODE_OPTIONS, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, HAPPIER_STACK_TEST_ISOLATED_ROOT, ...env } = process.env;
+  const { CI, NODE_OPTIONS, GOMEMLIMIT, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, HAPPIER_STACK_TEST_ISOLATED_ROOT, ...env } = process.env;
   env.PATH = `${join(base, 'bin')}:${env.PATH}`;
+  // In the real home are the marks of the runs that just started on this computer; they count as used memory.
+  env.HOME = join(base, 'home');
+  mkdirSync(env.HOME);
   const args = [join(repo, 'apps/stack/bin/hstack-exec')];
   return {
     base, repo, worker, write, env, launcher: args[0],
