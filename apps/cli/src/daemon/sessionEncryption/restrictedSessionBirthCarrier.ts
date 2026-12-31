@@ -4,6 +4,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
+import type { DiscussionSealedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { ExternalActionRequesterInvocationV1, RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
@@ -22,6 +23,8 @@ type OpenedRestrictedSessionStart = Readonly<{
   guestWorkKey?: string;
   startValues?: RestrictedSessionStartValuesV1 | undefined;
   invocation?: ExternalActionRequesterInvocationV1 | undefined;
+  /** The place in a Discussion the person's device reserved for this Session. */
+  discussion?: Readonly<{ participant: unknown; launch: DiscussionSealedParticipantLaunchV1 }> | undefined;
   /** This computer started the Session itself, as a step of an encrypted guest's Run it holds the key of. */
   workflowStep?: Readonly<WorkflowStepOrigin & {
     recipientFingerprint: string;

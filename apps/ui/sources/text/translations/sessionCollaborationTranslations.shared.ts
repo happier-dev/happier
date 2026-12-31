@@ -37,6 +37,10 @@ participants: { title: "Participants", loading: "Checking who’s here…", here
         participantReturnFailed: ({ participant }: { participant: string }) => `The reply from ${participant} could not be posted.`,
         participantHeld: ({ participant }: { participant: string }) => `${participant} is on hold. Requests from another account aren’t available yet.`,
         participantPending: ({ participant }: { participant: string }) => `Your request is waiting to reach ${participant}.`,
+        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} can’t read this discussion. It runs on another person’s computer and has no key for it. Invite a new agent on that computer here and ask that one.`,
+        participantNeedsNewDiscussion: 'This discussion can’t go to another person’s computer, because its key can’t be checked on this device. Start a new discussion and ask there.',
+        participantComputerTitle: ({ name, computer }: { name: string; computer: string }) => `${name} runs on ${computer}`,
+        participantComputerBody: ({ name }: { name: string }) => `That is another person’s computer. It gets this discussion, and what people write in it later, until you remove ${name}.`,
 
         title: 'Discussions', newDiscussion: 'New discussion', create: 'Start discussion',
         titlePlaceholder: 'Discussion title', messagePlaceholder: 'Write to everyone here…',

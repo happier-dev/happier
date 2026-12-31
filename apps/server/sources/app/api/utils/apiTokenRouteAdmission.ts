@@ -54,6 +54,7 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_EXE
 import { readMachineIdsMadeForOneRunInTx } from "@/app/machines/machineAccess";
 import { isWorkflowRunHeldByMachine, workflowRunHeldByMachineWhere } from "@/app/workflows/workflowRunHeldByMachine";
 import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
+import { SessionMessageReplyProgressV1Schema } from "@happier-dev/protocol/sessions/messages/sessionMessageReplyV1";
 import { isCurrentSessionInputMachineTargetInTx, readPlacedWorkflowInputInvocation, readRetainedSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSessionRuntimeCallV1,
     readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -303,17 +304,21 @@ export async function admitRestrictedMachineActionRoute(
         installationId, ...(binding.startSavedSecrets || binding.startConnectedAccounts ? { apiTokenStart: binding } : {}) };
 }
 
-/** The signed start binds placement. The retained input binds the invocation within the Run. */
+/** The signed start binds placement. The retained input binds the invocation within the Run, or the Discussion that asked this Session. */
 async function admitEnrolledStepInput(tx: Tx, binding: VerifiedExternalActionExecutionRequest["binding"], placement: SessionInputMachineTargetV1,
     localId: unknown, readsReply: boolean): Promise<boolean | "reply-unavailable"> {
     const step = binding.enrolledWorkflowRunStep;
-    if (!step || typeof localId !== "string") return false;
-    if (!readPressedWorkflowStepRecordId(step.runId, step.creationKey)) return false;
-    if (!step.pressed && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: step.runId,
+    if (typeof localId !== "string" || !step && !readsReply) return false;
+    if (step && !readPressedWorkflowStepRecordId(step.runId, step.creationKey)) return false;
+    if (step && !step.pressed && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: step.runId,
         machineId: binding.machineId }, tx)) return false;
     const address = { where: { sessionId_localId: { sessionId: placement.sessionId, localId } },
         select: { replyProgress: true, inputAdmissionReceipt: true } };
     const input = await tx.sessionPendingMessage.findUnique(address) ?? await tx.sessionMessage.findUnique(address);
+    if (!step) {
+        const progress = SessionMessageReplyProgressV1Schema.safeParse(input?.replyProgress).data;
+        return progress?.discussion?.participantSessionId === placement.sessionId && !progress.workflow;
+    }
     if (!input) return readsReply ? "reply-unavailable" : true;
     return readPlacedWorkflowInputInvocation(input, step.runId, placement) !== undefined;
 }

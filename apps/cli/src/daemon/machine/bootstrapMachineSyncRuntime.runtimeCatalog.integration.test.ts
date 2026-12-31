@@ -1113,6 +1113,15 @@ describe('bootstrapMachineSyncRuntime', () => {
                             await followChanged(hint);
                             expect(scopedFollowReads).toHaveLength(2);
                             expect(scopedDispatches).toHaveLength(1);
+
+                            // Full access came back, but no App has brought their sign-in again: the kept start still serves this Session.
+                            requesterMachineAccess = true;
+                            for (const [index, state] of (['unavailable', 'retired'] as const).entries()) {
+                                requesterState = state;
+                                await followChanged(hint);
+                                expect(scopedFollowReads, state).toHaveLength(3 + index);
+                                expect(scopedDispatches, state).toHaveLength(2 + index);
+                            }
                             return;
                         }
                         if (daemonAttempt === 0) {

@@ -519,10 +519,14 @@ describe('commitDaemonLaunchSession', () => {
         const copies = fixture.startsWith('copy of');
         const sourceId = 'source-session';
         const sourceKey = new Uint8Array(randomBytes(32));
+        // This start also answers in one Discussion: the Home learns its place, only the Session's own process gets the key.
+        const discussion = startSecret && { participant: { discussionId: 'their-discussion', participantSlotId: 'reviewer-slot' },
+          launch: { kind: 'sealed' as const, agentIdentity: { pluginId: 'happier.agent.claude', localId: 'claude' }, launch: encodeBase64(randomBytes(32)), tag: `${'a'.repeat(42)}A` },
+          held: { discussionId: 'their-discussion', dataKey: encodeBase64(randomBytes(32)) } };
         const startValues = copies ? { recap: { copies: { sessionId: sourceId, upToSeqInclusive: 2,
           sessionKeyDigest: fixture === 'copy of a conversation its start doesn\u2019t belong to' ? 'c'.repeat(64) : digestScopedSessionKey(sourceId, sourceKey) } } } : startSecret ? { roles: { changes: { status: 'ready' as const, overrides: {} }, leftOut: [], own: { status: 'ready' as const, entries: [{ roleId: 'helper',
           role: { name: 'Helper', instructions: [{ kind: 'inline' as const, id: 'intro', scope: 'session' as const, text: 'private-role-text' }], runsAs: { kind: 'session' as const },
-            workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true } }] } }, secretEnvironmentNames: Object.keys(startSecret), skills: chosenSkills, skillsIncomplete: true as const, project: true as const } : undefined;
+            workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true } }] } }, secretEnvironmentNames: Object.keys(startSecret), skills: chosenSkills, skillsIncomplete: true as const, project: true as const, discussion: discussion!.held } : undefined;
         // The person's own Project in the folder: the start says that it comes, a grant of its own carries it.
         const projectWorkspace = { serverId: homeId, id: 'later-project', machineId, rootPath: '/late-project', createdAtMs: 1 };
         const workspaceRef = { kind: 'workspace-ref' as const, serverId: projectWorkspace.serverId, id: projectWorkspace.id };
@@ -636,7 +640,8 @@ describe('commitDaemonLaunchSession', () => {
             ...await loadInstallationKeysV1({ installationPublicKey: installed.installationEd25519Pk, installationXWingPublicKey: installed.installationXWingPk }), randomBytes,
           });
           authorization = { ...authorization, requesterAccountContext };
-          retainRestrictedSessionBirthCarrier(authorization, { birth, startValues });
+          retainRestrictedSessionBirthCarrier(authorization, { birth, startValues,
+            ...(discussion ? { discussion: { participant: discussion.participant, launch: discussion.launch } } : {}) });
           const sealSessionKey = async (key: Uint8Array) => {
             const sealed = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey: key, binding: paired,
               expected: pairedRecipient, accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes });
@@ -687,7 +692,9 @@ describe('commitDaemonLaunchSession', () => {
           if (path === '/v1/sessions') {
             order.push('birth');
             expect(body).toMatchObject({ encryptionMode: mode, metadataLayoutVersion: 1,
-              ...(encryptedBirth ? { ...encryptedBirth, preparedFinalSessionId: sessionId } : {}) });
+              ...(encryptedBirth ? { ...encryptedBirth, preparedFinalSessionId: sessionId } : {}),
+              ...(discussion ? { originKind: 'discussion', discussionParticipant: discussion.participant, discussionParticipantLaunch: discussion.launch } : { originKind: 'none' }) });
+            if (discussion) expect(JSON.stringify(body)).not.toContain(discussion.held.dataKey);
             if (fixture === 'pending content root') {
               return { status: 409, data: { error: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } };
             }
@@ -1073,6 +1080,7 @@ describe('commitDaemonLaunchSession', () => {
               spawnActionContext: { externalActionExecutionAuthorization: authorization } } })?.role).toEqual(startRole);
             // The Session process reads its queue with what the launch handed it. Without that it sees no waiting message.
             const runtime = result.session.attachPayload.restrictedSessionRuntime;
+            expect(runtime?.discussion).toEqual(discussion?.held);
             const readSession = (sessionDetailProof?: Readonly<Record<string, string>>) => fetchSessionById({ token, sessionId,
               serverUrl: 'http://home.test', reason: 'startup-drain', sessionDetailProof, projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION });
             expect(await readSession(runtime?.detailProof)).toMatchObject({ id: sessionId });

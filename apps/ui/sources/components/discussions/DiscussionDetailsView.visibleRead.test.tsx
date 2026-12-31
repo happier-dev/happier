@@ -16,7 +16,8 @@ import { attachSessionHumanPresenceSocket } from '@/sync/domains/session/humanPr
 
 import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import type { DiscussionRepositoryClient } from '@/sync/ops/discussions/discussionRepository';
@@ -262,6 +263,38 @@ describe('DiscussionDetailsView visible read', () => {
         expect(screen.findHostByTestId('session-discussion-message-content-message-2')).not.toBeNull();
         expect(screen.findHostByTestId(`session-discussion-participant-held-message-2-${participantSessionId}`)).toBeNull();
         expect(sourceSessionReads).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { name: 'a computer that keeps no sign-in of theirs', accessClass: 'restricted' as const, encryptionMode: 'e2ee' as const, unreadable: true },
+        { name: 'a computer that keeps no sign-in of theirs, for Anna\'s own Session', accessClass: 'restricted' as const, encryptionMode: 'e2ee' as const, own: false, unreadable: false },
+        { name: 'a computer with Full access', accessClass: 'full' as const, encryptionMode: 'e2ee' as const, unreadable: false },
+        { name: 'a Discussion that isn\'t encrypted', accessClass: 'restricted' as const, encryptionMode: 'plain' as const, unreadable: false },
+    ])('says whether a Session invited later can read the Discussion on $name (can\'t: $unreadable)', async ({ accessClass, encryptionMode, own = true, unreadable }) => {
+        const participantSessionId = 'invitedlater';
+        const asked = { ...message(1, true), authorAccountId: 'viewer', localId: 'asked', participantDeliveryV1: [{ participantSessionId, disposition: 'pending' as const }] };
+        installNetwork(() => [asked]);
+        network.client!.participants = async () => ({ kind: 'succeeded', value: DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion-a',
+            ownerAccountId: 'viewer', access: 'owner', grants: [], participants: [{ participant: { kind: 'session', sessionId: participantSessionId },
+                answerPolicy: 'when_mentioned', createdAt: 1 }] }) });
+        const opened = { ...summary(1), encryptionMode, participantSessionIds: [participantSessionId] };
+        network.client!.get = async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussion: opened } });
+        network.client!.list = async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussions: [opened], nextCursor: null, incomplete: false } });
+        const session = createSessionFixture({ id: participantSessionId, serverId: address.serverId, metadata: { path: '/repo', host: 'anna', machineId: 'anna-computer' },
+            access: createSessionAccessFixture(own ? 'owner' : 'edit'), ...(own ? {} : { owner: 'anna' }) });
+        const machine = createMachineFixture({ id: 'anna-computer', isShared: true, accessClass,
+            access: { role: 'operator', custodian: { accountId: 'anna', profile: null }, resourceMode: 'e2ee', accessState: 'ready' } });
+        getStorage().setState(state => ({ sessions: { [session.id]: session },
+            machineListByServerId: { ...state.machineListByServerId, [address.serverId]: [machine] } }));
+        const screen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
+        const notice = () => screen.findHostByTestId(`session-discussion-participant-pending-${asked.id}-${participantSessionId}`)?.children.join('') ?? '';
+        const [, reason] = t('session.collaboration.discussion.participantWithoutKey', { participant: '|' }).split('|') as [string, string];
+        await vi.waitFor(() => expect(notice()).not.toBe(''));
+        if (unreadable) await vi.waitFor(() => expect(notice()).toContain(reason));
+        else {
+            await flushHookEffects();
+            expect(notice()).not.toContain(reason);
+        }
     });
 
     it('shows an unaccepted ask and retries its committed identity', async () => {

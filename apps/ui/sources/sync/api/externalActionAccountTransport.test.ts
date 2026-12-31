@@ -76,6 +76,7 @@ import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurren
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1, projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
@@ -2213,7 +2214,9 @@ describe('captured Account Action response decoding', () => {
     });
 
     // The own connected account case must observe the cold bundled declaration before the helper case loads it.
-    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'Team pick whose source needs a new sign-in', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'borrowed Pool Session', 'borrowed default Pool Session', 'borrowed Pool Session, own Restricted computer', 'borrowed default Pool Session, own Restricted computer', 'Direct-only Pool Session', 'personal Pool Session', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth', 'first start with a helper account', 'first start without a helper account', 'first start forbidding an alternate helper', 'first start with Ask First for helpers', 'start with no directory'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'a Discussion', 'a Discussion with a Team account', 'a Discussion with the key of another one', 'a Discussion from before its id was sealed', 'Team pick', 'Team pick whose source needs a new sign-in', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'borrowed Pool Session', 'borrowed default Pool Session', 'borrowed Pool Session, own Restricted computer', 'borrowed default Pool Session, own Restricted computer', 'Direct-only Pool Session', 'personal Pool Session', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth', 'first start with a helper account', 'first start without a helper account', 'first start forbidding an alternate helper', 'first start with Ask First for helpers', 'start with no directory'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+        const reviewer = caller.startsWith('a Discussion') ? { discussionId: 'their-discussion', participantSlotId: 'reviewer-slot' } : undefined;
+        const refusedReviewer = caller === 'a Discussion with the key of another one' || caller === 'a Discussion from before its id was sealed';
         const helperLoan = caller === 'first start with a helper account';
         const helperForbidden = caller === 'first start forbidding an alternate helper';
         const helperAskFirst = caller === 'first start with Ask First for helpers';
@@ -2240,7 +2243,8 @@ describe('captured Account Action response decoding', () => {
         const personalPool = caller === 'personal Pool Session';
         const teamModel = caller === 'Team model' || caller === 'Team model, unfinished Account upgrade' || unopenedModel || directOnlyPool ? 'direct' as const : caller === 'brokered Team model' || borrowedPool ? 'brokered' as const : null;
         const teamSourceNeedsSignIn = caller === 'Team pick whose source needs a new sign-in';
-        const teamPick = caller === 'Team pick' || teamSourceNeedsSignIn || caller === 'refused Team pick' || caller === 'lost Team pick reply' || teamModel !== null;
+        const reviewerTeam = caller === 'a Discussion with a Team account';
+        const teamPick = caller === 'Team pick' || reviewerTeam || teamSourceNeedsSignIn || caller === 'refused Team pick' || caller === 'lost Team pick reply' || teamModel !== null;
         const refusedSignIn = caller === 'refused sign-in for the Machine';
         const otherMoved = caller === 'another Session than the moved one';
         const lostMoveReply = caller === 'Full managed move with a lost reply';
@@ -2331,7 +2335,7 @@ describe('captured Account Action response decoding', () => {
             return { body: { v: 1, token: 'home-restricted-birth', binding: { ...root, machineId, installationId,
                 custodianAccountId: recipient.accountId, accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection,
                 ...(foreground || ownPoolComputer ? { restrictedTarget: true as const } : {}),
-                ...(teamPick || refusedSignIn || fullAccess || caller === 'own connected account' ? { sealsRequesterSignIn: true as const } : {}),
+                ...(teamPick && !reviewer || refusedSignIn || fullAccess || caller === 'own connected account' ? { sealsRequesterSignIn: true as const } : {}),
                 ...(moves ? { movesSession: { sessionId: otherMoved ? 'another-session' : sessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 7 } } : {}),
                 machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
                 installationRecipient: { installationId, installationPublicKey, installationXWingPublicKey,
@@ -2378,6 +2382,26 @@ describe('captured Account Action response decoding', () => {
         if (project) project.rows.setups[0]!.value = { executionSettings: await answerProjectServicePlacement(requesterSecret, 'saved') };
         const ownGitName = { name: 'Guest Person', email: 'guest@example.test' };
         const movedKey = new Uint8Array(32).fill(77);
+        const discussionKey = new Uint8Array(32).fill(78);
+        if (reviewer) {
+            const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+            const { DiscussionMessageV1Schema, DiscussionSummaryV1Schema } = await import('@happier-dev/protocol/discussions/models');
+            const { createDiscussionStoredContentCodec } = await import('./discussions/discussionActions');
+            const codec = createDiscussionStoredContentCodec({ mode: 'e2ee', dataKey: discussionKey, dataEncryptionKey: null });
+            const { discussionId: _discussionId, content: _content, mentionedAccountIds: _mentions, ...latestMessage } = DiscussionMessageV1Schema.parse({
+                id: 'question', discussionId: reviewer.discussionId, localId: 'question', seq: 1, authorAccountId: captured.accountId,
+                accountActor: { v: 1, accountId: captured.accountId, profile: null }, producerV1: null,
+                content: await codec.seal({ v: 1, parts: [{ t: 'text', text: 'Please review.' }] }), mentionedAccountIds: [], createdAt: 1 });
+            homes.answer(serverId, `/v1/discussions/${reviewer.discussionId}`, { body: { discussion: DiscussionSummaryV1Schema.parse({
+                id: reviewer.discussionId, ownerAccountId: captured.accountId, encryptionMode: 'e2ee', anchor: null, access: 'owner', keyReadiness: true,
+                dataEncryptionKey: encodeBase64(await sealOwnResourceDataKeyEnvelopeV1({ purpose: 'discussion', contentRoot: deriveAccountContentRootV2(requesterSecret),
+                    dataKey: discussionKey, randomBytes: getRandomBytes }), 'base64'), creationLocalId: 'create',
+                titleContent: await codec.seal({ v: 1, title: 'Review', ...(caller === 'a Discussion from before its id was sealed' ? {}
+                    : { discussionId: refusedReviewer ? 'another-discussion' : reviewer.discussionId }) }),
+                latestMessage, messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [captured.accountId], archivedAt: null,
+                capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+            }) } });
+        }
         let reviewedFirstInput: unknown;
         let foregroundPayload: { serialized: string; setup: unknown; prompts: unknown; input: unknown } | undefined;
         let sessionDataKey: Uint8Array | undefined;
@@ -2426,6 +2450,9 @@ describe('captured Account Action response decoding', () => {
                 expect(opened.startValues?.recap).toEqual({ maxSeedChars: 9000 });
             }
             expect(opened.startValues?.gitIdentity).toEqual(ownAccount ? ownGitName : undefined);
+            // That computer gets the key of the Discussion the Session answers in. The Home sees neither.
+            expect(opened.startValues?.discussion).toEqual(reviewer ? { discussionId: reviewer.discussionId, dataKey: encodeBase64(discussionKey, 'base64') } : undefined);
+            expect(JSON.stringify(body)).not.toContain(encodeBase64(discussionKey, 'base64'));
             // Their Agent there follows their own Off and Ask choices from its first turn. Unread ones don't stop the start.
             if (ownAccount) expect(opened.invocation).toMatchObject({ requesterPolicy: { actionChoices: { settingsVersion: 7, settings: { actions: {
                 'session.archive': { disabledSurfaces: ['agent'] }, 'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } } } });
@@ -2433,7 +2460,7 @@ describe('captured Account Action response decoding', () => {
             // A list this device couldn't read is named as unread.
             expect(opened.startValues?.mcp).toEqual(composer ? { servers: [fullAccess ? { ...toolServer, entry: toolServerEntry } : toolServer] } : { servers: [], unreadable: true });
             // Full access on both sides brings the sign-in made for that Machine in the same box; any other start says nothing of it.
-            expect(opened.restrictedSessionBirth.credentials).toEqual(teamPick || fullAccess || caller === 'own connected account'
+            expect(opened.restrictedSessionBirth.credentials).toEqual(teamPick && !reviewer || fullAccess || caller === 'own connected account'
                 ? { token: createOtherComputerSignInTokenForTests(binding.accountId, machineId), accountXWingPublicKey: expect.any(String) } : undefined);
             expect(JSON.stringify(opened)).not.toContain(captured!.credentials.token);
             rolesInBox = opened.startValues?.roles;
@@ -2811,9 +2838,14 @@ describe('captured Account Action response decoding', () => {
                         : { body: { session: { id: sessionId, dataEncryptionKey: otherOwnerWrap } } },
                 });
             }
+            const reviewerLaunch = projectDiscussionModelParticipantLaunchV1(SessionSpawnNewInputV2Schema.parse({ executionTarget: { serverId, machineId },
+                agentTarget: { kind: 'agent', identity: agents.codex }, directory: { kind: 'path', path: '/tmp' } }));
+            const salt = createDiscussionParticipantLaunchSaltV1();
             const executeStart = (beforeDispatch: boolean) => executeOriginalAccountMachineAction({
                 account: captured, actionId: root.actionId, requestId: root.requestId,
                 authority: 'present_user', machineId, restrictedSpawnBeforeActionSelection: beforeRules, signal: cancellation.signal,
+                ...(reviewer ? { reservedDiscussionParticipantLaunch: { launch: reviewerLaunch, salt, reserved: { kind: 'sealed' as const,
+                    agentIdentity: agents.codex, launch: 'sealed-launch', tag: discussionParticipantLaunchTagV1(reviewerLaunch, salt) } } } : {}),
                 ...(recoveringStart ? { recoverScopedSessionStart: { attempt, beforeDispatch, readCommittedSession } } : {}),
                 ...(foreground ? { foregroundCreationSetup } : {}),
                 ...(moves ? { movesSession: { sessionId, sourceMachineId: 'machine-own', dataKey: movedKey, recap: { maxSeedChars: 9000 }, leave: async () => 0, onSecretsSent } } : {}),
@@ -2837,8 +2869,15 @@ describe('captured Account Action response decoding', () => {
                         : teamPick ? { connectedServices, teamCredentialBindings } : {}),
                     ...(ownAccount ? { connectedServices: personalPool ? ownCodexPool('pool') : ownCodex.selection } : {}),
                 })), ...(composer ? { observeSessionCommit: true } : {}),
+                    ...(reviewer ? { discussionParticipant: reviewer } : {}),
                     ...(missingDirectory ? { directory: undefined } : {}) } });
             const result = executeStart(false);
+            if (refusedReviewer) {
+                await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'discussion_participant_launch_unavailable',
+                    error: t('session.collaboration.discussion.participantNeedsNewDiscussion'), effectAttempted: false });
+                expect(homes.requestsFor(actionPath)).toHaveLength(0);
+                return;
+            }
             if (missingDirectory) {
                 await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
                 expect(homes.requestsFor(actionPath)).toHaveLength(0);
@@ -3020,11 +3059,11 @@ describe('captured Account Action response decoding', () => {
                 expect(reviewedFirstInput).not.toMatchObject({ invocation: { actionRequestAttributionV1: expect.anything() } });
             }
             // All Roles come with that sign-in; without it only the chosen one. What couldn't be read is named, and doesn't stop the start.
-            expect(rolesInBox).toEqual(teamPick || fullAccess || caller === 'own connected account' || startRole ? { own: { status: 'ready', entries: [] }, leftOut: [],
+            expect(rolesInBox).toEqual(teamPick && !reviewer || fullAccess || caller === 'own connected account' || startRole ? { own: { status: 'ready', entries: [] }, leftOut: [],
                 changes: ownAccount ? { status: 'ready', overrides: startRole === 'planner' ? {} : { reviewer: changedReviewer } } : { status: 'unavailable' } } : undefined);
             // A brokered model is reached with the person's sign-in: no Team key is opened or sent for it.
             expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn || otherMoved ? [] : unopenedModel || teamSourceNeedsSignIn ? ['pick', 'open']
-                : caller === 'Team pick' || teamModel === 'direct' ? ['pick', 'open', 'set']
+                : caller === 'Team pick' || reviewerTeam || teamModel === 'direct' ? ['pick', 'open', 'set']
                 : caller === 'brokered Team model' || borrowedPool ? ['pick', 'set']
                 : teamPick ? ['pick'] : ['set']);
         } finally { installHomeGovernanceBoundaries(homes); }

@@ -760,11 +760,12 @@ describe('Second opinion source admission (SQLite)', () => {
     });
     it.each([
         { mode: 'e2ee', place: 'colleague', caller: 'ui', refused: true }, { mode: 'e2ee', place: 'colleague', caller: 'agent', refused: true },
+        { mode: 'e2ee', place: 'colleague', caller: 'ui', refused: true, askedInApp: true },
         { mode: 'e2ee', place: 'own', caller: 'ui', refused: false }, { mode: 'e2ee', place: 'own', caller: 'agent', refused: false },
         { mode: 'plain', place: 'colleague', caller: 'ui', refused: false }, { mode: 'plain', place: 'colleague', caller: 'agent', refused: false },
         { mode: 'plain', place: 'colleague', caller: 'ui', refused: false, lost: 'access_denied' }, { mode: 'plain', place: 'colleague', caller: 'agent', refused: false, lost: 'access_denied' },
         { mode: 'plain', place: 'own', caller: 'ui', refused: false, lost: 'machine_unavailable' }, { mode: 'e2ee', place: 'own', caller: 'agent', refused: false, lost: 'machine_unavailable' },
-    ] as const)('says before the Ask whether a new reviewer can start on the chosen computer ($mode Account, $place computer, asked by $caller, then lost: $lost)', async row => {
+    ] as const)('says before the Ask whether a new reviewer can start on the chosen computer ($mode Account, $place computer, asked by $caller, in the App: $askedInApp, then lost: $lost)', async row => {
         const { mode, place, caller, refused } = row;
         const { owner, reader, source, answer } = await fixture();
         if (mode === 'e2ee') await createRotatedE2eeAccount({ existingAccountId: owner.id });
@@ -786,6 +787,7 @@ describe('Second opinion source admission (SQLite)', () => {
         const executor = createActionExecutor({
             discussionAction: async ({ actionId, input }) => {
                 if (actionId === 'discussion.second_opinion.start') return previewDiscussionSecondOpinion({ actorAccountId: owner.id, authentication,
+                    ...('askedInApp' in row ? { askedInApp: true } : {}),
                     request: projectDiscussionSecondOpinionPreviewInputV1(DiscussionSecondOpinionStartInputV1Schema.parse(input)) });
                 mutations.push(actionId);
                 return { ok: false, errorCode: 'unavailable', error: 'unavailable' };
@@ -825,6 +827,22 @@ describe('Second opinion source admission (SQLite)', () => {
                 .toMatchObject({ ok: true, result: { status: 'pending', stage: 'grant', errorCode: row.lost, grantedAccountIds: [] } });
             expect(mutations).toEqual([]);
             expect(await db.discussion.count({ where: { ownerAccountId: owner.id } })).toBe(0);
+            return;
+        }
+        if ('askedInApp' in row) {
+            // The person's App can start one reviewer there with this Discussion's key. Several still need their sign-in.
+            const alone = { ...request, reviewers: request.reviewers.slice(0, 1) };
+            const previewedAlone = await executor.execute('discussion.second_opinion.start', alone, context);
+            if (!previewedAlone.ok) throw new Error(previewedAlone.errorCode);
+            const shownAlone = DiscussionSecondOpinionStartResultV1Schema.parse(previewedAlone.result);
+            if (shownAlone.status !== 'preview') throw new Error('Expected the preview');
+            expect(shownAlone.preview.reviewers).toMatchObject([{ disclosure: { ok: true } }]);
+            await executor.execute('discussion.second_opinion.start', { ...alone, intent: 'ask', confirmedPreview: shownAlone.preview }, context);
+            expect(mutations).toEqual(['discussion.create']);
+            // An Account that has not finished its encryption setup has no such start.
+            await db.account.update({ where: { id: owner.id }, data: { accountScopedWriteV2At: null, pqSigningPublicKey: null } });
+            expect(await executor.execute('discussion.second_opinion.start', alone, context)).toMatchObject({ ok: true,
+                result: { preview: { reviewers: [{ disclosure: { ok: false, reason: 'destination_runtime_not_allowed' } }] } } });
             return;
         }
         const asked = await executor.execute('discussion.second_opinion.start', one, context);

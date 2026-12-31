@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import type { z } from 'zod';
@@ -12,18 +14,20 @@ import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/exter
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
+import { signMachineInstallationProof } from '@happier-dev/protocol';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { DISCUSSION_AGENT_POST_EVENT_V1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1,
     sealRestrictedSpawnSessionDataKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SessionFollowObserveInactiveResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from '@happier-dev/protocol/sessions/runtime/activity/transport';
@@ -32,8 +36,9 @@ import { accessKeysRoutes } from '@/app/api/routes/accessKeys/accessKeysRoutes';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccountSignInRoutes';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
-import { registerSessionFollowSourceRoutes } from '@/app/api/routes/session/registerSessionFollowSourceRoutes';
-import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
+import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
+import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
+import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
 import { startSocket } from '@/app/api/socket';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
@@ -45,7 +50,7 @@ import { auth } from '@/app/auth/auth';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
-import { createSessionInputReplyProgressInTx } from '@/app/session/messages/sessionMessageReply';
+import { createSessionInputReplyProgressInTx, projectSessionInputRepliesFromTurnInTx } from '@/app/session/messages/sessionMessageReply';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
@@ -57,6 +62,23 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { inviteDiscussionParticipant, listDiscussionParticipantsInTx } from './accessService';
 import { createDiscussion, postDiscussionMessage } from './mutations';
 import { sealFixtureDiscussionParticipantLaunch } from './participantLaunch.testkit';
+import { createDiscussionFollowInputIntake } from '../../../../cli/src/agent/runtime/session/follow/discussionFollowInput';
+import { createMachineSocketTransport } from '../../../../cli/src/api/machine/connection/createMachineSocketTransport';
+import { enqueueSessionPendingByMachineOnSocket } from '../../../../cli/src/api/machine/enqueueSessionPendingByMachine';
+import { publishMachineOperationProtocolCapabilitiesOnSocket } from '../../../../cli/src/api/machine/publishMachineOperationProtocolCapabilities';
+import { addRestrictedSessionRuntimeCallProof } from '../../../../cli/src/api/session/client/transport/restrictedSessionRuntimeCallProof';
+import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
+import { configuration } from '../../../../cli/src/configuration';
+import { openScopedDiscussionReceiver, readScopedSessionFollowObservations } from '../../../../cli/src/daemon/agentRuntime/createScopedSessionFollowTransport';
+import { readInstallationIdentityIfExistsSync } from '../../../../cli/src/daemon/identity/store';
+import { ensureLocalMachineId, updateMachineRegistration } from '../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
+import { writeSessionMarker } from '../../../../cli/src/daemon/sessionRegistry';
+import { legacyPidSessionTrackingKey } from '../../../../cli/src/daemon/sessions/sessionTrackingKey';
+import { withConfiguredDaemonTestHome } from '../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { createDiscussionActionDeps } from '../../../../cli/src/discussions/discussionActionDeps';
+import { createSignedSessionDiscussionAnswers } from '../../../../cli/src/discussions/signedSessionDiscussionAnswers';
+import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '../../../../cli/src/features/serverFeaturesClient';
+import { openSessionStoredContent, sealSessionStoredContent } from '../../../../cli/src/session/transport/encryption/sessionEncryptionContext';
 
 // The person owns the Session and the Discussions. The computer that runs the Session belongs to a colleague.
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -72,17 +94,19 @@ const plainWrites: Writes = {
     newDiscussion: async title => ({ titleContent: { t: 'plain', v: { v: 1, title } } }),
 };
 /** The Home stores what an encrypted person writes without reading it. */
-const encryptedWrites = (accountId: string): Writes => ({
-    say: text => ({ content: { t: 'encrypted', c: `sealed-${text}` }, requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'B'.repeat(43) } }),
+const encryptedWrites = (accountId: string, dataKey = new Uint8Array(randomBytes(32))): Writes => ({
+    say: (text, asks) => ({ content: sealSessionStoredContent({ mode: 'e2ee', ctx: { encryptionKey: dataKey, encryptionVariant: 'dataKey' }, payload: words(text, asks).v }), requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'B'.repeat(43) } }),
     newDiscussion: async title => {
         const own = await inTx(tx => readAccountSealRecipientInTx(tx, accountId));
         if (own.kind !== 'other') throw new Error('Expected the current key of this Account');
         const envelope = prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient: own.recipient, purpose: 'discussion',
-            dataKey: randomBytes(32), kem: await loadXWingDraft11(), randomBytes });
+            dataKey, kem: await loadXWingDraft11(), randomBytes });
         return { titleContent: { t: 'encrypted', c: `sealed-${title}` }, creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
             dataEncryptionKey: envelope.encryptedDataKey, expectedOwnerContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint };
     },
 });
+const computerRuns = { externalActionExecutionAuthorization: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] },
+    sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } };
 type Emit = (event: string, payload: unknown) => Promise<unknown>;
 
 describe('Discussion posts of a Session on a colleague\'s computer', () => {
@@ -106,8 +130,7 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
                 homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             operationProtocolCapabilitiesRevision: 1,
-            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] },
-                sessionInputAdmission: { protocolVersions: [1, 2] } } } });
+            operationProtocolCapabilities: computerRuns } });
         return { keys, machineId, installationId, signInId: signIn.id };
     }
 
@@ -167,9 +190,9 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
                 request: { creationLocalId: randomUUID(), ...await newDiscussion('New'),
                     firstMessage: { localId: randomUUID(), ...say('First'), mentionedAccountIds: [] } } }),
             /** The person asks this Session in the Discussion. */
-            ask: async (discussionId: string) => {
+            ask: async (discussionId: string, text = 'Question') => {
                 expect(await postDiscussionMessage({ authentication, actorAccountId: personId, discussionId,
-                    request: { localId: randomUUID(), ...say('Question', sessionId), mentionedAccountIds: [], mentionedSessionIds: [sessionId] } } as never)).toMatchObject({ ok: true });
+                    request: { localId: randomUUID(), ...say(text, sessionId), mentionedAccountIds: [], mentionedSessionIds: [sessionId] } } as never)).toMatchObject({ ok: true });
             },
             discussions: () => db.discussion.count({ where: { createdByAccountId: personId } }),
             messages: (discussionId: string) => db.discussionMessage.count({ where: { discussionId } }),
@@ -178,7 +201,8 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
 
     /** The person's App opens a Discussion and keeps a place in it for the Agent it starts next. */
     async function reservePlace(personId: string, homeId: string, machineId: string, contentRoot: Uint8Array, writesSince: Date) {
-        const writes = encryptedWrites(personId);
+        const discussionKey = new Uint8Array(randomBytes(32));
+        const writes = encryptedWrites(personId, discussionKey);
         const created = await createDiscussion({ authentication, actorAccountId: personId, request: { creationLocalId: randomUUID(),
             ...await writes.newDiscussion('Opinion'), firstMessage: { localId: randomUUID(), ...writes.say('Quote'), mentionedAccountIds: [] } } as never });
         if (!created.ok) throw new Error(created.error);
@@ -190,24 +214,37 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
         const reserved = await inviteDiscussionParticipant({ actorAccountId: personId, authentication, discussionId: discussionParticipant.discussionId,
             request: { participant: { kind: 'model', participantSlotId: 'model-reviewer', launch }, answerPolicy: 'when_addressed' } });
         if (!reserved.ok || !reserved.value.modelParticipant) throw new Error('Expected a reserved place');
-        return { originKind: 'discussion', discussionParticipant, discussionParticipantLaunch: reserved.value.modelParticipant.launch };
+        return { discussionKey, birth: { originKind: 'discussion', discussionParticipant, discussionParticipantLaunch: reserved.value.modelParticipant.launch } };
     }
 
-    /** The Session is started, signed and connected as the colleague's computer does it. */
-    async function withColleaguesComputer(start: 'restricted' | 'encrypted, for a Discussion' | 'full, plain person' | 'full, encrypted person' | 'full, by API key', run: (journey: Awaited<ReturnType<typeof agentOf>> & Readonly<{
+    type Journey = Awaited<ReturnType<typeof agentOf>> & Readonly<{
         machineId: string; colleagueId: string; answersIn: string; ownersHeaders: Record<string, string>;
         waitingQuestions: () => Promise<z.infer<typeof SessionFollowObserveInactiveResponseV1Schema>>;
         read: (url: string, headers?: Record<string, string>) => Promise<Readonly<{ status: number; body: any }>>;
         setAccess: (accessClass: 'full' | 'restricted') => Promise<void>; signInThere: () => Promise<string>; connect: () => Promise<void>;
-    }>) => Promise<void>) {
+        colleaguesPrograms: (use: (programs: Readonly<{
+            /** The computer's service finds the waiting questions and puts them into the Session. */
+            bringQuestions: () => Promise<boolean[]>;
+            agentAsks: (actionId: 'discussion.read' | 'discussion.post' | 'discussion.create' | 'discussion.participants.list', input: unknown) => Promise<unknown>;
+            /** The Agent ends its turn with this answer. */
+            finishTurn: (answer: string) => Promise<void>;
+            openInput: () => Promise<string>;
+            /** What the person reads on another of their devices. */
+            openDiscussion: (discussionId: string) => Promise<string[]>;
+        }>) => Promise<void>) => Promise<void>;
+    }>;
+
+    /** The Session is started, signed and connected as the colleague's computer does it. */
+    async function withColleaguesComputer(start: 'restricted' | 'encrypted, for a Discussion' | 'full, plain person' | 'full, encrypted person' | 'full, by API key', run: (journey: Journey) => Promise<void>) {
         const colleague = await db.account.create({ data: { encryptionMode: 'plain' } });
         const encrypted = start === 'full, encrypted person' || start === 'encrypted, for a Discussion' ? await createRotatedE2eeAccount() : undefined;
         const writesSince = new Date();
         const person = encrypted ? await db.account.update({ where: { id: encrypted.accountId }, data: { accountScopedWriteV2At: writesSince } })
             : await db.account.create({ data: { encryptionMode: 'plain' } });
         const { keys, machineId, installationId, signInId } = await createMachine(colleague.id);
+        const xWingSeed = randomBytes(32);
         if (encrypted) await db.machine.update({ where: { id: machineId },
-            data: { installationXWingPublicKey: Buffer.from((await createXWingDraft11Recipient(randomBytes(32))).publicKey) } });
+            data: { installationXWingPublicKey: Buffer.from((await createXWingDraft11Recipient(xWingSeed)).publicKey) } });
         const setAccess = async (accessClass: 'full' | 'restricted') => {
             expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: colleague.id, machineId,
                 principal: { kind: 'account', accountId: person.id }, level: 'view', accessClass }))).toMatchObject({ kind: 'saved' });
@@ -221,11 +258,12 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
         const received: unknown[] = [];
         registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
             forwardRpc: async request => { received.push(request.callParams); return { ok: false, error: 'kept for the test' } as never; } }) });
-        registerSessionCreateOrLoadRoute(app);
+        featuresRoutes(app);
+        sessionRoutes(app);
+        sessionPendingRoutes(app);
         registerAccountSignInRoutes(app);
         accessKeysRoutes(app);
         registerDiscussionRoutes(app);
-        registerSessionFollowSourceRoutes(app);
         const closeSocket = startSocket(app);
         let runner: ReturnType<typeof connectSocket> | undefined;
         try {
@@ -278,7 +316,7 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
                         dataKey, contentRoot: encrypted.rotatedRoot, randomBytes })), encryptionMode: 'e2ee' }
                     : { sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: { t: 'plain', v: { v: 1 } },
                         dataEncryptionKey: null, encryptionMode: 'plain' }) };
-            if (place) Object.assign(birth, place);
+            if (place) Object.assign(birth, place.birth);
             const born = await app.inject({ method: 'POST', url: '/v1/sessions', payload: birth, headers: {
                 ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${lentSignIn ?? bearer}`,
                 [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ machineId, installationId }), ...(lentSignIn ? {} : signed('POST', '/v1/sessions', birth)) } });
@@ -304,7 +342,7 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
             };
             await connect();
             const agent = await agentOf(person.id, sessionId, () => (event, payload) => runner!.timeout(10_000).emitWithAck(event, payload),
-                encrypted ? encryptedWrites(person.id) : plainWrites);
+                encrypted ? encryptedWrites(person.id, place?.discussionKey) : plainWrites);
             /** What the Session's process asks the Home for, with the proof of its connection. */
             const read = async (url: string, headers: Record<string, string> = { authorization: `Bearer ${bearer}`,
                 ...signed('GET', bindRestrictedSessionSocketSigningPathV1(sessionId)) }) => {
@@ -320,7 +358,86 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
                 expect(answer.statusCode, answer.body).toBe(200);
                 return SessionFollowObserveInactiveResponseV1Schema.parse(answer.json());
             };
-            await run({ ...agent, read, waitingQuestions, ownersHeaders: { authorization: `Bearer ${bearer}` }, answersIn: place?.discussionParticipant.discussionId ?? '', machineId, colleagueId: colleague.id, setAccess, connect, signInThere: () => makeOtherComputerSignIn(app, personBearer, machineId) });
+            /** What the colleague's computer keeps of this start, and its own programs that use it. */
+            const colleaguesPrograms: Journey['colleaguesPrograms'] = use => withConfiguredDaemonTestHome({ prefix: 'session-discussion-scope-',
+                env: { HAPPIER_SERVER_URL: origin, HAPPIER_ACTIVE_SERVER_ID: homeId } }, async () => {
+                await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
+                await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, installationId, createdAt: 1,
+                    publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'),
+                    xWingSeed: xWingSeed.toString('base64url') }), { mode: 0o600 });
+                await ensureLocalMachineId({ accountId: colleague.id, initialMachineId: machineId });
+                await updateMachineRegistration(current => ({ ...current, confirmedByServer: true }));
+                const discussion = place && { discussionId: place.birth.discussionParticipant.discussionId, dataKey: encodeBase64(place.discussionKey) };
+                await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(12_372), pid: 12_372, processStartTimeMs: 1, happySessionId: sessionId,
+                    respawn: { version: 1, directory: '/workspace' }, scopedSessionRequester: { homeServerIdentityId: homeId, start: proof,
+                        attribution: { serverId: homeId, accountId: person.id, machineId, installationId },
+                        ...(encrypted ? { sessionKeyDigest: digestScopedSessionKey(sessionId, dataKey) } : {}), ...(discussion ? { startValues: { discussion } } : {}) } });
+                const { socket, transport } = createMachineSocketTransport({ serverUrl: origin, token: bearer, machineId, installationId,
+                    installationPublicKey: Buffer.from(keys.publicKey).toString('base64url'), env: {},
+                    installationProof: signMachineInstallationProof({ privateKey: keys.secretKey, payload: { version: 1, installationId, machineId, accountId: colleague.id } }) });
+                await transport.connect();
+                try {
+                    await publishMachineOperationProtocolCapabilitiesOnSocket({ socket, machineId, capabilities: computerRuns });
+                    const features = await fetchServerFeaturesSnapshot({ serverUrl: origin, token: bearer });
+                    const signal = new AbortController().signal;
+                    const home = { token: bearer, serverId: homeId, serverHttpBaseUrl: origin };
+                    addRestrictedSessionRuntimeCallProof({ sessionId, serverUrl: origin, token: bearer, proof: signed('GET', bindRestrictedSessionSocketSigningPathV1(sessionId)) });
+                    const signedSession = { sessionId, accountId: person.id, encryptionMode: encrypted ? 'e2ee' as const : 'plain' as const, ...(discussion ? { discussion } : {}) };
+                    const deps = { credentials: { token: bearer, encryption: null }, serverId: homeId, serverHttpBaseUrl: origin, resolveServerFeaturesSnapshot: () => features };
+                    const post = async (publication: object) => DiscussionAgentPublisherResponseV1Schema.parse(await runner!.timeout(10_000)
+                        .emitWithAck(DISCUSSION_AGENT_POST_EVENT_V1, { v: 1, sessionId, ...publication }));
+                    await runWithServerHttpBaseUrl(origin, () => use({
+                        bringQuestions: async () => {
+                            const observed = await readScopedSessionFollowObservations({ destinationSessionId: sessionId, home, machineId, signal });
+                            const scoped = await openScopedDiscussionReceiver({ destinationSessionId: sessionId, home, signal, resolveServerFeaturesSnapshot: () => features,
+                                machineAdmissionTransport: (request, options) => enqueueSessionPendingByMachineOnSocket({ socket, machineId,
+                                    readInstallation: readInstallationIdentityIfExistsSync, request, ...(options ? { options } : {}) }) });
+                            if (!scoped) throw new Error('This computer keeps no start of the Session');
+                            const intake = createDiscussionFollowInputIntake({ credentials: { token: bearer, encryption: null }, scoped, session: {
+                                sessionId, getServerBinding: () => ({ serverId: homeId, serverUrl: origin }), getServerFeaturesSnapshot: () => features,
+                                getMachineAdmissionTransport: () => undefined, runSessionFollowSourceRequest: ({ request }) => request() } });
+                            const brought: boolean[] = [];
+                            for (const observation of observed?.observations ?? []) if ('source' in observation) brought.push(await intake({ observation, signal }));
+                            return brought;
+                        },
+                        agentAsks: (actionId, input) => createDiscussionActionDeps({ ...deps, signedSession,
+                            postAgentMessage: async ({ v: _v, sessionId: _sessionId, ...publication }) => await post(publication) }).discussionAction!({ actionId, input,
+                            context: { surface: 'agent', authority: 'account_automation', serverId: homeId, defaultSessionId: sessionId, actionCaller: { kind: 'session', sessionId } } }),
+                        finishTurn: async answer => {
+                            const waiting = await db.sessionPendingMessage.findFirstOrThrow({ where: { sessionId, status: 'queued' }, orderBy: { position: 'desc' } });
+                            const { discussion: addressing } = SessionMessageReplyProgressV1Schema.parse(waiting.replyProgress);
+                            const answers = createSignedSessionDiscussionAnswers({ own: signedSession, deps, signal, post,
+                                readServerIdentityId: () => readServerIdentityIdFromFeaturesSnapshot(features), readAnswer: async () => answer });
+                            answers.observe({ localId: waiting.localId, addressing: addressing!, signal });
+                            const turnId = randomUUID();
+                            const last = await db.sessionMessage.aggregate({ where: { sessionId }, _max: { seq: true } });
+                            const seq = (last._max.seq ?? 0) + 1;
+                            await db.sessionPendingMessage.delete({ where: { id: waiting.id } });
+                            await db.sessionMessage.createMany({ data: [
+                                { sessionId, localId: waiting.localId, seq, messageRole: 'user', content: waiting.content!, replyDisposition: waiting.replyDisposition,
+                                    replyProgress: { ...waiting.replyProgress as object, acceptedTurnId: turnId } },
+                                { sessionId, localId: randomUUID(), seq: seq + 1, messageRole: 'agent', content: { t: 'plain', v: {} } }] });
+                            await inTx(tx => projectSessionInputRepliesFromTurnInTx(tx, { sessionId, turnId, status: 'completed', lastRuntimeIssueJson: null,
+                                transcriptAnchorsJson: JSON.stringify({ userMessageSeqs: [seq], finalAssistantMessageSeq: seq + 1 }) }));
+                            await answers.settle();
+                            // Asking again adds nothing: the Home already has this answer.
+                            answers.observe({ localId: waiting.localId, addressing: addressing!, signal });
+                            await answers.settle();
+                        },
+                        openInput: async () => {
+                            const waiting = await db.sessionPendingMessage.findFirstOrThrow({ where: { sessionId, status: 'queued' }, orderBy: { position: 'desc' } });
+                            return JSON.stringify(openSessionStoredContent({ ...(encrypted ? { mode: 'e2ee' as const, ctx: { encryptionKey: dataKey, encryptionVariant: 'dataKey' as const } }
+                                : { mode: 'plain' as const }), content: waiting.content as never }));
+                        },
+                        openDiscussion: async discussionId => {
+                            const rows = await db.discussionMessage.findMany({ where: { discussionId }, orderBy: { seq: 'asc' } });
+                            return rows.map(row => JSON.stringify(openSessionStoredContent({ ...(place ? { mode: 'e2ee' as const,
+                                ctx: { encryptionKey: place.discussionKey, encryptionVariant: 'dataKey' as const } } : { mode: 'plain' as const }), content: row.content as never })));
+                        },
+                    }));
+                } finally { await transport.disconnect({ intentional: true }); }
+            });
+            await run({ ...agent, read, waitingQuestions, colleaguesPrograms, ownersHeaders: { authorization: `Bearer ${bearer}` }, answersIn: place?.birth.discussionParticipant.discussionId ?? '', machineId, colleagueId: colleague.id, setAccess, connect, signInThere: () => makeOtherComputerSignIn(app, personBearer, machineId) });
         } finally {
             runner?.disconnect();
             await closeSocket();
@@ -364,6 +481,37 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
         await db.discussionParticipant.updateMany({ where: { discussionId: joined, sessionId: agent.sessionId }, data: { removedAt: new Date() } });
         for (const url of [messages(joined), own.url]) expect(await agent.read(url)).toMatchObject({ status: 404 });
         expect(await agent.post(joined)).toEqual(refused);
+    }));
+
+    it.each(['encrypted, for a Discussion', 'restricted'] as const)('gets a question from its Discussion and returns the answer, also after a restart (%s)', start => withColleaguesComputer(start, async agent => {
+        const joined = agent.answersIn || agent.joined;
+        await agent.ask(joined, 'Is the plan complete?');
+        await agent.colleaguesPrograms(async programs => {
+            expect(await programs.bringQuestions()).toEqual([true]);
+            expect(await programs.openInput()).toContain('Is the plan complete?');
+            // Its Agent reads the messages before, and no other Discussion.
+            const read = await programs.agentAsks('discussion.read', { discussionId: joined });
+            expect(read, JSON.stringify(read)).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({ content: expect.anything() })]), incomplete: false });
+            expect(await programs.agentAsks('discussion.read', { discussionId: agent.other })).toMatchObject({ ok: false });
+            expect(await programs.agentAsks('discussion.participants.list', { discussionId: joined })).toMatchObject({ ok: false, errorCode: 'discussion_read_denied' });
+            expect(await programs.agentAsks('discussion.create', { title: 'New', firstMessage: { content: words('Hello').v } })).toMatchObject({ ok: false });
+            await programs.finishTurn('Nothing is missing.');
+        });
+        // The computer's service starts again: only what it keeps on disk is left.
+        await agent.ask(joined, 'And the tests?');
+        await agent.connect();
+        await agent.colleaguesPrograms(async programs => {
+            expect(await programs.bringQuestions()).toEqual([true]);
+            expect(await programs.openInput()).toContain('And the tests?');
+            await programs.finishTurn('Two cases are missing.');
+            const messages = await programs.openDiscussion(joined);
+            for (const answer of ['Nothing is missing.', 'Two cases are missing.']) expect(messages.filter(message => message.includes(answer))).toHaveLength(1);
+            // Taken out of the Discussion, it reads and answers nothing more.
+            await db.discussionParticipant.updateMany({ where: { discussionId: joined, sessionId: agent.sessionId }, data: { removedAt: new Date() } });
+            expect(await programs.agentAsks('discussion.read', { discussionId: joined })).toMatchObject({ ok: false });
+            expect(await programs.agentAsks('discussion.post', { discussionId: joined, content: words('More').v })).toMatchObject({ ok: false });
+        });
+        expect(await agent.messages(agent.other)).toBe(1);
     }));
 
     it('answers in the Discussion it takes part in, and in no other', () => withColleaguesComputer('restricted', async agent => {

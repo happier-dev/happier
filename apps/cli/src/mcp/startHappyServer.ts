@@ -95,6 +95,7 @@ export type HappyMcpSessionClient = {
     canWriteOwnerMetadata?: import('@/api/session/sessionClient').ApiSessionClient['canWriteOwnerMetadata'];
     updateMetadataAsCurrentPublisher?: import('@/api/session/sessionClient').ApiSessionClient['updateMetadataAsCurrentPublisher'];
     getMachineAdmissionTransport?: import('@/api/session/sessionClient').ApiSessionClient['getMachineAdmissionTransport'];
+    getSignedSession?: import('@/api/session/sessionClient').ApiSessionClient['getSignedSession'];
     mutateSessionMessageReply?: import('@/api/session/sessionClient').ApiSessionClient['mutateSessionMessageReply'];
     publishSessionMessageReply?: import('@/api/session/sessionClient').ApiSessionClient['publishSessionMessageReply'];
     getRestrictedCurrentSessionList?: import('@/api/session/sessionClient').ApiSessionClient['getRestrictedCurrentSessionList'];

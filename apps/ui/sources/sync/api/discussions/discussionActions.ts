@@ -1158,6 +1158,22 @@ export async function openDiscussionContentInAccountContext(account: LazyActionA
     return key ? createDiscussionStoredContentCodec(key) : null;
 }
 
+/**
+ * The key of one Discussion for a Session on another person's computer. Only a key whose sealed title names this
+ * Discussion goes along, so the Home can't exchange it for another one. Null when this device can't tell.
+ */
+export async function readDiscussionKeyForSessionInAccountContext(account: LazyActionAccountContext, discussionId: string,
+    signal?: AbortSignal): Promise<string | null> {
+    account.assertCurrent();
+    const options: AdapterOptions = { ...discussionAccountOptions(account), availability: 'available',
+        resolveEncryption: async () => (await account.resolveAccountEncryption(signal)).encryption };
+    const row = await getRawDiscussion(options, discussionId, signal);
+    const key = await resourceKey(options, row);
+    const title = key?.mode === 'e2ee' ? await openTitle(key, row.id, row.titleContent) : null;
+    account.assertCurrent();
+    return key?.mode === 'e2ee' && title?.discussionId === discussionId ? encodeBase64(key.dataKey, 'base64') : null;
+}
+
 export function createDiscussionStoredContentCodec(key: ResourceDataKey) {
     const context = resourceStoredContentContext(key);
     return {

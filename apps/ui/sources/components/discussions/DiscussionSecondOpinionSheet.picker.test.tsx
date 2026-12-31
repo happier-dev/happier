@@ -95,6 +95,8 @@ async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opini
     boundary.http.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
     boundary.http.answer(serverId, '/v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 1 } });
     boundary.http.answer(serverId, '/v2/account/settings', { body: { content: null, version: 0 } });
+    // The new sign-in reads the computers again. That answer must not clear the ones placed below.
+    boundary.http.answer(serverId, '/v1/machines', { status: 503, body: { error: 'unavailable' } });
     const accountId = boundary.accountId(serverId);
     await boundary.http.switchAccount(serverId, accountId, { token: createAccountTokenForTests(accountId), secret: encodeBase64(secret, 'base64url') });
   }
@@ -444,6 +446,7 @@ it.each([
   try {
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewers-more')).not.toBeNull());
     await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who-filter:preset')).not.toBeNull());
     await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
     const work = 'start-as-row:preset:builtin:work';
     await vi.waitFor(() => expect(screen.findByTestId(work)).not.toBeNull());
@@ -461,6 +464,38 @@ it.each([
     await screen.pressByTestIdAsync('contextual-start-who-filter:all');
     await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+  } finally { await screen.unmount(); }
+});
+
+it.each([
+  { account: 'encrypted', shared: true, says: 'computer' },
+  { account: 'encrypted', shared: false, says: 'reads' },
+  { account: 'plain', shared: true, says: 'reads' },
+])('says before Post what a new reviewer\'s computer gets ($account Account, another person\'s computer: $shared)', async ({ account, shared, says }) => {
+  const { screen, serverId, previewPath } = await mount({ pane: true, encrypted: account === 'encrypted' });
+  act(() => storage.setState(state => ({ machineListByServerId: { ...state.machineListByServerId,
+    [serverId]: (state.machineListByServerId[serverId] ?? []).map(machine => ({ ...machine, isShared: shared })) } })));
+  const viewer = boundary.accountId(serverId);
+  const source = { kind: 'session', message: { kind: 'session', session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } };
+  boundary.http.answer(serverId, `POST ${previewPath}`, { select: input => {
+    const request = input as { reviewers: Array<{ selection: { kind: string } }> };
+    return { body: { ok: true, value: DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [viewer],
+      sourceContentReady: true, discussionAudienceAccountIds: [viewer], missingDiscussionSourceAccountIds: [],
+      discussionDisclosure: { ok: true }, canGrantSource: true, reviewers: request.reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read',
+        runtimeAccountId: viewer, audienceAccountIds: [viewer], missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } })) }) } };
+  } });
+  const [computerText] = t('session.collaboration.discussion.participantComputerBody', { name: '|' }).split('|') as [string, string];
+  const reads = t('session.collaboration.discussion.secondOpinion.readsAsYouBody');
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewers-more')).not.toBeNull());
+    await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who-filter:preset')).not.toBeNull());
+    await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
+    const work = 'start-as-row:preset:builtin:work';
+    await vi.waitFor(() => expect(screen.findByTestId(work)).not.toBeNull());
+    await screen.pressByTestIdAsync(work);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(says === 'computer' ? computerText : reads));
+    expect(screen.getTextContent()).not.toContain(says === 'computer' ? reads : computerText);
   } finally { await screen.unmount(); }
 });
 
@@ -1035,6 +1070,7 @@ it.each([
       .flatMap(request => (request.input as { reviewers: Array<{ selection: { kind: string } }> }).reviewers.map(reviewer => reviewer.selection.kind));
     expect(kinds).not.toContain('agent');
     await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who-filter:preset')).not.toBeNull());
     await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
     await vi.waitFor(() => expect(screen.findByTestId('start-as-row:preset:builtin:work')).not.toBeNull());
     if (Object.values(machines).includes('role-off')) {

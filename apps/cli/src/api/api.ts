@@ -2471,6 +2471,9 @@ export class ApiClient {
       transport,
       authenticatedAccountId,
       ...(startAttachmentRequester ? { startAttachmentRequester } : {}),
+      ...(restrictedRuntime && runtimePrincipalAccountId && authenticatedAccountId !== runtimePrincipalAccountId ? { signedSession: {
+        sessionId: session.id, accountId: runtimePrincipalAccountId, encryptionMode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+        ...(restrictedRuntime.discussion ? { discussion: restrictedRuntime.discussion } : {}) } } : {}),
       ...(admittedLaunch || rootlessRequester ? { protectedLaunchPlacement: admittedLaunch?.launchPlacement ?? null } : {}),
       ...(admittedLaunch ? {
         readProtectedSessionSettings: async (minimumVersion: number | null, signal: AbortSignal) =>

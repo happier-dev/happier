@@ -34,6 +34,7 @@ import { discussionFailure, discussionFailureBody, type DiscussionFailure, type 
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
 import { type Fastify } from "../../types";
+import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import { readSessionAccessAuthenticationFromRequest, readSignedSessionAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantSetRequestV1Schema, DiscussionAccessGrantRemoveRequestV1Schema, DiscussionAccessGrantMutationResponseV1Schema, DiscussionLeaveResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitInputV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from "@happier-dev/protocol/discussions/access";
 import { DiscussionParticipantsProjectionQueryV1Schema, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1Schema, DiscussionStoredInviteRequestV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionOwnerTransferRequestV1Schema, DiscussionParticipantRouteParamsV1Schema, DiscussionStoredParticipantsListResponseV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema } from "@happier-dev/protocol/discussions/participants";
@@ -230,8 +231,9 @@ export function registerDiscussionRoutes(app: Fastify) {
         schema: { body: DiscussionSecondOpinionPreviewInputV1Schema,
             response: { 200: DiscussionSecondOpinionPreviewResponseV1Schema, ...DiscussionErrorResponses } },
     }, async (request, reply) => {
-        const result = await previewDiscussionSecondOpinion({ actorAccountId: request.userId, request: request.body,
-            authentication: readSessionAccessAuthenticationFromRequest(request) });
+        const authentication = readSessionAccessAuthenticationFromRequest(request);
+        const result = await previewDiscussionSecondOpinion({ actorAccountId: request.userId, request: request.body, authentication,
+            askedInApp: authentication.verifiedPresentAccountCredential === true && !isMachineCliSignIn(request) });
         return reply.send(result.ok ? result : { ok: false as const, ...discussionFailureBody(result) });
     });
 

@@ -54,6 +54,7 @@ type RestrictedSessionRuntimeCallV1 = Readonly<{
   /**
    * Only for a step Session of the Run a computer is enrolled for, only for an input of that Run, and only
    * while the computer runs it. When a Run ends in any other way, the Home takes back its waiting tasks itself.
+   * Every other Session reads here only what became of a question a Discussion asked it.
    */
   enrolledStepInput?: true;
 }>;

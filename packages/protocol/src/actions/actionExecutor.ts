@@ -964,6 +964,14 @@ async function readActionBoundApprovalProfile(
   }
 }
 
+/** The start with the accounts, model access and secrets its person's device reserved, where it named any. */
+function withReservedStartChoices(actual: DiscussionModelParticipantLaunchV1, reserved: DiscussionModelParticipantLaunchV1): DiscussionModelParticipantLaunchV1 {
+  const { connectedServices: _connectedServices, modelSelection: _modelSelection, secretReferenceOverlay: _secretReferenceOverlay, ...chosen } = actual;
+  const { connectedServices, modelSelection, secretReferenceOverlay } = reserved;
+  return { ...chosen, ...(connectedServices === undefined ? {} : { connectedServices }), ...(modelSelection === undefined ? {} : { modelSelection }),
+    ...(secretReferenceOverlay === undefined ? {} : { secretReferenceOverlay }) };
+}
+
 function matchesReservedCrewChoices(
   input: Pick<z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>,
     'agentTarget' | 'configuration' | 'modelSelection' | 'teamCredentialBindings' | 'modelSelectionInput'>,
@@ -4725,7 +4733,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             : null
           : start.data.executionTarget && start.data.agentTarget && start.data.directory
             ? projectDiscussionModelParticipantLaunchV1(admitSessionSpawnNewActionInputV2(start.data)) : null;
-        if (!actual || !matchesDiscussionParticipantLaunchReservationV1(participantReservation, actual)) {
+        // A sealed start names the accounts and secrets the person's device read for exactly this launch.
+        const invited = ctx.externalActionExecutionAuthorization?.binding.restrictedSessionSpawnCodec !== undefined
+          && actual && !isDiscussionCrewParticipantLaunch(actual) && !isDiscussionCrewParticipantLaunch(participantReservation.launch)
+          ? withReservedStartChoices(actual, participantReservation.launch) : actual;
+        if (!invited || !matchesDiscussionParticipantLaunchReservationV1(participantReservation, invited)) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
         }
       } catch {

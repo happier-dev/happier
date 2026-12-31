@@ -1995,7 +1995,7 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     verifiedPresentSessionSpawnFirstInput?: true;
     /** The computer of an enrolled Run gives a step's Session its task. No person typed it. */
     enrolledWorkflowStepInput?: true;
-    /** Signed local Start whose Session may receive an ordinary guest Follow delivery. */
+    /** Signed local Start whose Session may receive an ordinary guest Follow delivery, or a question from a Discussion. */
     scopedSessionFollowInput?: RestrictedMachineSessionPlacement;
     /** Pending owns placement and recovery of this restricted Start's failed turn. */
     restrictedQuotaContinuation?: Readonly<{
@@ -9716,11 +9716,11 @@ export async function verifyExternalActionMachineRpcExecution(
     const enrolledStep = binding.enrolledWorkflowRunStep;
     const restrictedStart = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.restrictedTarget === true
         && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.handoffContinuation && !binding.managedContinuation;
-    const scopedGuestStart = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-        && binding.restrictedSessionSpawnCodec === true && binding.accountEncryptionMode === 'e2ee'
+    const guestStart = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        && (binding.restrictedSessionSpawnCodec === true || binding.accountEncryptionMode === 'plain')
         && binding.accountId !== binding.custodianAccountId
         && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.handoffContinuation && !binding.managedContinuation;
-    const startInput = (spawnCreationTag || enrolledStep || restrictedStart || scopedGuestStart)
+    const startInput = (spawnCreationTag || enrolledStep || restrictedStart || guestStart)
         && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
         && execution.effectActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && execution.target.kind === 'session'
         && request.event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 && request.method === request.event
@@ -9744,10 +9744,14 @@ export async function verifyExternalActionMachineRpcExecution(
         ? { placement: { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId: binding.machineId,
             installationId: binding.installationId, start: readRestrictedSpawnSessionIdentityV1(binding) }, step: enrolledStep }
         : null;
-    const scopedSessionFollowInput = scopedGuestStart && localStartInput?.requestedAction.kind === 'enqueue'
-        && localStartInput.content.t === 'encrypted' && localStartInput.followDeliveryV1
-        && 'sourceSessionId' in localStartInput.followDeliveryV1.original && localStartInput.followRelations?.length
-        && !localStartInput.recovery && !localStartInput.reply && !localStartInput.followSources && !localStartInput.nextTurnNote
+    const followReply = localStartInput?.reply;
+    const scopedSessionFollowInput = guestStart && localStartInput?.requestedAction.kind === 'enqueue'
+        && localStartInput.content.t === (binding.accountEncryptionMode === 'e2ee' ? 'encrypted' : 'plain')
+        && (followReply ? followReply.mode === 'return' && followReply.discussion && !followReply.workflow && !followReply.sourceSession
+                && !localStartInput.followDeliveryV1 && !localStartInput.followRelations
+            : binding.accountEncryptionMode === 'e2ee' && localStartInput.followDeliveryV1
+                && 'sourceSessionId' in localStartInput.followDeliveryV1.original && localStartInput.followRelations?.length)
+        && !localStartInput.recovery && !localStartInput.followSources && !localStartInput.nextTurnNote
         ? { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId: binding.machineId,
             installationId: binding.installationId, start: readRestrictedSpawnSessionIdentityV1(binding) }
         : undefined;

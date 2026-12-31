@@ -139,7 +139,9 @@ import { useIsSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfac
 import { createDiscussionVisibleReadController } from '@/sync/domains/discussions/discussionVisibleReadController';
 import { useDiscussionHumanPresence } from '@/sync/domains/session/humanPresence/useSessionHumanPresence';
 import { registerDiscussionHumanPresence } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
-import { useSetting } from '@/sync/domains/state/storage';
+import { useMachineListForServer, useSetting } from '@/sync/domains/state/storage';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { isForeignMachineRestricted } from '@/sync/domains/machines/canManageMachine';
 import { appendSessionDraftText } from '@/components/sessions/composer/sessionDraftAppendAction';
 import type { DiscussionRepository, DiscussionRepositoryMutation } from '@/sync/ops/discussions/discussionRepository';
 import { captureDiscussionGuestPassOn, describeDiscussionGuestReply, prepareDiscussionGuestPassOn, useDiscussionGuestComposer, type DiscussionGuestPassOnDraft } from './discussionGuestReply';
@@ -702,6 +704,9 @@ type DiscussionSource = Readonly<{
     canSendToSession: boolean;
     activity: Pick<ReturnType<typeof useSessionAgentActivityRoster>, 'subagents' | 'readExecutionRunEntry'>;
 }>;
+function readOwnSession(source: SessionDisplayNameSource | null): string | null {
+    return source && isSessionAccessOwner(source.access, source.accessLevel) ? 'own' : null;
+}
 function readArchivedSession(source: SessionDisplayNameSource | null): string | null {
     return source?.archivedAt == null ? null : 'archived';
 }
@@ -1110,6 +1115,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const rosterArchived = useSessionDisplayNameProjections(rosterSessionAddresses, readArchivedSession);
     const archivedSessionIds = React.useMemo(() => new Set(rosterSessionAddresses.flatMap(({ sessionId }, index) =>
         rosterArchived[index] ? [sessionId] : [])), [rosterArchived, rosterSessionAddresses]);
+    const rosterOwn = useSessionDisplayNameProjections(rosterSessionAddresses, readOwnSession);
     const rosterPresentations = React.useMemo(() => {
         const titles = new Map(rosterSessionAddresses.map(({ sessionId }, index) => [sessionId, rosterSessionTitles[index] ?? null]));
         const participants = roster?.participants ?? [];
@@ -1877,6 +1883,17 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // must deliver real access/approval/label changes even when history is unchanged.
     // Rows still receive narrow props, so waking a cell need not rerender its Markdown.
     const plainItemReply = isPlainItemDiscussion(discussion);
+    // This person's own Session, invited later, has no key to an encrypted Discussion where another person's computer keeps it without their sign-in.
+    const waitingSessions = React.useMemo(() => discussion?.encryptionMode !== 'e2ee' ? [] : [...new Set(messages.flatMap(message =>
+        message.participantDeliveryV1?.flatMap(delivery => delivery.disposition === 'pending' ? [delivery.participantSessionId] : []) ?? []))].flatMap(sessionId => {
+        const presentation = rosterPresentations.get(sessionId);
+        return presentation && 'sessionDisplay' in presentation && presentation.machineId
+            && rosterOwn[rosterSessionAddresses.findIndex(address => address.sessionId === sessionId)] ? [{ sessionId, machineId: presentation.machineId }] : [];
+    }), [discussion?.encryptionMode, messages, rosterOwn, rosterPresentations, rosterSessionAddresses]);
+    const waitingMachines = useMachineListForServer(props.scope.serverId, waitingSessions.length > 0, true, 'launch');
+    const sessionsWithoutKey = React.useMemo(() => waitingSessions.flatMap(({ sessionId, machineId }) =>
+        isForeignMachineRestricted(waitingMachines?.find(machine => machine.id === machineId), props.scope.accountId) ? [sessionId] : []),
+    [props.scope.accountId, waitingMachines, waitingSessions]);
     const stoppedMembers = React.useMemo(() => {
         const held = new Set(messages.flatMap(message => message.participantDeliveryV1?.flatMap(delivery =>
             delivery.disposition === 'held' ? [delivery.participantSessionId] : []) ?? []));
@@ -1884,8 +1901,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             ? [[row.sessionId, describeStoppedMember(labelDiscussionModelParticipant(row),
                 row.invitedByAccountId === props.scope.accountId ? 'viewer'
                     : row.invitedByAccountId ? recipientLabel({ kind: 'account', accountId: row.invitedByAccountId }) : null)] as const] : []) ?? [];
-        return rows.length ? new Map(rows) : NO_STOPPED_MEMBERS;
-    }, [messages, props.scope.accountId, recipientLabel, roster]);
+        if (!rows.length && !sessionsWithoutKey.length) return NO_STOPPED_MEMBERS;
+        return new Map([...rows, ...sessionsWithoutKey.map(sessionId => [sessionId, t('session.collaboration.discussion.participantWithoutKey',
+            { participant: recipientLabel({ kind: 'session', sessionId }) })] as const)]);
+    }, [messages, props.scope.accountId, recipientLabel, roster, sessionsWithoutKey]);
     const rowContext = React.useMemo(() => ({
         plainItemReply, linkedMessageId: messageId, phoneThread, stoppedMembers,
         requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,

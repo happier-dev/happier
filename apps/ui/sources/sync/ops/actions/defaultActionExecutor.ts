@@ -1457,7 +1457,10 @@ function deferActionPort<T>(create: () => T): () => T {
         && (disposition?.kind === 'requester' || ownScopedApproval);
       const approvedAccountMode = scopedAgentApproval ? await accountContext.resolveAccountMode(signal) : undefined;
       const sealApprovedAgentStart = approvedAccountMode === 'e2ee';
-      if (sealApprovedAgentStart) {
+      // An encrypted person's sign-in would open all their Discussions there. This Session gets the one it answers in.
+      const answersInDiscussion = Boolean(reservedDiscussionParticipantLaunch) && disposition?.kind === 'requester'
+        && await accountContext.resolveAccountMode(signal) === 'e2ee';
+      if (sealApprovedAgentStart || answersInDiscussion) {
         startsWithoutSignIn = true;
         startsScoped = true;
       }

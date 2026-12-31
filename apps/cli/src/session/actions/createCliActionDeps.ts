@@ -428,6 +428,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
     params.serverId !== undefined && params.serverHttpBaseUrl !== undefined
       ? { serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl }
       : {};
+  // Without its person's sign-in a Session still reads and answers where it takes part, through its own connection.
+  const signedSession = params.credentials ? undefined : params.readSignedSession?.();
+  const discussionCredentials = params.credentials ?? (signedSession ? { token: signedSession.token, encryption: null } : null);
   const readServerFeaturesSnapshot = async (): Promise<CliServerFeaturesSnapshot | undefined> =>
     await params.resolveServerFeaturesSnapshot?.();
   const projectHomeId = params.serverId ?? configuration.activeServerId;
@@ -3041,9 +3044,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
     readAgentHtmlNetworkPolicy: async () => params.actionsSettingsProvider?.getAccountSettings?.()?.agentHtmlNetworkPolicy ?? 'ask',
     currentSessionPresentationApply,
 
-    discussionAction: params.credentials
+    discussionAction: discussionCredentials
       ? createDiscussionActionDeps({
-          credentials: params.credentials,
+          credentials: discussionCredentials,
+          ...(signedSession ? { signedSession } : {}),
           ...(params.postAgentDiscussionMessage ? { postAgentMessage: params.postAgentDiscussionMessage } : {}),
           ...(params.postWorkflowDiscussionMessage ? { postWorkflowMessage: params.postWorkflowDiscussionMessage } : {}),
           ...(params.resolveServerFeaturesSnapshot

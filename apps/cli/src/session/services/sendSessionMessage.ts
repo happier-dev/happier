@@ -957,7 +957,8 @@ async function readStartupFailureTranscriptMessage(params: CliAssistantTurnTrans
         ? decodeTranscriptBody(content)?.text : undefined;
 }
 
-async function readOriginalReplyAnswer(
+/** The exact settled answer of a Session, read by its message id and opened with the Session's own key. */
+export async function readOriginalReplyAnswer(
     params: CliAssistantTurnTranscript, messageId: string, acceptedTurnId: string | undefined,
 ): Promise<AssistantTurnOutcome> {
     const { token, sessionId, sidechainId, ctx, signal, resolveAuthorizationHeaders } = params;

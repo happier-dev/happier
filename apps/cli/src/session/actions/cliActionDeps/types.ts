@@ -21,7 +21,7 @@ import type { ConnectedServiceAccountEncryptionMode } from '@/api/client/connect
 import type { ConnectedAccountAuthenticationActionPorts } from '@/plugins/runtime/connectedAccounts/authenticationHost';
 import type { CreateSpawnedSessionParams, DirectSpawnedSessionTransport } from '@/session/services/createSpawnedSession';
 import type { ResolveSpawnConnectedServicesTeamResourceCatalog } from '@/session/services/spawnConnectedServicesDefaults';
-import type { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
+import type { createDiscussionActionDeps, SignedSessionDiscussions } from '@/discussions/discussionActionDeps';
 import type { ExternalActionHomeBinding } from '@/api/externalActionExecutionAuthorization';
 import type { ComposerAttachmentSendPreparationRegistryV1 } from '@/session/composer/prepareComposerAttachmentDraftsForSendV1';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
@@ -339,6 +339,8 @@ export type CliActionDepsParams = Readonly<{
   sessionId: string;
   /** Current authenticated receiver/source socket; no authored destination override. */
   sessionMessageReplyPublisher?: Pick<ApiSessionClient, 'sessionId' | 'mutateSessionMessageReply' | 'publishSessionMessageReply'>;
+  /** For a Session on another person's computer without its person's sign-in: how it reaches Discussions, and the token of its own connection. */
+  readSignedSession?: () => (SignedSessionDiscussions & Readonly<{ token: string }>) | undefined;
   /** Current Session publisher supplied by the admitted host; never a human HTTP fallback. */
   postAgentDiscussionMessage?: Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage'];
   postWorkflowDiscussionMessage?: Parameters<typeof createDiscussionActionDeps>[0]['postWorkflowMessage'];

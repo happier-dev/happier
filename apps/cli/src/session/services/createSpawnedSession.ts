@@ -1727,7 +1727,9 @@ async function createSpawnedSessionInTransportScope(
   }
 
   let seededCreation: SeededSessionCreationV1 | undefined = params.replaySeededCreation;
-  if ((params.deferLaunch || params.attestedContext || params.discussionParticipant || params.beforeLaunch) && !seededCreation) {
+  // The computer commits a scoped start itself, with the place its person's device reserved in the Discussion.
+  const seedsDiscussionBirth = params.discussionParticipant && params.accountEncryptionCurrentness !== null;
+  if ((params.deferLaunch || params.attestedContext || seedsDiscussionBirth || params.beforeLaunch) && !seededCreation) {
     const tag = params.sessionCreationTag;
     if (!tag) throw createCodedError('Session birth provenance requires its canonical creation tag', SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST);
     seededCreation = { tag, metadata: buildCommittedLaunchMetadata({

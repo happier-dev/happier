@@ -1678,6 +1678,16 @@ the start: their device puts it into the sealed start values (`startValues.gitId
 only that computer opens. It keeps the name with the other start values. The computer's
 owner can read it, as they can read the commits.
 
+A reviewer that an encrypted person starts for a Discussion on another person's computer
+brings the key of that one Discussion the same way (`startValues.discussion`: the id and
+the key). The device hands it over only when the sealed title names the same Discussion.
+The computer refuses the start when the id differs from the place reserved for the Session.
+It keeps the key with the other start values and hands it to the Session's process in the
+private attach file, never through the environment, a log or the transcript. The key opens
+every message of the Discussion, also later ones. What limits it is the Home, which gives
+messages and attachments out only while the Session takes part. Whoever controls that
+computer can read what it received. Removing the reviewer stops the next read and post.
+
 ## Overview
 
 ```mermaid

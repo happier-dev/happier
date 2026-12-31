@@ -382,13 +382,16 @@ describe('reopening a stopped Session of another person', () => {
     ['the Home is not answering', { status: 503, body: { error: 'unavailable' } }, true],
     ['something in between refuses', { status: 403, body: '<html>Forbidden</html>' }, true],
   ] as const)('after a reconnect while %s', async (_name, refusal, kept) => {
-    await stopGuestSession();
+    const dataKey = Buffer.alloc(32, 9).toString('base64');
+    await stopGuestSession({ startValues: { discussion: { discussionId: 'their-discussion', dataKey } } });
     answer = () => refusal;
     await (await machine()).reconnect();
     expect(started).toEqual([]);
     const text = await readKeptText();
     expect(text.includes(typedPresetValue)).toBe(kept);
     expect(text.includes('signed-start')).toBe(kept);
+    // The key of the Discussion it answered in goes with the rest.
+    expect(text.includes(dataKey)).toBe(kept);
   });
 
   it.each([

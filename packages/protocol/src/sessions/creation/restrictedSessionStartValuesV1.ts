@@ -23,6 +23,7 @@ import { listSecretReferenceOverlayV1BindingNames, readLaunchValuesPresetIdV1, r
 import { mergeSessionBirthMemoryV1, type SessionBirthMemoryV1 } from '../context/sessionContextV1.js';
 import { HappierReplayWritableMaxSeedCharsSchema } from '../replaySeedBudget.js';
 import { SessionRollbackRangesV1Schema } from '../metadata/sessionRollbackRangesV1.js';
+import { decodeBase64 } from '../../crypto/base64.js';
 import { digestScopedSessionKey } from '../../crypto/scopedSessionKeyDigestV1.js';
 import { FIRST_PROMPT_FORK_STRATEGY, readSessionInheritedTranscriptEdge } from '../metadata/sessionForkV1.js';
 import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '../../profiles/environmentVariables.js';
@@ -241,6 +242,13 @@ export const AdmittedRestrictedSessionRunStartV1Schema: z.ZodMiniType<AdmittedRe
   }),
 }));
 
+/** The one Discussion a Session takes part in and its key: all that its computer gets of the person's Discussions. */
+export type HeldDiscussionV1 = Readonly<{ discussionId: string; dataKey: string }>;
+export const HeldDiscussionV1Schema: z.ZodMiniType<HeldDiscussionV1> = lazyZodSchema(() => z.strictObject({
+  discussionId: z.string().check(z.minLength(1)),
+  dataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
+}));
+
 const RestrictedSessionStartValuesObjectV1Schema = lazyZodSchema(() => z.strictObject({
   agent: z.optional(RestrictedStartAgentV1Schema),
   /** The admitted child depth for a scoped Agent start whose parent stays on the requester's device. */
@@ -277,6 +285,8 @@ const RestrictedSessionStartValuesObjectV1Schema = lazyZodSchema(() => z.strictO
   gitIdentity: z.optional(ScmGitIdentitySchema),
   /** The Session's `startProject` grant brings the person's own Project in its folder. */
   project: z.optional(z.literal(true)),
+  /** The Discussion this Session answers in, for a participant that starts without its person's sign-in. */
+  discussion: z.optional(HeldDiscussionV1Schema),
   /** Setup for the newly rented computer, carried only inside the sealed first start. */
   creationSetup: z.optional(ManagedMachineForegroundCreationSetupV1Schema),
   /** For a Session that moves here, or copies another one's conversation: what its person's own computer would know when it writes the Agent's recap. */
@@ -385,6 +395,7 @@ export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => 
   z.refine(values => values.recap === undefined, 'A readable start carries no handoff recap'),
   z.refine(values => values.agentStartWorkDepth === undefined, 'A readable start carries no scoped Agent depth'),
   z.refine(values => values.creationSetup === undefined, 'A readable start carries no private creation setup'),
+  z.refine(values => values.discussion === undefined, 'A readable start carries no Discussion key'),
   z.refine(values => values.sessionHelperAdmissionV1 === undefined, 'A readable start carries no helper admission'),
   z.refine(values => values.defaultsByAgentTargetKey === undefined
     && values.providerDefaultModelSelectionsByAgentTargetKeyV1 === undefined, 'A readable start carries no helper defaults'),

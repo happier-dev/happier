@@ -2142,6 +2142,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (encryptedRestrictedSpawn && params.restrictedStartWorkDepth !== undefined) {
             restrictedStartValues = { ...restrictedStartValues, agentStartWorkDepth: params.restrictedStartWorkDepth };
         }
+        if (encryptedRestrictedSpawn && params.reservedDiscussionParticipantLaunch && spawnInput.discussionParticipant) {
+            // The Session answers in this one Discussion. Its computer gets that Discussion's key and no other.
+            const { discussionId } = spawnInput.discussionParticipant;
+            const { readDiscussionKeyForSessionInAccountContext } = await import('./discussions/discussionActions');
+            const dataKey = await readDiscussionKeyForSessionInAccountContext(account, discussionId, params.signal);
+            params.signal?.throwIfAborted();
+            if (!dataKey) return { ...failure('discussion_participant_launch_unavailable'),
+                error: t('session.collaboration.discussion.participantNeedsNewDiscussion'), effectAttempted: false };
+            restrictedStartValues = { ...restrictedStartValues, discussion: { discussionId, dataKey } };
+        }
         startSecrets = prepared.secretEnvironment;
         startSkills = prepared.startSkills;
         startProject = prepared.startProject;

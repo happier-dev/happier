@@ -1,5 +1,7 @@
 import type {
     AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import type { MachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
@@ -97,6 +99,11 @@ export type SessionAuthoringMcpContext = Readonly<{
     serverId: string | null;
 }>;
 
+export type ShownTeamAccount = Readonly<{
+    connectedServices: ConnectedServiceBindingsV2;
+    teamCredentialBindings: SessionTeamCredentialBindingIntentListV1;
+}>;
+
 /**
  * The Account scope a Connected Service binding is authored against.
  *
@@ -119,6 +126,8 @@ export type SessionAuthoringConnectedServicesContext = Readonly<{
         primaryTeamId: string | null;
         access?: SessionInitialAccessDraftV1 | null;
         projectContext?: ProjectSessionDefaultsContextSelectionV1 | null;
+        /** Present where that computer can't look a Team's account up: told which one the row shows, picked or a default, and what the start carries for it. */
+        onTeamAccount?: (shown: ShownTeamAccount | null) => void;
     }>;
 }>;
 

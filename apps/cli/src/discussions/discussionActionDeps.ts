@@ -30,6 +30,7 @@ import { createCliTaskResourceOptions } from '@/api/client/taskResourceTransport
 import { admitCliDiscussionForMutation, openCliDiscussionKey, readCommittedDiscussionCreation } from './taskDiscussionKeys';
 import { cryptoContext, openPayload } from './storedContent';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionAgentPostResponseV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentCreateResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPublisherResponseV1, type DiscussionMessagesResponseV1, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionMessageV1Schema, DiscussionSummaryV1Schema, type DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
@@ -85,7 +86,8 @@ import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadResponse
 import { readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
 import type { BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { openResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
-import { encodeBase64 } from '@/api/encryption';
+import { decodeBase64, encodeBase64 } from '@/api/encryption';
+import type { HeldDiscussionV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { Readable } from 'node:stream';
 import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1, DISCUSSION_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { createDiscussionAttachmentFileReader, prepareDiscussionAttachmentUpload, type DiscussionAttachmentSourceReader } from './discussionAttachmentUpload';
@@ -116,12 +118,30 @@ function failure(code: string) {
   return { ok: false as const, errorCode: code, error: code };
 }
 
+/** An encrypted Discussion whose key this Session didn't get. The Agent tells the person. */
+const SESSION_WITHOUT_DISCUSSION_KEY = "This Session can't open this Discussion: it runs on another person's computer and has no key for it. Ask the person to write here in the Session instead.";
+
 /** The Home's refusal of an Agent's Discussion or message, with what helps when its Session can't reach that Discussion. The Agent tells the person. */
 function agentPublicationRefusal(code: string, publishes: 'discussion' | 'message') {
   if (code !== 'discussion_publication_context_unavailable') return failure(code);
   return { ...failure(code), error: publishes === 'discussion'
     ? "This Session can't start a Discussion. Ask the person to start it in the app, or in a new Session here if they have Full access to this computer."
     : "This Session can only post in its own Discussion. Ask the person to add it there, or to post in the app." };
+}
+
+/** A Session on another person's computer that came without its person's sign-in. For an encrypted person its start can bring one Discussion's key. */
+export type SignedSessionDiscussions = Readonly<{ sessionId: string; accountId: string; encryptionMode: 'plain' | 'e2ee'; discussion?: HeldDiscussionV1 }>;
+
+const SIGNED_SESSION_ACTIONS = new Set<string>(['discussion.read', 'discussion.attachment.read', 'discussion.post', 'discussion.reply']);
+
+/** Such a Session reads and answers where it takes part, which the Home checks each time. Nothing else in Discussions is open to it. */
+function refuseForSignedSession(own: SignedSessionDiscussions, actionId: string, input: unknown) {
+  if (actionId === 'discussion.create') return agentPublicationRefusal('discussion_publication_context_unavailable', 'discussion');
+  if (!SIGNED_SESSION_ACTIONS.has(actionId)) return { ...failure('discussion_read_denied'),
+    error: 'This Session can only read and answer in its own Discussions. Ask the person to open the rest in the app.' };
+  if (own.encryptionMode === 'plain') return null;
+  const discussionId = input !== null && typeof input === 'object' && 'discussionId' in input ? input.discussionId : undefined;
+  return own.discussion && discussionId === own.discussion.discussionId ? null : { ...failure('encryption_material_unavailable'), error: SESSION_WITHOUT_DISCUSSION_KEY };
 }
 
 /** Preserve definite transport/domain failures across auxiliary reads. */
@@ -189,6 +209,8 @@ export function createDiscussionActionDeps(options: Readonly<{
   credentials: StoredCredentials;
   /** Session binding observation only needs the slot identity and Session ID. */
   projectParticipantRosterOnly?: true;
+  /** Set instead of a person's sign-in: these calls carry the proof of this one Session. */
+  signedSession?: SignedSessionDiscussions;
   /** Process-local byte capture for callers such as the UI that already selected a file. */
   readAttachmentSource?: DiscussionAttachmentSourceReader;
   serverHttpBaseUrl?: string;
@@ -217,6 +239,10 @@ export function createDiscussionActionDeps(options: Readonly<{
   const discussionHomeId = options.serverIdentityId ?? serverId;
   const isSameHome = (candidateServerId: string) => areServerProfileIdentifiersEquivalent(candidateServerId, serverId,
     id => id === serverId || id === options.serverIdentityId ? options.serverIdentityId : null);
+
+  const own = options.signedSession;
+  const ownKey: ResourceDataKey | null = !own ? null : own.encryptionMode === 'plain' ? { mode: 'plain', dataKey: null, dataEncryptionKey: null }
+    : own.discussion ? { mode: 'e2ee', dataKey: decodeBase64(own.discussion.dataKey), dataEncryptionKey: '' } : null;
 
   async function openDiscussionKey(row: DiscussionKeyRow,
     history?: ResourceDataKeyHistory, readAnchor?: () => Promise<DiscussionSummaryV1['anchor']>): Promise<ResourceDataKey> {
@@ -257,6 +283,11 @@ export function createDiscussionActionDeps(options: Readonly<{
     async function rawRequest(method: string, path: string, body?: unknown, binary?: Readonly<{ body: AsyncIterable<Uint8Array>; contentType: string }>,
       { stage = 'request', accept }: DiscussionReadOptions = {}) {
       if (signal?.aborted) throw new DiscussionRequestError('cancelled');
+      if (own) {
+        // The same reads, asked for this Session: the Home answers them only while it takes part in the Discussion.
+        if (method !== 'GET' || !path.startsWith('/v1/discussions/')) throw new DiscussionRequestError('discussion_read_denied');
+        path = `/v2/sessions/${encodeURIComponent(own.sessionId)}/${path.slice('/v1/'.length)}`;
+      }
       const authorization = authorizationFor(method, path, body);
       if (!authorization.ok) throw new DiscussionRequestError('not_authenticated');
       try {
@@ -864,8 +895,8 @@ export function createDiscussionActionDeps(options: Readonly<{
         const args = DiscussionReadInputV1Schema.parse(actionInput);
         const boundedArgs = narrowRead(args);
         const cutoff = boundedArgs.throughSeq;
-        const requestKeyContext = boundedArgs.messageId !== undefined && !taskThread && !signedBinding && !context.externalActionCredential;
-        const preOpenedKey = requestKeyContext ? null : await openKey(taskThread ?? await getSummary(args.discussionId));
+        const requestKeyContext = !ownKey && boundedArgs.messageId !== undefined && !taskThread && !signedBinding && !context.externalActionCredential;
+        const preOpenedKey = requestKeyContext ? null : ownKey ?? await openKey(taskThread ?? await getSummary(args.discussionId));
         const first = DiscussionMessagesResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1('discussion.read', boundedArgs),
           undefined, undefined, { stage: 'messages', ...(requestKeyContext ? { accept: DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1 } : {}) }));
         if (cutoff !== undefined && (first.messageSeq > cutoff || first.messages.some(message => message.seq > cutoff))) {
@@ -884,17 +915,20 @@ export function createDiscussionActionDeps(options: Readonly<{
             : await openKey(await getSummary(args.discussionId))
           : null);
         const messages = key ? value.messages.map(row => projectMessage(key, args.discussionId, row)) : [];
+        if (ownKey && messages.length && messages.reduce((newest, row) => row.seq > newest.seq ? row : newest).content === null) {
+          return { ...failure('encryption_material_unavailable'), error: SESSION_WITHOUT_DISCUSSION_KEY };
+        }
         const result = DiscussionReadResultV1Schema.parse({ ...envelope, discussionId: args.discussionId, messages,
           hasMoreOlder: value.hasMoreOlder, messageSeq: value.messageSeq, incomplete: messages.some(row => row.content === null) });
         if (!args.askedRequestFields) return result;
-        const accountId = signedBinding?.accountId ?? readAccountIdFromToken(options.credentials.token);
+        const accountId = own?.accountId ?? signedBinding?.accountId ?? readAccountIdFromToken(options.credentials.token);
         if (!accountId) return failure('discussion_content_unavailable');
         return { ...result, messages: [], askedRequests: projectDiscussionAskedRequestsV1(result, accountId, { ...boundedArgs, askedRequestFields: args.askedRequestFields }) };
       }
       if (actionId === 'discussion.attachment.read') {
         const args = narrowRead(DiscussionAttachmentReadInputV1Schema.parse(parsed.data));
-        const summary = openedAttachment ? null : await getSummary(args.discussionId);
-        const key = openedAttachment?.key ?? await openKey(summary!);
+        const summary = openedAttachment || ownKey ? null : await getSummary(args.discussionId);
+        const key = openedAttachment?.key ?? ownKey ?? await openKey(summary!);
         let reference: BinaryBlobReferenceV1 | undefined;
         if (openedAttachment) {
           if (openedAttachment.discussionId !== args.discussionId || openedAttachment.messageId !== args.messageId
@@ -929,7 +963,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       }
       if (isPost) {
         const args = DiscussionPostInputV1Schema.parse(actionInput);
-        const key = await openKeyForWrite(taskThread ?? await getSummary(args.discussionId));
+        const key = ownKey ?? await openKeyForWrite(taskThread ?? await getSummary(args.discussionId));
         const mentions = readDiscussionMentionedParticipantIdsV1(args.content);
         const intent = { content: args.content, mentionedAccountIds: args.mentionedAccountIds ?? mentions.mentionedAccountIds,
           mentionedSessionIds: args.mentionedSessionIds ?? mentions.mentionedSessionIds,
@@ -1102,9 +1136,11 @@ export function createDiscussionActionDeps(options: Readonly<{
       return projectDiscussionActionFailure(error);
     }
   };
-  const discussionAction = (input: DiscussionInvocation, openedAttachment?: OpenedDiscussionAttachment) => {
+  const discussionAction = async (input: DiscussionInvocation, openedAttachment?: OpenedDiscussionAttachment): Promise<unknown> => {
+    const refused = own && refuseForSignedSession(own, input.actionId, input.input);
+    if (refused) return refused;
     const transport = createTransport(input);
-    if (openedAttachment || getActionSpec(input.actionId).sideEffectClass !== 'read') {
+    if (own || openedAttachment || getActionSpec(input.actionId).sideEffectClass !== 'read') {
       return executeDiscussionAction(input, transport, openedAttachment);
     }
     return withDiscussionReadHistory(transport, input.signal,
@@ -1113,7 +1149,12 @@ export function createDiscussionActionDeps(options: Readonly<{
   const preparedDiscussionAction = Object.assign(discussionAction, {
     prepareInput: async ({ actionId, input, context, readAnswerPolicy }: Parameters<NonNullable<NonNullable<ActionExecutorDeps['discussionAction']>['prepareInput']>>[0]) => {
       const bound = await bindDiscussionDraftReply({ actionId, input, context, serverId, serverIdentityId: options.serverIdentityId,
-        discussionAction, readAnswerPolicy, credentials: options.credentials, serverHttpBaseUrl: serverUrl });
+        discussionAction,
+        // The participants list isn't among this Session's calls. The Home refuses a post that its person wants to see first.
+        readAnswerPolicy: own ? async () => {
+          const discussionId = SessionInputSourceSessionV1Schema.safeParse(context.sessionInputSource).data?.discussionAddressing?.discussionId;
+          return discussionId === undefined ? undefined : { ok: true, discussionId, answerPolicy: 'when_addressed', informationalReturn: false };
+        } : readAnswerPolicy, credentials: options.credentials, serverHttpBaseUrl: serverUrl });
       if ('failure' in bound) return bound.failure;
       if (bound.actionId !== 'discussion.post' && bound.actionId !== 'discussion.reply') return failure('invalid_parameters');
       return { actionId: bound.actionId, input: bound.input,
@@ -1122,6 +1163,10 @@ export function createDiscussionActionDeps(options: Readonly<{
     },
   });
   return { discussionAction: preparedDiscussionAction, readAttachmentContext: async input => {
+    if (own) {
+      if (!ownKey || own.discussion && own.discussion.discussionId !== input.discussionId) throw new DiscussionRequestError('encryption_material_unavailable');
+      return ownKey;
+    }
     const transport = createTransport({ actionId: 'discussion.attachment.read',
       context: { surface: 'cli', authority: 'account_automation', serverId }, signal: input.signal });
     return await withDiscussionReadHistory(transport, input.signal,

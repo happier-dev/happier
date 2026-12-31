@@ -95,7 +95,7 @@ const SessionCommandSecretCustodySchema = lazyZodSchema(() => z.discriminatedUni
 ]));
 export type StoredSessionCommandSecretCustody = Readonly<z.infer<typeof SessionCommandSecretCustodySchema>>;
 
-/** The person a scoped Session runs for, and what this Machine needs to run it again. It holds no sign-in, key or secret. */
+/** The person a scoped Session runs for, and what this Machine needs to run it again. It holds no sign-in, and of the person's keys only that of the one Discussion the Session answers in. */
 const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
   attribution: RequesterWorkAttributionV1Schema, homeServerIdentityId: z.string().check(z.minLength(1)),
   // The start the Home signed for this person and this installation.

@@ -18,6 +18,7 @@ import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessio
 import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { readAgentStartCallerWorkDepthV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { deriveSessionInputActionRequestAttributionV1, materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
@@ -76,6 +77,12 @@ function readDiscussionPromptText(content: DiscussionMessageContentV1,
   }).join('');
 }
 
+export type ScopedDiscussionReceiver = Readonly<{
+  accountId: string;
+  discussionAction: NonNullable<ActionExecutorDeps['discussionAction']>;
+  send: (params: Parameters<typeof sendSessionMessage>[0]) => Promise<Awaited<ReturnType<typeof sendSessionMessage>> | null>;
+}>;
+
 /** The existing Follow observation becomes one original input through the incumbent Pending owner. */
 export function createDiscussionFollowInputIntake(input: Readonly<{
   session: Pick<ApiSessionClient, 'sessionId' | 'getServerBinding' | 'getServerFeaturesSnapshot'
@@ -83,9 +90,12 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
   credentials: StoredCredentials;
   /** Existing local daemon launch boundary, after accepted original Pending custody. */
   spawnSession?: Parameters<typeof sendSessionMessage>[0]['spawnSession'];
+  /** For a Session that came here without its person's sign-in: its one Discussion, and the way into that Session. `credentials` then only carry its signed calls. */
+  scoped?: ScopedDiscussionReceiver;
 }>) {
   const binding = input.session.getServerBinding();
-  const discussionAction = createDiscussionActionDeps({ credentials: input.credentials, serverId: binding.serverId,
+  const send = input.scoped?.send ?? sendSessionMessage;
+  const discussionAction = input.scoped?.discussionAction ?? createDiscussionActionDeps({ credentials: input.credentials, serverId: binding.serverId,
     serverHttpBaseUrl: binding.serverUrl, resolveServerFeaturesSnapshot: () => input.session.getServerFeaturesSnapshot() }).discussionAction!;
   const artifacts = createCredentialedAccountArtifactStore(input.credentials);
   return async ({ observation, signal }: Readonly<{ observation: SessionFollowDiscussionPendingObservationV1; signal: AbortSignal }>): Promise<boolean> => {
@@ -110,6 +120,8 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
       if (!delivery.selected) return false;
       const replyReturn = producer?.replyReturn;
       const returnedAnswer = replyReturn && question.addressingV1.watcherSessionIds?.includes(addressing.participantSessionId);
+      // Another Agent's question carries that Agent's own Session as its reason, which this computer can't read for a person who isn't signed in here.
+      if (input.scoped && producer && !returnedAnswer) return false;
       const messages = returnedAnswer ? [question] : await readDiscussionInputMessages({ ...read, question });
       if (!messages) return false;
       const parts = messages.flatMap(message => message.content ? readDiscussionMessagePartsV1(message.content, 'preview') : []);
@@ -120,7 +132,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
       // identity or blocks delivery; authority remains with the existing input owner.
       const peerSessionIds = [...participantSessionIds].filter(sessionId => sessionId !== input.session.sessionId
         && sessionId !== producer?.sessionId);
-      if (peerSessionIds.length) {
+      if (peerSessionIds.length && !input.scoped) {
         try {
           const [snapshots, currentness] = await Promise.all([
             fetchSessionSnapshotsBatch({ token: input.credentials.token, serverUrl: binding.serverUrl,
@@ -151,7 +163,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         // This Session's Agent asked. The published answer waits for its next Turn and never starts one, so two Agents cannot keep answering each other.
         const admission = buildTrustedHostSessionInputAdmissionV1('agent');
         const machineAdmissionTransport = input.session.getMachineAdmissionTransport();
-        const result = await sendSessionMessage({ credentials: input.credentials, idOrPrefix: input.session.sessionId,
+        const result = await send({ credentials: input.credentials, idOrPrefix: input.session.sessionId,
           localId, wait: false, timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
           message: readDiscussionPromptText(question.content, promptParticipant),
           informationDelivery: 'returned_answer', resumeInactiveSession: false, requestedAction: { v: 1, kind: 'enqueue' },
@@ -161,9 +173,9 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
               delivery: 'next_turn', senderSessionId: producer.sessionId } }) },
           executionAuthority: 'account_automation', unattendedStart: true,
           ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}), signal });
-        return result.ok && !result.suppressed;
+        return result?.ok === true && !result.suppressed;
       }
-      const viewerAccountId = readAccountIdFromToken(input.credentials.token);
+      const viewerAccountId = input.scoped?.accountId ?? readAccountIdFromToken(input.credentials.token);
       const accountLabels = new Map<string, string>();
       for (const message of messages) {
         const actor = message.accountActor;
@@ -395,7 +407,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
             starterDepth: source.rawSession.workDepth, turnDepth: turnFacts.workDepth }) });
       }
       const machineAdmissionTransport = input.session.getMachineAdmissionTransport();
-      const result = await sendSessionMessage({ credentials: input.credentials, idOrPrefix: input.session.sessionId,
+      const result = await send({ credentials: input.credentials, idOrPrefix: input.session.sessionId,
         localId, wait: false, timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
         message: renderQuestionText(),
         messageMeta: messageMeta(),
@@ -404,7 +416,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         executionAuthority: 'account_automation', resumeInactiveSession: delivery.session.wake, unattendedStart: true,
         ...(input.spawnSession ? { spawnSession: input.spawnSession } : {}),
         ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}), signal });
-      return result.ok && !result.suppressed;
+      return result?.ok === true && !result.suppressed;
     } });
   };
 }

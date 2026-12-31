@@ -156,10 +156,16 @@ export async function projectSessionMessageReplyOutcome(input: Readonly<{
   outcome: SessionMessageReplyOutcomeV1;
   signal?: AbortSignal;
   resolvedSessionTarget?: ResolvedSessionTransportTarget;
+  /** Reads the settled answer by its message id, for the Session's own process. Others resolve the Session with their sign-in. */
+  readAnswer?: (messageId: string) => Promise<string | null>;
 }>): Promise<Readonly<{ message: string; sourceMessageRef?: SessionMessageRefV1 }> | null> {
   const outcome = input.outcome;
   if (outcome.kind === 'declined') return null;
   if ('result' in outcome) {
+    if (input.readAnswer) {
+      const message = outcome.result.sessionId === input.sessionId ? await input.readAnswer(outcome.result.messageId) : null;
+      return message === null ? null : { message };
+    }
     // Reuse the exact input/result reader; never select a later assistant row.
     const result = await waitForSessionInputResult({ credentials: input.credentials, serverId: input.serverId,
       idOrPrefix: input.sessionId, localId: input.localId, ...(input.signal ? { signal: input.signal } : {}),

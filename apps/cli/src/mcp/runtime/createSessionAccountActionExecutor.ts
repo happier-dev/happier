@@ -13,6 +13,7 @@ import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wai
 import { projectUnsupportedWaitObservationV1 } from '@happier-dev/protocol/actions/executor/waitAction';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import { isSessionFieldLeftToOwnProcessV1, isSessionStateFieldActionId, type SessionStateFieldActionId } from '@happier-dev/protocol/actions/sessionStateFieldActions';
+import { isDiscussionActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import { configuration } from '@/configuration';
@@ -285,14 +286,16 @@ export function createSessionAccountActionExecutor(params: Readonly<{
         if (response.ok) {
           if (response.result.kind !== 'action.execution' || response.result.requestId !== requestId) return uncertain();
           const { outcome } = response.result;
-          if (isSessionStateFieldActionId(actionId)) {
-            if (params.writeOwnSessionField && isSessionFieldLeftToOwnProcessV1(outcome)) return await params.writeOwnSessionField(actionId, input, context);
-            // Without its person's sign-in the daemon only knows what they switched off or want to be asked about. The process applies its own rules to its own Session.
-            if (!executionRun && requestedSessionId === params.client.sessionId && isActionRefusedWithoutRequesterSignInV1(outcome)) {
-              const own = await params.base.execute(actionId, input, context);
-              // Nobody can be asked here: the daemon's answer says what the person can do.
-              return own.ok || own.errorCode !== 'approvals_not_supported' ? own : outcome;
-            }
+          const stateField = isSessionStateFieldActionId(actionId);
+          if (stateField && params.writeOwnSessionField && isSessionFieldLeftToOwnProcessV1(outcome)) return await params.writeOwnSessionField(actionId, input, context);
+          // Without its person's sign-in the daemon only knows what they switched off or want to be asked about.
+          // The process applies its own rules to its own Session, and to the Discussions it takes part in.
+          const ownToProcess = stateField ? requestedSessionId === params.client.sessionId
+            : isDiscussionActionIdV1(actionId) && params.client.getSignedSession?.() !== undefined;
+          if (!executionRun && ownToProcess && isActionRefusedWithoutRequesterSignInV1(outcome)) {
+            const own = await params.base.execute(actionId, input, context);
+            // Nobody can be asked here: the daemon's answer says what the person can do.
+            return own.ok || own.errorCode !== 'approvals_not_supported' ? own : outcome;
           }
           return outcome;
         }

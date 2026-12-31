@@ -1860,6 +1860,15 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 }
             }
 
+            if (scopedSessionFollowInput && (session.accountId !== scopedSessionFollowInput.accountId
+                || ('id' in scopedSessionFollowInput.start ? sessionId !== scopedSessionFollowInput.start.id
+                    : session.tag !== scopedSessionFollowInput.start.tag)
+                || !committedTarget || committedTarget.homeId !== scopedSessionFollowInput.homeId
+                || committedTarget.machineId !== scopedSessionFollowInput.machineId
+                || committedTarget.installationId !== scopedSessionFollowInput.installationId)) {
+                return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' } as const;
+            }
+
             let followMayActivate = true;
             let suppressedFollow: Pick<Parameters<typeof retainSuppressedSessionFollowInputInTx>[1], 'delivery' | 'progresses' | 'relations'> | undefined;
             const readMuted = createDeliveryMuteReaderInTx(tx, { accountId: session.accountId,
@@ -1867,14 +1876,6 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             if (inputAdmissionReceipt.followSources || inputAdmissionReceipt.followRelations || inputAdmissionReceipt.followDeliveryV1) {
                 const delivery = inputAdmissionReceipt.followDeliveryV1;
                 const questionHandler = delivery !== undefined && isSessionFollowQuestionHandlerV1(delivery, sessionId);
-                if (scopedSessionFollowInput && (session.accountId !== scopedSessionFollowInput.accountId
-                    || ('id' in scopedSessionFollowInput.start ? sessionId !== scopedSessionFollowInput.start.id
-                        : session.tag !== scopedSessionFollowInput.start.tag)
-                    || !committedTarget || committedTarget.homeId !== scopedSessionFollowInput.homeId
-                    || committedTarget.machineId !== scopedSessionFollowInput.machineId
-                    || committedTarget.installationId !== scopedSessionFollowInput.installationId)) {
-                    return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' } as const;
-                }
                 if (!delivery || !inputAdmissionReceipt.admittedTarget
                     || !scopedSessionFollowInput && requestAccountId !== session.accountId
                     || (!questionHandler && !inputAdmissionReceipt.followSources?.length && !inputAdmissionReceipt.followRelations?.length)) {

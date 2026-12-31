@@ -18,7 +18,7 @@ import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/rol
 import { SESSION_ROLE_NOT_SAVED_V1, SESSION_ROLE_SAVED_BY_REQUESTER_V1, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { SessionRoleConfigurationV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createSessionUsageLimitRecoveryRuntime } from '@/session/usageLimitRecoveryControls/createSessionUsageLimitRecoveryRuntime';
-import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
+import { createDiscussionActionDeps, type SignedSessionDiscussions } from '@/discussions/discussionActionDeps';
 import { materializeDiscussionInputAttachments, DiscussionAttachmentPreparationError,
     type DiscussionAttachmentDispatchInput, type DiscussionAttachmentDispatchResult } from '@/discussions/materializeDiscussionInputAttachments';
 import { admitSessionStructuredInputV1 } from '@/session/services/admitSessionStructuredInputV1';
@@ -649,6 +649,8 @@ export type ApiSessionClientOptions = Readonly<{
     runtimePrincipalCredentials?: StoredCredentials;
     /** The person of a start on somebody else's computer whose Agent runs as this process's own user: this Session takes their files itself. */
     startAttachmentRequester?: import('@/rpc/handlers/fileSystem/sessionAttachmentIntake').SessionAttachmentRequester;
+    /** This Session came to another person's computer without its person's sign-in. It reaches Discussions as itself. */
+    signedSession?: SignedSessionDiscussions;
     /** Account already admitted for this Session client’s exact credential and Home. */
     authenticatedAccountId?: string;
     initialProtectedSessionSettings?: ProtectedSessionLiveSettings;
@@ -743,6 +745,8 @@ export class ApiSessionClient extends EventEmitter {
     private readonly transport: SessionClientTransport;
     private readonly serverBinding: SessionClientServerBinding;
     private readonly machineAdmissionTransport: ApiSessionClientOptions['machineAdmissionTransport'];
+    private readonly signedSession: SignedSessionDiscussions | undefined;
+    private signedSessionAnswers: Promise<Readonly<{ observe: (input: DiscussionAttachmentDispatchInput) => void; settle: () => Promise<void> }>> | undefined;
     private readonly runtimePrincipalCredentials: ApiSessionClientOptions['runtimePrincipalCredentials'];
     private readonly localMachineId: ApiSessionClientOptions['localMachineId'];
     private readonly sessionBirth: ApiSessionClientOptions['sessionBirth'];
@@ -1539,6 +1543,7 @@ export class ApiSessionClient extends EventEmitter {
 	    constructor(token: string, session: Session, options: ApiSessionClientOptions) {
 	        super()
 	        this.token = token;
+            this.signedSession = options.signedSession;
 	        this.transport = options.transport;
             this.releaseSignIn = options.transport.holdSignIn?.() ?? null;
             this.machineAdmissionTransport = options.machineAdmissionTransport;
@@ -1803,6 +1808,7 @@ export class ApiSessionClient extends EventEmitter {
                 };
                 return adaptDurableMutationSocket(this.socket, mutation => {
                     this.materializationRuntime.observeAppliedLocalTerminal(mutation.mutationId, isCurrentReceipt);
+                    void this.signedSessionAnswers?.then(answers => answers.settle());
                 });
             },
             onTranscriptMessageDeliveryAttempt: (mutation) => {
@@ -4312,6 +4318,28 @@ export class ApiSessionClient extends EventEmitter {
         return result;
     }
 
+    /** Its Agent's Discussion calls run in this process, which has the Session's connection. The daemon has no sign-in of this person. */
+    getSignedSession(): (SignedSessionDiscussions & Readonly<{ token: string }>) | undefined {
+        return this.signedSession && { ...this.signedSession, token: this.token };
+    }
+
+    private async openSignedSessionAnswers(own: SignedSessionDiscussions) {
+        const { createSignedSessionDiscussionAnswers } = await import('@/discussions/signedSessionDiscussionAnswers');
+        const { readOriginalReplyAnswer } = await import('@/session/services/sendSessionMessage');
+        const signal = this.socketAckAbortController.signal;
+        const answers = createSignedSessionDiscussionAnswers({ own, signal,
+            deps: { credentials: { token: this.token, encryption: null }, serverId: this.serverBinding.serverId,
+                serverHttpBaseUrl: this.serverBinding.serverUrl, resolveServerFeaturesSnapshot: () => this.getServerFeaturesSnapshot() },
+            readServerIdentityId: () => readServerIdentityIdFromFeaturesSnapshot(this.getServerFeaturesSnapshot()),
+            readAnswer: async messageId => {
+                const answer = await readOriginalReplyAnswer({ token: this.token, sessionId: this.sessionId,
+                    ctx: this.storedContentCrypto.ctx, signal }, messageId, undefined);
+                return answer.kind === 'completed' ? answer.finalAssistantText : null;
+            },
+            post: async publication => await this.postAgentDiscussionMessage(publication) });
+        return { observe: answers.observe, settle: () => this.runSessionRequest(async () => { await answers.settle(); }) };
+    }
+
     /** Hydrate only the original Discussion cutoff on the Machine actually dispatching this Session. */
     async materializeDiscussionAttachmentsForDispatch(input: DiscussionAttachmentDispatchInput): Promise<DiscussionAttachmentDispatchResult> {
         const isCurrent = async () => {
@@ -4328,12 +4356,14 @@ export class ApiSessionClient extends EventEmitter {
         };
         input.signal.throwIfAborted();
         if (!await isCurrent()) return null;
-        const credentials = await this.readCurrentOwnerCredentials();
+        const own = this.signedSession;
+        if (own) (await (this.signedSessionAnswers ??= this.openSignedSessionAnswers(own))).observe(input);
+        const credentials = own ? { token: this.token, encryption: null } : await this.readCurrentOwnerCredentials();
         if (!credentials) throw new DiscussionAttachmentPreparationError();
         const projected = await this.runSessionFollowSourceRequest({ credentials, request: async () =>
             await materializeDiscussionInputAttachments({ serverId: this.serverBinding.serverId,
                 addressing: input.addressing, signal: input.signal,
-                discussion: createDiscussionActionDeps({ credentials, serverId: this.serverBinding.serverId,
+                discussion: createDiscussionActionDeps({ credentials, ...(own ? { signedSession: own } : {}), serverId: this.serverBinding.serverId,
                     serverHttpBaseUrl: this.serverBinding.serverUrl,
                     resolveServerFeaturesSnapshot: () => this.getServerFeaturesSnapshot() }),
                 target: { sessionId: this.sessionId, messageLocalId: input.localId, rpc: this.rpcHandlerManager,

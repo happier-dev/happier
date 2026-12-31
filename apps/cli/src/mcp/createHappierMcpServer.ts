@@ -625,6 +625,7 @@ function createHappierMcpToolRuntime(
         readCurrentRunnerAgentStartPolicyV1(client.sessionId, signal, environment) } : {}),
       token: sessionCredentials?.token ?? '',
       ...(credentials ? { credentials } : {}),
+      ...(client.getSignedSession ? { readSignedSession: () => client.getSignedSession?.() } : {}),
       ...(sessionContentCredentials ? { sessionContentCredentials, resolveExactSessionEncryptionMaterial } : {}),
       sessionId: client.sessionId,
       ...(client.runtimeActionMachineId ? { runtimeActionMachineId: client.runtimeActionMachineId } : {}),

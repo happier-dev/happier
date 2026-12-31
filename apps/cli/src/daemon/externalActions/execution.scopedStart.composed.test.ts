@@ -32,6 +32,7 @@ import { projectPresentSessionSpawnFirstInputCreationTagV1, SessionSpawnNewInput
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1, projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import type { ApiMachineClient } from '@/api/apiMachine';
@@ -69,6 +70,12 @@ const launchBoundary = 'FIXTURE_LAUNCH_BOUNDARY';
  */
 it.each([
   { origin: 'the app, after the person confirmed', surface: 'ui', receiving: 'Restricted', observe: false },
+  // An Agent for a Discussion brings that Discussion's key. Nothing starts when the key is for another one, or is missing.
+  { origin: 'the app, for a Discussion', surface: 'ui', receiving: 'Restricted', observe: false, keyFor: 'their-discussion' },
+  { origin: 'the app, for a Discussion', surface: 'ui', receiving: 'Full', observe: false, keyFor: 'their-discussion' },
+  { origin: 'the app, with another Discussion\'s key,', surface: 'ui', receiving: 'Restricted', observe: false, keyFor: 'another-discussion' },
+  { origin: 'the app, for a Discussion without its key,', surface: 'ui', receiving: 'Restricted', observe: false, keyFor: null },
+  { origin: 'the app, for a Discussion that reserved another Agent,', surface: 'ui', receiving: 'Restricted', observe: false, keyFor: 'their-discussion', reservedAgent: 'another-agent' },
   { origin: 'the app, after approving an Agent Ask', surface: 'ui', receiving: 'Restricted', observe: false, approvedAsk: true },
   { origin: 'the app, after approving an Agent Ask', surface: 'ui', receiving: 'Full', observe: false, approvedAsk: true },
   { origin: 'the app, with nothing left to confirm', surface: 'ui', receiving: 'Full', observe: false },
@@ -217,7 +224,9 @@ it.each([
   const approvedAsk = 'approvedAsk' in row;
   const pickedSkill = 'release-check-skill';
   const pickedServer = { id: 'release-tools', name: 'Release tools' };
+  const participant = { discussionId: 'their-discussion', participantSlotId: 'reviewer-slot' };
   const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'member-scoped-start',
+    ...('keyFor' in row ? { discussionParticipant: participant } : {}),
     executionTarget: { serverId, machineId: 'machine' }, directory: { kind: 'path', path: h.cwd },
     agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } }, memoryEnabled: false,
     ...(observe ? { observeSessionCommit: true } : {}),
@@ -385,7 +394,15 @@ it.each([
   const envelopeBinding = { serverIdentityId: homeId, accountId: starter, authentication,
     actionId: 'session.spawn_new' as const, requestId, target };
   const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
+  // The person's device reserved the account by its own name. The start for this computer carries it in another form.
+  const participantLaunch = projectDiscussionModelParticipantLaunchV1({ ...input,
+    ...('reservedAgent' in row ? { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.project-launch', localId: row.reservedAgent } } } : {}),
+    connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'their-account' } } } });
+  const salt = createDiscussionParticipantLaunchSaltV1();
   const envelope = sealExternalActionRequestV2({ binding: envelopeBinding, material, writePolicy: 'invocation', input,
+    ...('keyFor' in row ? { reservedDiscussionParticipantLaunch: { launch: participantLaunch, salt, reserved: {
+      kind: 'sealed', agentIdentity: participantLaunch.agentTarget.identity, launch: encodeBase64(nacl.randomBytes(32)),
+      tag: discussionParticipantLaunchTagV1(participantLaunch, salt) } } } : {}),
     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes });
   const contentRoot = nacl.randomBytes(32);
   const sessionDataKey = nacl.randomBytes(32);
@@ -419,7 +436,8 @@ it.each([
       startSavedSecrets: [{ resourceId: 'member-secret', resourceRevision: 2 }] } : {}), custodianAccountId: 'requester', admittedMachineRole: 'use',
     accountEncryptionMode: 'plain', machineId: 'machine', installationId,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(plainEnvelope), restrictedTarget: true } });
-  const approvedStartValues = approvedAsk ? { mcp: { servers: [pickedServer] } } : undefined;
+  const approvedStartValues = approvedAsk ? { mcp: { servers: [pickedServer] } }
+    : 'keyFor' in row && row.keyFor ? { discussion: { discussionId: row.keyFor, dataKey: encodeBase64(nacl.randomBytes(32)) } } : undefined;
   const authorization = sealManagedControllerActionCodecV1({
     authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-scoped-start', binding: {
       ...envelopeBinding, custodianAccountId: 'requester', admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
@@ -470,7 +488,18 @@ it.each([
   const parsed = parseExternalActionDaemonDispatchResult(response);
   if (parsed?.kind !== 'response') throw new Error(JSON.stringify(response));
   const outcome = plain ? parsed.prepared.response : openExternalActionResponseV2({ envelope: parsed.prepared.response, binding: envelopeBinding, request: envelope, material });
-  expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [plain ? 'no sealed part' : { birth, invocation, startValues: approvedStartValues }], ownerRuleReads: [] });
+  if ('reservedAgent' in row) {
+    expect(outcome).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(launches).toEqual([]);
+    return;
+  }
+  if ('keyFor' in row && row.keyFor !== participant.discussionId) {
+    expect(outcome).toMatchObject({ ok: false, errorCode: 'discussion_participant_launch_unavailable', effectAttempted: false });
+    expect({ received, launches }).toEqual({ received: [], launches: [] });
+    return;
+  }
+  expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [plain ? 'no sealed part' : { birth, invocation, startValues: approvedStartValues,
+    ...('keyFor' in row ? { discussion: { participant, launch: expect.objectContaining({ kind: 'sealed' }) } } : {}) }], ownerRuleReads: [] });
   expect(broughtValues).toEqual([plain ? startValues : approvedStartValues]);
   expect(broughtRoles).toEqual([plain ? startingRole : undefined]);
   if (!byApiToken) {

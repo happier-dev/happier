@@ -22,7 +22,7 @@ function participantFailureLabel(participant: string, code: string): string {
 export function DiscussionDeliveryNotice(props: Readonly<{
     message: DiscussionOpenedMessageV1;
     resolveSessionLabel: (sessionId: string) => string | null;
-    /** By Session: why a Crew member asked here doesn't answer, and who can start it. */
+    /** By Session: why an Agent asked here doesn't answer, and what helps. */
     stoppedMembers: ReadonlyMap<string, string>;
     onRetry?: () => Promise<DiscussionPostOutcome>;
     textStyle: StyleProp<TextStyle>;
@@ -45,7 +45,7 @@ export function DiscussionDeliveryNotice(props: Readonly<{
         >{delivery.disposition === 'failed'
             ? participantFailureLabel(props.resolveSessionLabel(delivery.participantSessionId)
                 ?? t('session.collaboration.discussion.heldParticipant'), delivery.failure.code)
-            : (delivery.disposition === 'held' && props.stoppedMembers.get(delivery.participantSessionId))
+            : props.stoppedMembers.get(delivery.participantSessionId)
             || t(delivery.disposition === 'held' ? 'session.collaboration.discussion.participantHeld' : 'session.collaboration.discussion.participantPending', {
                 participant: props.resolveSessionLabel(delivery.participantSessionId) ?? t('session.collaboration.discussion.heldParticipant'),
             })}</Text>)}

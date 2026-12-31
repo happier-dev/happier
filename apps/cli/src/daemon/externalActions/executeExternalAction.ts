@@ -1014,6 +1014,19 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const reviewKeyRefusal = await readReviewRunKeyRefusal(actionId.data, decodedInput, requesterContext?.authorization);
   if (reviewKeyRefusal) return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId, execution: reviewKeyRefusal });
 
+  if (restrictedSessionStart?.birth && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+    const participant = SessionSpawnNewMachineActionInputV2Schema.safeParse(decodedInput).data?.discussionParticipant;
+    const heldDiscussionId = restrictedSessionStart.startValues?.discussion?.discussionId;
+    // The place and the key belong together: this computer writes nothing for a start whose Discussions differ.
+    if (participant?.discussionId !== heldDiscussionId || Boolean(participant) !== Boolean(reservedDiscussionParticipantLaunch)) {
+      return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
+        execution: { ok: false, errorCode: 'discussion_participant_launch_unavailable', error: 'Invite this Agent again', effectAttempted: false } });
+    }
+    if (participant && reservedDiscussionParticipantLaunch) {
+      restrictedSessionStart = { ...restrictedSessionStart, discussion: { participant, launch: reservedDiscussionParticipantLaunch.reserved } };
+    }
+  }
+
   // Token Session custody admitted a discovery root; its opened input must describe a covered Action.
   if (executionAuthorization?.success
     && !isApiTokenSessionInputInvocationCoveredV1(executionAuthorization.data.binding, decodedInput)) {

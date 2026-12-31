@@ -628,17 +628,18 @@ function ReviewerReadRow(
   const name =
     useExecutableParticipantLabel(reviewer.selection, props.serverId) ??
     t('session.collaboration.discussion.heldParticipant');
-  // The Home's code doesn't say why. Name the other person's computer only when this App knows it is one and the Account is encrypted.
+  // A new reviewer of an encrypted Account on another person's computer: that computer gets this Discussion and nothing else.
+  const machineId = newReviewerMachineId([reviewer.selection]);
+  const machine = useMachineListForServer(props.serverId, machineId !== null, true, 'launch')
+    ?.find(candidate => candidate.id === machineId);
+  const foreignMachine = useAccountEncryptionMode({ enabled: machine?.isShared === true, binding: props.accountLifetime }) === 'e2ee';
+  // The Home's code for a refused start doesn't say why, so the computer is named only here, where the App knows it.
   const refusedStart = isDiscussionReviewerOnForeignMachineRefusedV1(reviewer);
-  const machineId = refusedStart ? newReviewerMachineId([reviewer.selection]) : null;
-  const isShared = useMachineListForServer(props.serverId, refusedStart, true, 'launch')
-    ?.find(candidate => candidate.id === machineId)?.isShared === true;
-  const foreignMachine = useAccountEncryptionMode({ enabled: refusedStart && isShared, binding: props.accountLifetime }) === 'e2ee';
   const ungrantable = !reviewer.disclosure.ok && reviewer.disclosure.reason === 'destination_runtime_not_allowed'
     && props.unreadablePeople.length > 0 && !reviewer.canGrantSource;
   const runnerReads = reviewer.runtimeAccountId === null || !reviewer.missingSourceAccountIds.includes(reviewer.runtimeAccountId);
   const row: ReadRowModel =
-    foreignMachine
+    foreignMachine && refusedStart
       ? {
           icon: 'warning',
           warning: true,
@@ -666,6 +667,12 @@ function ReviewerReadRow(
           warning: true,
           title: t('session.collaboration.discussion.secondOpinion.cannotAskTitle', { name }),
           body: disclosureReason(reviewer.disclosure.reason),
+        }
+      : foreignMachine
+      ? {
+          icon: 'desktop',
+          title: t('session.collaboration.discussion.participantComputerTitle', { name, computer: getMachineSentenceName(machine) }),
+          body: t('session.collaboration.discussion.participantComputerBody', { name }),
         }
       // People in the Discussion who can't read the source yet are named on the Discussion's own row.
       : {

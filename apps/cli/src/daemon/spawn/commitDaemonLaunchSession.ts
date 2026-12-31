@@ -412,7 +412,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(admittedRunOwnAgents.length > 0 ? { admittedRunOwnAgents } : {}),
       attachPayload: { ...attach.attachPayload,
         restrictedSessionRuntime: buildRestrictedSessionRuntime({ sessionId: birth.sessionId, binding: authorization.binding,
-          projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data }),
+          projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data,
+          discussion: requester?.startValues?.discussion }),
         // The person's sealed settings don't open here, so the runner gets what limits the start with it.
         snapshot: { ...snapshot, sessionCreationOutcome: creationOutcome,
           ...(grants.teamModel ? { acceptedTeamCredentialBinding: grants.teamModel.binding } : {}),

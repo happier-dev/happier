@@ -60,6 +60,9 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
     ...(workflowStep
       ? { originKind: 'run_step', originRunId: workflowStep.runId, workDepth: workflowStep.workDepth,
         ...(encryptedStep ? { ownerRecipientContentPublicKeyFingerprint: encryptedStep.recipientFingerprint } : {}) }
+      : admitted?.discussion
+      ? { originKind: 'discussion', discussionParticipant: admitted.discussion.participant,
+        discussionParticipantLaunch: admitted.discussion.launch, workDepth: 0 }
       : { originKind: 'none', workDepth: 0 }) };
   let body: Readonly<Record<string, unknown>> | undefined;
   if (mode === 'plain') {
@@ -88,7 +91,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   const agentStartWorkDepth = workflowStep ? undefined : admitted?.startValues?.agentStartWorkDepth;
   const response = await postSessionCreationRequest<unknown>({
     serverUrl: authority.projection.serverHttpBaseUrl, token, restrictedSpawn: binding,
-    launchMachineId: binding.machineId, launchInstallationId: binding.installationId,
+    launchMachineId: binding.machineId, launchInstallationId: binding.installationId, accountEncryptionMode: mode,
     body: agentStartWorkDepth === undefined ? body : { ...body, workDepth: agentStartWorkDepth },
     authorizeRequest: request => authority.authorizeRequest(request, signal), signal,
     validateStatus: () => true,

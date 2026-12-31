@@ -78,7 +78,7 @@ import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/s
 import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
 import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
-import { readScopedSessionFollowObservations } from '../agentRuntime/createScopedSessionFollowTransport';
+import { openScopedDiscussionReceiver, readScopedSessionFollowObservations } from '../agentRuntime/createScopedSessionFollowTransport';
 import { listKeptScopedSessionIds, readKeptScopedSession } from '../sessionRegistry';
 import { deleteAttachedExecutionRunHistory, type RemoveMemberReviewWork } from '../executionRunRegistry';
 import { reopenEndedScopedSession, reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions, type ScopedReopenRequest } from '../sessions/reopenScopedSession';
@@ -2038,13 +2038,15 @@ export async function bootstrapMachineSyncRuntime(
         // A known requester never falls back to the Machine custodian's Account.
         if (binding.attribution.machineId !== params.machineId) return;
         const context = await params.resolveRequesterSessionRuntimeContext?.(sessionId, binding.attribution);
+        // Without their sign-in here (their access was lowered, or their App has not brought it again) the Session runs on its signed start.
         if (!context || !params.releaseRequesterSessionRuntimeContext) {
           if (requireCurrent) throw new Error('manager_notice_requester_context_unavailable');
-          return;
+          return reconcileScoped?.();
         }
         try {
           if (await context.isCurrent()) await reconcile(context);
-          else if (requireCurrent) throw new PluginError({ code: 'manager_notice_requester_context_retired',
+          else if (!requireCurrent) await reconcileScoped?.();
+          else throw new PluginError({ code: 'manager_notice_requester_context_retired',
             message: 'manager_notice_requester_context_retired', retryable: false });
         } finally {
           await params.releaseRequesterSessionRuntimeContext(context);
@@ -2058,6 +2060,18 @@ export async function bootstrapMachineSyncRuntime(
             const observed = await readScopedSessionFollowObservations({ destinationSessionId: sessionId, home,
               machineId: params.machineId, signal: followLifetime.signal });
             if (!observed || followLifetime.signal.aborted || params.isShuttingDown()) return;
+            const questions = observed.observations.filter(observation => 'source' in observation);
+            const scoped = questions.length ? await openScopedDiscussionReceiver({ destinationSessionId: sessionId, home,
+              machineAdmissionTransport: (request, options) => followMachine.enqueueSessionPendingByMachine(request, options),
+              signal: followLifetime.signal, resolveServerFeaturesSnapshot: () => params.getServerFeaturesSnapshot?.() }) : null;
+            if (scoped) {
+              const intake = createDiscussionFollowInputIntake({ credentials: { token: home.token, encryption: null }, scoped, session: {
+                sessionId, getServerBinding: () => followHome, getServerFeaturesSnapshot: () => params.getServerFeaturesSnapshot?.(),
+                getMachineAdmissionTransport: () => undefined,
+                runSessionFollowSourceRequest: ({ request }) => runWithServerHttpBaseUrl(followHome.serverUrl, request),
+              } });
+              for (const observation of questions) await intake({ observation, signal: followLifetime.signal });
+            }
             const observations = observed.observations.filter((observation): observation is SessionFollowSessionPendingObservationV1 =>
               'sourceSessionId' in observation && !('kind' in observation) && observation.relation !== 'rule');
             await params.dispatchSessionFollowOccurrence?.({ destinationSessionId: sessionId, observations,

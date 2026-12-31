@@ -2,6 +2,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import { DiscussionSecondOpinionPreviewInputV1Schema, type DiscussionSecondOpinionPreviewInputV1,
     type DiscussionSecondOpinionPreviewV1 } from '@happier-dev/protocol/discussions/secondOpinion';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DiscussionAnchorV1Schema } from '@happier-dev/protocol/discussions/replyTargets';
@@ -45,6 +46,8 @@ async function isQuotedSessionSourceReadyInTx(tx: Tx, input: Actor & Readonly<{ 
 /** Content-free preview is read-only and uses G's complete current audience/custody policy for every selection. */
 export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & Readonly<{
     request: DiscussionSecondOpinionPreviewInputV1;
+    /** The person's own App asks. It holds the key of the Discussion a reviewer on another person's computer answers in. */
+    askedInApp?: boolean;
 }>): Promise<DiscussionResult<DiscussionSecondOpinionPreviewV1>> {
     const parsed = DiscussionSecondOpinionPreviewInputV1Schema.safeParse(input.request);
     if (!parsed.success) return discussionFailure('discussion_invalid_content');
@@ -285,6 +288,9 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
         // A computer that never registered an installation still starts over the older route.
         if (admission.kind === 'admitted' || admission.diagnostic?.reason === 'machine_installation_missing') continue;
         if (admission.code !== PQ_ACCOUNT_FOREIGN_MACHINE) return discussionFailure(admission.code);
+        // One reviewer starts there without this person's sign-in. Several answer through a Workflow, which has no such start.
+        if (input.askedInApp && request.reviewers.length === 1 && (await resolveMachineAdmissionInTx(tx, { actorAccountId: input.actorAccountId,
+            machineId, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requesterStart: { kind: 'session', signIn: 'account', startsWithoutSignIn: true } })).kind === 'admitted') continue;
         foreignMachineIds.add(machineId);
     }
 

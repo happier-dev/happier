@@ -14,6 +14,7 @@ import { SessionTeamCredentialBindingIntentV1Schema, type SessionTeamCredentialB
 import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionOwnerMetadataEnvelopeV1Schema, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionWorkDepthV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreateOriginV1';
+import { HeldDiscussionV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { SessionManagerV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { SessionAwarenessOriginV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type { SessionManagerV1, SessionAwarenessOriginV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1 } from '@happier-dev/protocol';
@@ -67,6 +68,8 @@ const RestrictedSessionRuntimeSchema = lazyZodSchema(() => z.strictObject({
   proof: RestrictedSessionSocketProofSchema,
   /** The same start, signed for reading this one Session: its queue, shared facts and end. */
   detailProof: RestrictedSessionSocketProofSchema,
+  /** The one Discussion this Session answers in. It never reaches the Agent, a log or the environment. */
+  discussion: z.optional(HeldDiscussionV1Schema),
 }));
 export type RestrictedSessionRuntime = z.infer<typeof RestrictedSessionRuntimeSchema>;
 
@@ -88,11 +91,12 @@ export function buildRestrictedSessionRuntime(input: Readonly<{
   machineBearer: string;
   proof: RestrictedSessionRuntime['proof'];
   detailProof: RestrictedSessionRuntime['detailProof'];
+  discussion?: RestrictedSessionRuntime['discussion'];
 }>): RestrictedSessionRuntime {
   return { sessionId: input.sessionId, machineId: input.binding.machineId, accountId: input.binding.accountId,
     serverId: input.projection.serverId, serverIdentityId: input.binding.serverIdentityId,
     serverUrl: input.projection.serverHttpBaseUrl, machineBearer: input.machineBearer,
-    proof: input.proof, detailProof: input.detailProof };
+    proof: input.proof, detailProof: input.detailProof, ...(input.discussion ? { discussion: input.discussion } : {}) };
 }
 
 /** What a Session client runs as: a scoped Start's requester on the Machine's bearer, else the installed sign-in. */

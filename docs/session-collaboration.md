@@ -1181,6 +1181,18 @@ marker reopens that result. Quoted source and the request controller remain
 memory-only while their pane lives: after a reload, reopen from the source
 answer if the retained request is unavailable.
 
+In unreleased 0.3 source, an encrypted person can ask one reviewer on somebody else's
+computer. Its Session starts without the person's sign-in and brings the key of this one
+Discussion ([Encryption](encryption.md)). The sheet says before Post which computer gets
+the Discussion. The computer's service brings a question into the Session, the Session's
+own process returns the final answer, and the Home admits both only while the Session
+takes part. A repeated return keeps the same message id. If the process ends between the
+end of a turn and the return, that answer stays in the Session and the reviewer shows as
+stopped. If only its connection is down then, the end of its next turn returns it. Several reviewers there are refused in the preview. A Session that was invited
+later has no key: the Discussion says so and names the next step. A question from another
+Agent, a comment on a Doc passage and file uploads don't reach such a reviewer yet.
+A plain person's Session on that computer uses the same way without a key.
+
 Starting a Workflow from a Discussion likewise keeps its configuration and
 accepted Run in that Details destination. The existing Workflow controller owns
 reviewed inputs and pending submission across dismissal; the Discussion adapter
