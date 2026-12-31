@@ -185,7 +185,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     const acceptedPush = {
       mode: 'e2ee' as const, version: 3, updatedAt: 9, pqEnrollmentAvailable: true,
       signingKeyFingerprint: 'signing-fingerprint', contentKeyFingerprint: 'content-fingerprint',
-    };
+    } as const;
     const fullWitness = {
       ...acceptedPush, accountScopedWriteV2At: 10,
       signedXWingRecipient: {
@@ -214,7 +214,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     const acceptedPush = {
       mode: 'e2ee' as const, version: 3, updatedAt: 9, pqEnrollmentAvailable: true,
       signingKeyFingerprint: 'signing-fingerprint', contentKeyFingerprint: 'content-fingerprint',
-    };
+    } as const;
     fetchServerFeaturesSnapshot.mockResolvedValue(readySnapshot());
     fetchAccountEncryptionCurrentness.mockResolvedValue({
       mode: 'e2ee', version: 3, updatedAt: 9,

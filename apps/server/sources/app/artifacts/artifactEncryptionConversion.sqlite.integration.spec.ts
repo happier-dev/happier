@@ -645,7 +645,7 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
 
     it('preserves the head edition and atomically converts each blob once even when history is full', async ({ onTestFinished }) => {
         vi.stubEnv('HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT', '1');
-        onTestFinished(() => vi.unstubAllEnvs());
+        onTestFinished(() => { vi.unstubAllEnvs(); });
         const { owner, artifact, blobs, targetRecipient } = await sourceFixture();
         await db.artifact.update({ where: { id: artifact.id }, data: { bodyWrittenBy: owner.id, updatedAt: artifact.updatedAt } });
         const stages = await Promise.all(blobs.map(blob => stageArtifactBlobAccountEncryptionConversion({ accountId: owner.id,
