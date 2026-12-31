@@ -157,7 +157,7 @@ it('sends a comment to the Home its document link names, where the next open rea
   const refusal = () => margin.findAllByType(SurfaceStateCard).find(card => card.props.kind === 'warning');
   await vi.waitFor(() => expect(refusal()?.props.title)
     .toBe('This item is encrypted now. Start a new comment here; your text is kept.'), WAIT);
-  expect(discussions.requests.filter(request => request.method === 'POST' && request.path === replyRoute)
+  expect(discussions.requestsFor(replyRoute).filter(request => request.method === 'POST')
     .map(request => request.serverId)).toEqual([other.serverId]);
   expect(other.thread.messages).toHaveLength(1);
   await act(async () => refusal()!.props.action.onPress());
