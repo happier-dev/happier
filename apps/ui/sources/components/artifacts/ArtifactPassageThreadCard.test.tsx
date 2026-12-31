@@ -6,6 +6,7 @@ import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussion
 
 import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { DocPassageMarginThread } from './docPassageMargin';
@@ -23,6 +24,8 @@ vi.mock('expo-router', async () => {
   return createExpoRouterMock({ router: { push: navigation.push } }).module;
 });
 
+// An approval's button asks the running sync for its Session's rows.
+await loadSyncSingletonForTests();
 const { createArtifactActionsClient } = await import('./artifactActionsClient');
 const { ArtifactPassageThreadCard } = await import('./ArtifactPassageThreadCard');
 const { getSessionComposerDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
