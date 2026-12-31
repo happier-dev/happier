@@ -132,10 +132,22 @@ export function useHomeCheckLook(check: HomeCheckIdentity | null, lifetime: Serv
 }
 
 /** Deleting a Workflow takes every trigger on it. One the person gave a trigger of their own, or whose triggers can't be read, stays in the library. */
-async function deleteReplacedCompanion(definitionId: string, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
-    const sets = await listWorkflowTriggerSets(ACCOUNT_AUTOMATIONS, { accountLifetime });
-    if (sets.some(set => set.triggers.length > 0 && readHomeCheckLookTarget(set).definitionId === definitionId)) return;
-    await deleteCheckImproveCompanion(definitionId, accountLifetime);
+async function removeHomeCheckLook(set: WorkflowTriggerSetV1, trigger: WorkflowTriggerSetV1['triggers'][number] | undefined,
+    { definitionId, title }: Readonly<{ definitionId: string; title?: string }>, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
+    if (trigger) await removeWorkflowTrigger({ automationId: set.automationId, triggerId: trigger.id, expectedRevision: trigger.revision },
+        { accountLifetime, confirmed: true });
+    const sets = await listWorkflowTriggerSets(ACCOUNT_AUTOMATIONS, { accountLifetime }).catch(() => null);
+    if (!sets || sets.some(other => other.triggers.length > 0 && readHomeCheckLookTarget(other).definitionId === definitionId)) return;
+    // What looked into the check is off by now; a Workflow that couldn't be deleted is said beside that.
+    await deleteWorkflowDefinition({ definitionId, title, confirmed: true, accountLifetime })
+        .catch(error => warnHomeCheckLookKept(definitionId, error, accountLifetime));
+}
+
+function warnHomeCheckLookKept(definitionId: string, error: unknown, accountLifetime: ServerAccountScopeLifetime): void {
+    if (!accountLifetime.isCurrent()) return;
+    const problem = resolveWorkflowProblemPresentation(error);
+    publishPresentationNotice({ key: `workflow-definition-follow-up:${definitionId}`, severity: 'warning',
+        message: problem.message, ...(problem.code === null ? {} : { code: problem.code }) });
 }
 
 /** The check is saved first: only one that is on can start the Workflow. */
@@ -147,7 +159,7 @@ export async function saveHomeCheckLook(check: HomeCheckIdentity, edit: HomeChec
         || locator.viewRevision !== source.viewRef.revision.bodyVersion);
     if (!replaceTrigger && readHomeCheckLookEdit(edit) === null) return;
     if (!step && !improve) {
-        if (stored) await deleteCheckImproveCompanion(stored.saved.definitionId, accountLifetime);
+        if (stored) await removeHomeCheckLook(stored.set, trigger ?? undefined, stored.saved, accountLifetime);
         return;
     }
     const binding = { ...check, viewRef: source.viewRef, granularity: source.granularity };
@@ -188,9 +200,7 @@ export async function saveHomeCheckLook(check: HomeCheckIdentity, edit: HomeChec
     // A trigger keeps its Workflow, so another Workflow gets a trigger of its own before the old one goes.
     await createHomeCheckLook(check, { definition, metadata, source, machineId: edit.machineId,
         enabled: set.enabled && trigger?.enabled !== false, improve: fixed }, accountLifetime);
-    if (trigger) await removeWorkflowTrigger({ automationId: set.automationId, triggerId: trigger.id, expectedRevision: trigger.revision },
-        { accountLifetime, confirmed: true });
-    await deleteReplacedCompanion(saved.definitionId, accountLifetime).catch(() => undefined);
+    await removeHomeCheckLook(set, trigger ?? undefined, saved, accountLifetime);
 }
 
 /** Capture the saved Workflow before removing its source, so Undo can bind it to the new check. */
@@ -211,16 +221,8 @@ export async function prepareHomeCheckLookRemoval(check: HomeCheckIdentity, acco
         ? { project: checkout.data, inputs } : undefined;
     if (!source) throw new WorkflowActionError({ rawCode: 'source_unavailable', message: 'source_unavailable' });
     return {
-        remove: async () => {
-            try {
-                await deleteWorkflowDefinition({ definitionId, title: metadata.title, confirmed: true, accountLifetime });
-            } catch (error) {
-                if (!accountLifetime.isCurrent()) return;
-                const problem = resolveWorkflowProblemPresentation(error);
-                publishPresentationNotice({ key: `workflow-definition-follow-up:${definitionId}`, severity: 'warning',
-                    message: problem.message, ...(problem.code === null ? {} : { code: problem.code }) });
-            }
-        },
+        remove: () => removeHomeCheckLook(set, trigger, { definitionId, title: metadata.title }, accountLifetime)
+            .catch(error => warnHomeCheckLookKept(definitionId, error, accountLifetime)),
         restore: (restored: HomeCheckIdentity) => createHomeCheckLook(restored, {
             definition, metadata, source, machineId, enabled: set.enabled && trigger.enabled, ...(improve ? { improve: { ...improve, inputs: set.context?.inputs ?? {} } } : {}),
         }, accountLifetime),

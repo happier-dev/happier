@@ -758,6 +758,45 @@ it.each([true, false])('keeps a replaced Workflow of a Home check only when it h
     await expect(getWorkflowDefinition({ definitionId: experiment.target.ref, accountLifetime: lifetime })).rejects.toThrow();
 });
 
+it.each([
+    { taken: 'look', hasOwnTrigger: true }, { taken: 'look', hasOwnTrigger: false },
+    { taken: 'check', hasOwnTrigger: true }, { taken: 'check', hasOwnTrigger: false },
+])('keeps the Workflow of a removed $taken only with a trigger of the person\u2019s own: $hasOwnTrigger', async ({ taken, hasOwnTrigger }) => {
+    const orders = await restoreOrders([60, 41]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    await restoreOrdersAgent(lifetime);
+    const { findHomeCheckLookSet, prepareHomeCheckLookRemoval, saveHomeCheckLook, useHomeCheckLook } = await import('./homeCheckLook');
+    const { createCheckLookStep } = await import('./useCheckEdit');
+    const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+    const check = { automationId: 'home-check', triggerId: '3f1d4b0a-52f5-4c0e-8c1e-6e1f7f0a9b11' };
+    const step = { ...createCheckLookStep('Orders', true), execution: { permissionMode: 'read-only' as const, agentTarget: { kind: 'agent' as const, identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity } } };
+    const source = { viewRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' as const };
+    await saveHomeCheckLook(check, { stored: null, step, name: 'Orders', machineId: MACHINE, source }, lifetime);
+    for (const setId of automations.rows.keys()) orders.answerSet(setId);
+    const list = () => listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: lifetime });
+    const definitionId = findHomeCheckLookSet(await list(), check)!.target.ref;
+    if (hasOwnTrigger) {
+        await addWorkflowTrigger({ workflow: definitionId, project: { machineId: MACHINE, directory: '/work/orders' }, executionTarget: { kind: 'session' }, inputs: {},
+            trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: DAY, scheduleExpr: null, timezone: 'UTC' } } }, { accountLifetime: lifetime });
+        for (const setId of automations.rows.keys()) orders.answerSet(setId);
+    }
+    if (taken === 'check') {
+        await (await prepareHomeCheckLookRemoval(check, lifetime))!.remove();
+    } else {
+        const read = await renderHook(() => useHomeCheckLook(check, lifetime));
+        await vi.waitFor(async () => { await act(async () => {}); expect(read.getCurrent().kind).toBe('ready'); });
+        const opened = read.getCurrent();
+        await read.unmount();
+        await saveHomeCheckLook(check, { stored: opened.kind === 'ready' ? opened.look : null, step: null, name: 'Orders', machineId: MACHINE, source }, lifetime);
+    }
+    expect(findHomeCheckLookSet(await list(), check)).toBeUndefined();
+    const kept = getWorkflowDefinition({ definitionId, accountLifetime: lifetime });
+    if (!hasOwnTrigger) { await expect(kept).rejects.toThrow(); return; }
+    await expect(kept).resolves.toMatchObject({ definitionId });
+    expect((await list()).flatMap(set => set.target.kind === 'workflow' && set.target.ref === definitionId ? set.triggers : []))
+        .toMatchObject([{ kind: 'schedule', enabled: true }]);
+});
+
 it('carries the statement preview reason from the Workflow Action to the caller', async () => {
     const { serverId, accountId } = await account.restore({
         accountId: 'statement-reader',
