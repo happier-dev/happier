@@ -140,10 +140,10 @@ const { createSessionDraftRepository } = await import('@/sync/ops/sessionDrafts/
 
 type HookValue = ReturnType<typeof import('./useNewSessionAttachmentsController').useNewSessionAttachmentsController>;
 
-async function renderHook(
-    useValue: () => HookValue,
-): Promise<{ getCurrent: () => HookValue; rerender: () => Promise<void>; unmount: () => void }> {
-    let current: HookValue | null = null;
+async function renderHook<Value extends object = HookValue>(
+    useValue: () => Value,
+): Promise<{ getCurrent: () => Value; rerender: () => Promise<void>; unmount: () => void }> {
+    let current: Value | null = null;
 
     function Probe() {
         current = useValue();

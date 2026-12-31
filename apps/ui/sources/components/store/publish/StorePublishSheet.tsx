@@ -410,6 +410,7 @@ export function StorePublishSheet(
   const bylineFact = { label: t('capabilities.store.community.publish.byline'), value: byline };
   const licenceFact = { label: t('capabilities.store.community.publish.licence'), value: license };
   const listedOn = t('capabilities.store.community.publish.listedOn');
+  const listedOnLabel = selectedDestination?.label ?? (publishedAs ? saved?.label : undefined);
   const facts = published ? [
     { label: t('capabilities.store.community.publish.link'),
       // A listing on the website has an address people can read; one in a Home's own Store opens in the App.
@@ -423,7 +424,7 @@ export function StorePublishSheet(
       ...(publicDraft ? { leading: <Icon name="globe" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> } : {}) }] : []),
     ...(byline ? [bylineFact] : []),
     ...(license ? [licenceFact] : []),
-    ...(selectedDestination || publishedAs && saved ? [{ label: listedOn, value: selectedDestination?.label ?? saved?.label }] : []),
+    ...(listedOnLabel ? [{ label: listedOn, value: listedOnLabel }] : []),
   ];
   const coverKey = storeGalleryMetadata(draft.gallery).cover;
   const cover = draft.gallery?.items.find(item => item.key === coverKey);

@@ -31,7 +31,8 @@ type SavedSource = z.infer<typeof sourceSchema>;
 const savedFiles = new WeakMap<AttachmentsUploadFileSource, Promise<SavedFile>>();
 const savedSources = new WeakMap<AttachmentUploadSource, SavedSource>();
 // The memory owner serializes writes per draft. Retain identities, never whole-record ciphertext.
-const persistedSources = new Map<string, Map<string, Pick<AttachmentDraft, 'source' | 'inline'>>>();
+type PersistedSource = Pick<AttachmentDraft, 'source' | 'inline'>;
+const persistedSources = new Map<string, Map<string, PersistedSource>>();
 function saveFile(source: AttachmentsUploadFileSource): Promise<SavedFile> {
     const existing = savedFiles.get(source);
     if (existing) return existing;
@@ -201,7 +202,7 @@ export async function readAttachmentDraftRecord(key: string, scope: ServerAccoun
 export async function writeAttachmentDraftRecord(key: string, scope: ServerAccountScope, drafts: readonly AttachmentDraft[]): Promise<void> {
     const storageKey = recordKey(key, scope);
     const hasWarmProjection = persistedSources.has(storageKey);
-    const previous = persistedSources.get(storageKey) ?? new Map<string, AttachmentUploadSource>();
+    const previous = persistedSources.get(storageKey) ?? new Map<string, PersistedSource>();
     if (drafts.length === 0) {
         // Native removal can lose the manifest before a source deletion fails.
         persistedSources.delete(storageKey);

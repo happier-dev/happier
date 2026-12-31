@@ -32,7 +32,8 @@ export type AttachmentDraft = Readonly<{
     targetUploadedCheckpoints?: readonly AttachmentTargetUploadedDraftCheckpoint[];
 }>;
 
-export type ComposerAttachmentReference = Readonly<{ ref?: string }>;
+/** One reference in the composer's text. Only some kinds carry a `ref`. */
+export type ComposerAttachmentReference = Readonly<{ start: number; ref?: string }>;
 
 export function readComposerAttachmentReferenceIds(references: readonly ComposerAttachmentReference[]): ReadonlySet<string> {
     const ids = new Set<string>();
