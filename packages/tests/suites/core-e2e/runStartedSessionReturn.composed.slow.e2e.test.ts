@@ -130,7 +130,8 @@ describe('Session results from another computer', { tags: ['decisive'] }, () => 
       if (!action) throw new Error('Missing Run Session Action result');
       const joined = await joinSessionStart({ executeAsPerson: person }, childMachine.target.serverId, action);
       const childId = readSessionId(succeeded(joined, 'Run starts child Session'));
-      expect((await readSession(childId)).manager?.sessionId ?? null).toBeNull();
+      const { manager } = await readSession(childId);
+      expect(isRecord(manager) ? manager.sessionId ?? null : null).toBeNull();
       return { childId, runId: run.runId };
     };
 
@@ -244,7 +245,7 @@ describe('Session results from another computer', { tags: ['decisive'] }, () => 
     await waitForChild(ended.childId);
     await unlink(releaseFile);
     const childTurnId = (await readSession(ended.childId)).latestTurnId;
-    if (!childTurnId) throw new Error('Missing completed child Turn');
+    if (typeof childTurnId !== 'string') throw new Error('Missing completed child Turn');
     const childTurns = await fetchJson<unknown>(fixture.server.baseUrl +
       '/v1/sessions/' + encodeURIComponent(ended.childId) + '/turns?turnIds=' + encodeURIComponent(childTurnId), {
       headers: { Authorization: 'Bearer ' + owner.auth.token },
