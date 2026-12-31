@@ -708,6 +708,49 @@ describe('limited API token input to a held Session', () => {
       }
     }), 30_000);
 
+  it('goes on with the big work once the person chooses Build in the App and says go ahead', () => withClaudeEngine(async engine => {
+    const text = 'Prepare the spring sale with two helpers.';
+    const stored = await home.createSession(text, {
+      enqueueImmediately: false, enqueueViaAccountHttp: true, metadata: { path: engine.cwd, flavor: engine.agentId },
+    });
+    const preferences = { workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first' } };
+    const accountSettings = accountSettingsParse({});
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: stored.accountId })).toString('base64url')}.signature`, encryption: null };
+    const daemon = await createSessionDaemonAuthorityFixture({
+      sessionId: stored.sessionId, agentStartPolicy: projectRequesterAgentStartPolicyV1(accountSettings),
+      execute: async () => ({ ok: true, result: { sessionId: randomUUID() } }),
+    });
+    try {
+      await stored.enqueueOwnerInput(text, undefined, preferences);
+      const conversation = await openSession(engine, null, undefined, undefined, stored);
+      const runtime = createHappierMcpServer(conversation.readSessionClient(), { accountSettings, credentials });
+      const spawn = () => runtime.executeTool({ toolName: 'action_execute',
+        args: { actionId: 'session.spawn_new', input: { initialInput: { text: 'Write the texts' } } } });
+      try {
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+        expect(await spawn()).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+        await engine.vendor.finishTurn();
+        await vi.waitFor(() => expect(conversation.readActiveTurnAdmissionWitness()).toBeNull());
+
+        // The App stores its Build as the mode "default".
+        await conversation.chooseMode('default');
+        expect(conversation.readMetadata()).toMatchObject({ sessionModeOverrideV1: { modeId: 'default' } });
+        await stored.enqueueOwnerInput('Go ahead', undefined, preferences);
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 10_000 });
+        await vi.waitFor(() => expect(conversation.readActiveTurnAdmissionWitness()).not.toBeNull());
+        expect(await spawn()).toMatchObject({ ok: true });
+        expect(resolveSessionModeKind(conversation.readMetadata())).toBeNull();
+        await engine.vendor.finishTurn();
+      } finally {
+        await runtime.mcp.close();
+        await conversation.dispose();
+      }
+    } finally {
+      await daemon.close();
+      await stored.close();
+    }
+  }), 30_000);
+
   it.each([
     { entry: 'its big work must show the plan first', meanwhile: 'nothing happens' },
     { entry: 'its big work must show the plan first', meanwhile: 'the Session reopens' },

@@ -143,7 +143,7 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
     const selectedId = (shared ? optionId(chosen) : optionId(shown)) ?? extra[0]?.id ?? null;
 
     return <Item testID={editable ? undefined : testID} title={props.title} subtitle={props.subtitle} subtitleLines={0} mode="info" showChevron={false}
-        contentAlign="start" accessoryLayout="adaptive" fieldAccessory bottomElement={below} bottomElementOutsidePressable
+        contentAlign="start" accessoryLayout={props.started || takeOut?.at === 'title' ? 'stacked' : 'adaptive'} fieldAccessory bottomElement={below} bottomElementOutsidePressable
         {...(takeOut?.at === 'title' ? { titleMeta: cross, titleLines: 0 } : {})} fieldAccessorySiblingPx={crossByField}
         rightElement={<FieldColumn beside={takeOut?.at === 'field' ? cross : null}>
             {editable ? <LeveledSettingField testID={testID} title={props.title} subtitle={props.subtitle} detail={detail} quiet={shown === undefined}

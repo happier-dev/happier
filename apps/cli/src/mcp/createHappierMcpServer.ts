@@ -1188,17 +1188,19 @@ function createHappierMcpToolRuntime(
       const admittedTurn = client.getActiveTurnAdmissionWitness?.();
       const preferences = admittedTurn?.workStartPreferencesV1;
       const modeIntent = preferences?.bigWork === 'show_plan_first' && metadata ? readAcpSessionModeIntentFromMetadata(metadata) : null;
-      const planReleased = modeIntent !== null && (modeIntent.modeId === null || resolveSessionModeKind(metadata) === 'ask-first')
+      const sessionModeKind = resolveSessionModeKind(metadata, agentId => {
+        const agent = scopedPluginRuntimeRegistryLease?.registry.contributes.agentDefinitionsById.get(agentId);
+        return agent ? agent.richDefinition?.definition.sessionModeDescriptor ?? null : undefined;
+      });
+      // Every mode the person takes instead of Plan is the go-ahead: the App stores its Build as "default".
+      const planReleased = modeIntent !== null && sessionModeKind !== 'plan'
         && modeIntent.updatedAt > (admittedTurn?.workStartPlanModeUpdatedAt ?? 0);
       const onlyTools = (caller && 'hostSessionId' in caller ? caller.limits?.onlyTools : undefined)
         ?? (metadata?.unlistedTools === 'deny' ? metadata.allowedTools ?? [] : undefined);
       return {
         ...(onlyTools ? { onlyTools } : {}),
         mode: resolveAgentCallerPermissionMode(metadata),
-        sessionModeKind: resolveSessionModeKind(metadata, agentId => {
-          const agent = scopedPluginRuntimeRegistryLease?.registry.contributes.agentDefinitionsById.get(agentId);
-          return agent ? agent.richDefinition?.definition.sessionModeDescriptor ?? null : undefined;
-        }),
+        sessionModeKind,
         witness: (client.getActiveTurnAdmissionWitness ? admittedTurn : client.getActiveTurnPermissionWitness?.()) ?? null,
         ...(preferences && !planReleased ? { workStartPreferencesV1: preferences } : {}),
       };
