@@ -481,6 +481,15 @@ bytes they will publish before creating an Artifact. A mismatch returns
 HTML bundle, the digest covers the bundle with those capabilities applied.
 Required approval replays on that captured Machine; the mounted dialog consumes
 the same publication receipt rather than reserving client-only execution.
+On a shared Machine, Home admits an Agent's save from a verified Session
+origin belonging to the requester on that Machine and installation. The
+receiving daemon uses the Session registry's retained launch folder and
+placement. An explicit workspace must match that Machine and folder. Local
+filesystem admission runs before opening the source. If the retained placement
+or isolation policy requires the requester's separate user, publication refuses
+with `filesystem_identity_custody_unavailable` when it cannot read through
+that user's channel. The write requires the requester's Artifact store.
+Approval replay uses the folder bound to the requester's approval.
 Generated Action references own the exact input; File-page rendering and live
 validation remain program integration work.
 

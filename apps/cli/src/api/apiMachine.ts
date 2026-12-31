@@ -1510,6 +1510,10 @@ export class ApiMachineClient {
         } finally { await closeFilesystemEffectAfterResult(requester.dispose, context.actionRequestId); }
     }
 
+    admitRequesterArtifactCheckout(context: RpcActionExecutorContext, ownSessionRunsAsMember?: true) {
+        return this.filesystemEffectAdmission.admitRequesterCheckout(context, ownSessionRunsAsMember);
+    }
+
     async executeNativeReviewCount(request: Readonly<{
         context: RpcActionExecutorContext;
         count: import('@/plugins/runtime/invocation/actions/nativeReviewCount').NativeReviewCountConfiguration;

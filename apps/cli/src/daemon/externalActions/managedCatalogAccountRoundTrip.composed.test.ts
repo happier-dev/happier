@@ -1,3 +1,4 @@
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { registerDaemonMachineVitalsRpcHandlers } from '@/rpc/handlers/daemonMachineVitals';
 import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
@@ -3946,6 +3947,172 @@ describe('managed catalog original Account transport', () => {
     }
     expect(nativeCalls).toEqual(access === 'denied' ? [] : [RPC_METHODS.MACHINES_VITALS_GET, RPC_METHODS.MACHINES_VITALS_HISTORY_GET]);
   }, 120_000);
+
+  it('saves a guest Session file through Home on the computer that launched it', async () => {
+    const { artifactsRoutes } = await import('../../../../server/sources/app/api/routes/artifacts/artifactsRoutes');
+    const { bindExternalActionExecutionAuthorizationHttpPathV1,
+      ExternalActionDaemonDispatchRequestSchema, ExternalActionRequestEnvelopeV1Schema } = await import('@happier-dev/protocol/actions');
+    const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+    const { CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } = await import('@/api/apiMachine');
+    const [owner, guest] = await Promise.all(['owner', 'guest'].map(() =>
+      db.account.create({ data: { publicKey: Buffer.from(tweetnacl.randomBytes(32)).toString('hex'), encryptionMode: 'plain' } })));
+    const homeId = await getOrCreateServerIdentityId();
+    const serverId = configuration.activeServerId;
+    const serverUrl = 'https://guest-artifact-home.example';
+    const root = await mkdtemp(join(tmpdir(), 'guest-artifact-'));
+    const directory = join(root, 'guest');
+    const reported = join(root, 'owner');
+    await Promise.all([mkdir(directory), mkdir(reported)]);
+    await Promise.all([writeFile(join(directory, 'result.txt'), 'guest file'), writeFile(join(reported, 'result.txt'), 'owner file')]);
+    onTestFinished(() => rm(root, { force: true, recursive: true }));
+    const keys = tweetnacl.sign.keyPair();
+    const machineId = crypto.randomUUID();
+    const installationId = crypto.randomUUID();
+    const target = { kind: 'machine' as const, machineId };
+    const source = { machineId, installationId };
+    const sessionId = crypto.randomUUID();
+    const ownerSessionId = crypto.randomUUID();
+    await db.machine.create({ data: { id: machineId, accountId: owner.id, installationId, installationPublicKey: keys.publicKey,
+      installationXWingPublicKey: await installResourceController(installationId, keys),
+      active: true, lastActiveAt: new Date(), metadata: encodePlainMachineStoredContent({ host: 'Publication host', platform: 'linux',
+        happyCliVersion: '0.3', homeDir: root, happyHomeDir: join(root, '.happier') }),
+      dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), metadataVersion: 1,
+      operationProtocolCapabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1, operationProtocolCapabilitiesRevision: 1 } });
+    await makeShareEligibleForTest(owner.id, guest.id);
+    const grant = { machineId, actorAccountId: owner.id, principal: { kind: 'account' as const, accountId: guest.id } };
+    const grantResult = await inTx(tx => setMachineAccessGrantInTx(tx, { ...grant, level: 'view' }));
+    expect(grantResult, JSON.stringify(grantResult)).toMatchObject({ kind: 'saved' });
+    for (const [id, accountId] of [[sessionId, guest.id], [ownerSessionId, owner.id]]) {
+      await db.session.create({ data: { id, tag: id, accountId, active: true, encryptionMode: 'plain',
+        metadata: JSON.stringify({ machineId, path: reported }),
+        runtimeMachineTarget: { homeId, accountId, sessionId: id, machineId, installationId } } });
+      await db.accessKey.create({ data: { accountId, sessionId: id, machineId, data: 'plain' } });
+    }
+    const token = await createAccountTokenForTests(guest.id, { kind: 'terminal', authority: 'account_automation' });
+    const credentials: StoredCredentials = { token, encryption: null };
+    const installed: StoredCredentials = { token: await createAccountTokenForTests(owner.id,
+      { kind: 'terminal', authority: 'account_automation' }), encryption: null };
+    const actionId = 'artifact.publish_from_file' as const;
+    const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
+    const { createFilesystemEffectAdmission } = await import('@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission');
+    const trackingKey = legacyPidSessionTrackingKey(process.pid);
+    await writeSessionMarker({ trackingKey, pid: process.pid, happySessionId: sessionId, startedBy: 'daemon',
+      requesterWorkAttributionV1: { ...source, serverId, accountId: guest.id }, respawn: { version: 1, directory } });
+    onTestFinished(() => removeSessionMarker(trackingKey));
+    const filesystem = createFilesystemEffectAdmission({
+      resolveHostIdentity: async () => ({ custodianAccountId: owner.id, ...source }),
+      resolveHomeServerIdentityId: async () => homeId,
+      readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+    });
+    const settingsToken = await createAccountTokenForTests(guest.id, { kind: 'account', authority: 'present_user' });
+    const guestPolicy = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
+    const makeExecutor = (actor: StoredCredentials) => createCliActionExecutorFromCredentials({
+      credentials: actor, readCredentials: async () => actor, serverId, serverApiUrl: serverUrl, serverIdentityId: homeId, machineId,
+      externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: installationId,
+      admitHostedArtifactLocalRead: filesystem.admitRequesterCheckout,
+      actionsSettingsProvider: { getActionsSettings: () => guestPolicy,
+        getAccountSettings: () => AccountSettingsSchema.parse({ actionsSettingsV1: guestPolicy }) },
+    });
+    const app = Fastify().withTypeProvider<ZodTypeProvider>();
+    const io = new Server(createServer());
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    const resolveSessionMachine = async ({ accountId, sessionId: id }: { accountId: string; sessionId: string }) =>
+      (id === sessionId && accountId === guest.id) || (id === ownerSessionId && accountId === owner.id) ? machineId : null;
+    app.decorate('resolveCurrentSessionMachine', resolveSessionMachine);
+    enableErrorHandlers(app);
+    enableAuthentication(app);
+    registerAccountEncryptionRoutes(app);
+    registerAccountSettingsRoutes(app);
+    registerAccountProfileRoute(app);
+    registerAutomationActionIndexRoutes(app);
+    artifactsRoutes(app);
+    sessionRoutes(app);
+    sessionPendingRoutes(app);
+    app.get('/v1/features', async () => FeaturesResponseSchema.parse({ features: {},
+      capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+    let deliveries = 0;
+    registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io, resolveSessionMachine, forwardRpc: async request => {
+      deliveries++;
+      const delivery = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
+      expect(delivery.executionAuthorization.binding).toMatchObject({ ...source, accountId: guest.id, custodianAccountId: owner.id });
+      const verifyExecutionAuthorization = (input: Parameters<typeof verifyExternalActionExecutionAuthorizationCurrent>[0]) =>
+        verifyExternalActionExecutionAuthorizationCurrent({ ...input, installationId, privateKey: keys.secretKey, serverHttpBaseUrl: serverUrl });
+      const outcome = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: delivery.actionId,
+        envelope: delivery.envelope, principal: delivery.principal, executionAuthorization: delivery.executionAuthorization,
+        currentMachineId: machineId, currentInstallationId: installationId, currentServerId: serverId,
+        currentServerHttpBaseUrl: serverUrl, currentAccountId: owner.id, machineAdmission: request.machineAdmission,
+        externalActionMachineRequestPrivateKey: keys.secretKey, isInstallationCurrent: () => true,
+        verifyExecutionAuthorization: input => verifyExecutionAuthorization({ ...input, installationId, privateKey: keys.secretKey,
+          serverHttpBaseUrl: serverUrl }),
+        resolveTarget: async ({ target }) => target ?? null, executor: makeExecutor(installed),
+        prepareRequesterAccountContext: input => prepareRequesterAccountActionContext({ authorization: input.authorization,
+          purpose: { kind: 'external_action' }, ...source, serverIdentityId: homeId, serverId, serverHttpBaseUrl: serverUrl,
+          installationPrivateKey: keys.secretKey, ownCredentials: installed,
+          requesterSessionBootstrap: { credentials, serverHttpBaseUrl: serverUrl, isCurrent: async () => true,
+            attribution: { ...source, serverId, accountId: guest.id }, getBoundSessionId: () => sessionId, release: async () => {} },
+          isCurrent: () => verifyExecutionAuthorization({ authorization: input.authorization, target,
+            effectActionId: actionId, installationId, privateKey: keys.secretKey, serverHttpBaseUrl: serverUrl }),
+          createExecutor: () => makeExecutor(credentials) }),
+      });
+      return { ok: true, result: outcome.kind === 'response' ? createExternalActionDaemonDispatchResponse(outcome.prepared) : outcome };
+    } }) });
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin: serverUrl });
+    onTestFinished(async () => { restoreHttp(); await app.close(); await io.close(); });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.origin !== serverUrl) return home.request(input, init);
+      const response = await app.inject({ method: 'GET', url: url.pathname,
+        headers: Object.fromEntries(new Headers(init?.headers).entries()) });
+      return new Response(response.payload, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
+    });
+    const savedPolicy = await app.inject({ method: 'POST', url: '/v2/account/settings',
+      headers: { authorization: `Bearer ${settingsToken}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+      payload: { expectedVersion: 0, content: prepareAccountSettingsV2Content({
+        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+        credentials, envelopeKind: 'plain', raw: { actionsSettingsV1: guestPolicy },
+      }) } });
+    expect(savedPolicy.statusCode, savedPolicy.body).toBe(200);
+    expect(savedPolicy.json()).toMatchObject({ success: true });
+    const invoke = async (claimed: string | null, mint = false) => {
+      const requestId = crypto.randomUUID();
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input: { path: 'result.txt' } });
+      const origin = claimed === null ? null : { v: 1 as const,
+        caller: { kind: 'session' as const, sessionId: claimed, starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'save-turn', callerPermissionMode: 'default' as const, causalPermissionAuthority: null, requestId };
+      return await app.inject({ method: 'POST', url: mint ? bindExternalActionExecutionAuthorizationHttpPathV1(actionId) : '/v1/actions/' + actionId,
+        headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope,
+          ...(origin ? { sessionActionOrigin: origin, sessionActionSource: source,
+            installationProof: signMachineInstallationProof({ privateKey: keys.secretKey, payload: { version: 1,
+              accountId: guest.id, ...source, externalActionOrigin: { homeId, actionId, requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } }) } : {}) } });
+    };
+    const { resolveMachineAdmission } = await import('../../../../server/sources/app/machines/machineAccess');
+    const useAdmission = await resolveMachineAdmission({ actorAccountId: guest.id, machineId });
+    expect(useAdmission, JSON.stringify(useAdmission)).toMatchObject({ kind: 'admitted', role: 'use' });
+    const { readCurrentSessionActionRpcSourceBinding } = await import('../../../../server/sources/app/api/socket/sessionScopedBinding');
+    expect(await readCurrentSessionActionRpcSourceBinding({ ...source, accountId: guest.id, sourceSessionId: sessionId,
+      resolveCurrentSessionMachine: app.resolveCurrentSessionMachine })).toBe('available');
+    const result = await invoke(sessionId);
+    expect(result.statusCode, result.body).toBe(200);
+    expect(deliveries, result.body).toBe(1);
+    expect(result.json(), result.body).toMatchObject({ execution: { ok: true } });
+    const artifact = await db.artifact.findFirstOrThrow({ where: { accountId: guest.id } });
+    const get = await app.inject({ method: 'GET', url: '/v1/artifacts/' + artifact.id, headers: { authorization: `Bearer ${token}` } });
+    expect(get.statusCode, get.body).toBe(200);
+    expect(decodePlainArtifactStoredContent(get.json().body)).toEqual({ body: 'guest file' });
+    const ownerRead = await app.inject({ method: 'GET', url: '/v1/artifacts/' + artifact.id,
+      headers: { authorization: `Bearer ${installed.token}` } });
+    expect(ownerRead.statusCode).toBe(404);
+    const unsigned = await invoke(null, true);
+    expect(unsigned.statusCode, unsigned.body).toBe(409);
+    const forged = await invoke(ownerSessionId, true);
+    expect(forged.statusCode, forged.body).toBe(403);
+    await inTx(tx => removeMachineAccessGrantInTx(tx, grant));
+    const revoked = await invoke(sessionId, true);
+    expect(revoked.statusCode, revoked.body).toBe(403);
+    expect(deliveries).toBe(1);
+  });
 
   it('uses the admitted Session for a shared Shell', async () => {
     const owner = await createEnrolledE2eeFixtureAccount();

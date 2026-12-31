@@ -1,5 +1,6 @@
 import { LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 } from '../local/services/actionIdsV1.js';
 import { readActionWorkflowOriginRunIdV1 } from './actionRequestAttributionV1.js';
+import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from './actionIds.js';
 import { ProjectStarterCreateInputV1Schema } from '../projects/starters/createV1.js';
 import { SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1, isSessionComposerOptionsRequestV1, projectComposerOptionsInputV1 } from '../embed/embedSessionOptionsV1.js';
@@ -6188,6 +6189,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const inputRequired = isNativeSecretFillAction(actionId)
       || spec.approvalPolicy?.shareConsent === true && computerSelection?.approvalDisplay.requiresTargetSelection === true
       || actionId === 'deployments.bindings.set' && hasPendingDeploymentBindingSelectionV1(admittedInput);
+    if (actionId === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 && !existingAdmission && deps.prepareArtifactWorkspacePublication) {
+      const publication = await deps.prepareArtifactWorkspacePublication(
+        ArtifactActionInputSchemasV1[ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1].parse(admittedInput), ctx);
+      if (publication) {
+        if ('ok' in publication) return publication;
+        admittedInput = publication.input;
+        ctx = publication.context;
+      }
+    }
     const typedArtifactWrite = await prepareTypedArtifactWriteV1({ actionId, input: admittedInput, context: ctx,
       artifactAction: deps.artifactAction, roleActionExecute: deps.roleActionExecute, reviewAdmitted: reviewAdmitted || existingAdmission !== undefined });
     if ('ok' in typedArtifactWrite) return typedArtifactWrite;
@@ -7945,7 +7955,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const artifactActionId = isActionFamilyId(actionId, ArtifactActionIdV1Schema) ? actionId : null;
       if (artifactActionId !== null) {
         if (!deps.artifactAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-        const artifactInput = (parsed.data as z.infer<(typeof ArtifactActionInputSchemasV1)[typeof artifactActionId]>);
+        const effectInput = artifactActionId === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 && ctx.admittedArtifactWorkspace
+          ? admittedInput : parsed.data;
+        const artifactInput = effectInput as z.infer<(typeof ArtifactActionInputSchemasV1)[typeof artifactActionId]>;
         const internalKindRefusal = { ok: false as const, errorCode: 'artifact_kind_internal', error: 'artifact_kind_internal' };
         // Only this host's finite setup child may author the private copy.
         // A public context field alone cannot establish child authority; routed roots

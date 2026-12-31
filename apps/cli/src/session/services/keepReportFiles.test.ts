@@ -54,7 +54,7 @@ describe('files a worker lists in its report', () => {
       ? { status: 200, data: { session: { ...createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}' }),
         manager: { sessionId: 'lead-session' }, projectKey: 'shop' } } }
       : readHome(url, config));
-    await updateMachineRegistration(() => ({ machineId: 'local-machine' }));
+    await updateMachineRegistration(() => ({ machineId: 'local-machine', accountId: 'owner' }));
   });
   afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); reloadConfiguration(); await rm(folder, { recursive: true, force: true }); });
 

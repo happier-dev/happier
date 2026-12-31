@@ -1,3 +1,5 @@
+import { readHostedArtifactPublicationSessionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { decodeStoredText } from '@/storage/storedContent';
 import { isRequesterCustodyMachineRpcMethodV1, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
@@ -1439,7 +1441,16 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     const backgroundRun = input.actionId !== undefined && method === undefined && input.operationRpcMethod === undefined
         && (scopedDetachedRun || (start?.kind === 'background_run' && !start.restrictedOnly || signedStart?.placement === 'full')
             && isBackgroundRunRequestV1(input.actionId));
-    const requesterActionIngress = declaredAdmission === 'requester_own_work' || backgroundRun
+    const requesterOwnWork = declaredAdmission === 'requester_own_work';
+    const hostedPublication = operationActionId === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1;
+    if (!access.owned && requesterOwnWork && hostedPublication
+        && (method !== undefined || input.operationRpcMethod !== undefined || !readHostedArtifactPublicationSessionV1({
+            actionId: operationActionId, machineId: row.id, installationId: row.installationId,
+            sessionActionOrigin: input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin,
+            sessionActionSource: input.sessionActionSource ?? input.executionBinding?.sessionActionSource,
+            workflowActionOrigin: input.executionBinding?.workflowActionOrigin,
+        }))) return { kind: 'denied', code: 'custodian_only' };
+    const requesterActionIngress = requesterOwnWork && (!hostedPublication || !access.owned) || backgroundRun
         || !method && (declaredAdmission === 'requester_use' || declaredAdmission === 'requester_manage'
             || input.externalSessionCloud === true || input.retainedSessionTranscript === true || input.notificationChannelOptions === true);
     if (!method && declaredAdmission === 'requester_manage') requiredRole = 'manage';

@@ -1,4 +1,5 @@
 import { continueAfterSocketRpcCallerAbort } from '@happier-dev/protocol/rpc/errorIdentity';
+import { readHostedArtifactPublicationSessionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createExternalActionContinuationCipherV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { retainRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -689,6 +690,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     // A Restricted computer holds nobody's sign-in, its owner's included: their start runs without one, like a guest's.
     && !pressedWorkflowStart && !scopedDetachedRun && !matchesInstalledRestrictedSpawnScope(undefined, executionAuthorization.data)
     && (externalSessionCloudPat || isOriginalOwnAccountActionCustody(executionAuthorization.data.binding)
+      || (executionAuthorization.data.binding.accountId !== executionAuthorization.data.binding.custodianAccountId
+        && readHostedArtifactPublicationSessionV1(executionAuthorization.data.binding) !== undefined)
       || isRetainedSessionAccountActionCustody(executionAuthorization.data.binding)
       || isGuestApiTokenActionCustody(executionAuthorization.data.binding)
       || isForwardedOwnAccountSessionResumeCustody(executionAuthorization.data.binding)

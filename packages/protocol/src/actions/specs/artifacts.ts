@@ -3,7 +3,7 @@ import type { PreNormalizedActionSpec } from './definition.js';
 import type { ActionExecutionPlacement, ActionSurfaces } from '../metadata.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { ARTIFACT_ACCESS_ACTION_IDS_V1, ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1 } from '../../artifacts/artifactAccessV1.js';
-import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
+import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
 import { ARTIFACT_REVISION_ACCEPT_TRANSPORT_V1, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionIdV1 } from '../../artifacts/artifactActionsV1.js';
 import { ARTIFACT_LIST_SORTS_V1, type ArtifactListSortV1 } from '../../artifacts/artifactListPageV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
@@ -178,6 +178,8 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
       approvalPolicy: { uiConfirmation: 'direct' as const },
       serverTransport: ARTIFACT_REVISION_ACCEPT_TRANSPORT_V1,
     } : {}),
+    ...(id === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1
+      ? { originalExecution: { machineAdmission: 'requester_own_work' as const } } : {}),
     // Publishing from a file creates a private Account document.
     // Public-link creation carries its own in-page network choice (owner ruling
     // 2026-10-16); revocation keeps its destructive confirmation.

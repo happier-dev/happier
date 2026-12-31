@@ -627,6 +627,9 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
         && admission.requesterStart?.placement === 'scoped') return admission;
     if (isExternalActionHomeRelayAccountEligible({ accountId: input.actorAccountId,
         custodianAccountId: admission.custodianAccountId, sessionActionOrigin: origin,
+        actionId: input.actionId, machineId: input.machineId, installationId: admission.installationId,
+        sessionActionSource: input.sessionActionSource ?? input.executionBinding?.sessionActionSource,
+        workflowActionOrigin: input.executionBinding?.workflowActionOrigin,
         telemetryCollectorCodec: input.telemetryCollectorCodec ?? input.executionBinding?.telemetryCollectorCodec,
         sessionPluginChild: input.executionBinding ? input.executionBinding.sessionPluginChild
             : projectExternalActionSessionPluginChildV1({ actionId: input.actionId, envelope: input.envelope, sessionActionOrigin: origin }),
@@ -1037,6 +1040,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         callerAuthority: input.callerAuthority ?? input.authentication?.authenticationAuthority
             ?? (input.executionBinding ? readExternalActionBindingAuthority(input.executionBinding) : undefined),
         sessionActionOrigin: input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin,
+        sessionActionSource: input.sessionActionSource ?? input.executionBinding?.sessionActionSource,
         executionBinding: input.executionBinding, sessionSpawnAdmission,
         externalSessionCloud: input.envelope && readExternalSessionCloudActionScopeV1(input.actionId, input.envelope),
         retainedSessionTranscript: native ? readForeignRetainedSessionTranscriptTargetV1(native) !== undefined

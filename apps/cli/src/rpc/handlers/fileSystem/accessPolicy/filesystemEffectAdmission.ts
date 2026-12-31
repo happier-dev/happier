@@ -108,6 +108,8 @@ export type FilesystemEffectAdmission = Readonly<{
   executeRpc?(method: string, input: unknown, context: RpcHandlerContext | undefined,
     ownerEffect: () => Promise<unknown>, projectFailure: (failure: FilesystemEffectFailure) => unknown,
     source?: WorkspaceSource): Promise<unknown>;
+  /** Authorize local checkout IO for this requester, or return the owner’s typed refusal. */
+  admitRequesterCheckout(context: RpcActionExecutorContext, ownSessionRunsAsMember?: true): Promise<FilesystemEffectFailure | null>;
   /** The workspace source of this admitted request: this Machine's disk or the Session's target. */
   selectWorkspaceSource(context: FilesystemEffectSessionContext | undefined, input: unknown, requireControllerAgent?: true,
     admittedWorkspace?: Readonly<{ sessionId: string; workspace: RetainedSessionWorkspace }>): Promise<WorkspaceSource>;
@@ -263,6 +265,16 @@ export function createFilesystemEffectAdmission(params: Readonly<{
     actionOnHostWorkspace: actionContext => admit({ actionContext, requireHostWorkspace: true }),
     resolveRpcRequester: rpcContext => resolveRequester({ rpcContext }),
     resolveActionRequester: actionContext => resolveRequester({ actionContext }),
+    admitRequesterCheckout: async (actionContext, ownSessionRunsAsMember) => {
+      const requester = await resolveRequester({ actionContext });
+      try {
+        // A Session already placed under a member identity keeps that boundary.
+        return !ownSessionRunsAsMember && requester.canExecuteWorkspaceOnDaemon === true
+          ? null : refuse('requester_identity_unavailable');
+      } finally {
+        await closeFilesystemEffectAfterResult(requester.dispose, actionContext.actionRequestId);
+      }
+    },
     resolveActionEffectPlacement: async (actionContext, requesterExecution): Promise<FilesystemEffectPlacement> => {
       const requester = await resolveRequester({ actionContext, requesterExecution });
       let retained = false;

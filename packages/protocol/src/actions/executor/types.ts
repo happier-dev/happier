@@ -731,6 +731,8 @@ export type RetainWorkflowBrowserRules = (
 ) => void;
 
 export type ActionExecutorContext = Readonly<{
+  /** Workspace prepared by the receiving daemon for this execution. */
+  admittedArtifactWorkspace?: Readonly<{ sessionId: string; machineId: string; directory: string; requiresManagedTarget: boolean; ownSessionRunsAsMember?: true }>;
   /** The executed preparation an approved Browser effect must still find alive. */
   preparedBrowserRules?: BrowserRequestRulesV1;
   /** The originating App card must deliver its marked question through the active Session. */
@@ -4958,6 +4960,11 @@ export type ActionExecutorDeps = Readonly<{
 
   /** Ordinary Account content; authenticated storage and workspace copying remain host-owned. */
   allocateLibraryArtifactId?: (context: ActionExecutorContext, source?: string) => Promise<string>;
+  prepareArtifactWorkspacePublication?: (input: z.infer<typeof import('../../artifacts/artifactActionsV1.js').ArtifactPublishFromFileInputV1Schema>,
+    context: ActionExecutorContext) => Promise<ActionExecuteFailure | Readonly<{
+      input: z.infer<typeof import('../../artifacts/artifactActionsV1.js').ArtifactPublishFromFileInputV1Schema>;
+      context: ActionExecutorContext;
+    }> | null>;
   artifactAction?: (args: ArtifactHostActionInvocationV1 & Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;

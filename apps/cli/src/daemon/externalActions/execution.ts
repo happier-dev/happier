@@ -1408,6 +1408,10 @@ resolveServerFeaturesSnapshot?: () =>
         usageHistoryPort,
         consumeConnectedServiceRecoveryCredit,
         readHostedSessionMetadata,
+        ...(apiMachineForSessions ? {
+          admitHostedArtifactLocalRead: (context, ownSessionRunsAsMember) =>
+            apiMachineForSessions.admitRequesterArtifactCheckout(context, ownSessionRunsAsMember),
+        } : {}),
         ...(requesterRuntime?.resolveExactSessionEncryptionMaterial
           ? { resolveExactSessionEncryptionMaterial: requesterRuntime.resolveExactSessionEncryptionMaterial } : {}),
         ...(observeGuardApprovalActivity ? { observeHostActionExecution: observeGuardApprovalActivity } : {}),

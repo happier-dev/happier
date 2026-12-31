@@ -15,6 +15,8 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createExecutionRunReportArtifacts } from '@/api/session/client/executionRuns/createExecutionRunReportArtifacts';
+import { keepReportFiles } from './keepReportFiles';
 import { createWorkflowStepReportPublication, createWorkflowStepReportSettlement } from '@/daemon/workflows/workflowStepReports';
 import { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { createAccountEncryptionCurrentnessRequestFixture, createAccountSealCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -32,6 +34,7 @@ it.each([
   { mode: 'e2ee', custody: 'attribution', notKept: 'permission_denied' },
   { mode: 'plain', custody: 'signed', notKept: 'requester_account_context_unavailable' },
   { mode: 'plain', custody: 'retained' },
+  { mode: 'plain', custody: 'background Run in the owner’s Session' },
   { mode: 'e2ee', custody: 'retained' },
   { mode: 'plain', custody: 'workflow' },
   { mode: 'e2ee', custody: 'workflow', notKept: 'requester_account_context_unavailable' },
@@ -164,28 +167,29 @@ it.each([
       return;
     }
 
-    const authorization = custody === 'retained' ? await projectRequesterAccountActionAuthorization({
+    const retained = custody === 'retained' || custody === 'background Run in the owner’s Session';
+    const authorization = retained ? await projectRequesterAccountActionAuthorization({
       authorization: root, serverIdentityId, bootstrap: {
         credentials: requesterCredentials, serverHttpBaseUrl,
         attribution: { serverId, accountId: requester, machineId, installationId },
         isCurrent: async () => true,
       },
     }) : custody === 'signed' ? root : null;
-    if (custody === 'signed' || custody === 'retained') expect(authorization).not.toBeNull();
+    if (custody === 'signed' || retained) expect(authorization).not.toBeNull();
 
     const committed: WorkerDeliverableReferenceV1[] = [];
-    const executor = createActionExecutor(createCliActionDeps({
-      credentials: ownerCredentials, token: ownerCredentials.token, sessionId, mode: 'plain', ctx: null,
+    const sessionActionParams = {
+      credentials: ownerCredentials, token: ownerCredentials.token, sessionId, mode: 'plain' as const, ctx: null,
       admittedAccountEncryptionMode: mode, serverId, serverIdentityId, serverHttpBaseUrl,
       externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey,
       externalActionMachineInstallationId: installationId,
       resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
       getCurrentSessionMetadata: () => metadata,
-      postSessionUpdate: async report => {
+      postSessionUpdate: async (report: Parameters<NonNullable<Parameters<typeof createCliActionDeps>[0]['postSessionUpdate']>>[0]) => {
         committed.push(...report.deliverables ?? []);
         return { persisted: true, localId: 'report-1' };
       },
-    }));
+    };
     const context = {
       surface: 'agent', authority: 'account_automation', serverId, defaultSessionId: sessionId,
       actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
@@ -196,6 +200,26 @@ it.each([
     } satisfies ActionExecutorContext;
 
     const file = { kind: 'workspace_file', sessionId, path: 'result.md' } as const;
+    if (custody === 'background Run in the owner’s Session') {
+      if (!authorization) throw new Error('Expected the Run requester to have retained authority');
+      const runId = 'returned-run';
+      const report = { summary: 'Returned a report', deliverables: [file] as WorkerDeliverableReferenceV1[] };
+      const publication = createExecutionRunReportArtifacts({ sessionActionParams, runtimeAccountId: custodian })({
+        runId, callId: 'call', sidechainId: 'sidechain', sessionId, depth: 0, intent: 'delegate',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+        instructions: 'Return a report', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+        launch: { cwd: workspace, launchOrigin: { kind: 'session', sessionId },
+          actionRequestAttributionV1: context.actionRequestAttributionV1 },
+        executionAuthorization: authorization,
+      });
+      const kept = await keepReportFiles({ report, by: { kind: 'execution_run', id: runId }, ...publication });
+      expect(kept.report).toMatchObject({ summary: report.summary,
+        deliverables: [{ kind: 'artifact', bodyVersion: 1, sourcePath: file.path }] });
+      expect([...created.values()]).toEqual([{ token: requesterCredentials.token, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }]);
+      return;
+    }
+    const executor = createActionExecutor(createCliActionDeps(sessionActionParams));
     const result = await executor.execute(SESSION_UPDATE_POST_ACTION_ID_V1, {
       summary: 'Returned a report', deliverables: [file],
     }, context);

@@ -1,5 +1,6 @@
 import { readSessionAnswerConsentSentenceV1 } from '@happier-dev/protocol/sessions/context/sessionInstructionsV1';
 import { realpath } from 'node:fs/promises';
+import { readHostedArtifactPublicationSessionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isAbsolute, relative, sep } from 'node:path';
 import { readAcceptedSealedReviewWorkflow } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -974,7 +975,22 @@ export function createCliActionDeps(params: CliActionDepsParams,
     resolveServerRequestHeaders, resolveTransportForSession,
   });
 
-  const resolveWorkspacePublishCaller = async (context: ActionExecutorContext, reviewedWorkspaceSessionId?: string) => {
+  const resolveWorkspacePublishCaller = async (context: ActionExecutorContext, reviewedWorkspaceSessionId?: string,
+    hostedPublication = false): Promise<import('./publishArtifactFromWorkspaceFile').ArtifactWorkspaceCaller | null> => {
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    const forbidden = () => createActionExecuteFailureError(executionRunActionFailure('artifact_source_forbidden'));
+    if (hostedPublication) {
+      const sessionId = binding && readHostedArtifactPublicationSessionV1(binding);
+      if (!binding || !sessionId || context.actionCaller?.kind !== 'session' || context.actionCaller.sessionId !== sessionId
+        || (context.defaultSessionId && context.defaultSessionId !== sessionId)) throw forbidden();
+      const { readRequesterSessionPlacement } = await import('@/daemon/sessionRegistry');
+      const placement = await readRequesterSessionPlacement(sessionId, binding.accountId, {
+        serverId: binding.serverIdentityId, accountId: binding.accountId, machineId: binding.machineId, installationId: binding.installationId,
+      });
+      if (!placement?.directory) throw forbidden();
+      return { sessionId, machineId: binding.machineId, directory: placement.directory,
+        requiresManagedTarget: placement.requiresManagedTarget, ownSessionRunsAsMember: placement.ownSessionRunsAsMember };
+    }
     const caller = await resolveCliActionCallerSession({ ...callerSessionResolution(context), reviewedWorkspaceSessionId });
     if (!caller?.machineId || !(await requireLocalPromptActionMachine(caller.machineId)).ok) return null;
     const run = params.admittedRunWorkspace;
@@ -2549,6 +2565,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       isCurrent: async () => !await projectHomeAdmission() && (!params.isCredentialCurrent || await params.isCredentialCurrent()),
     }) } : {}),
     allocateLibraryArtifactId: artifactsDeps.allocateLibraryArtifactId,
+    prepareArtifactWorkspacePublication: artifactsDeps.prepareArtifactWorkspacePublication,
     recordArtifactReturn: artifactsDeps.recordArtifactReturn,
     artifactAction: args => {
       const context = args.context;

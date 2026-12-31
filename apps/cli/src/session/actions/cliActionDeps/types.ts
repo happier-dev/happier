@@ -280,6 +280,7 @@ export type CliActionDepsParams = Readonly<{
   decisionApprovalStore?: ReturnType<typeof import('../approvals/artifactStore').createCliApprovalsArtifactStore>;
   connectedAccountAuthenticationHost?: ConnectedAccountAuthenticationActionPorts;
   readHostedSessionMetadata?: import('../resolveCliActionCallerSession').ReadHostedSessionMetadata;
+  admitHostedArtifactLocalRead?: import('@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission').FilesystemEffectAdmission['admitRequesterCheckout'];
   consumeConnectedServiceRecoveryCredit?: import('../connectedServiceActionDeps').ConsumeConnectedServiceActionRecoveryCredit;
   openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   /** Daemon startup already owns this service; do not loop through its not-yet-open control transport. */

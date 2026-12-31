@@ -469,6 +469,7 @@ async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): 
                     retainDisconnectedDiagnostic: true,
                     callerAuthority: params.callerAuthority,
                     sessionActionOrigin: params.sessionActionOrigin,
+                    sessionActionSource: params.sessionActionSource,
                     executionBinding: params.executionBinding,
                     workflowAdmission: params.workflowAdmission,
                     managedCreationAdmission: params.managedCreationAdmission,
@@ -723,7 +724,8 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
     return async (request, options = {}): Promise<ExternalActionDaemonDispatchResult> => {
         const requesterContext = {
             callerAuthority: request.principal.authority,
-            ...('sessionActionOrigin' in request.principal ? { sessionActionOrigin: request.principal.sessionActionOrigin } : {}),
+            ...('sessionActionOrigin' in request.principal ? { sessionActionOrigin: request.principal.sessionActionOrigin,
+                sessionActionSource: request.sessionActionSource } : {}),
         } satisfies MachineOperationRequesterContext;
         const machineRuntimeDemand = readExternalActionMachineRuntimeDemandV1(request.actionId, request.envelope);
         const actionSpec = findActionSpec(request.actionId);

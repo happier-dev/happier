@@ -1,3 +1,4 @@
+import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { WorkflowRunSavedSourceV1Schema } from '../workflows/workflowRunSourcesV1.js';
@@ -2697,17 +2698,28 @@ export function isForeignProviderDescribeBindingV1(binding: ExternalActionExecut
     && 'authentication' in binding && !binding.workflowActionOrigin && !binding.restrictedTarget;
 }
 
-/**
- * A signed Session crosses to another Account's Machine only as a collector read with its one-request
- * codec, a scoped Review with its own data key, or the contributed child its Account plugin caller invoked.
- * Home binds the plugin caller at issuance.
- */
+type HostedArtifactPublicationSource = Pick<ExternalActionExecutionAuthorizationBindingV1,
+  'sessionActionOrigin' | 'sessionActionSource' | 'workflowActionOrigin'> & Readonly<{
+    actionId?: string;
+    machineId?: string;
+    installationId?: string | null;
+  }>;
+
+/** The origin and source are the trusted Session facts supplied by Home. */
+export function readHostedArtifactPublicationSessionV1(binding: HostedArtifactPublicationSource): string | undefined {
+  const caller = binding.sessionActionOrigin?.caller;
+  const source = binding.sessionActionSource;
+  return binding.actionId === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1
+    && !binding.workflowActionOrigin && caller?.kind === 'session' && source && typeof binding.installationId === 'string' && source.machineId === binding.machineId
+    && source.installationId === binding.installationId ? caller.sessionId : undefined;
+}
 export function isExternalActionHomeRelayAccountEligible(
     binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'custodianAccountId' | 'sessionActionOrigin'
-      | 'telemetryCollectorCodec' | 'sessionPluginChild' | 'restrictedReviewStartCodec'>,
+      | 'telemetryCollectorCodec' | 'sessionPluginChild' | 'restrictedReviewStartCodec'> & HostedArtifactPublicationSource,
 ): boolean {
     return !binding.sessionActionOrigin || binding.accountId === binding.custodianAccountId || binding.telemetryCollectorCodec === true
-      || binding.sessionPluginChild !== undefined || binding.restrictedReviewStartCodec === true;
+      || binding.sessionPluginChild !== undefined || binding.restrictedReviewStartCodec === true
+      || readHostedArtifactPublicationSessionV1(binding) !== undefined;
 }
 
 /** The Session-origin child's immediate Account plugin caller, as Home binds it at issuance. */

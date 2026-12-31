@@ -513,6 +513,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   decisionApprovalStore?: Parameters<typeof createCliActionDeps>[0]['decisionApprovalStore'];
   connectedAccountAuthenticationHost?: Parameters<typeof createCliActionDeps>[0]['connectedAccountAuthenticationHost'];
   readHostedSessionMetadata?: Parameters<typeof createCliActionDeps>[0]['readHostedSessionMetadata'];
+  admitHostedArtifactLocalRead?: Parameters<typeof createCliActionDeps>[0]['admitHostedArtifactLocalRead'];
   consumeConnectedServiceRecoveryCredit?: Parameters<typeof createCliActionDeps>[0]['consumeConnectedServiceRecoveryCredit'];
   openTeamCredentialQuotaTunnel?: Parameters<typeof createCliActionDeps>[0]['openTeamCredentialQuotaTunnel'];
   executeTeamCredentialBrokerAction?: Parameters<typeof CreateCliActionExecutor>[0]['executeTeamCredentialBrokerAction'];
@@ -1111,6 +1112,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel,
       resolveTransitionConnectedServiceAdmission: params.resolveTransitionConnectedServiceAdmission,
       readHostedSessionMetadata: params.readHostedSessionMetadata,
+      admitHostedArtifactLocalRead: params.admitHostedArtifactLocalRead,
       ...(params.providerPreparedSavedSecret ? { providerPreparedSavedSecret: params.providerPreparedSavedSecret } : {}),
       ...(params.projectModelsForAccount ? { projectModelsForAccount: params.projectModelsForAccount } : {}),
       ...(params.executeProviderForAccount ? { executeProviderForAccount: params.executeProviderForAccount } : {}),

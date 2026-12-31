@@ -20,6 +20,8 @@ import { runWithWorkspaceSourceDemand, selectWorkspaceSource, type WorkspaceSour
 export type ArtifactSessionWorkspaceCaller = Readonly<{
   sessionId: string; machineId: string; directory: string; runId?: string; rootPath?: never;
   requiresManagedTarget?: boolean;
+  ownSessionRunsAsMember?: true;
+  admitLocalRead?: () => Promise<void>;
 }>;
 export type ArtifactWorkspaceCaller = ArtifactSessionWorkspaceCaller
   | Readonly<{ rootPath: string; machineId: string; directory: string; sessionId?: never; runId?: never }>;
@@ -131,6 +133,7 @@ export async function readArtifactWorkspaceFile(params: ReadArtifactWorkspaceFil
 async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, workspace: WorkspaceSource) {
   const forbidden = () => Object.assign(new Error('artifact_source_forbidden'), { code: 'artifact_source_forbidden' });
   if (params.path.split(/[\\/]/u).includes('..')) throw forbidden();
+  if (workspace.kind === 'local' && params.caller.sessionId) await params.caller.admitLocalRead?.();
   const authorized = validatePath(params.path, params.caller.directory, [],
     { kind: 'restrictedRoots', roots: [params.caller.directory] });
   if (!authorized.valid || !authorized.resolvedPath) throw forbidden();
