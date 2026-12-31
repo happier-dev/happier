@@ -390,8 +390,10 @@ describe('the source administration Action handler', () => {
         expect(await runtime.prepareForSend!(request, context)).toEqual({ attachments: [{
             instanceId: attachment.instanceId, status: 'ready', value: attachment.value,
         }] });
-        expect((await runtime.resolveForDispatch!(request, context)).attachments)
-            .toMatchObject([{ instanceId: attachment.instanceId, status: 'unavailable', retryable: false }]);
+        await expect(runtime.resolveForDispatch!(request, context)).rejects.toMatchObject({
+            code: 'triage_entry_connection_unavailable',
+            retryable: false,
+        });
         expect(providerCalls).toEqual([]);
 
         expect(await handler({ v: 1, kind: 'reactivate', sourceInstanceId: INSTANCE_ID, draft: draft() }, context))

@@ -377,8 +377,22 @@ function buildMaximalValue(fragment: PluginJsonSchema, path: string, stringFills
         return buildOpaqueJsonBytes(serializedBound, path);
     }
     if ('const' in fragment) return fragment.const;
-    if (fragment.anyOf !== undefined) {
-        const widest = widestValue(fragment.anyOf.map((arm, index) => (
+    const exclusiveArms = fragment.oneOf;
+    const taggedUnion = exclusiveArms !== undefined && exclusiveArms.length > 0
+        && (exclusiveArms[0].required ?? []).some((tag) => {
+            const seen = new Set<unknown>();
+            return exclusiveArms.every((arm) => {
+                if (arm.type !== 'object' || !arm.required?.includes(tag)) return false;
+                const field = arm.properties?.[tag];
+                const values = field === undefined ? undefined : 'const' in field ? [field.const] : field.enum;
+                if (values === undefined || values.length === 0 || values.some((value) => typeof value !== 'string' || seen.has(value))) return false;
+                for (const value of values) seen.add(value);
+                return true;
+            });
+        });
+    const arms = fragment.anyOf ?? (taggedUnion ? exclusiveArms : undefined);
+    if (arms !== undefined) {
+        const widest = widestValue(arms.map((arm, index) => (
             buildMaximalValue(serializedBound === undefined ? arm : {
                 ...arm,
                 'x-happier-max-serialized-utf8-bytes': Math.min(
@@ -388,6 +402,14 @@ function buildMaximalValue(fragment: PluginJsonSchema, path: string, stringFills
             }, `${path}|${index}`, stringFills)
         )));
         if (widest === undefined) throw new Error(`${path}: an empty union has no maximum`);
+        return widest;
+    }
+    if (fragment.type === 'string' && fragment.enum !== undefined
+        && fragment.oneOf === undefined && fragment.allOf === undefined) {
+        const widest = widestValue(fragment.enum.filter((value) => typeof value === 'string'
+            && admitsString(fragment, value)
+            && (serializedBound === undefined || encodedJsonBytes(value) <= serializedBound)));
+        if (widest === undefined) throw new Error(`${path}: an empty admitted enum has no maximum`);
         return widest;
     }
     if (fragment.oneOf !== undefined || fragment.allOf !== undefined || fragment.enum !== undefined) {
