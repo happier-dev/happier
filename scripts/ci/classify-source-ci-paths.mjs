@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFile } from 'node:fs/promises';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { buildReleaseNotesBundle } from '../pipeline/release/release-notes/project-release-notes.mjs';
+import { validateReleaseNotesStructure } from '../pipeline/release/release-notes/project-release-notes.mjs';
 import { verifyCanonicalGateBaseline, verifyCanonicalSourceSuiteEvidence } from '../pipeline/release/verify-existing-ci.mjs';
 
 /** @param {string} repoRoot @param {string} baseSha @param {string} sourceSha */
@@ -84,7 +84,7 @@ export async function resolveReleaseMetadataCi(input) {
   const changelog = git('show', `${input.sourceSha}:apps/ui/CHANGELOG.md`);
   const releaseIds = [...changelog.matchAll(/^## Release ([a-z0-9][a-z0-9._-]*) - \d{4}-\d{2}-\d{2}$/gmu)].map((match) => match[1]);
   if (releaseIds.length === 0) throw new Error('Release metadata source has no canonical release-note section');
-  for (const releaseId of releaseIds) buildReleaseNotesBundle(changelog, { releaseId, sourceSha: input.sourceSha, componentVersions: { ui: ui.version } });
+  for (const releaseId of releaseIds) validateReleaseNotesStructure(changelog, { releaseId, sourceSha: input.sourceSha, componentVersions: { ui: ui.version } });
   try {
     const listing = spawnSync('gh', ['api', `repos/${input.repository}/actions/workflows/tests.yml/runs?head_sha=${input.baseSha}&event=push&status=success&per_page=1`], { encoding: 'utf8' });
     if (listing.error) throw listing.error;

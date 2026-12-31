@@ -87,7 +87,11 @@ test('metadata child reuses only a complete source baseline and keeps runtime/de
   await mkdir(join(root, 'apps/ui/src-tauri'), { recursive: true });
   await writeFile(join(root, 'apps/ui/package.json'), JSON.stringify({ name: '@happier-dev/app', version: '0.3.0-rc.1', scripts: { build: 'build' } }));
   await writeFile(join(root, 'apps/ui/src-tauri/tauri.conf.json'), JSON.stringify({ version: '0.3.0-rc.1', identifier: 'happier.test' }));
-  const notes = '## Release 2026-11-01.1 - 2026-11-01\n\n<!-- happier-release-note-projections:v1\n' + JSON.stringify({ expo: { message: 'Approved update.' }, appStore: { whatsNew: 'Approved update.' }, playStore: { whatsNew: 'Approved update.' } }) + '\n-->\n\nApproved update.\n';
+
+  const historic = '\n## Release 2026-09-01.1 - 2026-09-01\n\n<!-- happier-release-note-projections:v1\n'
+    + JSON.stringify({ expo: { message: 'Earlier update.' }, appStore: { whatsNew: 'Added Claude support.' } })
+    + '\n-->\n\nEarlier update.\n';
+  const notes = '## Release 2026-11-01.1 - 2026-11-01\n\n<!-- happier-release-note-projections:v1\n' + JSON.stringify({ expo: { message: 'Approved update.' }, appStore: { whatsNew: 'Approved update.' }, playStore: { whatsNew: 'Approved update.' } }) + '\n-->\n\nApproved update.\n' + historic;
   await writeFile(join(root, 'apps/ui/CHANGELOG.md'), notes);
   git('add', '.'); git('commit', '-qm', 'baseline');
   const baseSha = git('rev-parse', 'HEAD');

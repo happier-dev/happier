@@ -925,6 +925,7 @@ Android internal-track behavior and configured EAS release statuses.
 Store copy comes from the canonical v2 release-note projection of
 `apps/ui/CHANGELOG.md`. Publication requires `appStore.whatsNew` for iOS (at most
 4,000 characters) and `playStore.whatsNew` for Android (at most 500 characters).
+App Store text names only Happier and Apple products. Reword any third-party product name in `appStore.whatsNew`.
 The bundle must match the release id, exact source SHA, and UI marketing version
 of the submitted binary. Missing copy or a mismatched binding fails publication;
 recovery cannot substitute notes from the moving control checkout.
