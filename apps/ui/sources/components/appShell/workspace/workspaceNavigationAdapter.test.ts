@@ -759,6 +759,18 @@ describe('workspace navigation adapter', () => {
     expect(h.active().target.params.mobileSurface).toBe('chat');
   });
 
+  it.each(['files', 'git', 'terminal'])('shows /%s, not the file the Session tab held, and keeps the side and bottom panes', leaf => {
+    const h = harness([], { serverId: 'home-a', accountId: 'alice' });
+    h.adapter.initialize('/session/A1?serverId=home-a&details=file&path=README.md&right=terminal&bottom=terminal');
+    expect(parseSessionPaneUrlState(h.active().target.params)?.details).toMatchObject({ kind: 'file', path: 'README.md' });
+    h.adapter.initialize(`/session/A1/${leaf}?serverId=home-a`);
+    expect(parseSessionPaneUrlState(h.active().target.params)?.details).toBeUndefined();
+    expect(h.active().target.params).toMatchObject({ right: 'terminal', bottom: 'terminal' });
+    // An address that names a file still opens that file.
+    h.adapter.initialize('/session/A1?serverId=home-a&details=file&path=other.md');
+    expect(parseSessionPaneUrlState(h.active().target.params)?.details).toMatchObject({ kind: 'file', path: 'other.md' });
+  });
+
   it('leaves the page a phone Session stood on when a link names a message, and keeps the side and bottom panes', () => {
     const h = harness([], { serverId: 'home-a', accountId: 'alice' });
     const open = (path: string) => {

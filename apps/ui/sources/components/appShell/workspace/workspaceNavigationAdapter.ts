@@ -231,6 +231,7 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
             ...(retained.params.serverId ? { serverId: retained.params.serverId } : {}),
         };
         const incomingPane = parseSessionPaneUrlState(target.params);
+        const addressedPage = resolveSessionCockpitRouteFromPathname(target.params.workspacePathname)?.surface;
         if (incomingPane?.details) {
             // An addressed resource replaces its previous anchor/view/comparison,
             // while unaddressed side and bottom panes stay in the retained view.
@@ -238,9 +239,11 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
             Object.assign(params, serializeSessionPaneUrlState({
                 ...parseSessionPaneUrlState(retained.params), ...incomingPane,
             }));
-        } else if (retained.kind === 'sessionDetails' && target.kind === 'session'
-            && target.params.mobileSurface && target.params.mobileSurface !== 'tabs') {
-            // A phone's Details tab that turns to another page of its Session no longer shows that Details page.
+        } else if ((retained.kind === 'sessionDetails' && target.kind === 'session'
+            && target.params.mobileSurface && target.params.mobileSurface !== 'tabs')
+            || (addressedPage && addressedPage !== 'chat' && addressedPage !== 'tabs')) {
+            // A phone's Details tab that turns to another page of its Session no longer shows that Details page, nor
+            // does any tab whose address names one (`/session/<id>/files`).
             for (const key of SESSION_PANE_URL_PARAM_KEYS) delete params[key];
             Object.assign(params, serializeSessionPaneUrlState({ ...parseSessionPaneUrlState(retained.params), details: undefined }));
         }

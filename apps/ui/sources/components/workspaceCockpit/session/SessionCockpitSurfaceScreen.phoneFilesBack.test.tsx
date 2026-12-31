@@ -95,7 +95,7 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'board-retained-files', 'board-explicit-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
+it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'board-retained-files', 'board-explicit-files', 'wide-reload-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
@@ -110,10 +110,11 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     const rootPath = '/tmp/repo';
     const fromChat = entry === 'chat-file' || entry === 'chat-reopen';
     const resize = entry === 'split-files';
+    const reloadFromWide = entry === 'wide-reload-files';
     const fromBoard = entry === 'board-retained-files' || entry === 'board-explicit-files';
     const retainedSurface = entry === 'board-retained-files' ? 'browse' : 'chat';
     const boardHref = '/boards/release';
-    if (resize) {
+    if (resize || reloadFromWide) {
         const { installReactDomPortalBoundaryForTests } = await import('@/dev/testkit/mocks/reactDom');
         onTestFinished(installReactDomPortalBoundaryForTests().restore);
         setViewportWidth(1440);
@@ -198,6 +199,7 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     registerWorkspaceRouteContext(key => {
         if (key === './(app)/index.tsx' || key === './(app)/sessions.tsx') return { WorkspaceRouteBody: () => null };
         if (key === './(app)/boards/[boardId].tsx') return import('@/app/(app)/boards/[boardId]');
+        if (key === './(app)/session/[id]/files.tsx') return import('@/app/(app)/session/[id]/files');
         throw new Error(`Unexpected workspace route: ${key}`);
     });
     const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
@@ -286,6 +288,35 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
         }
         await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId(fileRowTestId))).toBe(true));
     };
+
+    if (reloadFromWide) {
+        await act(async () => { setViewportWidth(1440); });
+        await settle();
+        const params = new URLSearchParams({ serverId: fixture.home.id });
+        await act(async () => { workspace.openHref(`/session/s1?${params}`); });
+        await settle();
+        await act(async () => { workspace.openHref(`/session/s1?${params}&details=file&path=README.md&fileOpenAs=preview`); });
+        await settle();
+        expect(workspace.state.tabs[workspace.state.groups[workspace.state.focusedGroupId].activeTabId]?.target).toMatchObject({
+            kind: 'session', params: { details: 'file', path: 'README.md' },
+        });
+        await act(async () => { setViewportWidth(390); });
+        await settle();
+        const filesHref = `/session/s1/files?${params}`;
+        await screen.update(<></>);
+        route.href = filesHref;
+        route.params = { id: 's1', ...Object.fromEntries(params) };
+        window.history.replaceState(window.history.state, '', filesHref);
+        await screen.update(fixture.wrap(page));
+        await settle();
+        await vi.waitFor(() => {
+            expect(window.location.pathname).toBe('/session/s1');
+            expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('browse');
+            expect(isPresented(screen.findAllByTestId('session-cockpit-scene:browse'))).toBe(true);
+            expect(isPresented(screen.findAllByTestId('file-details-header'))).toBe(false);
+        });
+        return;
+    }
 
     await settle();
     const params = new URLSearchParams({ serverId: fixture.home.id });
