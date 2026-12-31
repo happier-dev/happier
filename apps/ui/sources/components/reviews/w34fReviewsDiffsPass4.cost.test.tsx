@@ -45,7 +45,10 @@ vi.mock('@/utils/platform/useViewportClass', () => ({
 }));
 const MOCK_SCOPE = Object.freeze({ serverId: 'srv-1', accountId: 'acc-1' });
 const MOCK_LIFETIME = Object.freeze({ scope: MOCK_SCOPE, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) });
+// No row was asked for by a Session; the store's own hook keeps an unchanged list of names too.
+const NO_SESSION_NAMES = Object.freeze([]);
 vi.mock('@/sync/store/hooks', () => ({
+    useSessionDisplayNameProjections: () => NO_SESSION_NAMES,
     useActiveServerAccountScope: () => MOCK_SCOPE,
     useActiveServerAccountScopeLifetime: () => MOCK_LIFETIME,
     useArtifact: () => null,
