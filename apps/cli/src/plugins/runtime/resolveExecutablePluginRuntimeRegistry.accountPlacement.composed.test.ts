@@ -28,6 +28,11 @@ import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testki
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+import { installDaemonMachineAdmissionTransport, MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { logger } from '@/ui/logger';
+import * as accountActions from '@/session/actions/executeAccountPluginAction';
+import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { executeAppliedDaemonPluginActionWithController } from '@/plugins/daemon/controlRoutes';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -618,5 +623,156 @@ it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account 
         } });
     } finally {
         await runtime?.dispose(); await socket.close(); restore(); await app.close(); fetch.mockRestore(); readCredentials.mockRestore(); resetActiveAccountSettingsSnapshotForTests();
+    }
+});
+
+it('runs a Session-targeted manual Workflow Account child on its Home profile', async () => {
+    const accountId = 'manual-workflow-owner';
+    const profileId = configuration.activeServerId;
+    const homeId = 'srv_manual-workflow-home';
+    const origin = 'http://manual-workflow.test';
+    const sessionId = 'manual-workflow-session';
+    const machineId = 'manual-workflow-machine';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const app = fastify();
+    const features = registerAccountHomeHttp(app, { accountId, serverId: homeId });
+    const authored = await registerAuthoredAccountActionRelease(app, accountId, { primary: {
+        manifest, projectRoot: resolve(import.meta.dirname, '../../..'),
+        entryPath: resolve(import.meta.dirname, '../../session/actions/accountSessionMachineSource.testkit.ts'),
+    } });
+    app.get(`/v2/sessions/${sessionId}`, async () => ({ session: {
+        id: sessionId, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+        encryptionMode: 'plain', metadata: JSON.stringify({ machineId }), metadataVersion: 1,
+        dataEncryptionKey: null, agentState: null, agentStateVersion: 0,
+        responsibleAccountId: null, responsibleAccount: null,
+        effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+            capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+    } }));
+    await app.ready();
+    expect(profileId).not.toBe(homeId);
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+    const readCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+        throw new Error(`Unexpected fixture fetch: ${path}`);
+    });
+    const diagnostics = vi.spyOn(logger, 'warnLocalFile');
+    const accountExecution = vi.spyOn(accountActions, 'executeAccountPluginAction');
+    const previousIsDaemon = configuration.isDaemonProcess;
+    (configuration as { isDaemonProcess: boolean }).isDaemonProcess = true;
+    const admitted: Parameters<CliActionMachineAdmissionTransport>[0][] = [];
+    const release = installDaemonMachineAdmissionTransport({
+        serverId: profileId, accountId,
+        transport: async request => {
+            admitted.push(request);
+            return { status: 'accepted', localId: request.localId };
+        },
+    });
+    let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
+    try {
+        await runWithServerHttpBaseUrl(origin, () => authored.publishArtifacts(credentials));
+        // Like the Triage Prepare Action, this Machine Action takes an exact
+        // Session operand and calls an Account Action through the mounted runtime.
+        const parent = definePlugin({ id: accountScopeConsumerPluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+            contributionPoints: { 'account-scopes': accountScopeProtocol.point() },
+            actions: {
+                message: {
+                    title: 'Send a Workflow message', surfaces: ['agent', 'cli', 'plugin'], dangerLevel: 'safe',
+                    sessionTarget: { field: 'sessionId', cardinality: 'one' },
+                    inputSchema: defineProtocolObject({ sessionId: defineProtocolString() }, { policy: 'closed' }),
+                    async run(input, context) {
+                        return await context.services.actions.execute(
+                            { pluginId: manifest.id, localId: 'workflow-send' }, input,
+                        );
+                    },
+                },
+                prepare: { title: 'Prepare selected change', surfaces: ['agent', 'cli', 'plugin'], dangerLevel: 'safe',
+                    sessionTarget: { field: 'sessionId', cardinality: 'one' },
+                    inputSchema: defineProtocolObject({ sessionId: defineProtocolString() }, { policy: 'closed' }),
+                    async run(_input, context) {
+                        const observation = context.services.targetedContributions.observeForSelf(
+                            parent.contributionPoints['account-scopes'], { onInvalidated() {} },
+                        );
+                        try {
+                            const snapshot = await observation.readCurrent({ signal: context.signal });
+                            return await context.services.actions.executeAdmittedTargetedOperation(snapshot.contributions[0].operations.read, {});
+                        } finally {
+                            observation.dispose();
+                        }
+                    },
+                },
+            } });
+        runtime = await runWithServerHttpBaseUrl(origin, () => createAuthoredAdmittedPluginRuntimeFixture({
+            runtimeOptions: { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() },
+                externalActionHomeBinding: { serverId: profileId, serverIdentityId: homeId },
+                resolveCurrentMachineId: () => machineId,
+                resolveCurrentMachineExecutionOriginContext: () => ({ machineId, serverIdentityId: homeId }) },
+            plugins: [{ manifest: parent.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+                instantiateCommittedModule: () => ({ activate: parent.activate }) }, {
+                manifest, files: { 'daemon.mjs': `export function activate(api) {
+                    const unexpectedMachineRead = () => { throw new Error('The local fixture does not own the attached Session Machine'); };
+                    api.actions.register('read', unexpectedMachineRead);
+                    api.actions.register('read-entry', unexpectedMachineRead);
+                }` },
+            }],
+        }));
+        await runWithServerHttpBaseUrl(origin, () => ensureCliActionPolicySettings(credentials, origin));
+        const { controller } = runtime;
+        const invoke = createCommittedContributedActionInvoker({
+            acquireRuntimeRegistryLease: () => controller.acquireRuntimeRegistry(),
+        });
+        const boundHomes: Array<string | undefined> = [];
+        const executor = createActionExecutor({
+            ...createCliActionDeps({ credentials, token, sessionId: '', mode: 'plain', ctx: null,
+                serverId: profileId, serverIdentityId: homeId, serverHttpBaseUrl: origin }),
+            listContributedActionDefinitions: createCommittedContributedActionDefinitionLister({
+                tryAcquireRuntimeRegistryLease: () => controller.tryAcquireRuntimeRegistry(),
+            }),
+            invokeContributedAction: request => {
+                boundHomes.push(request.context.serverId);
+                return invoke(request);
+            },
+        });
+        const runStep = (localId: string) => {
+            const workflow = buildWorkflowActionContext({
+                runId: 'manual-prepare-run',
+                invocationRecordId: localId,
+                authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+            });
+            return runWithServerHttpBaseUrl({ serverId: profileId, serverApiUrl: origin }, () =>
+                executor.execute('action.invoke', {
+                    action: { pluginId: parent.manifest.id, localId }, input: { sessionId },
+                }, { ...workflow, serverId: profileId, serverIdentityId: homeId, runtimeAccountId: accountId }));
+        };
+        const result = await runStep('prepare');
+        expect(boundHomes).toEqual([homeId]);
+        expect(configuration.isDaemonProcess).toBe(true);
+        const accountHostIds = accountExecution.mock.calls.map(([request]) => request.host.serverId);
+        const admissionFailure = diagnostics.mock.calls.some(([, details]) =>
+            (details as { message?: string } | undefined)?.message === new MachineAdmissionTransportUnavailableError().message);
+        expect({ result, admissionFailure, accountHostIds }).toEqual({
+            result: { ok: true, result: { scope: { serverId: homeId, accountId } } },
+            admissionFailure: false, accountHostIds: [profileId],
+        });
+        const message = await runStep('message');
+        const sendDiagnostics = diagnostics.mock.calls.map(([event, detail]) => ({ event, detail }));
+        expect(message, message.ok ? undefined : JSON.stringify({ details: message.details, sendDiagnostics })).toMatchObject({
+            ok: true, result: { status: 'accepted' },
+        });
+        expect(admitted).toMatchObject([{ sessionId, targetMachineId: machineId }]);
+    } finally {
+        release();
+        (configuration as { isDaemonProcess: boolean }).isDaemonProcess = previousIsDaemon;
+        accountExecution.mockRestore();
+        diagnostics.mockRestore();
+        fetch.mockRestore();
+        readCredentials.mockRestore();
+        restoreHttp();
+        await runtime?.dispose();
+        await app.close();
+        resetActiveAccountSettingsSnapshotForTests();
     }
 });

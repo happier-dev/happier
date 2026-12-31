@@ -96,7 +96,7 @@ import { createMcpSignInConnectedAccountRegistration } from '@/mcp/oauth/mcpSign
 import { assembleAutomationRuntime } from './composition/automationAssembly';
 import { createCliHealthCheckSourceSnapshotReader, createCliSavedEnvironmentHealthCheckDefinitionsReader } from '@/session/actions/workflowTriggers';
 import { createSavedHealthChecksHost } from '@/deployments/healthChecks/savedHealthChecks';
-import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { createPluginWebhookHeartbeatClient } from './webhooks/heartbeatClient';
 import { createPluginWebhookDaemonPost } from './webhooks/daemonHttp';
@@ -3915,9 +3915,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
         if (definition && requester?.prepareSettings && !(accountTarget && definition.readOnly === true && requester.settingsWithheld)) {
             await requester.prepareSettings(request.signal);
         }
-        const accountServerId = request.approvalContext?.serverId ?? sessionCredentialsServerId;
-        const accountAttempt = !params?.accountExecution && accountTarget && accountCredentials
-            && !request.captureExecutionOrigin && !request.expectedExecutionOrigin && !request.expectedExecutionRouting
+        const openAccountRuntime = !params?.accountExecution && accountTarget && accountCredentials
+            && !request.captureExecutionOrigin && !request.expectedExecutionOrigin && !request.expectedExecutionRouting;
+        const requestedServerId = request.approvalContext?.serverId ?? sessionCredentialsServerId;
+        // Session targets carry the portable Home identity. Daemon services are bound to its local profile.
+        const accountServerId = openAccountRuntime && requestedServerId !== sessionCredentialsServerId
+            && (requestedServerId === sessionCredentialsHomeServerIdentityId
+                || await isServerProfileHomeIdentity(sessionCredentialsServerId, requestedServerId))
+            ? sessionCredentialsServerId : requestedServerId;
+        const accountAttempt = openAccountRuntime
             ? await (await import('@/session/actions/executeAccountPluginAction')).executeAccountPluginAction({
                 host: {
                     credentials: accountCredentials,
