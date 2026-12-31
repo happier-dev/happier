@@ -1,6 +1,6 @@
 // Usage and limits (/features/usage-limits). Ten live scenes (../scenes/usage) tell it, each one familiar thing: a wall of paper rolls (the
 // opening), a rider who changes horses (#pools), a boat on a lake that runs dry (#whole-crew), a harvest before the rain (#soonest-first), a price gun (#work-autopsy), a peephole (#outside-sources), a vacuum bag (#compaction), dripping
-// pipes (#coach) and a pet feeder (#limits), bananas (#expiring), a motorway at night (#flow) and a catwalk (#month-card). Prices, plans, recaps and the technical details follow in the app's own pictures.
+// pipes (#coach) and a pet feeder (#limits), bananas (#expiring), the app's own Coach (#never-finished), a motorway at night (#flow), a piñata (#what-it-bought) and a catwalk (#month-card). Prices, plans, recaps and the technical details follow in the app's own pictures.
 // Truth: apps/docs/content/docs/accounts/connected-services.mdx (Usage, Continuing after a usage limit, Choosing accounts on a swap, Prices and
 // plan fit); packages/protocol connectedServiceSchemas (a pool switches at 15% left) and usage/coach/coachDetectorIds.ts (fifteen checks);
 // createSessionIdleCompactionScheduler.ts (one compaction per idle period at 0.9 of the prompt cache window). Zero Gemini CLI, zero live CO₂.
@@ -18,7 +18,9 @@ import * as harvest from '../scenes/usage/harvest.js';
 import * as horses from '../scenes/usage/horses.js';
 import * as minibar from '../scenes/usage/minibar.js';
 import * as motorway from '../scenes/usage/motorway.js';
+import * as pinata from '../scenes/usage/pinata.js';
 import * as rolls from '../scenes/usage/rolls.js';
+import * as unfinished from '../scenes/usage/unfinished.js';
 
 // Verified 2x WebP lab assets in r11/assets/lab/usage/ and r11/media/usage/
 const D2_VIEWS_OV = { lab: 'usage/d2views-OV', size: [2880, 3602], crop: [0, 0, 2880, 1880] };
@@ -207,6 +209,19 @@ export default {
 
     {
       type: 'custom',
+      id: 'never-finished',
+      title: 'Room left this week?<br>Finish what you began.',
+      lede: 'When part of a plan would go unused, the Coach shows you which of your sessions on that account are still open. Press one, and you’re back in&nbsp;it.',
+      ...scene(unfinished, [
+        ['Up to three, all yours', 'Unfinished sessions that sign in with that account. The ones that wait for you come first.'],
+        ['Why it is on the list', 'It asked you something, it has open steps, or it hasn’t reached its goal.'],
+        ['When you begin something, too', 'Where you choose the model and account, you see how much would go unused, and by which day.'],
+        ['Only a suggestion', 'No session starts by itself, and nothing is sent. <a href="#coach">What else the Coach sees</a>.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
       id: 'work-autopsy',
       title: 'What did that PR cost?<br>It says so on the tag.',
       lede: 'Tokens and cost are traced from the turn to the checkpoint, the commit and the pull request. No guessing from matching branch names.',
@@ -323,6 +338,19 @@ export default {
 
     {
       type: 'custom',
+      id: 'what-it-bought',
+      title: 'What did all those<br>tokens buy?',
+      lede: 'Merged pull requests, branches that shipped and commits, for a month, a week or one project. And what one of each has&nbsp;cost.',
+      ...scene(pinata, [
+        ['The answer first', 'The Work view opens with what the period bought. Under it stand the projects and branches.'],
+        ['Branch by branch', 'What one session cost, which agents worked on it, how many lines were kept, and the pull request it became.'],
+        ['The busiest week', 'The Score draws every hour your agents were at work, and marks the week with the most.'],
+        ['Only what is proven', 'A merge counts when recorded work leads to it, not because a name matches. If a price is missing, it says “at least”.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
       id: 'limits',
       title: 'Share the account.<br>Everybody gets a bowl.',
       lede: 'Set a daily, weekly or monthly limit for a shared key, a Group or one person. An empty bowl stops one of them, and nobody else.',
@@ -356,9 +384,9 @@ export default {
       lede: 'Set an amount for one job or one report, and choose what happens there: Happier tells you, asks you, or starts nothing new.',
       ...scene(minibar, [
         ['Count it your way', 'In tokens, in money billed or in value at API prices. It begins with the one that fits who pays for the job.'],
-        ['What’s under way may finish', 'Work that has already started can go past the amount. The form says so before you save it.'],
-        ['Nothing is made up', 'If something can’t be counted yet, it says so and calls the amount a minimum. It is never shown as zero.'],
-        ['One report, one limit', 'The Monday report used to cost 40 cents, and last week it was nine euros? Give it a limit of its own. Computer time is counted separately. <a href="/features/bots">Bots and reports</a>'],
+        ['What’s under way may finish', 'Work that has already started can go past the amount. The form says so before you save it. When you allow more, it is held again once more has been used. <a href="/features/agent-swarms#spending">With hundreds of agents</a>.'],
+        ['Nothing is made up', 'If something can’t be counted yet, it says so and calls the amount a minimum. It is never shown as zero, and a job isn’t paused on a guess.'],
+        ['One report, one limit', 'The Monday report used to cost 40 cents, and last week it was nine euros? Give it a monthly limit of its own, and the schedule pauses until the next month. Computer time is counted separately. <a href="/features/bots">Bots and reports</a>'],
       ]),
     },
 
