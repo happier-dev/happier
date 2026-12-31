@@ -585,7 +585,7 @@ it.each((['send', 'ensure'] as const).flatMap(operation =>
     expect(machineMethods).toEqual(['machine:capabilities.describe']);
 });
 
-it.each(['named Provider', 'Session selection', 'Crew row', 'Session-only Crew row', 'Missing Crew row'] as const)('starts an attached Run as a Full encrypted guest using %s', async selection => {
+it.each(['named Provider', 'Session selection', 'Crew row', 'Crew launcher delegate', 'Crew launcher background', 'Session-only Crew row', 'Missing Crew row'] as const)('starts an attached Run as a Full encrypted guest using %s', async selection => {
     await loadSyncSingletonForTests();
     const secret = new Uint8Array(32).fill(17);
     const credentials = { token: createAccountTokenForTests('requester', { currentAccount: true }),
@@ -623,8 +623,34 @@ it.each(['named Provider', 'Session selection', 'Crew row', 'Session-only Crew r
     const dataKey = new Uint8Array(32).fill(23);
     await encryption.initializeSessions(new Map([[sessionId, dataKey]]));
     guestStartCipher = encryption.getSessionEncryption(sessionId)!;
-    const crewStart = selection === 'Crew row' || selection === 'Session-only Crew row' || selection === 'Missing Crew row';
-    const targetKey = 'agent:happier.agent.codex/codex';
+    const background = selection === 'Crew launcher background';
+    const crewLauncher = selection === 'Crew launcher delegate' || background;
+    const crewStart = crewLauncher || selection === 'Crew row' || selection === 'Session-only Crew row' || selection === 'Missing Crew row';
+    const targetKey = crewLauncher ? 'agent:happier.agent.opencode/opencode' : 'agent:happier.agent.codex/codex';
+    const crewModel = crewLauncher ? 'guestbed/fixture' : 'crew-model';
+    const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
+    const context = { surface: 'ui' as const, serverId, expectedAccountId: 'requester', actionCaller: { kind: 'host' as const } };
+    const documentText = 'Check the release notes using your Account’s instructions.';
+    let roleId = background ? 'scout' : 'builder';
+    if (crewLauncher) {
+        const { BUILT_IN_ROLES_V1 } = await import('@happier-dev/protocol/prompts/roles/builtInRolesV1');
+        const { RoleActionOutputSchemasV1 } = await import('@happier-dev/protocol/prompts/roles/roleActionsV1');
+        const document = await execute('prompt_doc.create', { title: 'Release notes', markdown: documentText }, context);
+        if (!document.ok || !document.result || typeof document.result !== 'object'
+            || !('artifactId' in document.result) || typeof document.result.artifactId !== 'string') {
+            throw new Error(`Fixture prompt document could not be created: ${JSON.stringify(document)}`);
+        }
+        const baseline = background ? BUILT_IN_ROLES_V1.scout : BUILT_IN_ROLES_V1.builder;
+        const role = await execute('roles.create', {
+            role: { ...baseline, name: 'Release notes reader', instructions: [
+                ...baseline.instructions,
+                { kind: 'reference', scope: 'user_prompt', id: 'release-notes', enabled: true, required: true,
+                    ref: { kind: 'doc', artifactId: document.result.artifactId } },
+            ] },
+        }, context);
+        if (!role.ok) throw new Error(`Fixture Role could not be created: ${JSON.stringify(role)}`);
+        roleId = RoleActionOutputSchemasV1['roles.create'].parse(role.result).roleId;
+    }
     const { snapshotSessionRolesAtSpawnV1 } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
     const { SessionSetupBodyV1Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSetupBodyV1');
     const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
@@ -636,11 +662,11 @@ it.each(['named Provider', 'Session selection', 'Crew row', 'Session-only Crew r
         ...(crewStart ? { work: { sessionRolesV1: snapshotSessionRolesAtSpawnV1({ roles: {}, crew: {
             source: { kind: 'account' },
             rows: [{
-                rowId: 'builder', roleId: 'builder', as: selection === 'Session-only Crew row' ? 'session' : 'subagent',
+                rowId: 'builder', roleId, as: selection === 'Session-only Crew row' ? 'session' : 'subagent',
                 label: 'Guest release builder', job: 'Read the release diff', instructions: 'Verify the changelog.',
                 setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({
                     preferredAgentTargetKey: targetKey,
-                    preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: targetKey, modelId: 'crew-model' } },
+                    preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: targetKey, modelId: crewModel } },
                     defaultPermissionModeByTargetKey: { [targetKey]: 'safe-yolo' },
                 }) },
             }],
@@ -683,7 +709,10 @@ it.each(['named Provider', 'Session selection', 'Crew row', 'Session-only Crew r
         id: sessionId, serverId, metadata, active: true, encryptionMode: 'e2ee',
     })]);
 
-    const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('execution.run.start', {
+    const result = crewLauncher ? await execute('subagents.delegate.start', {
+        sessionId, crewRowId: 'builder', instructions: 'Read the last change.',
+        ...(background ? { intent: 'task' } : {}),
+    }, context) : await execute('execution.run.start', {
         sessionId, intent: 'delegate', instructions: 'Read the last change.',
         retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
         ...(crewStart ? { crewRowId: selection === 'Missing Crew row' ? 'unknown' : 'builder' } : {
@@ -692,35 +721,40 @@ it.each(['named Provider', 'Session selection', 'Crew row', 'Session-only Crew r
                 ? { modelSelection: { agentTargetKey: targetKey, providerConnectionId: providerId, modelId: 'fixture-model' } }
                 : {}),
         }),
-    }, { surface: 'ui', serverId, expectedAccountId: 'requester', actionCaller: { kind: 'host' } });
+    }, context);
 
     const observedPaths = [`/v2/sessions/${sessionId}`, '/v1/machines/machine', '/v1/account/encryption/currentness',
         '/v2/account/settings', PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, '/v1/actions/execution.run.start/execution-authorization',
         '/v1/actions/execution.run.start'].filter(path => homes.requestsFor(path).length);
-    const diagnostic = JSON.stringify({ result, machineMethods, observedPaths });
+    const diagnostic = JSON.stringify({ result, machineMethods, observedPaths, requests: homes.requests.map(request => request.path) });
     if (selection === 'Session-only Crew row' || selection === 'Missing Crew row') {
         expect(result, diagnostic).toMatchObject({ ok: false, effectAttempted: false,
             errorCode: selection === 'Session-only Crew row' ? 'crew_row_wrong_run_kind' : 'crew_row_unavailable' });
         expect(homes.requestsFor('/v1/actions/execution.run.start/execution-authorization')).toHaveLength(0);
         return;
     }
-    expect(result, diagnostic).toMatchObject({ ok: true, result: { runId: 'guest-attached-run' } });
+    expect(result, diagnostic).toMatchObject({ ok: true, result: crewLauncher
+        ? { results: [{ ok: true, result: { runId: 'guest-attached-run' } }] }
+        : { runId: 'guest-attached-run' } });
     expect(execution.received).toMatchObject({
-        input: { sessionId, intent: 'delegate' },
+        input: { sessionId, intent: background ? 'task' : 'delegate' },
         binding: { accountId: 'requester', custodianAccountId: 'machine-owner', fullRequesterStart: true },
         invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
     });
     const sent = execution.received?.input as Record<string, unknown> | undefined;
-    if (selection === 'Crew row') {
+    if (selection === 'Crew row' || crewLauncher) {
         expect(sent).toMatchObject({
-            backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-            modelSelection: { agentTargetKey: targetKey, modelId: 'crew-model' },
-            permissionMode: 'workspace_write',
+            backendTarget: { kind: 'agent', identity: crewLauncher
+                ? { pluginId: 'happier.agent.opencode', localId: 'opencode' }
+                : { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            modelSelection: { agentTargetKey: targetKey, modelId: crewModel },
+            permissionMode: background ? 'read_only' : 'workspace_write',
             display: { title: 'Guest release builder' },
         });
         expect(sent?.instructions).toEqual(expect.stringContaining('Verify the changelog.'));
-        expect(sent?.instructions).toEqual(expect.stringContaining('Implement the brief'));
+        expect(sent?.instructions).toEqual(expect.stringContaining(background ? 'Read and search only.' : 'Implement the brief'));
         expect(sent?.instructions).toEqual(expect.stringContaining('Read the last change.'));
+        if (crewLauncher) expect(sent?.instructions).toEqual(expect.stringContaining(documentText));
         expect(sent).not.toHaveProperty('roleId');
         expect(sent).not.toHaveProperty('crewRowId');
     } else {

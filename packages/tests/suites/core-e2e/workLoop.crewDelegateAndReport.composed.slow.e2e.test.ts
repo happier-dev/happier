@@ -413,7 +413,21 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     } else if (person !== owner) {
       await shareMachineWithRequester(person, owner, computer);
     }
-    const runRow = { ...builder, as: 'subagent', roleId: 'builder' };
+    const documentText = `Requester release instructions ${randomUUID()}`;
+    const roleId = placement === 'machine owner' ? 'builder' : await person.withPersonActionClient(async execute => {
+      const document = succeeded(await execute('prompt_doc.create', {
+        title: 'Release instructions', markdown: documentText,
+      }), 'prompt_doc.create');
+      if (!isRecord(document) || typeof document.artifactId !== 'string') throw new Error('Prompt document has no id');
+      return RoleActionOutputSchemasV1['roles.create'].parse(succeeded(await execute('roles.create', {
+        role: { ...BUILT_IN_ROLES_V1.builder, name: 'Personal release builder', instructions: [
+          ...BUILT_IN_ROLES_V1.builder.instructions,
+          { kind: 'reference', scope: 'user_prompt', id: 'release-instructions', enabled: true, required: true,
+            ref: { kind: 'doc', artifactId: document.artifactId } },
+        ] },
+      }), 'roles.create')).roleId;
+    });
+    const runRow = { ...builder, as: 'subagent', roleId };
     const crewId = await createCrew({ name: 'Personal Release Crew', lead, members: [runRow] }, person);
     const sessionId = await person.withPersonActionClient(async execute => {
       const launch = placement === 'encrypted guest'
@@ -437,12 +451,12 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     }, location);
     ExecutionRunStartResponseSchema.parse(succeeded(named, 'Named Agent start'));
     const instructions = `Work Loop delegate: describe the release change and its check outcome. ${randomUUID()}`;
-    const started = await person.executeAsPerson('execution.run.start', {
-      ...start, crewRowId: runRow.rowId, instructions,
+    const started = await person.executeAsPerson('subagents.delegate.start', {
+      sessionId, crewRowId: runRow.rowId, instructions, retentionPolicy: 'resumable', notifyParentOnCompletion: false,
     }, location);
-    const { runId } = ExecutionRunStartResponseSchema.parse(succeeded(started, 'Crew row start'));
-    await waitForFakeClaudeUserText(nativeLog, prompt => prompt.includes(instructions) && prompt.includes(runRow.instructions),
-      { timeoutMs: turnWaitMs });
+    const runId = readDelegateRun(started);
+    await waitForFakeClaudeUserText(nativeLog, prompt => prompt.includes(instructions) && prompt.includes(runRow.instructions)
+      && (placement === 'machine owner' || prompt.includes(documentText)), { timeoutMs: turnWaitMs });
     const address = { sessionId, runId };
     const readRun = async () => ExecutionRunGetResponseSchema.parse(succeeded(
       await person.executeAsPerson('execution.run.get', { ...address, includeStructured: true }, location), 'execution.run.get'));
