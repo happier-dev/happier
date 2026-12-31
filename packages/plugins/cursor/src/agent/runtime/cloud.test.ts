@@ -31,11 +31,11 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
 
   async function openFixture(
     outcome: 'success' | 'tools' | 'stalled' | 'failed-with-stream-error' | 'unfinished' | 'ambiguous' | 'refused' | 'invalid-run' | 'held-stream' | 'reopened-stream' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
-    { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal, resume, pool, streamWithoutProgress, pullRequests, finalText = 'I will check the project.Tests pass.' }:
+    { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal, resume, pool, streamWithoutProgress, pullRequests, retainedText = 'Recovered final reply', finalText = 'I will check the project.Tests pass.' }:
       { modelId?: string; modelCatalogStatus?: number; modeId?: string | null; thinking?: string;
         inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'];
         submitRefusal?: { path: string; status?: number; body: unknown; headers: Record<string, string> };
-        resume?: boolean; pool?: true; streamWithoutProgress?: true; finalText?: string;
+        resume?: boolean; pool?: true; streamWithoutProgress?: true; retainedText?: string; finalText?: string;
         pullRequests?: { first: readonly string[]; second: readonly string[] } } = {},
   ) {
     const git = (urls: readonly string[] | undefined) => urls && {
@@ -126,7 +126,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
           : path.endsWith('/runs/run-one') && (outcome === 'unfinished' || outcome === 'cancel-raced' || outcome === 'held-stream') ? { ...run('run-one'), status: vendorRun.status, result: vendorRun.result }
           : path.endsWith('/runs/run-one') && outcome === 'failed-with-stream-error' ? { ...run('run-one'), status: 'ERROR' }
           : path.endsWith('/runs/run-one') && outcome === 'stalled' ? { ...run('run-one'), status: 'FINISHED', result: 'Recovered stalled reply' }
-          : path.endsWith('/runs/run-two') ? { ...run('run-two'), status: 'FINISHED', result: 'Recovered final reply', git: git(pullRequests?.second) } : undefined;
+          : path.endsWith('/runs/run-two') ? { ...run('run-two'), status: 'FINISHED', result: retainedText, git: git(pullRequests?.second) } : undefined;
         if (!payload) throw new Error('Unexpected public vendor path ' + path);
         return { status: 200, finalUrl: request.url, headers: {}, body: json(payload) };
       },
@@ -500,6 +500,35 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       });
       expect(requestKeys).toEqual(['first', 'second']);
     } finally { await session.dispose(); }
+  });
+
+  it('recovers a finished run whose only result is its pull requests, and still refuses an empty one', async () => {
+    const first = 'https://github.com/acme/project/pull/1';
+    const second = 'https://github.com/acme/project/pull/2';
+    for (const [urls, retainedText, expected] of [
+      [[first, second], '', [['run-two', `Agent pull requests\n${first}\n${second}`]]],
+      [[first], 'Done', [['run-two', 'Done'],
+        [expect.stringMatching(/^cursor-pull-request:/), `Agent pull requests\n${first}`]]],
+      [[], '', undefined],
+    ] as const) {
+      const { session, signal } = await openFixture('success', { resume: true, retainedText, pullRequests: { first: [], second: urls } });
+      const demand = { after: null, signal, retainedTurn: { turnId: 'earlier', agentTurnId: 'run-two' } };
+      try {
+        const read = await session.readCloudTranscript!(demand);
+        if (expected === undefined) {
+          expect(read.status).toBe('unavailable');
+          continue;
+        }
+        expect(read).toMatchObject({ status: 'replay', events: expected.map(([messageId, text]) => ({
+          kind: 'transcript-message-committed', role: 'assistant', messageId, text,
+        })) });
+        // Each read names the same rows, so the host stores them once.
+        const again = await session.readCloudTranscript!(demand);
+        const ids = (value: typeof read) => value.status === 'replay'
+          ? value.events.map(event => 'messageId' in event ? event.messageId : null) : null;
+        expect(ids(again)).toEqual(ids(read));
+      } finally { await session.dispose(); }
+    }
   });
 
   it('leaves a refused key when checking a model update', async () => {

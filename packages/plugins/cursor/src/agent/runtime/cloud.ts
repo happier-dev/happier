@@ -112,6 +112,9 @@ function readPullRequests(git: unknown) {
   }))];
 }
 
+const pullRequestMessageId = (url: string) => `cursor-pull-request:${createHash('sha256').update(url).digest('hex')}`;
+const pullRequestText = (urls: readonly string[]) => ['Agent pull requests', ...urls].join('\n');
+
 export function openCursorCloudSession(request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext): AgentSessionRuntime {
   const descriptor = readCursorCloudDescriptor(request.runtimeDescriptorV1);
   const savedEnvironmentId = descriptor?.savedEnvironmentId;
@@ -252,10 +255,10 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     // A pull request is the turn's result only when Cursor returned no answer.
     const pullRequestIsResult = end.status === 'FINISHED' && !result.trim();
     for (const url of readPullRequests(end.git)) {
-      const linkId = `cursor-pull-request:${createHash('sha256').update(url).digest('hex')}`;
+      const linkId = pullRequestMessageId(url);
       emit({ kind: 'transcript-message-committed', role: 'assistant',
         messageId: pullRequestIsResult ? `${linkId}:${run.id}` : linkId,
-        text: `Agent pull requests\n${url}`, ...(pullRequestIsResult ? { turnId } : {}) });
+        text: pullRequestText([url]), ...(pullRequestIsResult ? { turnId } : {}) });
     }
     if (end.status === 'FINISHED') emit({ kind: 'turn-complete', ...scope });
     else if (end.status === 'CANCELLED') emit({ kind: 'turn-cancelled', cause: 'providerCancelled', ...scope });
@@ -505,10 +508,17 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           if (end) finishRun(run, end, credential);
           return nothingNew;
         }
-        if (!end?.text) return { status: 'unavailable', diagnostic: historyUnavailable };
+        const pullRequests = readPullRequests(end?.git);
+        // As in a live answer, pull requests are the result only when the finished run returned no text.
+        const pullRequestIsResult = end?.status === 'FINISHED' && !end.text?.trim() && pullRequests.length > 0;
+        const text = pullRequestIsResult ? pullRequestText(pullRequests) : end?.text;
+        if (!text) return { status: 'unavailable', diagnostic: historyUnavailable };
+        const links = pullRequestIsResult ? [] : pullRequests;
         // Leave the record repeatable for the host's durable, message-ID keyed replay.
-        return { status: 'replay', events: [stamp({ kind: 'transcript-message-committed', role: 'assistant',
-          messageId: target.id, text: end.text } as const)], nextCursor: after };
+        return { status: 'replay', events: [
+          { messageId: target.id, text },
+          ...links.map(url => ({ messageId: pullRequestMessageId(url), text: pullRequestText([url]) })),
+        ].map(message => stamp({ kind: 'transcript-message-committed', role: 'assistant', ...message } as const)), nextCursor: after };
       } catch (error) {
         const failure = diagnostic(error, historyUnavailable);
         if (failure.code === 'connected_account_refused') return { status: 'unavailable', diagnostic: failure };
