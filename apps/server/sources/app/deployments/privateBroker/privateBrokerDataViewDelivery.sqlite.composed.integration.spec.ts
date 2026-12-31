@@ -1813,8 +1813,19 @@ it.each([
             } });
             expect(outgoingAlerts).toHaveLength(1);
             refuseChannel = encryptionMode === 'e2ee';
+            const recoveryPhone = refuseChannel ? `ExponentPushToken[${randomUUID()}]` : undefined;
+            if (recoveryPhone) {
+                await db.accountPushToken.create({ data: { accountId, token: recoveryPhone } });
+                refusePhone = true;
+                noticeIdsAtFirstPhoneAttempt = undefined;
+            }
+            const phonesBeforeRecovery = phoneAlerts().length;
             const recovered = await alertOccurrence(startsAt + 2 * hour);
-            expect(recovered.channel?.kind).toBe(refuseChannel ? 'failed' : 'delivered');
+            if (refuseChannel) {
+                expect(recovered.channel).toEqual({ kind: 'failed', code: 'hosted_data_view_alert_not_delivered' });
+            } else {
+                expect(recovered.channel?.kind).toBe('delivered');
+            }
             refuseChannel = false;
             expect(recovered).toMatchObject({ decision: 'deliverRecovery', observation: {
                 signal: 'recovered', lastObservedPeriodTo: startsAt + 2 * hour, lastDeliveredAt: cooled.observation?.lastDeliveredAt,
@@ -1826,7 +1837,16 @@ it.each([
             const recoveredNotice = await openNotice(recoveryNotices[0]!);
             const recoveryBody = readNoticeBody(recoveredNotice.body);
             expect(recoveryBody).toMatchObject({ type: 'update' });
-            expect(phoneAlerts()).toHaveLength(phoneBeforeTelegram + 2);
+            const recoveryAttempts = phoneAlerts().slice(phonesBeforeRecovery);
+            const firstPhone = recoveryAttempts.filter(message => message.to === pushToken);
+            expect(firstPhone).toHaveLength(recoveryPhone ? 2 : 1);
+            if (recoveryPhone) {
+                const expectedNoticeIds = [...noticesBeforeRecovery, ...recoveryNotices].map(({ id }) => id).sort();
+                expect(noticeIdsAtFirstPhoneAttempt?.sort()).toEqual(expectedNoticeIds);
+                expect(recoveryAttempts.filter(message => message.to === recoveryPhone)).toHaveLength(1);
+                expect(firstPhone[1]).toEqual(firstPhone[0]);
+                await db.accountPushToken.deleteMany({ where: { accountId, token: recoveryPhone } });
+            }
             if (encryptionMode === 'plain') {
                 expect(recoveryBody.body).toBe("It's 2.");
                 expect(recovered.metricCurve?.points[recovered.metricCurve.pointIndex]?.value).toBe(2);
@@ -1835,7 +1855,7 @@ it.each([
             } else {
                 expect(recovered).not.toHaveProperty('facts');
                 expect(recoveryBody).not.toHaveProperty('metricCurve');
-                expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, title: 'Happier', body: 'Your alert is back to normal.' });
+                expect(firstPhone.at(-1)).toMatchObject({ to: pushToken, title: 'Happier', body: 'Your alert is back to normal.' });
             }
 
             vi.setSystemTime(baseTime);
