@@ -982,6 +982,7 @@ it.each([
                     answerCheck(restored.id);
                     const back = await readSaved(restored.id);
                     expect(back.value).toEqual(record.value);
+                    expect(back.set.triggers[0]).toMatchObject({ chartRef: windowRead.source.viewRef });
                     const restoredCheck = { automationId: restored.id, triggerId: back.triggerId };
                     const armed = findHomeCheckLookSet(await list(), restoredCheck);
                     expect(armed, 'Undo must arm the companion for the restored Home check').toMatchObject({

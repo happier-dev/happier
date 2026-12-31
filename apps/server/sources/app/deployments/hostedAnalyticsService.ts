@@ -838,8 +838,9 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
     }
 
     async function queryHostedAnalytics(actorAccountId: string, authentication: DeploymentAuthentication,
-        operation: string, value: unknown, signal?: AbortSignal) {
+        operation: string, value: unknown, signal?: AbortSignal, admissionOnly?: true) {
         if (!store) return unavailable;
+        if (admissionOnly && (operation === 'export' || operation === 'deleteActor')) return refuse(400, 'invalid_analytics_query');
         const clickhouse = store;
         const reads = createHostedAnalyticsPartitionReads(clickhouse, signal);
 
@@ -864,6 +865,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 return { ok: true as const, loaded, snapshotData };
             });
             if (!admitted.ok) return admitted.response;
+            if (admissionOnly) return { status: 200, body: { ok: true, result: { admitted: true } } };
             const { loaded, snapshotData } = admitted;
             const partition = hostedAnalyticsPartition(loaded.row.projectSourceId, loaded.row.id);
             return { status: 200, body: { ok: true, result: await execute({ ...input, partition }, loaded, snapshotData) } };
@@ -930,10 +932,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                     HostedAnalyticsFunnelReadInputV1Schema,
                     async (tx, input, loaded) => {
                         if (input.steps) return undefined;
-                        return readFunnelDefinition(tx, loaded);
-                    },
-                    async (input, _loaded, storedContent) => {
-                        if (input.steps) return { definition: null, ...await reads.funnel({ ...input, steps: input.steps }) };
+                        const storedContent = await readFunnelDefinition(tx, loaded);
                         if (!storedContent || !storedContent.ok) {
                             throw new HostedAnalyticsQueryRefusal(storedContent ? storedContent.error : 'deployment_content_unavailable');
                         }
@@ -942,6 +941,12 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                         const funnels = resolveDeploymentTelemetryFunnelsV1(definition);
                         const active = selectFunnel(funnels, input.funnelId);
                         if (!active && input.funnelId !== undefined) throw new HostedAnalyticsQueryRefusal('funnel_not_found');
+                        return { definition, funnels, active };
+                    },
+                    async (input, _loaded, selected) => {
+                        if (input.steps) return { definition: null, ...await reads.funnel({ ...input, steps: input.steps }) };
+                        if (!selected) throw new HostedAnalyticsQueryRefusal('deployment_content_unavailable');
+                        const { definition, funnels, active } = selected;
                         return active
                             ? { definition, activeFunnelId: active.id, funnels, ...await reads.funnel({ ...input, steps: active.steps }) }
                             : { definition, funnels, steps: [] };

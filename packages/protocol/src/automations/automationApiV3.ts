@@ -86,6 +86,7 @@ import {
 import { PluginMachineMaterializationRefV1Schema } from '../plugins/availability/materializationRefV1.js';
 export { AutomationRunCauseSchema, type AutomationRunCause, type AutomationRunCauseDeclarationV1 };
 import {
+  AutomationCheckChartRefV1Schema,
   AutomationEncryptedTriggerDefinitionEnvelopeV1Schema,
   AutomationScheduleTriggerSchema,
   AutomationTriggerDefinitionSchema,
@@ -142,6 +143,20 @@ const UTF8_ENCODER = new TextEncoder();
 import { AutomationEventSourceCatalogStatusSchema, AutomationPluginEventRefSchema, AutomationCheckpointedPullObservationSchema, AutomationSocketObservationSchema, AutomationDurablePushObservationSchema, AutomationPluginEventTriggerSchema, AutomationScheduleTriggerProjectionSchema, AutomationPluginEventTriggerProjectionSchema, AutomationSessionLifecycleTriggerStatusSchema, AutomationSessionLifecycleTriggerProjectionSchema, AutomationTriggerListItemSchema, AutomationTriggerDetailSchema } from './automationTriggerProjectionV1.js';
 export { AutomationEventSourceCatalogStatusSchema, AutomationPluginEventRefSchema, AutomationCheckpointedPullObservationSchema, AutomationSocketObservationSchema, AutomationDurablePushObservationSchema, AutomationPluginEventTriggerSchema, AutomationScheduleTriggerProjectionSchema, AutomationPluginEventTriggerProjectionSchema, AutomationSessionLifecycleTriggerStatusSchema, AutomationSessionLifecycleTriggerProjectionSchema, AutomationTriggerListItemSchema, AutomationTriggerDetailSchema } from './automationTriggerProjectionV1.js';
 export type { AutomationEventSourceCatalogStatus, AutomationPluginEventRef, AutomationCheckpointedPullObservation, AutomationSocketObservation, AutomationDurablePushObservation, AutomationPluginEventTrigger, AutomationSessionLifecycleTriggerStatus, AutomationTriggerListItem, AutomationTriggerDetail } from './automationTriggerProjectionV1.js';
+
+export const AUTOMATION_SHARED_CHART_CHECKS_PATH_V1 = '/v3/automations/shared-chart-checks';
+export const AutomationSharedChartChecksRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  artifactId: AutomationCheckChartRefV1Schema.shape.artifactId,
+}));
+export const AutomationSharedChartCheckV1Schema = lazyZodSchema(() => z.strictObject({
+  checkRef: AutomationTriggerReferenceV1Schema,
+  chartRef: AutomationCheckChartRefV1Schema,
+  checkOwner: z.optional(z.strictObject({ accountId: z.string(), displayName: z.string() })),
+}));
+export type AutomationSharedChartCheckV1 = z.infer<typeof AutomationSharedChartCheckV1Schema>;
+export const AutomationSharedChartChecksResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  checks: z.array(AutomationSharedChartCheckV1Schema),
+}));
 
 /** Target vocabulary retained for 0.2-created frozen execution-input data. */
 export const AutomationTargetTypeV2Schema = lazyZodSchema(() => z.enum(['new_session', 'existing_session']));

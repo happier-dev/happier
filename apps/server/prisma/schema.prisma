@@ -3916,6 +3916,9 @@ model AutomationTrigger {
     watcherMaterializationId     String?
     definitionEnvelope           String?
     schedulePolicyEnvelope       String?
+    chartArtifactId              String?
+    chartHeaderVersion           Int?
+    chartBodyVersion             Int?
     sessionLifecycleEventsJson  String?
     sessionLifecycleFilterJson  String?
     sessionLifecyclePolicyKind  AutomationSessionLifecyclePolicyKind?
@@ -3944,6 +3947,7 @@ model AutomationTrigger {
     updatedAt                    DateTime @updatedAt
     eventSourceStatus            AutomationEventSourceStatus?
 
+    @@index([chartArtifactId, deletedAt])
     @@index([automationId, enabled, updatedAt(sort: Desc)])
     @@index([enabled, kind, eventPluginId, eventLocalId], map: "AutomationTrigger_event_lookup_idx")
     @@index([enabled, watcherMachineId, watcherMaterializationId], map: "AutomationTrigger_watcher_lookup_idx")

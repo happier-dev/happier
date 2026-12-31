@@ -60,7 +60,7 @@ const querySchemas = {
 export type HostedAnalyticsQueryOperationV1 = keyof typeof querySchemas;
 
 const queryClause = <const K extends HostedAnalyticsQueryOperationV1>(operation: K) =>
-  z.strictObject({ operation: z.literal(operation), input: querySchemas[operation].input });
+  z.strictObject({ operation: z.literal(operation), input: querySchemas[operation].input, admissionOnly: z.optional(z.literal(true)) });
 
 export const HostedAnalyticsQueryInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
   queryClause('names'), queryClause('properties'), queryClause('trend'), queryClause('breakdown'),
@@ -71,7 +71,7 @@ export type HostedAnalyticsQueryInputV1 = z.infer<typeof HostedAnalyticsQueryInp
 
 export const HostedAnalyticsQueryResultV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
-  result: z.union(Object.values(querySchemas).map(query => query.result)),
+  result: z.union([...Object.values(querySchemas).map(query => query.result), z.strictObject({ admitted: z.literal(true) })]),
 }));
 
 export const HostedAnalyticsExportInputV1Schema = lazyZodSchema(() => z.strictObject({

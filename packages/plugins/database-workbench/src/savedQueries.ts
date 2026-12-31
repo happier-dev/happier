@@ -1,21 +1,22 @@
 import {
-    bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1,
+    AnalyticsViewReadAdmissionV1Schema, bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1,
     SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1,
     SavedDatabaseQueryReadResultV1Schema, SavedDatabaseQueryRefV1Schema,
     type DatabaseStatementReadSavedQueryInputV1, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
     type SavedDatabaseQueryTrustStatusV1, type SavedDatabaseQueryV1,
 } from '@happier-dev/database-protocol/v1';
 import { resolveDatabaseRequesterKindV1 } from '@happier-dev/databases/access';
-import { computeSha256HexDigest, createCanonicalJsonSigningInput, isPluginError, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, createCanonicalJsonSigningInput, isPluginError, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginActionDefinition, PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, type PluginAccountCollectionForDefinition, type PluginCollectionMutation } from '@happier-dev/plugin-sdk/collections';
 import {
-    DatabaseConnectionRefV1Schema, DatabaseValueV1Schema, SavedDatabaseQueryRevisionContentV1Schema,
+    DatabaseConnectionRefV1Schema, DatabaseStatementReadSavedQueryInputV1Schema, DatabaseValueV1Schema, SavedDatabaseQueryRevisionContentV1Schema,
 } from '@happier-dev/plugin-sdk/database';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
+import { admitSavedConnectionLogin } from './databaseConnections.js';
 import { admitConnection, connectionActionContext, findAdmittedConnection } from './connectionRecords.js';
 import { savedQueryParameterKeys } from './statementParameters.js';
 import type { AccountDataContext } from './accountDataContext.js';
@@ -214,6 +215,45 @@ const queryAction = {
     execution: { target: 'daemon' },
     scopes: ['global'],
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
+} as const;
+
+export function readSavedDatabaseQueryAccessRefusal(error: unknown) {
+    if (!isPluginError(error)) return undefined;
+    switch (error.code) {
+        case 'collection_unavailable':
+        case 'database_saved_query_revision_unavailable':
+        case 'database_target_unavailable':
+        case 'database_shared_login_password_missing':
+        case 'saved_secret_forbidden':
+        case 'saved_secret_unavailable':
+            return { kind: 'view-only', refusal: error.code } as const;
+        default:
+            return undefined;
+    }
+}
+
+export const readSavedDatabaseQueryAdmissionAction = {
+    ...queryAction,
+    title: { key: 'plugins.database-workbench.queries.read-admission', fallback: 'Check saved query read access' },
+    dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+    inputSchema: DatabaseStatementReadSavedQueryInputV1Schema,
+    resultSchema: AnalyticsViewReadAdmissionV1Schema,
+    async run(input: DatabaseStatementReadSavedQueryInputV1, context: PluginInvocationContext) {
+        const requesterAccountId = context.requesterAccount?.accountId;
+        if (!requesterAccountId) throw new PluginError({ code: 'database_saved_queries_unavailable' });
+        try {
+            const { connectionRef } = await resolveSavedDatabaseQueryStatementForRequester(input, context);
+            const binding = connectionActionContext(context);
+            const admitted = await admitConnection({ kind: 'connection', ...connectionRef }, 'read', binding);
+            if (!admitted.value) throw new PluginError({ code: 'database_target_unavailable' });
+            await admitSavedConnectionLogin(admitted, { ...binding, secrets: context.services.secrets });
+            return { kind: 'runnable', requesterAccountId } as const;
+        } catch (error) {
+            const refusal = readSavedDatabaseQueryAccessRefusal(error);
+            if (refusal) return refusal;
+            throw error;
+        }
+    },
 } as const;
 
 const chartRevisionReadInput = defineProtocolObject({ preferLatestVerifiedFor: SavedDatabaseQueryRefV1Schema }, closed);

@@ -1,6 +1,7 @@
 import type { z } from 'zod/v4';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema,
+import { AUTOMATION_SHARED_CHART_CHECKS_PATH_V1, AutomationSharedChartChecksResponseV1Schema,
+    AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema,
     AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema,
     isUnsupportedAutomationRunNowBodyV1, type AutomationRunNowBodyV1, type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_SCHEDULE_PREVIEW_QUERY_V2, AutomationSchedulePreviewResultV2Schema } from '@happier-dev/protocol/automations/automationSchedule';
@@ -84,6 +85,19 @@ export type AutomationAssignmentInput = Readonly<{
     enabled?: boolean;
     priority?: number;
 }>;
+
+export async function listSharedChartChecks(
+    credentials: AuthCredentials,
+    artifactId: string,
+    context: AutomationRequestContext,
+    signal?: AbortSignal,
+) {
+    return AutomationSharedChartChecksResponseV1Schema.parse(await readAutomationApiJson(
+        `${AUTOMATION_SHARED_CHART_CHECKS_PATH_V1}?artifactId=${encodeURIComponent(artifactId)}`, {
+            headers: getAutomationAuthHeaders(credentials), signal,
+        }, { includeAuth: false }, context, context.request, credentials,
+    )).checks;
+}
 
 /** Read only the installed watcher operands admitted by the Environment owner. */
 export async function listEnvironmentSavedHealthWatchers(

@@ -25,15 +25,18 @@ const DatabaseQueryViewRefV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('database-query'), savedQuery: SavedDatabaseQueryRefV1Schema,
 }, closed);
 const analytics = TELEMETRY_ANALYTICS_SCHEMAS_V1;
+export const ProductAnalyticsViewQueryV1Schema = defineProtocolUnion([
+    defineProtocolObject({ operation: defineProtocolLiteral('trend'), input: analytics.trend.input }, closed),
+    defineProtocolObject({ operation: defineProtocolLiteral('overview'), input: analytics.overview.input }, closed),
+    defineProtocolObject({ operation: defineProtocolLiteral('breakdown'), input: analytics.breakdown.input }, closed),
+    defineProtocolObject({ operation: defineProtocolLiteral('funnel'), input: analytics.funnelRead.hostedInput }, closed),
+]);
+export const PRODUCT_ANALYTICS_VIEW_COLLECTOR_ADMISSION_ACTION_V1 = { pluginId: 'happier.telemetry', localId: 'analytics/view-read-admission' } as const;
+
 const ProductAnalyticsViewRefV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('product-analytics'),
     collectorMachineId: id.optional(),
-    query: defineProtocolUnion([
-        defineProtocolObject({ operation: defineProtocolLiteral('trend'), input: analytics.trend.input }, closed),
-        defineProtocolObject({ operation: defineProtocolLiteral('overview'), input: analytics.overview.input }, closed),
-        defineProtocolObject({ operation: defineProtocolLiteral('breakdown'), input: analytics.breakdown.input }, closed),
-        defineProtocolObject({ operation: defineProtocolLiteral('funnel'), input: analytics.funnelRead.hostedInput }, closed),
-    ]),
+    query: ProductAnalyticsViewQueryV1Schema,
 }, closed);
 export const DataViewRefV1Schema = defineProtocolUnion([DatabaseQueryViewRefV1Schema, ProductAnalyticsViewRefV1Schema]);
 export type DataViewRefV1 = ProtocolSchemaOutput<typeof DataViewRefV1Schema>;
@@ -365,6 +368,12 @@ export const AnalyticsViewSeriesInputV1Schema = defineProtocolObject({
     pricing: DatabaseStatementAdmissionPricingV1ProtocolSchema.optional(),
 }, closed);
 export type AnalyticsViewSeriesInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewSeriesInputV1Schema>;
+
+export const AnalyticsViewReadAdmissionV1Schema = defineProtocolUnion([
+    defineProtocolObject({ kind: defineProtocolLiteral('runnable'), requesterAccountId: id }, closed),
+    defineProtocolObject({ kind: defineProtocolLiteral('view-only'), refusal: id }, closed),
+]);
+export type AnalyticsViewReadAdmissionV1 = ProtocolSchemaOutput<typeof AnalyticsViewReadAdmissionV1Schema>;
 
 export const AnalyticsViewSourceEstimateV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('source-estimate'), cost: DatabaseStatementCostV1ProtocolSchema.optional(),

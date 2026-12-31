@@ -5,7 +5,7 @@ import {
     SAVED_DATABASE_QUERY_READ_ACTION_V1,
     SavedDatabaseQueryReadResultV1Schema,
     openAnalyticsViewArtifact,
-    resolveAnalyticsViewAlertSeriesV1,
+    AnalyticsViewReadAdmissionV1Schema, resolveAnalyticsViewAlertSeriesV1,
     resolveAnalyticsViewHostedSourceV1,
     type AnalyticsViewHostedConsentInputV1,
     type AnalyticsViewUpdateInputV1,
@@ -21,7 +21,7 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTe
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { AutomationCloudDataViewTarget } from '@happier-dev/protocol/automations/automationApiV3';
-import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import type { AutomationCheckChartRefV1, AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { AutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
 import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPrepareDeliveryResultV1Schema, HostedDataViewPublishFailureV1Schema,
     HostedDataViewPublishSuccessV1Schema, type HostedDataViewDeliverySelectionV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
@@ -33,6 +33,7 @@ import { PrivateBrokerDataViewEnrollmentPackageV1Schema, type PrivateBrokerDataV
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { deriveWorkflowObservationTriggerIdentityV1, deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { deriveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { workflowSeriesConditionBacktestPolicy } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
@@ -74,7 +75,7 @@ type ScheduleTrigger = Extract<AutomationTriggerDefinitionInput, { kind: 'schedu
 type Enrollment = PrivateBrokerDataViewEnrollmentPackageV1;
 type ArmIntent = Extract<Parameters<typeof writeHostedDataViewBroker>[1], { operation: 'dataView.arm' }>;
 type TriggerIdentity = ReturnType<typeof deriveWorkflowObservationTriggerIdentityV1>;
-type Publication = Readonly<{ target: AutomationCloudDataViewTarget; source: ArmIntent['source']; series?: ArmIntent['series'] }>;
+type Publication = Readonly<{ target: AutomationCloudDataViewTarget; chartRef: AutomationCheckChartRefV1; source: ArmIntent['source']; series?: ArmIntent['series'] }>;
 type HostedScheduleResume = Readonly<{ confirmAbandoned: (triggerRevision: number) => Promise<boolean> }>;
 type ReviewedSchedule = Readonly<{ schedule: ScheduleTrigger['schedule']; startsAt: number }>;
 type BrokerReportPermission = Readonly<{ brokerDelivery: BrokerDataViewDeliveryPinV1; brokerDeliveryReview: string }>;
@@ -82,6 +83,7 @@ type BrokerAttempt = Readonly<{
     reviewed: ReviewedSchedule;
     target: AutomationCloudDataViewTarget;
     prepared: Awaited<ReturnType<typeof prepareHostedDataViewBrokerDelivery>>;
+    chartRef?: AutomationCheckChartRefV1;
     predecessor?: BrokerReportPermission;
     rearmReceipt?: true | BrokerReportRearmReceipt;
 }>;
@@ -133,6 +135,11 @@ export async function readDataViewSeriesSource(artifactId: string, operation: Vi
 export async function readHostedDataViewBacktestInput(artifactId: string, condition: WorkflowSeriesCondition,
     operation: ViewOperation) {
     const { viewRef, granularity, sourceKind } = await readDataViewSeriesSource(artifactId, operation);
+    const machineId = await readDataViewSeriesMachine(sourceKind, operation);
+    return { ...workflowSeriesConditionBacktestPolicy(condition), granularity, viewRef, ...(machineId ? { machineId } : {}) };
+}
+
+async function readDataViewSeriesMachine(sourceKind: SavedAnalyticsViewV1['source']['kind'], operation: ViewOperation) {
     const { accountLifetime, signal } = operation;
     const { scope } = accountLifetime;
     let machineId: string | null | undefined;
@@ -152,7 +159,27 @@ export async function readHostedDataViewBacktestInput(artifactId: string, condit
     } else {
         machineId = viewAuthoringContext(operation.accountLifetime, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1).externalActionTarget?.machineId;
     }
-    return { ...workflowSeriesConditionBacktestPolicy(condition), granularity, viewRef, ...(machineId ? { machineId } : {}) };
+    return machineId;
+}
+
+export async function readDataViewCheckAdmission(chartRef: AutomationCheckChartRefV1, operation: ViewOperation, chosenMachineId?: string) {
+    const source = await readDataViewSeriesSource(chartRef.artifactId, operation);
+    if (source.viewRef.revision.headerVersion !== chartRef.revision.headerVersion
+        || source.viewRef.revision.bodyVersion !== chartRef.revision.bodyVersion) {
+        brokerRefusal('analytics_view_revision_conflict');
+    }
+    const machineId = chosenMachineId ?? await readDataViewSeriesMachine(source.sourceKind, operation);
+    const action = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.readAdmission };
+    const readAccess = await callWorkflowAction({
+        actionId: ACTION_INVOKE_ACTION_ID_V1, ...operation,
+        context: { ...viewAuthoringContext(operation.accountLifetime, action),
+            ...(machineId ? { externalActionTarget: { kind: 'machine', machineId } } : {}) },
+        input: { action, input: { viewRef: chartRef, range: deriveMetricSeriesRange(Date.now(), source.granularity, 'none') } },
+        parseResult: AnalyticsViewReadAdmissionV1Schema.parse,
+    });
+    if (readAccess.kind === 'view-only') return readAccess;
+    if (readAccess.requesterAccountId !== operation.accountLifetime.scope.accountId) brokerRefusal('action_account_scope_changed');
+    return { ...readAccess, source, machineId: machineId ?? null };
 }
 
 /** Whether this App can have the Home read the View by itself: the same reads its save makes, without asking or writing anything. */
@@ -267,7 +294,10 @@ async function publishConsentedView(
         undefined, operation.accountLifetime.scope);
     try {
         await writeHostedDataViewPublication(account, operation, publication, { dataViewId, revision });
-        return { target: { dataViewId, revision }, source, series };
+        const publishedRef = revision === viewRef.revision.bodyVersion ? viewRef
+            : { artifactId: viewRef.artifactId, revision: openAnalyticsViewArtifact(await readViewArtifact(viewRef.artifactId, operation)).revision };
+        if (publishedRef.revision.bodyVersion !== revision) brokerRefusal('data_view_revision_conflict');
+        return { target: { dataViewId, revision }, chartRef: publishedRef, source, series };
     } finally {
         account.dispose();
     }
@@ -535,7 +565,7 @@ async function prepareBrokerReportAttempt(draft: HostedDataViewAutomationDraft, 
         ...identity, artifactId, target, triggerRevision, ...reviewed, source: resolved.source,
         ...deliveryInput, predecessor: previous?.stop, readingGrants: previous?.readingGrants, name,
     });
-    draft.brokerAttempt = { reviewed, target, prepared };
+    draft.brokerAttempt = { reviewed, target, prepared, chartRef: { artifactId, revision: view.revision } };
     return draft.brokerAttempt;
 }
 
@@ -552,7 +582,8 @@ async function saveNewBrokerReport(draft: HostedDataViewAutomationDraft, identit
     }, target);
     await enrollHostedDataViewBrokerDelivery(broker, prepared);
     await addWorkflowTrigger({
-        cloudDataView: target, trigger,
+        cloudDataView: target,
+        trigger: delivery.kind === 'alert' && attempt.chartRef ? { ...trigger, chartRef: attempt.chartRef } : trigger,
         ...(prepared.displayName === undefined ? {} : { name: prepared.displayName }),
         observationOnly: { kind: 'observationOnly', brokerDelivery: prepared.brokerDelivery,
             brokerDeliveryReview: prepared.brokerDeliveryReview },
@@ -610,7 +641,8 @@ export async function saveHostedDataViewAutomation(
                 : delivery?.kind === 'digest' ? { hostedDataViewDigest: { destination: delivery.destination } } : {}),
         };
         return await writeHostedSchedule(draft, scope, identity, reviewed, 0, async () => (await addWorkflowTrigger({
-            cloudDataView: draft.publication?.target, observationOnly, trigger,
+            cloudDataView: draft.publication?.target, observationOnly,
+            trigger: delivery?.kind === 'alert' && draft.publication ? { ...trigger, chartRef: draft.publication.chartRef } : trigger,
             ...(schedule.kind === 'once' ? {} : { intervalStartsAt: startsAt }),
             ...(requiresArm && selection ? { hostedDeliverySelection: selection, armingCustody: 'hosted',
                 termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),

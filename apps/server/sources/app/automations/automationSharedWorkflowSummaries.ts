@@ -16,7 +16,7 @@ import { decodeAutomationActionTriggerConfiguration } from './automationActionTr
 import { decodeAutomationSessionLifecycleConfiguration } from './automationSessionLifecycleConfigurationCodec';
 import { decodeAutomationRunLifecycleConfiguration } from './automationRunLifecycleConfigurationCodec';
 import { projectAutomationPullRequestWatches, type AutomationPullRequestWatchProjectionTrigger } from './automationPullRequestWatch';
-import { artifactReceivedCandidateArms, readArtifactCandidateAccessInTx, resolveArtifactAccessBatchInTx, resolveArtifactAudiencesInTx,
+import { readArtifactForCallerInTx, artifactReceivedCandidateArms, readArtifactCandidateAccessInTx, resolveArtifactAccessBatchInTx, resolveArtifactAudiencesInTx,
     type ArtifactHeaderForCaller } from '@/app/artifacts/artifactAccessService';
 import { artifactAccessFactsSelect, resolveArtifactAccessFromFacts, withArtifactAccessFactsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -33,7 +33,41 @@ import type { ActionAutomationIndexSelectionV1 } from '@happier-dev/protocol/aut
 import type { AutomationTrigger, Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
-import { ArtifactCoarseKindV1Schema, getArtifactTeamResourceStoredKindsV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { AutomationSharedChartCheckV1Schema, type AutomationSharedChartCheckV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { projectAutomationCheckChartRef } from './automationCheckChartRef';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, ArtifactCoarseKindV1Schema, getArtifactTeamResourceStoredKindsV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+
+/** Project a Check's existence through the Chart's own current Account-content admission. */
+export async function readSharedChartCheckSummaries(input: Readonly<{
+    accountId: string; authentication?: SessionAccessAuthentication; artifactId: string;
+}>): Promise<Readonly<{ checks: AutomationSharedChartCheckV1[] }>> {
+    return inReadSnapshot(async tx => {
+        const chart = await readArtifactForCallerInTx(tx, {
+            actorAccountId: input.accountId, authentication: input.authentication, artifactId: input.artifactId,
+        });
+        if (!chart.ok || chart.artifact.kindHint !== ANALYTICS_VIEW_ARTIFACT_KIND_V1) return { checks: [] };
+
+        const rows = await tx.automationTrigger.findMany({
+            where: { kind: 'schedule', chartArtifactId: input.artifactId, deletedAt: null,
+                automation: { is: { accountId: { not: input.accountId }, scopeSessionId: null, deletedAt: null } } },
+            select: { id: true, automationId: true, chartArtifactId: true, chartHeaderVersion: true, chartBodyVersion: true,
+                automation: { select: { accountId: true } } },
+            orderBy: { id: 'asc' },
+        });
+        const { owner, ownerAccountId, ownerDisplayName } = chart.artifact;
+        const checks = rows.flatMap(row => {
+            const chartRef = projectAutomationCheckChartRef(row);
+            if (!chartRef) return [];
+            const checkOwner = owner.kind === 'account' && ownerAccountId === row.automation.accountId && ownerDisplayName
+                ? { accountId: ownerAccountId, displayName: ownerDisplayName } : undefined;
+            return [AutomationSharedChartCheckV1Schema.parse({
+                checkRef: { automationId: row.automationId, triggerId: row.id }, chartRef,
+                ...(checkOwner ? { checkOwner } : {}),
+            })];
+        });
+        return { checks };
+    });
+}
 
 export type WorkflowSummaryArtifactAccess = Pick<ArtifactHeaderForCaller, 'ownerAccountId' | 'access'>;
 

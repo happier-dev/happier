@@ -168,7 +168,7 @@ function buildHomeCheckCondition(side: CheckSide, limit: number, care: CheckCare
 }
 
 /** What the Home has to be asked for, or what it still needs. */
-export function buildHomeCheckWrite(value: HomeCheckValue) {
+export function buildHomeCheckWrite(value: HomeCheckValue, viewRef: AnalyticsViewSeriesInputV1['viewRef']) {
     const missing = missingLimit(value);
     if (missing || value.limit === null) return { ready: false, missing: missing ?? 'limit' } as const;
     const trigger: AutomationTriggerDefinitionInput | null = buildTriggerDefinition({ when: homeCheckSchedule(value.when), enabled: true, sessionId: null });
@@ -177,7 +177,7 @@ export function buildHomeCheckWrite(value: HomeCheckValue) {
     const delivery = { kind: 'alert' as const, condition: buildHomeCheckCondition(
         value.side, value.limit, value.care, value.cooldownMs, value.notifyOnMissingUpdates,
     ) } satisfies HostedDataViewAutomationDelivery;
-    return { ready: true, delivery, trigger: { ...trigger, schedule: trigger.schedule } } as const;
+    return { ready: true, delivery, trigger: { ...trigger, schedule: trigger.schedule, chartRef: viewRef } } as const;
 }
 
 /** A check of the Home with what it sends, or null for one this window would change by saving it. */
@@ -222,7 +222,7 @@ function buildMachineCheckWrite(when: CheckSchedule, machineId: string | null, b
     if (machineId === null) return { ready: false, missing: 'machine' } as const;
     const trigger = buildTriggerDefinition({ when, enabled: true, sessionId: null });
     const parsed = normalizeWorkflowIngress({ version: 1, blocks });
-    if (trigger === null || parsed.kind !== 'parsed') return { ready: false, missing: 'schedule' } as const;
+    if (trigger?.kind !== 'schedule' || parsed.kind !== 'parsed') return { ready: false, missing: 'schedule' } as const;
     return { ready: true, write: {
         target: { kind: 'inline' as const, definition: parsed.definition },
         project: { machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 },
@@ -251,7 +251,7 @@ function buildSeriesCheckWrite(source: NumericCheckSource, value: ViewCheckValue
         },
         buildNoticeStep(value, { ...condition, series: seriesResult([WORKFLOW_READING_RESULT_FIELD_V1]) }),
     ]);
-    return buildMachineCheckWrite(value.when, machineId, [
+    const built = buildMachineCheckWrite(value.when, machineId, [
         { kind: 'action', id: SERIES_STEP_ID, actionId: SERIES_ACTION_ID, input: {
             viewRef: { kind: 'literal', value: source.viewRef }, range,
         } },
@@ -259,6 +259,9 @@ function buildSeriesCheckWrite(source: NumericCheckSource, value: ViewCheckValue
         ...(value.investigation ? [{ ...value.investigation.step, runWhen: 'always',
             metricReaction: { name: value.investigation.name, notifyBlockId: NOTICE_STEP_ID } }] : []),
     ]);
+    if (!built.ready) return built;
+    const trigger: typeof built.write.trigger = { ...built.write.trigger, chartRef: source.viewRef };
+    return { ...built, write: { ...built.write, trigger } };
 }
 
 export type ViewCheckWrite = ReturnType<typeof buildSeriesCheckWrite>;

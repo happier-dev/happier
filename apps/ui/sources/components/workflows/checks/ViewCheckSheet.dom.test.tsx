@@ -169,6 +169,8 @@ it('sets a check from the numbers it shows, and opens that same check again', as
     await app.until(() => !automations.rows.get(saved!.id)?.triggers.some(item => item.id === trigger!.id));
     await app.press('view-check.undo');
     await app.until(() => [...automations.rows.values()].some(set => set.triggers.some(item => item.enabled)));
+    const restored = [...automations.rows.values()].flatMap(set => set.triggers).find(item => item.id !== trigger!.id);
+    expect(restored).toMatchObject({ chartRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } } });
 });
 
 /** Saves a check and pauses it, both through the window: only its trigger is off then, not its set. */

@@ -21,7 +21,7 @@ import {
 import type { AccountDataContext } from './accountDataContext.js';
 import {
     SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
-    SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_READ_ADMISSION_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
 } from './actionIdsSavedQueries.js';
 import { DATABASE_CHECKOUT_SAVED_TARGETS_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_LOCAL_ID_V1,
@@ -36,7 +36,7 @@ import { databaseOperationActions } from './operationActions.js';
 import { listSavedCatalogue, verifySavedDatabaseQueryAction } from './savedCatalogue.js';
 import {
     deleteSavedDatabaseQueryAction, deprecateSavedDatabaseQueryAction, listSavedDatabaseQueriesAction, readSavedDatabaseQueryAction,
-    readSavedDatabaseQueryConnectionRef, resolveSavedDatabaseQueryStatementForRequester, savedDatabaseQueries, saveSavedDatabaseQueryAction, shareSavedDatabaseQueryAction, unshareSavedDatabaseQueryAction,
+    readSavedDatabaseQueryAccessRefusal, readSavedDatabaseQueryConnectionRef, resolveSavedDatabaseQueryStatementForRequester, savedDatabaseQueries, saveSavedDatabaseQueryAction, shareSavedDatabaseQueryAction, unshareSavedDatabaseQueryAction,
 } from './savedQueries.js';
 import { existingLoginReview, saveExistingConnectionLogin } from './shareConnectionLogin.js';
 import { shareDatabaseConnectionReadOnlyInAppAction, unshareDatabaseConnectionInAppAction } from './shareConnectionReadOnlyInApp.js';
@@ -167,10 +167,18 @@ async function nameRequestData({ actionId, resourceId, input, computer, agentCal
     const saved = DatabaseStatementReadSavedQueryInputV1Schema.safeParse(input);
     if (saved.success) {
         const { savedQuery } = saved.data;
-        const { connectionRef } = await resolveSavedDatabaseQueryStatementForRequester(saved.data, context);
-        const named = await nameConnection({ kind: 'connection', ...connectionRef }, accountId, context,
-            saved.data.subscriptionId ? undefined : 'read');
-        return { ...named, rows: [address(savedDatabaseQueries.id, savedQuery.rowId, savedQuery.ownerAccountId, accountId), ...named?.rows ?? []] };
+        try {
+            const { connectionRef } = await resolveSavedDatabaseQueryStatementForRequester(saved.data, context);
+            const named = await nameConnection({ kind: 'connection', ...connectionRef }, accountId, context,
+                saved.data.subscriptionId ? undefined : 'read');
+            return { ...named, rows: [address(savedDatabaseQueries.id, savedQuery.rowId, savedQuery.ownerAccountId, accountId), ...named?.rows ?? []] };
+        } catch (error) {
+            if (actionId === SAVED_DATABASE_QUERY_READ_ADMISSION_ACTION_LOCAL_ID_V1) {
+                const refusal = readSavedDatabaseQueryAccessRefusal(error);
+                if (refusal) return { result: refusal };
+            }
+            throw error;
+        }
     }
     const fields = typeof input === 'object' && input !== null && !Array.isArray(input) ? input as Readonly<Record<string, unknown>> : {};
     const target = DatabaseTargetV1Schema.safeParse(fields.target);
@@ -251,7 +259,7 @@ export const databaseRequestDataActions = {
         dangerLevel: 'safe',
         hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID],
         execution: { target: 'account', account: { artifactId: 'database-account-runtime', exportName: 'activate' }, invokingUi: true, requestDataFor: {
-            actions: [...Object.keys(answeredInApp), DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_LOCAL_ID_V1, targetsList, targetsConnect, targetsForget, accessSet, ...rowOnly, ...operations.keys(), ...insightActions],
+            actions: [...Object.keys(answeredInApp), SAVED_DATABASE_QUERY_READ_ADMISSION_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_LOCAL_ID_V1, targetsList, targetsConnect, targetsForget, accessSet, ...rowOnly, ...operations.keys(), ...insightActions],
             resources: [DATABASE_CONNECTION_RESOURCE_ID_V1],
         } },
         inputSchema,

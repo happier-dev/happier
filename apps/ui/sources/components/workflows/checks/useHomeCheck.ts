@@ -8,6 +8,7 @@ import { updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerA
 
 import { readHomeCheckLookEdit, saveHomeCheckLook, type HomeCheckLookEdit } from './homeCheckLook';
 import { buildHomeCheckWrite, isCheckOn, openHomeCheck, type ViewCheckRecord } from './viewCheck';
+import type { AnalyticsViewSeriesInputV1 } from '@happier-dev/database-protocol/v1';
 
 type HomeRecord = Extract<ViewCheckRecord, { looker: 'home' }>;
 type HomeWrite = Extract<ReturnType<typeof buildHomeCheckWrite>, { ready: true }>;
@@ -40,8 +41,8 @@ export function useOpenedHomeCheck(record: ViewCheckRecord | null, artifactId: s
 }
 
 /** What saving would change about a check the Home already makes: nothing, only whether it runs, its rule, or that it now starts an Agent. */
-export function readHomeCheckChange(record: HomeRecord, write: HomeWrite, enabled: boolean, look?: HomeCheckLookEdit) {
-    const saved = buildHomeCheckWrite(record.value);
+export function readHomeCheckChange(record: HomeRecord, write: HomeWrite, enabled: boolean, look: HomeCheckLookEdit | undefined, viewRef: AnalyticsViewSeriesInputV1['viewRef']) {
+    const saved = buildHomeCheckWrite(record.value, viewRef);
     const rule = !saved.ready || !sameStrictJsonValue([saved.delivery, saved.trigger], [write.delivery, write.trigger], { omitUndefinedObjectMembers: true });
     const on = isCheckOn(record.set);
     return { rule, on, needsApproval: rule || (enabled && (!on || record.rearm !== undefined)) || (look !== undefined && readHomeCheckLookEdit(look) === 'add') };
@@ -75,7 +76,7 @@ export function useHomeCheckSave(artifactId: string, lifetime: ServerAccountScop
             async change(record: HomeRecord, write: HomeWrite, enabled: boolean, look?: HomeCheckLookEdit): Promise<boolean> {
                 if (!lifetime) return false;
                 const { automationId, revision } = record.set;
-                const { rule, on, needsApproval } = readHomeCheckChange(record, write, enabled, look);
+                const { rule, on, needsApproval } = readHomeCheckChange(record, write, enabled, look, write.trigger.chartRef);
                 if (needsApproval) {
                     const controller = new AbortController();
                     const retirement = lifetime.onRetire(() => controller.abort());

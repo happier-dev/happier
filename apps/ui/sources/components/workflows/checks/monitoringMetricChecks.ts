@@ -447,12 +447,13 @@ async function prepareMetricCheckRemoval(
             if (saved.revision !== set.revision) throw new WorkflowActionError({ rawCode: 'currentness_conflict', message: 'currentness_conflict' });
             const look = await prepareHomeCheckLookRemoval({ automationId: set.automationId, triggerId: trigger.id }, lifetime);
             const draft = newHostedDataViewAutomationDraft(artifactId, saved.delivery);
-            const { schedule, overlapPolicy } = saved.trigger;
+            const { schedule, overlapPolicy, chartRef } = saved.trigger;
             return {
                 ...(look ? { removeLook: look.remove } : {}),
                 undo: async () => {
                     if (!await saveHostedDataViewAutomation(draft, { kind: 'schedule', enabled: true, schedule,
-                        ...(overlapPolicy === undefined ? {} : { overlapPolicy }) }, lifetime, set.name)) {
+                        ...(overlapPolicy === undefined ? {} : { overlapPolicy }),
+                        ...(chartRef === undefined ? {} : { chartRef }) }, lifetime, set.name)) {
                         throw new WorkflowActionError({ rawCode: 'approval_canceled', message: 'approval_canceled' });
                     }
                     const restored = deriveWorkflowObservationTriggerIdentityV1(lifetime.scope.accountId, draft.actionRequestId);
@@ -468,14 +469,16 @@ async function prepareMetricCheckRemoval(
     }
 
     const definition = readSavedTriggerDefinition(trigger);
+    const restoredDefinition = definition?.kind === 'schedule' && trigger.kind === 'schedule' && trigger.chartRef !== undefined
+        ? { ...definition, chartRef: trigger.chartRef } : definition;
     const { context, project, target } = set;
-    if (!definition || !context || !project || !target) {
+    if (!restoredDefinition || !context || !project || !target) {
         throw new WorkflowActionError({ rawCode: 'source_unavailable', message: 'source_unavailable' });
     }
     const { approvalProfileId, display, executionTarget, inputs, roleOverrides, settings, visibleTeamId } = context;
     return { undo: async () => {
         await addWorkflowTrigger({
-            target, project, trigger: { ...definition, enabled: set.enabled && trigger.enabled },
+            target, project, trigger: { ...restoredDefinition, enabled: set.enabled && trigger.enabled },
             approvalProfileId, display, executionTarget, inputs, roleOverrides, settings, visibleTeamId,
             deploymentEnvironment: set.deploymentEnvironment, priority: set.priority, maxActiveRuns: set.maxActiveRuns,
         }, { accountLifetime: lifetime, confirmed: true });

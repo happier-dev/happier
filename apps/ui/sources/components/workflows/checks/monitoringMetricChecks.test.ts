@@ -61,13 +61,14 @@ it('lists a persisted numeric View alert alongside source-only Views without tre
 
 it('keeps the Computer and the private Home check for the same View as distinct rows', async () => {
     const artifactId = 'signups-view';
+    const viewRef = { artifactId, revision: { headerVersion: 1, bodyVersion: 2 } };
     const when = defaultCheckSchedule('day');
     const rule = { side: 'below', limit: 50, care: AT_ONCE, when } as const;
     const machine = buildViewCheckWrite(
-        { viewRef: { artifactId, revision: { headerVersion: 1, bodyVersion: 2 } }, granularity: 'day' },
+        { viewRef, granularity: 'day' },
         { ...rule, title: 'Orders per day', message: buildCheckMessage(value => value, 'Orders'), sendTo: [] }, 'machine-1',
     );
-    const home = buildHomeCheckWrite(rule);
+    const home = buildHomeCheckWrite(rule, viewRef);
     if (!machine.ready || !home.ready) throw new Error('Expected two valid checks');
     const triggerId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
     const permission = { permissionId: '6aa2404e-74d6-423b-a1ec-c6418a4f391d', permissionDigest: 'A'.repeat(43) };

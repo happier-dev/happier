@@ -1,4 +1,5 @@
 import { decodeScheduleTriggerPolicyEnvelopeV1, resolveScheduleTriggerPauseV1 } from '@/app/workflows/workflowPreflightAndDedupe';
+import { projectAutomationCheckChartRef } from "./automationCheckChartRef";
 import { readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { AutomationCloudGscTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema, AutomationV3RunDetailSchema, AutomationV3RunListItemSchema, type AutomationRunReadinessHoldV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
@@ -98,6 +99,7 @@ function triggerProjection(
         return {
             ...common, kind: "schedule" as const,
             schedule: projectStoredAutomationSchedule(trigger),
+            chartRef: projectAutomationCheckChartRef(trigger),
             nextRunAt: trigger.nextRunAt?.getTime() ?? null,
             ...(trigger.scheduleKind === "once" ? { remainingOccurrences: trigger.remainingOccurrences } : {}),
             ...(pausedUntil === undefined ? {} : { pausedUntil }),

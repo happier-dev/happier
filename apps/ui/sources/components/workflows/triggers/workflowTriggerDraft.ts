@@ -100,7 +100,7 @@ export function readSavedTriggerDefinition(saved: WorkflowTriggerSetV1['triggers
             const when = readTriggerWhen(saved);
             return when ? buildTriggerDefinition({ when, enabled: saved.enabled, sessionId: null }) : null;
         }
-        case 'schedule': return { kind: saved.kind, schedule: saved.schedule, ...authoredScheduleOverlap(saved.overlapPolicy), enabled: saved.enabled };
+        case 'schedule': return { kind: saved.kind, schedule: saved.schedule, ...authoredScheduleOverlap(saved.overlapPolicy), ...(saved.chartRef === undefined ? {} : { chartRef: saved.chartRef }), enabled: saved.enabled };
         case 'sessionLifecycle': return { kind: saved.kind, ...(saved.subject === undefined ? {} : { subject: saved.subject }), events: saved.events,
             ...(saved.filter === undefined ? {} : { filter: saved.filter }),
             policy: saved.policy, enabled: saved.enabled };

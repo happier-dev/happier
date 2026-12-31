@@ -1,5 +1,5 @@
 import {
-    AnalyticsViewSourcePlacementInputV1Schema, AnalyticsViewSourcePlacementResultV1Schema, DatabaseSourcePlacementResultV1Schema,
+    AnalyticsViewReadAdmissionV1Schema, AnalyticsViewSourcePlacementInputV1Schema, AnalyticsViewSourcePlacementResultV1Schema, DatabaseSourcePlacementResultV1Schema,
     ProductAnalyticsReadingInputV1Schema, resolveAnalyticsViewHostedSourceV1,
     SAVED_DATABASE_QUERY_CONNECTION_PLACEMENT_ACTION_V1, type ProductAnalyticsReadingInputV1,
 } from '@happier-dev/database-protocol/v1';
@@ -20,7 +20,7 @@ import { encodeAnalyticsViewArtifact } from './viewArtifact.js';
 import { AnalyticsViewDefinitionInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema,
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewSeriesInputV1 } from './viewContract.js';
 import { observePinnedAnalyticsViewSource } from './viewObservation.js';
-import { readAnalyticsViewSeries } from './viewSeriesAction.js';
+import { readAnalyticsViewSeries, readAnalyticsViewSeriesAdmission } from './viewSeriesAction.js';
 import { readProductAnalyticsSelection } from './viewProductAnalytics.js';
 import { readAnalyticsView, readPinnedAnalyticsView } from './viewStorage.js';
 
@@ -85,6 +85,14 @@ export function createAnalyticsViewAccountActions(queryReadAction: PluginContrib
                 }
                 return DatabaseSourcePlacementResultV1Schema.parse(result);
             },
+        },
+        [ANALYTICS_VIEW_ACTION_IDS.readAdmission]: {
+            ...accountAction,
+            title: { key: 'plugins.analytics-views.actions.read-admission', fallback: 'Check Data View read access' },
+            dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+            inputSchema: AnalyticsViewSeriesInputV1Schema,
+            resultSchema: AnalyticsViewReadAdmissionV1Schema,
+            run: (input: AnalyticsViewSeriesInputV1, context: PluginAccountActionContext) => readAnalyticsViewSeriesAdmission(context, input),
         },
         [ANALYTICS_VIEW_ACTION_IDS.readSeries]: {
             ...accountAction, title: { key: 'plugins.analytics-views.actions.read-series', fallback: 'Read Data View series' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',

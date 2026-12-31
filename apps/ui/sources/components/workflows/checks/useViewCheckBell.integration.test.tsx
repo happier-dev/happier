@@ -25,9 +25,10 @@ afterEach(async () => {
 it.each(['listed review', 'retained reading'] as const)('opens the exact Home check from its saved View using the %s', async proof => {
     const artifactId = 'daily-signups-view';
     const automationId = 'signups-check';
+    const viewRef = { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
     const triggerId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
     const { buildHomeCheckWrite, defaultCheckSchedule, AT_ONCE } = await import('./viewCheck');
-    const write = buildHomeCheckWrite({ side: 'below', limit: 50, care: AT_ONCE, when: defaultCheckSchedule('day') });
+    const write = buildHomeCheckWrite({ side: 'below', limit: 50, care: AT_ONCE, when: defaultCheckSchedule('day') }, viewRef);
     if (!write.ready) throw new Error('Expected a valid Home check');
     const permission = { permissionId: '6aa2404e-74d6-423b-a1ec-c6418a4f391d', permissionDigest: 'A'.repeat(43) };
     const stored = createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, triggerId });

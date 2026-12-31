@@ -61,6 +61,7 @@ export function isAnalyticsViewDocumentResourceV1(resource: Readonly<{ pluginId:
   return resource.pluginId === ANALYTICS_VIEWS_PLUGIN_ID && resource.localId === ANALYTICS_VIEW_DOCUMENT_ID;
 }
 export const ANALYTICS_VIEW_ACTION_IDS = {
+  readAdmission: 'read-admission',
   create: 'create',
   list: 'list',
   read: 'read',

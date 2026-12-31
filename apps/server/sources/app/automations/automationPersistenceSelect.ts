@@ -35,6 +35,7 @@ export const standaloneWorkflowSpendingCauseWhere = {
 export const automationTriggerSelect = {
     ...automationActionTriggerConfigurationSelect,
     id: true, automationId: true, kind: true, enabled: true, revision: true, deletedAt: true,
+    chartArtifactId: true, chartHeaderVersion: true, chartBodyVersion: true,
     scheduleKind: true, scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true, scheduledAt: true,
     eventPluginId: true, eventLocalId: true, sourceSelectorId: true, sourceContractVersion: true,
     observationTransport: true, webhookEndpointId: true, observationStartsAt: true,
@@ -56,6 +57,7 @@ export const automationTriggerSelect = {
 export const automationTriggerListItemSelect = {
     ...automationActionTriggerConfigurationSelect,
     id: true, automationId: true, kind: true, enabled: true, revision: true, deletedAt: true,
+    chartArtifactId: true, chartHeaderVersion: true, chartBodyVersion: true,
     scheduleKind: true, scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true, scheduledAt: true,
     eventPluginId: true, eventLocalId: true, sourceSelectorId: true, sourceContractVersion: true,
     observationTransport: true, webhookEndpointId: true, observationStartsAt: true,

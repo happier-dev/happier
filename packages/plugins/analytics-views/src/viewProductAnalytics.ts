@@ -1,14 +1,15 @@
-import { bindProductAnalyticsReadingV1, isAnalyticsViewVisitMeasureV1, type ProductAnalyticsReadingInputV1, type ProductAnalyticsSelectionV1 } from '@happier-dev/database-protocol/v1';
+import { AnalyticsViewReadAdmissionV1Schema, bindProductAnalyticsReadingV1, isAnalyticsViewVisitMeasureV1,
+    PRODUCT_ANALYTICS_VIEW_COLLECTOR_ADMISSION_ACTION_V1, type ProductAnalyticsReadingInputV1, type ProductAnalyticsSelectionV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
-    isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, type ActionsService,
+    isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, type ActionsService, type PluginAccountActionContext,
 } from '@happier-dev/plugin-sdk/actions';
 import {
     TELEMETRY_ANALYTICS_SCHEMAS_V1,
     productAnalyticsCollectorActions,
     resolveProductAnalyticsPlacement,
 } from '@happier-dev/plugin-sdk/database';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ProtocolSchemaOutput, WorkflowReadingV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 
 import type { AnalyticsViewDefinitionV1, AnalyticsViewSeriesInputV1 } from './viewContract.js';
@@ -99,6 +100,38 @@ function withPeriod(query: ProductView['source']['query'], range: AnalyticsViewS
     }
 }
 
+export async function readProductAnalyticsSeriesAdmission(
+    view: ProductView, range: AnalyticsViewSeriesInputV1['range'],
+    context: ProductReadContext & Pick<PluginAccountActionContext, 'accountScope'>,
+) {
+    if (range.from >= range.to) throw new PluginError({ code: 'range_out_of_bounds' });
+    const query = withPeriod(view.source.query, range);
+    if (query.operation === 'breakdown') return { kind: 'view-only', refusal: 'period_measure_mapping_required' } as const;
+    const placement = productAnalyticsSource(view, query);
+    try {
+        const output = placement.kind === 'collector'
+            ? await context.services.actions.execute(PRODUCT_ANALYTICS_VIEW_COLLECTOR_ADMISSION_ACTION_V1, query,
+                { signal: context.signal, machineId: placement.machineId })
+            : await executeHostedAnalytics(query, context, true);
+        if (isPluginActionApprovalRequestCreated(output)) {
+            throw new PluginError({ code: 'analytics_view_source_approval_required', details: output });
+        }
+        if (placement.kind === 'collector') return AnalyticsViewReadAdmissionV1Schema.parse(output);
+        if (!output || typeof output !== 'object' || !('result' in output)
+            || !output.result || typeof output.result !== 'object' || !('admitted' in output.result)
+            || output.result.admitted !== true) throw new PluginError({ code: 'analytics_view_invalid_source_result' });
+        const requesterAccountId = context.accountScope?.accountId;
+        if (!requesterAccountId) throw new PluginError({ code: 'analytics_view_requester_unavailable' });
+        return { kind: 'runnable', requesterAccountId } as const;
+    } catch (error) {
+        if (isPluginError(error) && (error.code === 'deployment_access_denied' || error.code === 'deployment_unavailable'
+            || error.code === 'deployment_target_role_unavailable' || error.code === 'capture_source_unavailable')) {
+            return { kind: 'view-only', refusal: error.code } as const;
+        }
+        throw error;
+    }
+}
+
 export async function readProductAnalyticsSeries(
     view: ProductAnalyticsSelectionV1, { viewRef, range }: {
         viewRef: AnalyticsViewSeriesInputV1['viewRef'] | ProductAnalyticsSelectionV1;
@@ -148,7 +181,9 @@ export async function readProductAnalyticsSelection(
     return { kind: 'series', measure, unit, subject, period: range, series };
 }
 
-function executeHostedAnalytics(query: ProductView['source']['query'], { services, signal }: ProductReadContext): Promise<unknown> {
-    const { actionId, input } = parsePluginHostActionInvocation(hostedAnalyticsActionId, query);
+function executeHostedAnalytics(
+    query: ProductView['source']['query'], { services, signal }: ProductReadContext, admissionOnly?: true,
+): Promise<unknown> {
+    const { actionId, input } = parsePluginHostActionInvocation(hostedAnalyticsActionId, admissionOnly ? { ...query, admissionOnly } : query);
     return services.actions.execute(actionId, input, { signal });
 }

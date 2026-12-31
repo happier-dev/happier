@@ -2,8 +2,10 @@ import { PluginError, type JsonValue, type PluginInvocationContext } from '@happ
 import { databaseActionMetadata, type PluginActionDefinition, type PluginActionInputById, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import * as database from '@happier-dev/database-protocol';
-import { TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
-import { parseQualifiedPluginActionId } from '@happier-dev/plugin-sdk/actions';
+import { AnalyticsViewReadAdmissionV1Schema, ProductAnalyticsViewQueryV1Schema,
+    PRODUCT_ANALYTICS_VIEW_COLLECTOR_ADMISSION_ACTION_V1 } from '@happier-dev/database-protocol/v1';
+import { productAnalyticsCollectorActions, TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/plugin-sdk/actions';
 import { localCaptureBackground } from '../background.js';
 import { readCapturedBotTraffic } from '../store/botTraffic.js';
 import type { CaptureSourceAdmission } from '../actions.js';
@@ -107,7 +109,32 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
     const event = { path: 'event', title: { key: 'plugins.telemetry.text.eventName', fallback: 'Event name' }, widget: 'text' } as const;
     const funnelId = { path: 'funnelId', title: { key: 'plugins.telemetry.text.funnelId', fallback: 'Funnel ID' }, widget: 'text' } as const;
     const bucketWidth = { path: 'bucketMs', title: { key: 'plugins.telemetry.text.bucketWidthMs', fallback: 'Bucket width (ms)' }, widget: 'integer' } as const;
+    function requireSavedFunnel(product: Awaited<ReturnType<typeof admitProductEvents>>['product'], funnelId?: string) {
+        if (!product) throw new PluginError({ code: 'deployment_target_role_unavailable' });
+        const definition = product.funnel;
+        const funnels = resolveDeploymentTelemetryFunnelsV1(definition);
+        const active = selectFunnel(funnels, funnelId);
+        if (!active && funnelId !== undefined) throw new PluginError({ code: 'funnel_not_found' });
+        return { definition, funnels, active };
+    }
+
     return {
+        [PRODUCT_ANALYTICS_VIEW_COLLECTOR_ADMISSION_ACTION_V1.localId]: {
+            title: { key: 'plugins.telemetry.actions.funnel.read', fallback: 'Read Funnel' },
+            dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+            inputSchema: ProductAnalyticsViewQueryV1Schema, resultSchema: AnalyticsViewReadAdmissionV1Schema,
+            scopes: ['machine'], surfaces: ['plugin'],
+            execution: { target: 'daemon' },
+            async run(value: JsonValue, context: PluginInvocationContext) {
+                const query = ProductAnalyticsViewQueryV1Schema.parse(value);
+                const action = productAnalyticsCollectorActions[query.operation];
+                const { product } = await admitProductEvents(query.input, context, formatQualifiedPluginActionId(action) as database.DatabaseActionIdV1);
+                if (query.operation === 'funnel') requireSavedFunnel(product, query.input.funnelId);
+                const requesterAccountId = context.requesterAccount?.accountId;
+                if (!requesterAccountId) throw new PluginError({ code: 'capture_source_unavailable' });
+                return { kind: 'runnable', requesterAccountId };
+            },
+        } satisfies PluginActionDefinition,
         [analyticsReadActionIds.webVitals]:
             windowRead(analyticsReadActionIds.webVitals, { key: 'plugins.telemetry.actions.events.web-vitals', fallback: 'Read Web Vitals' }, schemas.webVitals,
                 [...windowFields, bucketWidth, { path: 'metric', title: { key: 'plugins.telemetry.text.metric', fallback: 'Metric' }, widget: 'text' }, ...pageFields],
@@ -183,11 +210,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
             observedRead(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1, schemas.funnelRead, [...windowFields, filters, funnelId,
                 { path: 'comparisonBucketMs', title: { key: 'plugins.telemetry.text.comparisonBucketWidthMs', fallback: 'Comparison bucket width (ms)' }, widget: 'integer' }],
                 async (input, { store, partition, product }, { signal }) => {
-                    if (!product) throw new PluginError({ code: 'deployment_target_role_unavailable' });
-                    const definition = product.funnel;
-                    const funnels = resolveDeploymentTelemetryFunnelsV1(definition);
-                    const active = selectFunnel(funnels, input.funnelId);
-                    if (!active && input.funnelId !== undefined) throw new PluginError({ code: 'funnel_not_found' });
+                    const { definition, funnels, active } = requireSavedFunnel(product, input.funnelId);
                     return active
                         ? { definition, activeFunnelId: active.id, funnels,
                             ...await readAnalyticsFunnel(store, { ...input, partition, steps: active.steps, signal }) }

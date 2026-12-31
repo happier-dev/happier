@@ -71,6 +71,9 @@ import { parseWorkflowStoredContentEnvelopeV1, WORKFLOW_RUN_CIPHERTEXT_PREFIX } 
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema, validateAutomationEventFilterAgainstPayloadSchemaV1, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/event';
 import { projectAutomationPullRequestTriggerDefinitionV1 } from '@happier-dev/protocol/automations/pullRequestTrigger';
+import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { projectAutomationCheckChartRef, sameAutomationCheckChartRef } from './automationCheckChartRef';
 import { automationScheduleTriggerMatchesReplay, automationTriggerMatchesReplayState, type AutomationTriggerDefinition, type AutomationTriggerDefinitionInput, type AutomationPluginEventDefinitionTriggerInput, type AutomationPluginEventEncryptedDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { automationScheduleFields, hasSameAutomationScheduleFields, type AutomationScheduleFields } from '@happier-dev/protocol/automations/automationSchedule';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
@@ -1128,7 +1131,9 @@ function automationTriggerInputMatches(params: Readonly<{
         const { overlapPolicy } = decodeScheduleTriggerPolicyEnvelopeV1(envelope);
         // Keep the stored SQL envelope's exactness check at the persistence boundary.
         if (envelope !== encodeScheduleTriggerPolicyEnvelopeV1({ overlapPolicy }, envelope)) return false;
-        return automationScheduleTriggerMatchesReplay(
+        return (requested.trigger.chartRef === undefined && mode === "edit"
+            || sameAutomationCheckChartRef(projectAutomationCheckChartRef(existing), requested.trigger.chartRef))
+            && automationScheduleTriggerMatchesReplay(
             existing, resolveTriggerDefinitionScheduleDbFields(requested.trigger.schedule),
             overlapPolicy, requested.trigger.overlapPolicy,
         );
@@ -4366,6 +4371,9 @@ const AUTOMATION_TRIGGER_PRIVATE_FIELDS_CLEARED = {
     watcherMaterializationId: null,
     definitionEnvelope: null,
     schedulePolicyEnvelope: null,
+    chartArtifactId: null,
+    chartHeaderVersion: null,
+    chartBodyVersion: null,
     sessionLifecycleEventsJson: null,
     sessionLifecycleFilterJson: null,
     sessionLifecyclePolicyKind: null,
@@ -4558,6 +4566,19 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     }
 
     if (params.input.kind === "schedule") {
+        const previousChartRef = params.existing ? projectAutomationCheckChartRef(params.existing) : undefined;
+        const requestedChartRef = params.input.chartRef;
+        const chartRef = requestedChartRef ?? previousChartRef;
+        if (requestedChartRef && !sameAutomationCheckChartRef(previousChartRef, requestedChartRef)) {
+            const chart = await readArtifactForCallerInTx(params.tx, {
+                actorAccountId: params.accountId, authentication: params.authentication, artifactId: requestedChartRef.artifactId,
+            });
+            if (!chart.ok || chart.artifact.kindHint !== ANALYTICS_VIEW_ARTIFACT_KIND_V1
+                || chart.artifact.headerVersion !== requestedChartRef.revision.headerVersion
+                || chart.artifact.bodyVersion !== requestedChartRef.revision.bodyVersion) {
+                throw new AutomationValidationError("Check chart is unavailable");
+            }
+        }
         const schedule = resolveTriggerDefinitionScheduleDbFields(params.input.schedule);
         const policyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1({
             overlapPolicy: params.input.overlapPolicy,
@@ -4572,6 +4593,9 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
                 ...common,
                 kind: "schedule",
                 ...schedule,
+                chartArtifactId: chartRef?.artifactId ?? null,
+                chartHeaderVersion: chartRef?.revision.headerVersion ?? null,
+                chartBodyVersion: chartRef?.revision.bodyVersion ?? null,
                 schedulePolicyEnvelope: policyEnvelope,
                 remainingOccurrences: schedule.scheduleKind === "once"
                     ? unchangedSchedule ? params.existing?.remainingOccurrences ?? 1 : 1

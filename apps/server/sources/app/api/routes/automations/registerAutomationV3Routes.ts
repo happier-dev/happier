@@ -4,6 +4,8 @@ import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/
 import { removeUnusedManagedRepositoryWebhook, type DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
 import { admitManagedRepositoryWebhookSaves, settleManagedWebhookSaves } from "@/app/plugins/webhooks/settleManagedRepositoryWebhookSaves";
 import { readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
+import { AUTOMATION_SHARED_CHART_CHECKS_PATH_V1, AutomationSharedChartChecksRequestV1Schema,
+    AutomationSharedChartChecksResponseV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH, AutomationV3MissedIssueEvidenceResponseSchema, AutomationV3RunMoveRequestSchema, AutomationV3RunUndoSkipRequestSchema,
     AutomationRunNowBodyV1Schema, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { hasActiveDeploymentControllerAssignment } from '@/app/deployments/deploymentControllerService';
@@ -117,7 +119,7 @@ import { loadAutomationEventStatusProjections } from "@/app/automations/automati
 import { listAutomationTriggerDispositionsInSnapshot, readAutomationMissedIssueEvidence } from "@/app/automations/automationTriggerDispositionStore";
 import { loadAutomationSessionLifecycleStatusProjections } from "@/app/automations/automationSessionLifecycleStatusProjection";
 import { AutomationStoredContentReadError } from "@/app/automations/automationStoredContentRead";
-import { readSharedWorkflowTriggerSummaries, readWorkflowTriggerSummaries } from '@/app/automations/automationSharedWorkflowSummaries';
+import { readSharedChartCheckSummaries, readSharedWorkflowTriggerSummaries, readWorkflowTriggerSummaries } from '@/app/automations/automationSharedWorkflowSummaries';
 import { AutomationEventWatcherCurrentnessError, AutomationValidationError } from "@/app/automations/automationValidation";
 import { AutomationEventCurrentnessError } from "@/app/automations/automationEventCurrentness";
 import { AutomationSessionLifecycleRegistrationValidationError } from "@/app/automations/automationSessionLifecycleRegistration";
@@ -343,6 +345,14 @@ export function registerAutomationV3Routes(
     workerPublisherDependencies: AutomationWorkerPublisherDependencies = DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
     runApp: Fastify = app,
 ): void {
+    app.get(AUTOMATION_SHARED_CHART_CHECKS_PATH_V1, {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: { querystring: AutomationSharedChartChecksRequestV1Schema, response: { 200: AutomationSharedChartChecksResponseV1Schema } },
+    }, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        return readSharedChartCheckSummaries({ accountId: request.userId, artifactId: request.query.artifactId,
+            authentication: readTeamOperationAuthenticationFromRequest(request) });
+    });
     registerHostedDataViewInvalidationRoute(app);
     registerHostedDataViewRemovalRoute(app);
     // The Home only passes it on. A person's App keeps the first one it saw, because this answer could name another reader.

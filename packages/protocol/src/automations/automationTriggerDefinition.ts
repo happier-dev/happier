@@ -28,6 +28,7 @@ import {
   AutomationEventSourceDisplayLabelV1Schema,
   AutomationEventSourceInstanceIdV1Schema,
 } from './automationEventJsonBoundsV1.js';
+import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { AutomationEventFilterV1Schema } from './automationEventFilterV1.js';
 import { AutomationDefinitionDisplayV1Schema } from './automationDefinitionDisplayV1.js';
 import { PluginEventAutomationSetupResultV1Schema } from './automationEventSetupResultV1.js';
@@ -61,9 +62,16 @@ export function resolveDefaultAutomationOverlapPolicyV1(triggerKind: string): Au
   return triggerKind === 'schedule' ? 'keep_latest' : 'queue_all';
 }
 
+export const AutomationCheckChartRefV1Schema = lazyZodSchema(() => z.strictObject({
+  artifactId: z.string().check(z.trim(), z.minLength(1)),
+  revision: ArtifactRevisionV1Schema,
+}));
+export type AutomationCheckChartRefV1 = z.infer<typeof AutomationCheckChartRefV1Schema>;
+
 export const AutomationScheduleTriggerSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('schedule'),
   schedule: AutomationScheduleSchema,
+  chartRef: z.optional(AutomationCheckChartRefV1Schema),
   overlapPolicy: z.optional(AutomationOverlapPolicyV1Schema),
   /** Request a new admitted revision when a schedule's approved effect changes at the same time. */
   advanceRevision: z.optional(z.literal(true)),

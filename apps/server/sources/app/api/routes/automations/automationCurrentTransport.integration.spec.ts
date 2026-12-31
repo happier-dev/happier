@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import tweetnacl from "tweetnacl";
 
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -313,6 +316,51 @@ describe("Automation current transport and retained 0.2 data", () => {
             expect(unrelated.statusCode, unrelated.body).toBe(404);
             expect(unrelated.json()).toEqual({ error: "automation_schedule_not_found" });
         }, { authentication: "real" });
+    });
+
+    it('shows the Chart owner only when that Account also owns the addressed Check', async () => {
+        const [owner, setter, reader, stranger] = await Promise.all([
+            db.account.create({ data: { encryptionMode: 'plain', name: 'Chart owner' } }),
+            db.account.create({ data: { encryptionMode: 'plain', name: 'Private Check owner' } }),
+            db.account.create({ data: { encryptionMode: 'plain' } }),
+            db.account.create({ data: { encryptionMode: 'plain' } }),
+        ]);
+        const artifactId = randomUUID();
+        const stored = (value: unknown) => decodeBase64(encodePlainArtifactStoredContent(value));
+        const header = { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Orders' };
+        await db.artifact.create({ data: {
+            id: artifactId, accountId: owner.id, kind: deriveArtifactStoredKindV1(header), headerVersion: 1, bodyVersion: 1,
+            header: stored(header),
+            body: stored({ body: 'chart data' }), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        } });
+        await db.artifactGrant.create({ data: { artifactId, principalKind: 'account', accountId: reader.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        const [readerToken, strangerToken] = await Promise.all([reader, stranger].map(({ id }) =>
+            createAccountTokenForTests(id, { kind: 'account', authority: 'present_user', signIn: 'new' }),
+        ));
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const url = `/v3/automations/shared-chart-checks?artifactId=${encodeURIComponent(artifactId)}`;
+            const request = (token?: string) => app.inject({ method: 'GET', url,
+                headers: token ? { authorization: `Bearer ${token}` } : {} });
+            const revision = { headerVersion: 1, bodyVersion: 1 };
+            const makeCheck = async (accountId: string) => {
+                const automation = await db.automation.create({ data: { accountId, name: 'Private title',
+                    templateVersion: 1, templateCiphertext: workflowRecipe('session') } });
+                const trigger = await db.automationTrigger.create({ data: { automationId: automation.id, kind: 'schedule', scheduleKind: 'interval', everyMs: 60_000,
+                    chartArtifactId: artifactId, chartHeaderVersion: revision.headerVersion, chartBodyVersion: revision.bodyVersion } });
+                return { automationId: automation.id, triggerId: trigger.id };
+            };
+            const [named, redacted] = await Promise.all([makeCheck(owner.id), makeCheck(setter.id)]);
+            expect((await request()).statusCode).toBe(401);
+            expect((await request(strangerToken)).json()).toEqual({ checks: [] });
+            const response = await request(readerToken);
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ checks: expect.arrayContaining([
+                { checkRef: named, chartRef: { artifactId, revision }, checkOwner: { accountId: owner.id, displayName: 'Chart owner' } },
+                { checkRef: redacted, chartRef: { artifactId, revision } },
+            ]) });
+            expect(response.json().checks).toHaveLength(2);
+        }, { authentication: 'real' });
     });
 
     it("reopens a historical missed assignment with only its reason", async () => {
