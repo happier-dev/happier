@@ -1277,6 +1277,7 @@
   "plugins.design.ui.darkOnly": "ダークのみ",
   "plugins.design.ui.addAColourToken": "カラートークンを追加",
   "plugins.design.ui.tokenName": "トークン名",
+  "plugins.design.ui.tokenNameInUse": "この名前はすでに使われています。",
   "plugins.design.ui.addToken": "トークンを追加",
   "plugins.design.ui.position": "位置",
   "plugins.design.ui.nothingSelectedThemeTokens": "選択なし · テーマトークン",

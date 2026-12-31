@@ -1277,6 +1277,7 @@
   "plugins.design.ui.darkOnly": "僅深色",
   "plugins.design.ui.addAColourToken": "新增顏色權杖",
   "plugins.design.ui.tokenName": "權杖名稱",
+  "plugins.design.ui.tokenNameInUse": "此名稱已在使用中。",
   "plugins.design.ui.addToken": "新增權杖",
   "plugins.design.ui.position": "位置",
   "plugins.design.ui.nothingSelectedThemeTokens": "未選取 · 主題權杖",

@@ -1277,6 +1277,7 @@
   "plugins.design.ui.darkOnly": "仅深色",
   "plugins.design.ui.addAColourToken": "添加颜色令牌",
   "plugins.design.ui.tokenName": "令牌名称",
+  "plugins.design.ui.tokenNameInUse": "此名称已被使用。",
   "plugins.design.ui.addToken": "添加令牌",
   "plugins.design.ui.position": "位置",
   "plugins.design.ui.nothingSelectedThemeTokens": "未选择 · 主题令牌",

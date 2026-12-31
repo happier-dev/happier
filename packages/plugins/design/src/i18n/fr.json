@@ -1277,6 +1277,7 @@
   "plugins.design.ui.darkOnly": "Sombre seulement",
   "plugins.design.ui.addAColourToken": "Ajouter un token de couleur",
   "plugins.design.ui.tokenName": "Nom du token",
+  "plugins.design.ui.tokenNameInUse": "Ce nom est déjà utilisé.",
   "plugins.design.ui.addToken": "Ajouter le token",
   "plugins.design.ui.position": "Position",
   "plugins.design.ui.nothingSelectedThemeTokens": "Rien de sélectionné · tokens du thème",

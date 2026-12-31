@@ -781,6 +781,8 @@ function DesignColorTokenForm(props: {
   latest.current = props;
   const slug = name.trim().replace(/^--(sc-)?/u, '').replace(/[^a-zA-Z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '');
   const free = slug !== '' && isDesignTokenNameAvailable(`--sc-${slug}`, modes, props.tokens);
+  const nameInUse = slug !== '' && !free;
+  const nameProblem = useId();
   // What each field opened with: a colleague's change meanwhile is not this person's edit.
   const opened = useRef(new Map<string, string>());
   const start = (mode: DesignWorkV1['themeModes'][number]) => {
@@ -848,8 +850,9 @@ function DesignColorTokenForm(props: {
       {token === undefined ? (
         <label className="fld"><span>{say('plugins.design.ui.name2', 'Name')}</span>
           <span className="dce-f"><i>--</i>
-            <input autoFocus value={name} placeholder="token-name" aria-label={say('plugins.design.ui.tokenName', 'Token name')} aria-invalid={slug !== '' && !free}
-              onChange={(event) => setName(event.target.value)} /></span>
+            <input autoFocus value={name} placeholder="token-name" aria-label={say('plugins.design.ui.tokenName', 'Token name')} aria-invalid={nameInUse}
+              aria-describedby={nameInUse ? nameProblem : undefined} onChange={(event) => setName(event.target.value)} /></span>
+          {nameInUse ? <span id={nameProblem} className="dce-liberr" role="alert">{say('plugins.design.ui.tokenNameInUse', 'This name is already in use.')}</span> : null}
         </label>
       ) : null}
       <div className="vals">

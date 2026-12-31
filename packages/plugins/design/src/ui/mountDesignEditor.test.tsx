@@ -9129,9 +9129,13 @@ describe('Studio Inspector token saves', () => {
                 const restored = (await read()).work;
                 expect(lightTokens(restored)).toMatchObject({ '--sc-team': '#654321' });
                 expect(button('Add token')?.disabled).toBe(true);
+                const explanation = host.querySelector('.dce-tokform [role="alert"]');
+                expect(explanation?.textContent).toBe('This name is already in use.');
+                expect(name.getAttribute('aria-describedby')).toBe(explanation?.id);
                 expect(tokenWrites).toHaveLength(0);
                 await typeName('fresh');
                 expect(button('Add token')?.disabled).toBe(false);
+                expect(host.querySelector('.dce-tokform [role="alert"]')).toBeNull();
                 await press('Add token');
                 await act(async () => {
                     await vi.waitFor(() => expect(tokenWrites).toHaveLength(1));

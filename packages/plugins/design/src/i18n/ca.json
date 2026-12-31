@@ -1277,6 +1277,7 @@
   "plugins.design.ui.darkOnly": "Només fosc",
   "plugins.design.ui.addAColourToken": "Afegeix un token de color",
   "plugins.design.ui.tokenName": "Nom del token",
+  "plugins.design.ui.tokenNameInUse": "Aquest nom ja es fa servir.",
   "plugins.design.ui.addToken": "Afegeix el token",
   "plugins.design.ui.position": "Posició",
   "plugins.design.ui.nothingSelectedThemeTokens": "Res seleccionat · tokens del tema",

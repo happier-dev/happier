@@ -1277,6 +1277,7 @@
   "plugins.design.ui.darkOnly": "Только тёмная",
   "plugins.design.ui.addAColourToken": "Добавить цветовой токен",
   "plugins.design.ui.tokenName": "Имя токена",
+  "plugins.design.ui.tokenNameInUse": "Это имя уже используется.",
   "plugins.design.ui.addToken": "Добавить токен",
   "plugins.design.ui.position": "Положение",
   "plugins.design.ui.nothingSelectedThemeTokens": "Ничего не выбрано · токены темы",
