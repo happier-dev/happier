@@ -133,7 +133,7 @@ function resolveBinding(parameter: Exclude<DesignParameterV1, { kind: 'mode' }>,
     const implicit = `--param-${key}`;
     return {
         kind: 'style', property: parameter.token ?? implicit, placementScoped: parameter.token === implicit,
-        replaceText: parameter.token === undefined && parameter.kind !== 'color',
+        replaceText: isContentParameter(parameter),
         value: `${value}${parameter.kind === 'range' ? parameter.unit ?? '' : ''}`,
     };
 }
@@ -271,7 +271,7 @@ function placementParameterTargets(work: DesignWorkV1, frameId: string, rootId: 
     return { fields, tree, locks, baseline: base?.tree };
 }
 
-function isPlacementContentParameter(parameter: PlacementParameter): boolean {
+function isContentParameter(parameter: DesignParameterV1): boolean {
     return parameter.kind === 'text' || parameter.kind === 'image'
         || ((parameter.kind === 'enum' || parameter.kind === 'range') && parameter.token === undefined);
 }
@@ -279,7 +279,7 @@ function isPlacementContentParameter(parameter: PlacementParameter): boolean {
 function readPlacementParameterReset(placement: NonNullable<ReturnType<typeof placementParameterTargets>>,
     baseline: DesignLayerTreeV1, parameter: PlacementParameter, nodeId: string, layer: DesignElement,
     original: DesignElement | undefined) {
-    if (!original || isDesignLayerEditLocked(placement.locks.get(nodeId), isPlacementContentParameter(parameter))) return;
+    if (!original || isDesignLayerEditLocked(placement.locks.get(nodeId), isContentParameter(parameter))) return;
     if (parameter.kind === 'image') {
         const operations: DesignLayerEditV1[] = [];
         const attributes: Record<string, string | null> = layer.assetId === original.assetId ? {} : designMediaAttributionPatch(layer, readDesignMediaAttribution(original));
@@ -287,7 +287,7 @@ function readPlacementParameterReset(placement: NonNullable<ReturnType<typeof pl
         if (layer.attributes.alt !== original.attributes.alt) attributes.alt = original.attributes.alt ?? null;
         if (Object.keys(attributes).length) operations.push({ op: 'set_attributes', nodeId, attributes });
         if (operations.length > 0) return { operations };
-    } else if (isPlacementContentParameter(parameter)) {
+    } else if (isContentParameter(parameter)) {
         const textChildren = (tree: DesignLayerTreeV1, element: DesignElement) => element.children.flatMap((id, index) => {
             const child = tree.nodes[id];
             return child?.kind === 'text' ? [{ id, index, text: child.text }] : [];
@@ -347,7 +347,7 @@ export function planDesignPlacementParameterReset(work: DesignWorkV1, frameId: s
     const { parameter } = field;
     if (operations.length && (parameter.kind === 'text' || parameter.kind === 'boolean') && parameter.defaultValue !== undefined) {
         const originalValues = new Set(field.targets
-            .filter(([nodeId]) => !isDesignLayerEditLocked(placement.locks.get(nodeId), isPlacementContentParameter(parameter)))
+            .filter(([nodeId]) => !isDesignLayerEditLocked(placement.locks.get(nodeId), isContentParameter(parameter)))
             .map(([, , original]) => original && readPlacementValue(baseline, original, parameter)));
         const [original] = originalValues;
         if (originalValues.size === 1 && (typeof original === 'string' || typeof original === 'boolean')) {
@@ -378,7 +378,7 @@ export function projectDesignPlacementParameters(work: DesignWorkV1, frameId: st
     if (!placement) return [];
     const { baseline } = placement;
     return [...placement.fields.values()].flatMap(({ parameter, targets }) => {
-        const content = isPlacementContentParameter(parameter);
+        const content = isContentParameter(parameter);
         const layer = targets.find(([id]) => !isDesignLayerEditLocked(placement.locks.get(id), content))?.[1];
         if (!layer) return [];
         const actual = readPlacementValue(placement.tree, layer, parameter);
@@ -409,7 +409,7 @@ export function retainDesignPlacementFillDefaults(tree: DesignLayerTreeV1, param
     for (const [id, layer] of Object.entries(tree.nodes)) {
         const key = designBlockParameterKey(layer);
         const candidate = key === undefined ? undefined : candidates.get(key);
-        if (!candidate || layer.kind !== 'element' || isDesignLayerEditLocked(locks.get(id), isPlacementContentParameter(candidate.parameter))) continue;
+        if (!candidate || layer.kind !== 'element' || isDesignLayerEditLocked(locks.get(id), isContentParameter(candidate.parameter))) continue;
         const { parameter, prior } = candidate;
         const value = scalar(readPlacementValue(tree, layer, parameter));
         const previous = retained.get(parameter.key);
@@ -533,7 +533,7 @@ function selectTemplateParameters(parameters: readonly DesignParameterV1[], fram
         if (!bound && !global && otherBindings.has(parameter.key)) continue;
         retained.add(parameter.key);
         if (!bound || global || bound.some(({ frame, nodeId }) => !isDesignLayerEditLocked(
-            frame.locks.get(nodeId), parameter.kind === 'text' || parameter.kind === 'image',
+            frame.locks.get(nodeId), isContentParameter(parameter),
         ))) applicable.add(parameter.key);
     }
     return {
