@@ -39,6 +39,18 @@ describe('Claude remote SDK stream event helpers', () => {
             .toEqual([{ toolUseId: 'call', output: native }]);
     });
 
+    it('preserves independent JSON text blocks in a native MCP result', () => {
+        const content = [
+            { type: 'text', text: JSON.stringify({ kind: 'accepted', answer: { status: 'sent_automatically' } }) },
+            { type: 'text', text: JSON.stringify({ allowedInSession: true }) },
+        ];
+        const message = { type: 'user', message: { content: [
+            { type: 'tool_result', tool_use_id: 'call', content },
+        ] } };
+
+        expect(extractToolResultBlocksFromSdkMessage(message)).toEqual([{ toolUseId: 'call', output: content }]);
+    });
+
     it('normalizes result text and redacted failure detail', () => {
         expect(readClaudeAgentSdkResultText({
             type: 'result',

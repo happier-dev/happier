@@ -262,6 +262,14 @@ export function readClaudeToolResultText(value: unknown): string | null {
   if (!Array.isArray(value) || value.length === 0) return null;
   if (!value.every(part => isRecord(part) && part.type === 'text' && typeof part.text === 'string'
     && Object.keys(part).every(key => key === 'type' || key === 'text'))) return null;
+  // MCP puts separate JSON records (such as an Action result and a permission
+  // notice) in separate text blocks. Joining them destroys both records.
+  if (value.length > 1 && value.every(part => {
+    const text = part.text.trimStart();
+    if (!text.startsWith('{') && !text.startsWith('[')) return false;
+    const parsed = parseJsonlLineValue(text);
+    return isRecord(parsed) || Array.isArray(parsed);
+  })) return null;
   return value.map(part => part.text).join('');
 }
 
