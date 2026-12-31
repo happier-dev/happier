@@ -9,7 +9,7 @@ import {
     type Stats,
 } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process'
 
@@ -207,6 +207,7 @@ function addPathFingerprint(params: Readonly<{
     label: string
     path: string
     visited: Set<string>
+    ignoredEntries?: ReadonlySet<string>
 }>): boolean {
     let stats: Stats
     try {
@@ -229,6 +230,7 @@ function addPathFingerprint(params: Readonly<{
                 label: `${params.label}:target`,
                 path: realPath,
                 visited: params.visited,
+                ignoredEntries: params.ignoredEntries,
             })
         } catch {
             return false
@@ -248,7 +250,7 @@ function addPathFingerprint(params: Readonly<{
 
         let entries: string[]
         try {
-            entries = readdirSync(params.path).sort()
+            entries = readdirSync(params.path).filter((entry) => !params.ignoredEntries?.has(entry)).sort()
         } catch {
             return false
         }
@@ -260,6 +262,7 @@ function addPathFingerprint(params: Readonly<{
                 label: `${params.label}/${entry}`,
                 path: join(params.path, entry),
                 visited: params.visited,
+                ignoredEntries: params.ignoredEntries,
             })) {
                 return false
             }
@@ -273,6 +276,87 @@ function addPathFingerprint(params: Readonly<{
     try {
         params.hash.update(readFileSync(params.path))
         params.hash.update('\0')
+        return true
+    } catch {
+        return false
+    }
+}
+
+// Claude rewrites these inside each install while sessions run; they never affect the catalog.
+const PLUGIN_INSTALL_BOOKKEEPING_ENTRIES: ReadonlySet<string> = new Set(['.in_use', '.orphaned_at'])
+
+function readInstalledPluginPaths(raw: string): string[] | null {
+    let parsed: Record<string, unknown> | null
+    try {
+        parsed = asRecord(JSON.parse(raw))
+    } catch {
+        return null
+    }
+    const plugins = parsed?.version === 2 ? asRecord(parsed.plugins) : null
+    if (!plugins) return null
+
+    const paths = new Set<string>()
+    for (const installs of Object.values(plugins)) {
+        if (!Array.isArray(installs)) return null
+        for (const install of installs) {
+            const installPath = asRecord(install)?.installPath
+            if (typeof installPath !== 'string' || !isAbsolute(installPath)) return null
+            paths.add(installPath)
+        }
+    }
+    return [...paths].sort()
+}
+
+/**
+ * Fingerprints only what decides which user plugins Claude loads. The plugins directory also holds
+ * marketplace clones, discarded versions and download caches that can reach gigabytes, so it is never
+ * walked as a whole. Returns false when the registry is not understood, which disables the cache.
+ */
+function addUserPluginsFingerprint(params: Readonly<{
+    hash: ReturnType<typeof createHash>
+    pluginsDir: string
+    visited: Set<string>
+}>): boolean {
+    const { hash, pluginsDir, visited } = params
+
+    let topLevel: string[]
+    try {
+        topLevel = readdirSync(pluginsDir)
+    } catch (error) {
+        if (!isNodeErrorCode(error, 'ENOENT')) return false
+        updateHashValue(hash, { label: 'user:plugins', path: pluginsDir, type: 'missing' })
+        return true
+    }
+
+    let registry: string
+    try {
+        registry = readFileSync(join(pluginsDir, 'installed_plugins.json'), 'utf8')
+    } catch {
+        return false
+    }
+    const installPaths = readInstalledPluginPaths(registry)
+    if (!installPaths) return false
+    updateHashValue(hash, { label: 'user:plugins:registry', registry })
+
+    for (const installPath of installPaths) {
+        if (!addPathFingerprint({
+            hash,
+            label: `user:plugins:${installPath}`,
+            path: installPath,
+            visited,
+            ignoredEntries: PLUGIN_INSTALL_BOOKKEEPING_ENTRIES,
+        })) return false
+    }
+
+    // Organization-synced plugins are versioned by a manifest per account rather than by the registry.
+    if (!topLevel.includes('synced')) return true
+    const syncedDir = join(pluginsDir, 'synced')
+    try {
+        for (const account of readdirSync(syncedDir).sort()) {
+            if (account.startsWith('.')) continue
+            const manifestPath = join(syncedDir, account, 'manifest.json')
+            if (!addPathFingerprint({ hash, label: `user:plugins:synced:${account}`, path: manifestPath, visited })) return false
+        }
         return true
     } catch {
         return false
@@ -318,7 +402,7 @@ function resolveConfigFingerprint(entrypoint?: string): string | null {
     candidates.push({ label: 'project-root:.claude.json', path: join(cwd, '.claude.json') })
 
     for (const name of configDirs) {
-        candidates.push({ label: `user:${name}`, path: join(configDir, name) })
+        if (name !== 'plugins') candidates.push({ label: `user:${name}`, path: join(configDir, name) })
         candidates.push({ label: `project:${name}`, path: join(projectClaudeDir, name) })
     }
 
@@ -326,6 +410,7 @@ function resolveConfigFingerprint(entrypoint?: string): string | null {
     for (const candidate of candidates) {
         if (!addPathFingerprint({ hash, label: candidate.label, path: candidate.path, visited })) return null
     }
+    if (!addUserPluginsFingerprint({ hash, pluginsDir: join(configDir, 'plugins'), visited })) return null
 
     return hash.digest('hex')
 }
