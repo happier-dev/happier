@@ -5,6 +5,7 @@ import { resolveSessionSnapshotRequestPurpose } from '@/api/session/sessionSnaps
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionEndAckResponseSchema } from '@happier-dev/protocol/updates';
 
 import type {
@@ -14,6 +15,7 @@ import type {
 
 const DEFAULT_SESSION_END_DELIVERY_CONCURRENCY = 2;
 const MAX_SESSION_END_DELIVERY_CONCURRENCY = 16;
+const sessionEndAckAnswer = answerReader(SessionEndAckResponseSchema);
 
 let activeSessionEndDeliveries = 0;
 const pendingSessionEndDeliverySlots: Array<() => void> = [];
@@ -121,7 +123,7 @@ async function trySocketAckSessionEnd(params: Readonly<{
             event: 'session-end',
             payload: params.payload,
         });
-        const parsed = SessionEndAckResponseSchema.safeParse(raw);
+        const parsed = sessionEndAckAnswer.safeParse(raw);
         return parsed.success && parsed.data.ok === true;
     } catch {
         return false;

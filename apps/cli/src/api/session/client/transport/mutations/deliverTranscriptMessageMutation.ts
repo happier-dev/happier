@@ -25,6 +25,7 @@ import type {
 
 const transcriptObservationAnswer = answerReader(SessionTranscriptObservationAckV1Schema);
 const transcriptObservationBatchAnswer = answerReader(SessionTranscriptObservationBatchAckV1Schema);
+const messageAckAnswer = answerReader(MessageAckResponseSchema);
 
 export type TranscriptMessageMutationDeliveryResult =
     | Readonly<{ delivered: true; path: 'socket'; ack?: TranscriptMessageMutationDeliveryAck }>
@@ -178,7 +179,7 @@ async function tryReleasedServerV021TranscriptMutation(params: Readonly<{
                 ...(params.mutation.messageRole ? { messageRole: params.mutation.messageRole } : {}),
             },
         }));
-        const parsed = MessageAckResponseSchema.safeParse(raw);
+        const parsed = messageAckAnswer.safeParse(raw);
         if (!parsed.success || parsed.data.ok !== true) return { status: 'failed' };
         if (parsed.data.localId !== params.mutation.localId) return { status: 'failed' };
         return {

@@ -7,6 +7,8 @@ import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataVersionConflic
 import type { PatchSessionMetadataEnvelopeTupleResult } from '@/session/transport/http/sessionsHttp';
 
 const sessionRuntimeActivitySnapshotAnswer = answerReader(SessionRuntimeActivitySnapshotAckSchema);
+const sessionMetadataTuplePatchSuccessAnswer = answerReader(SessionMetadataTuplePatchSuccessV1Schema);
+const sessionMetadataVersionConflictAnswer = answerReader(SessionMetadataVersionConflictV1Schema);
 
 type AckableSocket = {
     emitWithAck(event: string, ...args: unknown[]): Promise<unknown>;
@@ -56,7 +58,7 @@ export async function commitSessionMetadataTupleOnSocketWithAck(opts: {
         signal: opts.signal,
         payload: { sid: opts.sessionId, patch: opts.patch },
     });
-    const committed = SessionMetadataTuplePatchSuccessV1Schema.safeParse(answer);
+    const committed = sessionMetadataTuplePatchSuccessAnswer.safeParse(answer);
     if (committed.success) {
         return {
             success: true,
@@ -65,7 +67,7 @@ export async function commitSessionMetadataTupleOnSocketWithAck(opts: {
             ...(committed.data.agentState ? { agentState: { version: committed.data.agentState.version } } : {}),
         };
     }
-    const conflict = SessionMetadataVersionConflictV1Schema.safeParse(answer);
+    const conflict = sessionMetadataVersionConflictAnswer.safeParse(answer);
     if (conflict.success) {
         return {
             success: false,

@@ -24,7 +24,7 @@ describe('Machine capability publication lifetime', () => {
 
     await vi.advanceTimersByTimeAsync(resolveSessionControlSocketAckTimeoutMs() + 1);
     expect(settled).toBe(false);
-    acknowledge({ v: 1, result: 'error', code: 'internal_error' });
+    acknowledge({ v: 1, result: 'error', code: 'internal_error', zzNewField: true });
     expect(await result).toMatchObject({ message: expect.stringContaining('internal_error') });
     socket.disconnect();
   });

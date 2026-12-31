@@ -406,6 +406,13 @@ const sessionMessageAnswer = answerReader(SessionMessageV1Schema);
 const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 const sessionPublisherAuthorityAnswer = answerReader(SessionPublisherAuthorityCheckAckSchema);
 const sessionRuntimeActivityCloseAnswer = answerReader(SessionRuntimeActivityCloseAckSchema);
+const sessionMessageReplySourceTurnReleaseAnswer = answerReader(SessionMessageReplySourceTurnReleaseResultV1Schema);
+const sessionMessageReplyMutationAnswer = answerReader(SessionMessageReplyMutationResultV1Schema);
+const sessionFollowObservePendingAnswer = answerReader(SessionFollowObservePendingResponseV1Schema);
+const sessionFollowAcknowledgeAnswer = answerReader(SessionFollowAcknowledgeResponseV1Schema);
+const accountVoiceFollowObservePendingAnswer = answerReader(AccountVoiceFollowObservePendingResponseV1Schema);
+const accountVoiceFollowAcknowledgeAnswer = answerReader(AccountVoiceFollowAcknowledgeResponseV1Schema);
+const discussionAgentPublisherAnswer = answerReader(DiscussionAgentPublisherResponseV1Schema);
 
 const SESSION_CLIENT_TOOL_CALL_CACHE_MAX_ENTRIES = 1_000;
 const SESSION_CLIENT_TRANSCRIPT_OBSERVATION_LOCAL_ID_MAX_ENTRIES = 1_000;
@@ -6738,7 +6745,7 @@ export class ApiSessionClient extends EventEmitter {
             signal,
             payload: SessionMessageReplySourceTurnReleaseV1Schema.parse({ ...input, v: 1, sessionId: this.sessionId }),
         });
-        return SessionMessageReplySourceTurnReleaseResultV1Schema.parse(raw);
+        return sessionMessageReplySourceTurnReleaseAnswer.parse(raw);
     }
 
     /** Mutate only the original input through this authenticated Session publisher. */
@@ -6762,7 +6769,7 @@ export class ApiSessionClient extends EventEmitter {
             signal,
             payload: SessionMessageReplyMutationV1Schema.parse({ ...input, v: 1, sessionId: this.sessionId }),
         });
-        return SessionMessageReplyMutationResultV1Schema.parse(raw);
+        return sessionMessageReplyMutationAnswer.parse(raw);
     }
 
     /** Observe content-free Follow progress for this authenticated destination Session. */
@@ -6801,7 +6808,7 @@ export class ApiSessionClient extends EventEmitter {
                 signal,
                 payload,
             });
-            return SessionFollowObservePendingResponseV1Schema.parse(raw);
+            return sessionFollowObservePendingAnswer.parse(raw);
         };
         let response = await observe(request);
         if (!request.wakeAdmission || !response.ok) return response;
@@ -6858,7 +6865,7 @@ export class ApiSessionClient extends EventEmitter {
             signal: this.socketAckAbortController.signal,
             payload: request,
         });
-        return SessionFollowAcknowledgeResponseV1Schema.parse(raw);
+        return sessionFollowAcknowledgeAnswer.parse(raw);
     }
 
     /** Observe Account Follow sources selected for this bound Voice Session. */
@@ -6877,7 +6884,7 @@ export class ApiSessionClient extends EventEmitter {
                 : this.socketAckAbortController.signal,
             payload: request,
         });
-        return AccountVoiceFollowObservePendingResponseV1Schema.parse(raw);
+        return accountVoiceFollowObservePendingAnswer.parse(raw);
     }
 
     /** Advance one Account Voice frontier after the exact provider input is accepted. */
@@ -6894,7 +6901,7 @@ export class ApiSessionClient extends EventEmitter {
             signal: this.socketAckAbortController.signal,
             payload: request,
         });
-        return AccountVoiceFollowAcknowledgeResponseV1Schema.parse(raw);
+        return accountVoiceFollowAcknowledgeAnswer.parse(raw);
     }
 
     /**
@@ -6922,7 +6929,7 @@ export class ApiSessionClient extends EventEmitter {
                 : this.socketAckAbortController.signal,
         });
         options?.signal?.throwIfAborted();
-        return DiscussionAgentPublisherResponseV1Schema.parse(raw);
+        return discussionAgentPublisherAnswer.parse(raw);
     }
 
     private async closeRegisteredRuntimeActivityPublisher(): Promise<void> {

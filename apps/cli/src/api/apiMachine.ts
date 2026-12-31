@@ -527,6 +527,13 @@ const sessionReplyPendingUpdate = answerReader(SessionMessageReplyPendingHintV1S
 const restrictedSessionBirthUpdate = answerReader(RestrictedSessionBirthPublishedSchema);
 const sessionFollowReceiverWakeUpdate = answerReader(SessionFollowReceiverWakeV1Schema);
 const pluginWebhookHeartbeatReceiptUpdate = answerReader(PluginWebhookHeartbeatReceiptEphemeralV1Schema);
+const sessionMessageReplyMutationAnswer = answerReader(SessionMessageReplyMutationResultV1Schema);
+const teamCredentialExternalProviderOperationRetireAnswer = answerReader(TeamCredentialExternalProviderOperationRetireResponseV1Schema);
+const discussionAgentApprovedReplayAnswer = answerReader(DiscussionAgentApprovedReplayResponseV1Schema);
+const timedPendingResetStartsReadAnswer = answerReader(TimedPendingResetStartsReadResponseV1Schema);
+const pendingResetStartReleaseAnswer = answerReader(PendingResetStartReleaseResponseV1Schema);
+const sessionServerStartIngressAnswer = answerReader(SessionServerStartIngressResponseV1Schema);
+const machinePoolPressureWatchAnswer = answerReader(MachinePoolPressureWatchV1Schema);
 export { createActionOperationSnapshotPublisher, emitActionOperationSnapshotV1 } from './machine/actionOperationSnapshotPublisher';
 
 export type AccountSettingsVersionHintSource = 'changes' | 'cursor-gone' | 'page-limit';
@@ -1934,7 +1941,7 @@ export class ApiMachineClient {
                                 const payload = SessionMessageReplyMachineMutationV1Schema.parse({ v: 1, machineId: this.machine.id,
                                     requestSessionId: request.requestSessionId, requestLocalId: request.requestLocalId,
                                     operation: { kind: 'returned', returnedInputLocalId: request.returnedInputLocalId } });
-                                return SessionMessageReplyMutationResultV1Schema.parse(await emitSocketWithAck({ socket,
+                                return sessionMessageReplyMutationAnswer.parse(await emitSocketWithAck({ socket,
                                     event: SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, payload, signal: active.controller.signal }));
                             },
                         }));
@@ -5720,7 +5727,7 @@ export class ApiMachineClient {
         const request = TeamCredentialExternalProviderOperationRetireV1Schema.parse({ v: 1, ...input });
         const response = await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
             .emitWithAck(TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, request);
-        const result = TeamCredentialExternalProviderOperationRetireResponseV1Schema.parse(response);
+        const result = teamCredentialExternalProviderOperationRetireAnswer.parse(response);
         if (!result.ok) throw new Error('Broker operation retirement was not authorized.');
     }
 
@@ -6755,7 +6762,7 @@ export class ApiMachineClient {
         if (!request.success) return { v: 1 as const, ok: false as const, error: 'discussion_machine_publication_invalid' as const };
         const raw = await emitSocketWithAck({ socket, event: DISCUSSION_AGENT_POST_EVENT_V1,
             payload: request.data, timeoutMs: null, ...(options?.signal ? { signal: options.signal } : {}) });
-        const result = DiscussionAgentApprovedReplayResponseV1Schema.parse(raw);
+        const result = discussionAgentApprovedReplayAnswer.parse(raw);
         if (!result.ok && result.error === 'outcome_unknown') {
             // The canonical Action owner records uncertainty; it must not be
             // converted into a no-effect refusal or left awaiting a lost ACK.
@@ -6826,7 +6833,7 @@ export class ApiMachineClient {
     async readTimedPendingResetStarts(sessionId?: string): Promise<TimedPendingResetStartV1[]> {
         if (!this.socket) throw new Error('Machine socket is not connected');
         const payload = TimedPendingResetStartsReadRequestV1Schema.parse({ v: 1, ...(sessionId ? { sessionId } : {}) });
-        const response = TimedPendingResetStartsReadResponseV1Schema.parse(await emitSocketWithAck({
+        const response = timedPendingResetStartsReadAnswer.parse(await emitSocketWithAck({
             socket: this.socket, event: SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, payload,
         }));
         if (!response.ok) throw Object.assign(new Error(response.reason), { code: response.reason });
@@ -6836,7 +6843,7 @@ export class ApiMachineClient {
     async releasePendingResetStart(request: Readonly<{ sessionId: string; localId: string; reset: PendingResetStartBindingV1 }> | TimedPendingResetStartV1): Promise<void> {
         if (!this.socket) throw new Error('Machine socket is not connected');
         const payload = PendingResetStartReleaseRequestV1Schema.parse({ v: 1, ...request });
-        const response = PendingResetStartReleaseResponseV1Schema.parse(await emitSocketWithAck({
+        const response = pendingResetStartReleaseAnswer.parse(await emitSocketWithAck({
             socket: this.socket, event: SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, payload,
         }));
         if (!response.ok) throw Object.assign(new Error(response.reason), { code: response.reason });
@@ -6920,7 +6927,7 @@ export class ApiMachineClient {
                 payload: payload.data,
                 ...(options?.signal ? { signal: options.signal } : {}),
             });
-            const response = SessionServerStartIngressResponseV1Schema.safeParse(raw);
+            const response = sessionServerStartIngressAnswer.safeParse(raw);
             if (!response.success) {
                 // The server may have already submitted the effect, so only the
                 // canonical creation key can resolve a malformed acknowledgement.
@@ -8261,7 +8268,7 @@ export class ApiMachineClient {
         socket.on(MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, (message, ack) => {
             if (!this.isActiveTransportGeneration(transportGeneration) || socket !== this.socket
                 || typeof ack !== 'function') return;
-            const parsed = MachinePoolPressureWatchV1Schema.safeParse(message);
+            const parsed = machinePoolPressureWatchAnswer.safeParse(message);
             if (!parsed.success) { ack(null); return; }
             const { reportRoom, ...policy } = parsed.data;
             const key = machinePoolPressurePolicyKeyV1(policy);

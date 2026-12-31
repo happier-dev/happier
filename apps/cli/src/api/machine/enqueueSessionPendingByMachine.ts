@@ -6,12 +6,16 @@ import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2, SessionPendi
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingMachineAdmissionRequestV1Schema, SessionPendingEnqueueByMachineResponseV1Schema, type SessionPendingMachineAdmissionRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
 import type { Socket } from 'socket.io-client';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { emitSocketWithAck, SocketAckAbortError, SocketAckError } from '@/session/transport/shared/socketAck';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 
 import type { DaemonToServerEvents, ServerToDaemonEvents } from './socketTypes';
+
+const sessionPendingExecutionRunEnqueueByMachineAnswer = answerReader(SessionPendingExecutionRunEnqueueByMachineResponseV2Schema);
+const sessionPendingEnqueueByMachineAnswer = answerReader(SessionPendingEnqueueByMachineResponseV1Schema);
 
 export type MachinePendingEnqueueRequest =
   | SessionPendingMachineAdmissionRequestV1
@@ -106,8 +110,8 @@ export async function enqueueSessionPendingByMachineOnSocket(input: Readonly<{
         ...(options?.signal ? { signal: options.signal } : {}),
       });
     const parsed = payload.v === 2
-      ? SessionPendingExecutionRunEnqueueByMachineResponseV2Schema.safeParse(raw)
-      : SessionPendingEnqueueByMachineResponseV1Schema.safeParse(raw);
+      ? sessionPendingExecutionRunEnqueueByMachineAnswer.safeParse(raw)
+      : sessionPendingEnqueueByMachineAnswer.safeParse(raw);
     return parsed.success
       ? parsed.data.result
       : {
