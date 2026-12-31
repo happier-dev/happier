@@ -7,6 +7,8 @@ import { readUsageCoachReviewFacts } from '@happier-dev/protocol/usage/coach/coa
 import { ReachRulesChangeV1Schema } from '@happier-dev/protocol/reach/reachRulesChangeV1';
 import { USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
+import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { PROJECT_SETUP_VARIABLE_INHERITANCE_NOTICE_V1 } from '@happier-dev/protocol/projects/projectSetupSetV1';
 import { CurrentUiContextCommandInvokeOutputSchema, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isVoiceDictationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
@@ -681,9 +683,13 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const savedStartSummary = spawnCredentialSuffix ? readRecord(input.preview).summary : undefined;
     const carriedSummary = input.authoredSummary?.trim()
         || (typeof savedStartSummary === 'string' ? savedStartSummary.trim() : undefined);
-    // Older signed Start previews carry these same typed facts in their sentence.
-    const authoredSummary = spawnCredentialSuffix && carriedSummary?.endsWith(spawnCredentialSuffix)
-        ? carriedSummary.slice(0, -spawnCredentialSuffix.length) : carriedSummary;
+    const projectVariableNotice = `\n\n${PROJECT_SETUP_VARIABLE_INHERITANCE_NOTICE_V1}`;
+    const restoresProjectVariables = spec.id === PROJECT_SETUP_SET_ACTION_ID_V1
+        && readCarriedApprovalSummary(input.preview)?.endsWith(projectVariableNotice);
+    // Older signed Start previews carry the same credential facts in their sentence.
+    const carriedSuffix = restoresProjectVariables ? projectVariableNotice : spawnCredentialSuffix;
+    const authoredSummary = carriedSuffix && carriedSummary?.endsWith(carriedSuffix)
+        ? carriedSummary.slice(0, -carriedSuffix.length) : carriedSummary;
     // An Action's declared description tells an agent how to call it; it is never the person's review copy,
     // even when a receiver carries it as its summary. The person reads `approvalPresentation.summary` and facts.
     const legacySettingsInstructions = usesPhrase && Object.hasOwn(SettingsDeclarationActionInputSchemasV1, spec.id)
@@ -820,6 +826,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         confirmLabel: usageConsentTitle ?? confirmLabel,
         title,
         summary: [governanceSummary ?? acquireLine ?? visibleSummary,
+            restoresProjectVariables ? t('actionConfirmations.restoreProjectVariableInheritance') : null,
             input.kind === 'confirmation' && spec.id === FRIENDS_REMOVE_ACTION_ID_V1 ? t('friends.directSharesStay') : null,
             disclosure,
             // Each subject reads as one paragraph: what is shared, what the Team loses, what keeps running.

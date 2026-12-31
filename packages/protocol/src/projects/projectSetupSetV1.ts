@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { QualifiedProjectKeyV1Schema, WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
+import { EnvVarRequirementSchema } from '../profiles/environmentVariables.js';
 import { ProjectManifestV1Schema } from '../workspaces/projectSetup/projectManifestV1.js';
 import { ProjectEffectiveDefinitionV1Schema, resolveProjectDefinitionV1 } from '../workspaces/projectSetup/projectDefinitionCompositionV1.js';
 import { ProjectAccountOrganizationActionViewV1Schema, ProjectAccountOrganizationV1Schema, ProjectAccountRowExpectedRevisionV1Schema, projectProjectAccountOrganizationActionViewV1 } from './projectAccountRowsV1.js';
@@ -25,12 +26,17 @@ export const ProjectSetupSetInputV1Schema = lazyZodSchema(() => z.strictObject({
       expectedSelection: z.optional(ProjectSetupSelectionV1Schema) }),
     z.strictObject({ kind: z.literal('detach') }),
     z.strictObject({ kind: z.literal('personal'), setupOverrides: z.nullable(ProjectManifestV1Schema) }),
+    z.strictObject({ kind: z.literal('addVariableNames'),
+      names: z.array(EnvVarRequirementSchema.shape.name).check(z.minLength(1)) }),
   ]),
 }));
 export type ProjectSetupSetInputV1 = z.infer<typeof ProjectSetupSetInputV1Schema>;
+export const PROJECT_SETUP_VARIABLE_INHERITANCE_NOTICE_V1 = "If the Project has other keys, they will be used again.";
 export const ProjectSetupSetOutputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), row: ProjectAccountOrganizationActionViewV1Schema,
     revision: z.number().check(z.int(), z.nonnegative()), effectiveDefinition: ProjectEffectiveDefinitionV1Schema }),
+  z.strictObject({ ok: z.literal(true), revision: z.number().check(z.int(), z.nonnegative()),
+    addedNames: z.array(EnvVarRequirementSchema.shape.name), alreadyPresentNames: z.array(EnvVarRequirementSchema.shape.name) }),
   z.strictObject({ ok: z.literal(true), row: ProjectAccountOrganizationActionViewV1Schema,
     revision: z.number().check(z.int(), z.nonnegative()), effectiveDefinition: z.null(),
     compositionUnavailable: z.strictObject({
@@ -93,8 +99,12 @@ export async function setProjectSetupV1(deps: ProjectSetupSetOwnerDepsV1, input:
     return result.result;
   };
   const execute = async (actionId: ActionId, request: unknown) => unwrap(await deps.execute(actionId, request));
+  const { intent } = input;
+  const needsRepositoryDefinition = intent.kind === 'accept' || intent.kind === 'addVariableNames';
   let composition: Omit<Extract<ProjectSetupSetOutputV1, { ok: true; effectiveDefinition: null }>, 'ok' | 'row' | 'revision'>
-    | { effectiveDefinition: z.infer<typeof ProjectEffectiveDefinitionV1Schema> } | undefined;
+    | Omit<Extract<ProjectSetupSetOutputV1, { ok: true; effectiveDefinition: z.infer<typeof ProjectEffectiveDefinitionV1Schema> }>, 'ok' | 'row' | 'revision'>
+    | undefined;
+  let addedVariables: Pick<Extract<ProjectSetupSetOutputV1, { addedNames: string[] }>, 'addedNames' | 'alreadyPresentNames'> | undefined;
   try {
     const result = await deps.mutateOrganization({ ...input.projectRef, expectedRevision: input.expectedRevision,
       signal: options?.signal, mutate: async organization => {
@@ -104,39 +114,59 @@ export async function setProjectSetupV1(deps: ProjectSetupSetOwnerDepsV1, input:
         if (accepted.kind === 'unavailable') return fail(accepted.code);
         const { kind: _kind, ...before } = accepted;
         const content = { ...before };
-        if (input.intent.kind === 'accept') {
+        if (intent.kind === 'accept') {
           const source = ProjectSourcesReadOutputV1Schema.parse(await execute('projects.sources.read', {
-            serverId: input.projectRef.serverId, sourceId: input.intent.sourceId }));
+            serverId: input.projectRef.serverId, sourceId: intent.sourceId }));
           if (!source.ok) throw Object.assign(new Error(source.error), source, { code: source.error });
           const publication = await readPublishedProjectSetupV1({ source: source.source,
             readArtifact: async (artifactId, projectSourceId) => ArtifactActionOutputSchemasV1['artifact.get'].parse(
               await execute('artifact.get', { artifactId, projectSourceId })).artifact });
           const selection = projectSetupSelectionV1(publication);
-          const expected = input.intent.expectedSelection;
+          const expected = intent.expectedSelection;
           if (expected && (expected.sourceId !== selection.sourceId || expected.digest !== selection.digest
             || expected.contentRevision.headerVersion !== selection.contentRevision.headerVersion
             || expected.contentRevision.bodyVersion !== selection.contentRevision.bodyVersion)) return fail('project_setup_effect_changed');
           const { publishedBy: _publishedBy, publishedAt: _publishedAt, ...acceptedPublication } = publication;
           content.acceptedSharedSetup = acceptedPublication;
-        } else if (input.intent.kind === 'detach') delete content.acceptedSharedSetup;
-        else if (input.intent.setupOverrides === null) delete content.setupOverrides;
-        else content.setupOverrides = input.intent.setupOverrides;
+        } else if (intent.kind === 'detach') delete content.acceptedSharedSetup;
+        else if (intent.kind === 'personal') {
+          if (intent.setupOverrides === null) delete content.setupOverrides;
+          else content.setupOverrides = intent.setupOverrides;
+        }
         const inspected = await deps.execute(PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1.inspect, {
           workspace: input.workspace, read: { kind: 'editor', target: 'repository' } });
         options?.signal?.throwIfAborted();
-        if (!inspected.ok && input.intent.kind !== 'accept' && inspected.errorCode !== 'cancelled') {
+        if (!inspected.ok && !needsRepositoryDefinition && inspected.errorCode !== 'cancelled') {
           composition = { effectiveDefinition: null, compositionUnavailable: {
             code: inspected.errorCode, ...(inspected.failureCause ? { failureCause: inspected.failureCause } : {}),
           } };
         } else {
           const { definition } = ProjectDefinitionInspectOutputSchema.parse(unwrap(inspected));
           if (definition.document?.status === 'invalid') {
-            if (input.intent.kind === 'accept') return fail('invalid_manifest');
+            if (needsRepositoryDefinition) return fail('invalid_manifest');
             composition = { effectiveDefinition: null, compositionUnavailable: { code: 'invalid_manifest' } };
           } else {
-            composition = { effectiveDefinition: resolveProjectDefinitionV1({
-              repositoryManifest: definition.document?.manifest ?? null, ...content,
-            }) };
+            const repositoryManifest = definition.document?.manifest ?? null;
+            if (intent.kind === 'addVariableNames') {
+              const { environmentVariables = [], ...otherOverrides } = content.setupOverrides ?? { version: 1 as const };
+              const privateNames = new Set(environmentVariables.map(requirement => requirement.name));
+              const requested = [...new Set(intent.names)];
+              const alreadyPresentNames = requested.filter(name => privateNames.has(name));
+              const addedNames = requested.filter(name => !privateNames.has(name));
+              addedVariables = { addedNames, alreadyPresentNames };
+              if (addedNames.length > 0) {
+                const inherited = resolveProjectDefinitionV1({ repositoryManifest, ...content, setupOverrides: otherOverrides });
+                const inheritedByName = new Map(inherited.effectiveManifest?.environmentVariables?.map(requirement =>
+                  [requirement.name, requirement]));
+                content.setupOverrides = {
+                  ...otherOverrides,
+                  environmentVariables: [...environmentVariables, ...addedNames.map(name =>
+                    inheritedByName.get(name) ?? { name, kind: 'secret' as const, required: false })],
+                };
+              }
+            }
+            const effectiveDefinition = resolveProjectDefinitionV1({ repositoryManifest, ...content });
+            if (intent.kind !== 'addVariableNames') composition = { effectiveDefinition };
           }
         }
         // Equality belongs to the producer: unchanged refreshes create no detail or row write.
@@ -159,6 +189,7 @@ export async function setProjectSetupV1(deps: ProjectSetupSetOwnerDepsV1, input:
       } });
     if (result.status === 'conflict') return { ok: false, errorCode: 'project_setup_conflict',
       currentRevision: result.revision < 0 ? 'absent' : result.revision };
+    if (addedVariables) return { ok: true, revision: result.revision, ...addedVariables };
     if (!composition) return fail('project_setup_review_unavailable');
     return { ok: true, row: projectProjectAccountOrganizationActionViewV1(result.value), revision: result.revision, ...composition };
   } catch (error) {

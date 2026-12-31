@@ -3571,6 +3571,7 @@ const Domain_actionConfirmationTranslations = (() => {
 type ActionConfirmationTranslations = Shared_actionConfirmationTranslations.ActionConfirmationTranslations;
 
 const actionConfirmationTranslations = { 'zh-Hant': {
+    restoreProjectVariableInheritance: '如果此專案還有其他金鑰，將重新使用這些金鑰。',
         governance: {
             status: {
                 pending: ({ change }) => `此請求將${change}。`,

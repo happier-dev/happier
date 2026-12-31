@@ -1,6 +1,7 @@
 
 
 export type ActionConfirmationTranslations = Readonly<{
+    restoreProjectVariableInheritance: string;
     governance: Readonly<{
         status: Readonly<Record<'pending' | 'completed' | 'notApplied' | 'failed' | 'unknown', (params: Readonly<{ change: string }>) => string>>;
         change: Readonly<Record<'teamPolicy' | 'homeSettings' | 'homeSettingsDiscard' | 'teamArchive' | 'nativeCredentialDelivery'
@@ -51,6 +52,7 @@ export type ActionConfirmationTranslations = Readonly<{
 
 
 export const actionConfirmationTranslationsEnglish = { en: {
+    restoreProjectVariableInheritance: "If the Project has other keys, they will be used again.",
         governance: {
             status: {
                 pending: ({ change }) => `This will ${change}.`,

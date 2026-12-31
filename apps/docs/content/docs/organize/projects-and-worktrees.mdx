@@ -259,6 +259,14 @@ requirements keep their classification, including requirements inherited from
 shared setup. Import into your personal setup draft keeps these declarations
 private; saving that draft does not change the repository or shared publication.
 
+An Agent can ask to add variable names to **Just for you**. Approving the request
+adds the declarations for all your checkouts and preserves your other private
+setup. A name already declared in the reviewed checkout's repository or Shared
+setup keeps its kind and requirement status when copied. A new name defaults
+to an optional secret. You choose the secret separately. If you previously
+cleared the private list, the approval says, “If the Project has other keys,
+they will be used again.”
+
 At launch, the selected checkout's `.env`, `.env.development`, `.env.local` and
 `.env.development.local` supply private defaults in that order. Deliberate
 Project, Profile and launch choices take precedence. A declared secret uses your

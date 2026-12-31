@@ -953,6 +953,17 @@ effective definition, target-produced readiness and lifecycle review. Use
 or save personal overrides. Content acceptance preserves the private accepted
 copy independently of later Source access and never grants execution consent.
 
+To append declarations to **Just for you**, use
+`intent: { kind: 'addVariableNames', names: ['BUILD_KEY'] }` with the reviewed
+Project, checkout and organization revision. Supply variable names only. Every
+request asks for approval. The Action preserves existing private entries and
+returns the organization revision with `addedNames` and `alreadyPresentNames`.
+It copies a matching inherited declaration from the reviewed checkout with its
+kind and requirement status intact. Other new declarations are optional secrets.
+Choose the corresponding secrets separately in Project setup. If you previously
+cleared the private list, the approval says, “If the Project has other keys,
+they will be used again.”
+
 `projects.prepare` owns execution consent. A human's **This time** or **Until it
 changes** choice resumes the retained preparation operation with its reviewed
 effect digest; an automation or plugin cannot self-grant remembered Trust. The

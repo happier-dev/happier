@@ -413,17 +413,21 @@ export function createProjectAccountRowsSync(options: (Readonly<{
         assertAcknowledgement(request, result);
         return { status: 'updated' as const, revision: result.rows[0]!.revision };
     }
+    async function readOrganizationRow(project: Readonly<{ serverId: string; projectKey: string }>, signal?: AbortSignal) {
+        const key = { kind: 'project-organization' as const, serverId: project.serverId, projectKey: project.projectKey };
+        const row = await readSelectedRow(key, signal);
+        const payload = row?.payload;
+        return { key, row, organization: payload && isOrganizationPayload(payload) ? payload.value : {} };
+    }
+
     /** Functional intents use the fresh row; explicit caller revisions never retry a stale decision. */
     async function mutateOrganizationAtRevision(input: Readonly<{
         serverId: string; projectKey: string; expectedRevision?: number | 'absent'; signal?: AbortSignal;
         mutate(value: ProjectAccountOrganizationV1): ProjectAccountOrganizationV1 | Promise<ProjectAccountOrganizationV1>;
     }>) {
-        const key = { kind: 'project-organization' as const, serverId: input.serverId, projectKey: input.projectKey };
-        const previous = await readSelectedRow(key, input.signal);
+        const { key, row: previous, organization: before } = await readOrganizationRow(input, input.signal);
         const observed = previous?.revision ?? 'absent';
         if (input.expectedRevision !== undefined && observed !== input.expectedRevision) return { status: 'conflict' as const, revision: observed === 'absent' ? -1 : observed };
-        const payload = previous?.payload;
-        const before = payload && isOrganizationPayload(payload) ? payload.value : {};
         const value = ProjectAccountOrganizationV1Schema.parse(await input.mutate(before));
         assertCurrent(); input.signal?.throwIfAborted();
         if (previous?.payload && areAccountSettingsJsonValuesEqual(before, value)) {
@@ -695,6 +699,10 @@ export function createProjectAccountRowsSync(options: (Readonly<{
             recordWorkspaceFacts(address, { repositoryIdentity }, signal),
         recordWorkspaceRepositoryObservation: (address: WorkspaceAddressV1, repositoryObservation: ProjectRepositoryObservationV1, signal?: AbortSignal) =>
             recordWorkspaceFacts(address, { repositoryObservation }, signal),
+        readOrganization: async (project: Readonly<{ serverId: string; projectKey: string }>, signal?: AbortSignal) => {
+            const { row, organization } = await readOrganizationRow(project, signal);
+            return { revision: row?.revision ?? -1, organization };
+        },
         mutateOrganizationAtRevision,
         setEnvironmentPinned,
         refreshRecency: (reader?: typeof options.readRecency) => {

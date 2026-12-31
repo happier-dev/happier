@@ -18,9 +18,29 @@ vi.mock('node:fs', async (importOriginal) => {
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 
-import './approvalPrompt';
+import { describeActionSummaryPrompt } from './approvalPrompt';
 import { createCliActionApprovalPresenter } from './createCliActionApprovalPresenter';
 import { printActionCliSuccessWarning } from './commandPresentation';
+
+it('puts Project variable names in the CLI approval question', async () => {
+  const prompt = await describeActionSummaryPrompt('projects.setup.set', () => ({
+    projectRef: { serverId: 'home', projectKey: 'project' },
+    workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'checkout', rootPath: '/repo' },
+    expectedRevision: 'absent',
+    intent: { kind: 'addVariableNames', names: ['BUILD_KEY', 'DEPLOY_TOKEN'] },
+  }), 'Approve this Action?');
+  expect(prompt).toContain('BUILD_KEY, DEPLOY_TOKEN');
+  expect(prompt).not.toContain('addVariableNames');
+});
+
+it('reports names already present alongside the successful setup result', async () => {
+  const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+  await printActionCliSuccessWarning('projects.setup.set', {
+    ok: true, revision: 1, addedNames: [],
+    alreadyPresentNames: ['BUILD_KEY'],
+  });
+  expect(stderr).toHaveBeenCalledWith(expect.stringContaining('BUILD_KEY'));
+});
 
 const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
 const stderrTty = Object.getOwnPropertyDescriptor(process.stderr, 'isTTY');
@@ -46,6 +66,39 @@ afterEach(() => {
 });
 
 describe('CLI Action approval presenter', () => {
+  it('shows the reviewed Project inheritance consequence before accepting a terminal answer', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const output = Object.assign(new PassThrough(), { isTTY: true });
+    installInteractiveTerminal(input, output);
+    const controller = new AbortController();
+    const decide = vi.fn(async () => ({ ok: true as const, result: {} }));
+    const present = createCliActionApprovalPresenter({
+      actionId: 'projects.setup.set', json: false, envelopeKind: 'actions_invoke', approve: true,
+    });
+    let written = '';
+    try {
+      const prompted = new Promise<'prompt'>(resolve => output.on('data', (chunk: Buffer) => {
+        written += chunk.toString();
+        if (written.includes('[y/N]')) resolve('prompt');
+      }));
+      const pending = present('approval_setup', controller.signal, decide, async () => ({
+        summary: "BUILD_KEY.\n\nIf the Project has other keys, they will be used again.",
+        actionArgs: { intent: { kind: 'addVariableNames', names: ['BUILD_KEY'] } },
+      }));
+      expect(await Promise.race([prompted, Promise.resolve(pending).then(() => 'settled')])).toBe('prompt');
+      expect(stripVTControlCharacters(written)).toContain("If the Project has other keys, they will be used again.");
+      expect(written).toContain('BUILD_KEY');
+      expect(decide).not.toHaveBeenCalled();
+      input.write('y\r');
+      await expect(pending).resolves.toMatchObject({ ok: true });
+      expect(decide).toHaveBeenCalledExactlyOnceWith('approve');
+    } finally {
+      controller.abort();
+      input.destroy();
+      output.destroy();
+    }
+  });
+
   const workflowReview = {
     actionId: 'workflow.run.start' as const,
     input: { runId: 'the-reviewed-run' },

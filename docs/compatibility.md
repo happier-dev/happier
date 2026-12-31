@@ -21400,6 +21400,15 @@ Source-selected `artifact.get` adds the exact
 requiring matching development components; no released skew fallback, alternate
 trust store or migration is introduced.
 
+The unreleased `addVariableNames` intent needs matching Action readers.
+Earlier App and CLI schemas refuse the unknown discriminator. When a new
+caller reaches an older checkout receiver, its refusal of the reviewed
+request propagates and leaves setup unchanged. The writer needs the repository
+inspection to preserve inherited declarations. A successful add returns only
+`ok`, `revision`, `addedNames` and `alreadyPresentNames`. Prior intents retain
+their existing response shapes.
+The organization revision and accepted setup artifact formats stay the same.
+
 The unreleased `projects.organization.update` Action also accepts
 `sessionDefaults: { expectedRevision, defaults }` as a standalone edit. The
 personal defaults keep their own Account row revision and accept `null` to

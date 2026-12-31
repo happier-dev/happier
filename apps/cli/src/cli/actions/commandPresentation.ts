@@ -121,8 +121,14 @@ async function loadProjectSetupPresentation(): Promise<ActionCliPresentation> {
   return {
     describeSuccessWarning: (payload) => {
       const { data } = ProjectSetupSetOutputV1Schema.safeParse(payload);
-      const reason = data?.ok && data.effectiveDefinition === null ? data.compositionUnavailable : undefined;
-      if (!reason) return null;
+      if (!data?.ok) return null;
+      if ('addedNames' in data) {
+        return data.alreadyPresentNames.length
+          ? `Already in private Project setup: ${data.alreadyPresentNames.join(', ')}`
+          : null;
+      }
+      if (data.effectiveDefinition !== null) return null;
+      const reason = data.compositionUnavailable;
       return reason.code === 'invalid_manifest'
         ? 'Combined Project setup is unavailable. The repository Project file needs fixing.'
         : `Combined Project setup is unavailable. The repository Project file could not be read (${reason.failureCause?.errorCode ?? reason.code}).`;

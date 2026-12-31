@@ -2,11 +2,13 @@ import * as machineTransport from '@/session/transport/rpc/machineRpc';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import axios from 'axios';
+import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { computeWorkspaceSyncPolicyDigest, createActionExecutor } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, computeWorkspaceSyncPolicyDigest, createActionExecutor, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareApprovalRequest } from '@happier-dev/protocol/actions/executor/approvalPreparation';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -22,6 +24,8 @@ import { ArtifactActionInputSchemasV1, type ArtifactDocumentV1Schema } from '@ha
 import type { z } from 'zod/mini';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, projectSetupSelectionV1, projectSharedSetupDigestV1,
   readAcceptedProjectSetupV1 } from '@happier-dev/protocol/projects/projectSetupV1';
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createProjectDefinitionAction } from '@/rpc/handlers/projectDefinitions';
 import { printActionCliSuccessWarning } from '@/cli/actions/commandPresentation';
 import { createCliActionDeps } from './createCliActionDeps';
@@ -468,6 +472,87 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain('foreign-credential');
     expect(boundary.get).not.toHaveBeenCalled();
     expect(boundary.post).not.toHaveBeenCalled();
+  });
+
+  it('prepares the add question for the Session requester and refuses another Account', async () => {
+    const actionId = PROJECT_SETUP_SET_ACTION_ID_V1;
+    const serverHttpBaseUrl = 'https://home-a.example.test';
+    const requesterToken = 'requester-private-token';
+    const artifactId = '11111111-1111-4111-8111-111111111111';
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-root', binding: {
+      accountId: 'account-b', custodianAccountId: 'account-a', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: 'plain', serverIdentityId: ref.serverId, machineId: ref.machineId, installationId: 'installation-a',
+      actionId, requestId: 'add-names', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'session', sessionId: 'session-a' },
+    } });
+    // The Home supplies the real requester's private organization and protected setup detail.
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === `/v1/artifacts/${artifactId}`) {
+        expect(config?.headers).toHaveProperty(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, authorization.token);
+        return { status: 200, data: { id: artifactId, ownerAccountId: 'account-b', access: 'owner',
+          publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ...revision, seq: 1, createdAt: 1, updatedAt: 1,
+          header: encodePlainArtifactStoredContent({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1 }),
+          body: encodePlainArtifactStoredContent({ body: JSON.stringify({
+            kind: PROJECT_SETUP_ARTIFACT_KIND_V1, setupOverrides: { version: 1, environmentVariables: [] },
+          }) }),
+        } };
+      }
+      expect(config?.headers).toHaveProperty('Authorization', `Bearer ${requesterToken}`);
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, headers: {}, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      expect(url).toBe(`${serverHttpBaseUrl}/v1/account/project-rows/read`);
+      expect(body).toEqual({ key: organizationKey });
+      expect(config?.headers).toHaveProperty(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, authorization.token);
+      return { status: 200, data: { status: 'present', row: { key: organizationKey, revision: 1, content: {
+        t: 'plain', v: { key: organizationKey, value: { setupContent: { artifactId, ...revision } } },
+      } } } };
+    });
+    const admitted = await projectRequesterAccountActionAuthorization({
+      authorization, serverIdentityId: ref.serverId, bootstrap: {
+        credentials: { token: requesterToken, encryption: null }, serverHttpBaseUrl, isCurrent: async () => true,
+        attribution: { accountId: 'account-b', serverId: ref.serverId, machineId: ref.machineId, installationId: 'installation-a' },
+      },
+    });
+    if (!admitted) throw new Error('Requester custody was not admitted');
+    const privateKey = nacl.sign.keyPair().secretKey;
+    const carrier = await projectExternalActionRequesterHttpAuthorization({
+      authorization: admitted, serverId: ref.serverId, serverIdentityId: ref.serverId, serverHttpBaseUrl,
+      target: authorization.binding.target, installationId: 'installation-a', privateKey, rootAdmitted: true,
+    });
+    if (!carrier) throw new Error('Requester HTTP custody was not admitted');
+    const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, mode: 'plain', ctx: null,
+      serverId: ref.serverId, serverIdentityId: ref.serverId, sessionId: 'session-a', serverHttpBaseUrl,
+      externalActionMachineInstallationId: 'installation-a', externalActionMachineRequestPrivateKey: privateKey });
+    const input = {
+      projectRef: { serverId: ref.serverId, projectKey: ref.projectKey },
+      workspace: workspaceAddressFromRefV1(ref), expectedRevision: 1,
+      intent: { kind: 'addVariableNames', names: ['BUILD_KEY', 'SIGNING_KEY'] },
+    };
+    const context = { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'session-a', starterDepth: 0, turnDepth: 0 },
+      serverId: ref.serverId, serverIdentityId: ref.serverId, externalActionTarget: authorization.binding.target,
+      externalActionExecutionAuthorization: carrier } as const;
+    const prepare = (runtimeAccountId: string) => prepareApprovalRequest({
+      deps, actionId, input, actionArgs: input, context: { ...context, runtimeAccountId },
+    });
+    const question = await prepare('account-b');
+    expect(question, JSON.stringify(question)).toMatchObject({
+      preview: { summary: expect.stringContaining('BUILD_KEY, SIGNING_KEY') },
+    });
+    expect(question).toMatchObject({
+      preview: { summary: expect.stringContaining('If the Project has other keys, they will be used again.') },
+    });
+    const requests = get.mock.calls.length + post.mock.calls.length;
+    await expect(prepare('account-c')).resolves.toMatchObject({
+      ok: false, errorCode: 'project_requester_authority_unavailable',
+    });
+    expect(get.mock.calls.length + post.mock.calls.length).toBe(requests);
   });
 
   it('preserves a signed root refusal as partial Machine reboot review evidence', async () => {

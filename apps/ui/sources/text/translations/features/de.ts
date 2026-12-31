@@ -3660,6 +3660,7 @@ const Domain_actionConfirmationTranslations = (() => {
 type ActionConfirmationTranslations = Shared_actionConfirmationTranslations.ActionConfirmationTranslations;
 
 const actionConfirmationTranslations = { de: {
+    restoreProjectVariableInheritance: 'Falls das Projekt weitere Schlüssel hat, werden sie wieder verwendet.',
         governance: {
             status: {
                 pending: ({ change }) => `Diese Anfrage sieht vor, ${change}.`,

@@ -52,10 +52,18 @@ const ProjectOrganizationApprovalHistorySchema = lazyZodSchema(() => z.strictObj
   sessionDefaults: z.optional(ProjectDefaultsApprovalHistorySchema),
 }));
 
+const projectSetupSetDescription = 'Accept or detach one reviewed Shared setup, edit private setup overrides, or add variable names with {"kind":"addVariableNames","names":["BUILD_KEY"]}. New declarations are optional secrets. Inherited declarations keep their kind and requirement status. Keeps personal bindings. Approval grants no execution consent.';
+
 function createProjectContextActionSpecs() {
   return Object.freeze([
   {
     id: PROJECT_SETUP_SET_ACTION_ID_V1, approval: { result: 'required' }, title: 'Change Project setup',
+    approvalPolicy: {
+      uiConfirmation: 'policy',
+      uiConfirmationForInput: () => false,
+      deciderRequirementForInput: input =>
+        ProjectSetupSetInputV1Schema.safeParse(input).data?.intent.kind === 'addVariableNames' ? 'person' : undefined,
+    },
     hostReviewedChildren: (input: unknown): HostReviewedChildrenPlanV1['children'] => {
       const { intent, workspace } = ProjectSetupSetInputV1Schema.parse(input);
       return [
@@ -69,7 +77,14 @@ function createProjectContextActionSpecs() {
           scopeInput: { header: { kind: PROJECT_SETUP_ARTIFACT_KIND_V1 } } },
       ];
     },
-    description: 'Accept or detach one reviewed Shared setup, or edit private setup overrides. Preserves personal bindings and never grants execution consent.',
+    description: projectSetupSetDescription,
+    approvalPresentation: {
+      summary: input => {
+        const { data } = ProjectSetupSetInputV1Schema.safeParse(input);
+        return data?.intent.kind === 'addVariableNames' ? [...new Set(data.intent.names)].join(', ') : null;
+      },
+      technicalInputPaths: [{ path: 'intent', when: { path: 'intent.kind', equals: 'addVariableNames' } }],
+    },
     safety: 'safe', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'account', placements: [],
     automationPrimarySubject: { kind: 'project', field: 'projectRef' },
     approvalScope: { subjectKinds: ['project'], project: (input) => ({ subjects: [{ kind: 'project', ...ProjectSetupSetInputV1Schema.parse(input).projectRef }] }) },
@@ -78,7 +93,7 @@ function createProjectContextActionSpecs() {
     cli: { commands: [{ path: ['projects', 'setup', 'set'], visibility: 'canonical' }] },
     inputSchema: lazyZodSchema(() => ProjectSetupSetInputV1Schema), outputSchema: lazyZodSchema(() => ProjectSetupSetOutputV1Schema),
     invocationServerIdForInput: actionInputServerId(lazyZodSchema(() => ProjectSetupSetInputV1Schema), input => input.projectRef.serverId),
-    inputHints: { description: 'Accept or detach one reviewed Shared setup, or edit private setup overrides. Preserves personal bindings and never grants execution consent.', fields: [
+    inputHints: { description: projectSetupSetDescription, fields: [
       { path: 'projectRef', title: 'Project', widget: 'json', required: true },
       { path: 'workspace', title: 'Accepted checkout', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },

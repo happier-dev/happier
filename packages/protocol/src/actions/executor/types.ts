@@ -3184,6 +3184,11 @@ export type ActionExecutorDeps = Readonly<{
   projectsContextUpdate?: (args: ProjectContextUpdateInputV1, context?: ActionExecutorContext) => Promise<ProjectContextUpdateOutputV1>;
   projectsVisibilitySet?: (args: import('../../projects/projectVisibilityV1.js').ProjectVisibilitySetInputV1, context?: ActionExecutorContext) => Promise<import('../../projects/projectVisibilityV1.js').ProjectVisibilitySetOutputV1>;
   projectsOrganizationUpdate?: (args: import('../../projects/projectOrganizationV1.js').ProjectOrganizationUpdateInputV1, context?: ActionExecutorContext) => Promise<import('../../projects/projectOrganizationV1.js').ProjectOrganizationUpdateOutputV1>;
+  readProjectSetupApprovalRow?: (project: import('../../workspaces/workspaceRefV1.js').QualifiedProjectKeyV1,
+    context: ActionExecutorContext) => Promise<Readonly<{
+      organization: import('../../projects/projectAccountRowsV1.js').ProjectAccountOrganizationV1;
+      revision: number;
+    }> | ActionExecuteFailure>;
   projectsSetupSet?: (args: Readonly<{ input: import('../../projects/projectSetupSetV1.js').ProjectSetupSetInputV1;
     context: ActionExecutorContext;
     executeCanonicalAction: (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>;

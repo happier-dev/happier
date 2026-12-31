@@ -3647,6 +3647,7 @@ const Domain_actionConfirmationTranslations = (() => {
 type ActionConfirmationTranslations = Shared_actionConfirmationTranslations.ActionConfirmationTranslations;
 
 const actionConfirmationTranslations = { ca: {
+    restoreProjectVariableInheritance: 'Si hi ha altres claus al projecte, es tornaran a fer servir.',
         governance: {
             status: {
                 pending: ({ change }) => `Aquesta sol·licitud demana ${change}.`,

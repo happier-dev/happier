@@ -5477,6 +5477,12 @@ function deferActionPort<T>(create: () => T): () => T {
       accountContext.assertCurrent();
       return result;
     },
+    readProjectSetupApprovalRow: (project, context) => {
+      if (!accountContext || !canUsePrivateProjectAccountAction(accountContext, context)) {
+        return Promise.resolve({ ok: false, errorCode: 'project_account_access_denied', error: 'project_account_access_denied' });
+      }
+      return createUiProjectAccountRowsClient(accountContext).readOrganization(project, context.signal);
+    },
     projectsSetupSet: async ({ input, context, executeCanonicalAction }) => {
       if (!accountContext || !canUsePrivateProjectAccountAction(accountContext, context)) return { ok: false, errorCode: 'project_account_access_denied' };
       const client = createUiProjectAccountRowsClient(accountContext);

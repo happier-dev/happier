@@ -71,7 +71,7 @@ export function createCliProjectActionDeps(
     approvalsStore: ReturnType<typeof createCliApprovalsArtifactStore> | null;
     exactHome: CliActionExactHomeTarget;
   }>,
-): Pick<ActionExecutorDeps, 'projectsWorkspaceUpdate' | 'linkCreatedProjectSource' | 'projectsServicesPin' | 'projectsWorkspaceForget' | 'projectsContextUpdate' | 'projectAction' | 'projectsOrganizationUpdate' | 'projectsSetupSet' | 'projectsVisibilitySet' | 'projectsList' | 'projectWorkspaceRefs' | 'projectWorkerAction' | 'projectDefinitionAction' | 'projectsOpen'> {
+): Pick<ActionExecutorDeps, 'projectsWorkspaceUpdate' | 'linkCreatedProjectSource' | 'projectsServicesPin' | 'projectsWorkspaceForget' | 'projectsContextUpdate' | 'projectAction' | 'projectsOrganizationUpdate' | 'readProjectSetupApprovalRow' | 'projectsSetupSet' | 'projectsVisibilitySet' | 'projectsList' | 'projectWorkspaceRefs' | 'projectWorkerAction' | 'projectDefinitionAction' | 'projectsOpen'> {
   return {
     linkCreatedProjectSource: async ({ checkout, source }, context) => {
       const unlinked = (errorCode: string) => ({ status: 'unlinked' as const, errorCode });
@@ -101,6 +101,17 @@ export function createCliProjectActionDeps(
       } catch (error) {
         return unlinked(isExecutionRunActionAbort(error, signal) ? 'cancelled' : readRpcErrorCode(error) ?? 'project_account_rows_unavailable');
       }
+    },
+    readProjectSetupApprovalRow: async (project, context) => {
+      const refused = await projectAccountAdmission(project.serverId, context);
+      if (refused) return refused;
+      const key = { kind: 'project-organization' as const, serverId: await resolveProjectHomeIdentity(), projectKey: project.projectKey };
+      const rows = await readProjectRows({ key }, context.signal, context, 'projects.setup.set');
+      const identity = buildProjectAccountRowPhysicalKeyV1(key);
+      return {
+        revision: rows.rows.find(row => buildProjectAccountRowPhysicalKeyV1(row.key) === identity)?.revision ?? -1,
+        organization: rows.organizations.find(row => buildProjectAccountRowPhysicalKeyV1(row.key) === identity)?.value ?? {},
+      };
     },
     projectsSetupSet: async ({ input, context, executeCanonicalAction }) => {
       const refused = await projectAccountAdmission(input.projectRef.serverId, context);

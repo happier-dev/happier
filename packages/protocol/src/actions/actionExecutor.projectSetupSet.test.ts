@@ -8,7 +8,7 @@ import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } fr
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { ArtifactActionInputSchemasV1, type ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
 import { ProjectAccountOrganizationV1Schema } from '../projects/projectAccountRowsV1.js';
-import { setProjectSetupV1, type ProjectSetupSetInputV1 } from '../projects/projectSetupSetV1.js';
+import { ProjectSetupSetInputV1Schema, setProjectSetupV1, type ProjectSetupSetInputV1 } from '../projects/projectSetupSetV1.js';
 import { ProjectDefinitionInspectOutputSchema } from './projectDefinitionActionFamily.js';
 import { PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 as CHILD } from './projectActionIdsV1.js';
 import { bindPresentUserActionConfirmationV1 } from './executor/approvalReview.js';
@@ -41,12 +41,14 @@ describe('setup decision protected Artifact children', () => {
   });
   it.each(['cli', 'ui', 'mcp'] as const)('creates and reopens accepted detail under one reviewed %s setup decision', async surface => {
     let invalidRepository = false;
+    let hasRepositoryKey = false;
     let organization = ProjectAccountOrganizationV1Schema.parse({});
     let revision = -1;
     let ownerRead = true;
     const documents = new Map<string, z.infer<typeof ArtifactDocumentV1Schema>>();
     const acceptedIds: string[] = [];
-    const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+    const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222',
+      '44444444-4444-4444-8444-444444444444'];
     // Authenticated Artifact transport, Account row CAS, and Machine inspection are
     // process boundaries; executor admission, protected schemas and setup writer stay real.
     const artifactAction: NonNullable<ActionExecutorDeps['artifactAction']> = async ({ actionId, input }) => {
@@ -70,8 +72,14 @@ describe('setup decision protected Artifact children', () => {
       throw new Error('Unexpected Artifact operation');
     };
     const deferredApprovals: string[] = [];
+    const addQuestions: unknown[] = [];
     let stored: ApprovalRequestV2 | null = null;
     const executor = createActionExecutor({ artifactAction,
+      readProjectSetupApprovalRow: async () => ({ organization, revision }),
+      presentUserActionConfirmation: async ({ input, preview }) => {
+        if (ProjectSetupSetInputV1Schema.safeParse(input).data?.intent.kind === 'addVariableNames') addQuestions.push(preview);
+        return true;
+      },
       approvalsCreate: async ({ request }) => {
         deferredApprovals.push(request.actionId);
         stored = ApprovalRequestV2Schema.parse(structuredClone(request));
@@ -91,7 +99,10 @@ describe('setup decision protected Artifact children', () => {
       projectDefinitionAction: async () => ProjectDefinitionInspectOutputSchema.parse({
         definition: invalidRepository
           ? { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: { status: 'invalid', diagnostics: [] } }
-          : { basis: { kind: 'absent' }, document: null },
+          : hasRepositoryKey
+            ? { basis: { kind: 'present', hash: 'b'.repeat(64) }, document: { status: 'valid', diagnostics: [],
+              manifest: { version: 1, environmentVariables: [{ name: 'REPO_KEY', kind: 'secret', required: true }] } } }
+            : { basis: { kind: 'absent' }, document: null },
         detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
       }),
       projectsSetupSet: ({ input, context, executeCanonicalAction }) => setProjectSetupV1({
@@ -115,10 +126,15 @@ describe('setup decision protected Artifact children', () => {
       { ...context, surface: 'ui', presentUserConfirmation: { actionId: 'artifact.create' } }))
       .toMatchObject({ ok: true, result: { artifactId: controlId } });
     expect(documents.get(controlId)?.body).toBe('ordinary');
-    const executeSetup = async (input: ProjectSetupSetInputV1): Promise<ActionExecuteResult> => {
-      const result = await executor.execute('projects.setup.set', input, surface === 'ui'
-        ? bindPresentUserActionConfirmationV1('projects.setup.set', input, context) : context);
+    const executeSetup = async (input: ProjectSetupSetInputV1, requestContext = context): Promise<ActionExecuteResult> => {
+      const result = await executor.execute('projects.setup.set', input, surface === 'ui' && input.intent.kind !== 'addVariableNames'
+        ? bindPresentUserActionConfirmationV1('projects.setup.set', input, requestContext) : requestContext);
       const pending = result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
+      if (input.intent.kind === 'addVariableNames' && surface !== 'ui') {
+        expect(pending?.success).toBe(true);
+        addQuestions.push(ApprovalRequestV2Schema.parse(stored).preview);
+        expect(acceptedIds).toHaveLength(2);
+      }
       if (!pending?.success) return result;
       expect(pending.data.actionId).toBe('projects.setup.set');
       const decided = await executor.execute('approval.request.decide', {
@@ -127,6 +143,12 @@ describe('setup decision protected Artifact children', () => {
       expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { execution: { ok: true } } });
       const execution = ApprovalRequestV2Schema.parse(stored).execution;
       if (!execution || !execution.ok) throw new Error('Setup approval did not execute');
+      if (input.intent.kind === 'addVariableNames') {
+        await executor.execute('approval.request.decide', {
+          artifactId: pending.data.artifactId, decision: 'approve',
+        }, { ...context, surface: 'ui', presentUserConfirmation: { actionId: 'approval.request.decide' } });
+        expect(acceptedIds).toHaveLength(3);
+      }
       return { ok: true, result: execution.result };
     };
     const first = await executeSetup(root);
@@ -134,15 +156,33 @@ describe('setup decision protected Artifact children', () => {
       result: { ok: true, revision: 0, row: { setupContent: { artifactId: ids[0] } } } });
     invalidRepository = true;
     const saved = await executeSetup({ ...root, expectedRevision: 0,
-      intent: { kind: 'personal', setupOverrides: { version: 1, workspace: { setup: [{ kind: 'command', command: 'echo changed' }] } } } });
+      intent: { kind: 'personal', setupOverrides: { version: 1,
+        ...(surface === 'mcp' ? {} : { environmentVariables: [] }),
+        workspace: { setup: [{ kind: 'command', command: 'echo changed' }] } } } });
     if (!saved.ok) throw new Error(JSON.stringify(saved));
     expect(getActionSpec('projects.setup.set').outputSchema!.parse(saved.result)).toMatchObject({
       ok: true, revision: 1, row: { setupContent: { artifactId: ids[1] } },
       effectiveDefinition: null, compositionUnavailable: { code: 'invalid_manifest' },
     });
-    expect(deferredApprovals).toEqual(surface === 'ui' ? [] : ['projects.setup.set', 'projects.setup.set']);
+    invalidRepository = false;
+    hasRepositoryKey = true;
+    const add: ProjectSetupSetInputV1 = { ...root, expectedRevision: 1,
+      intent: { kind: 'addVariableNames', names: ['BUILD_KEY'] } };
+    const addContext = { ...context, actionsSettings: normalizeActionsSettingsV1({ v: 1,
+      approvalWaivedSurfaces: { 'projects.setup.set': ['ui', 'cli', 'mcp'] },
+    }) };
+    const added = await executeSetup(add, addContext);
+    expect(addQuestions).toHaveLength(1);
+    const question = addQuestions[0];
+    const warning = "If the Project has other keys, they will be used again.";
+    if (surface === 'mcp') expect(question).not.toMatchObject({ summary: expect.stringContaining(warning) });
+    else expect(question).toMatchObject({ summary: expect.stringContaining(warning) });
+    expect(added, JSON.stringify(added)).toEqual({ ok: true, result: {
+      ok: true, revision: 2, addedNames: ['BUILD_KEY'], alreadyPresentNames: [],
+    } });
+    expect(deferredApprovals).toEqual(surface === 'ui' ? [] : ['projects.setup.set', 'projects.setup.set', 'projects.setup.set']);
     expect(acceptedIds).toEqual(ids);
-    expect(documents.size).toBe(3);
+    expect(documents.size).toBe(4);
     const changedBody = documents.get(ids[1])?.body;
     if (typeof changedBody !== 'string') throw new Error('Accepted detail is unavailable');
     expect(JSON.parse(changedBody) as unknown).toMatchObject({ setupOverrides: { workspace: { setup: [{ command: 'echo changed' }] } } });
@@ -157,6 +197,6 @@ describe('setup decision protected Artifact children', () => {
     expect(await executor.execute('artifact.get', { artifactId: ids[0] }, context))
       .toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
     expect(acceptedIds).toEqual(ids);
-    expect(documents.size).toBe(3);
+    expect(documents.size).toBe(4);
   });
 });

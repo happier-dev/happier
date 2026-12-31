@@ -29,6 +29,10 @@ import { machineAccessApprovalDisclosure } from '../specs/machine/access.js';
 import type { ApprovalPresentationContext } from '../actionSpecs.js';
 import { isBrowserStepOfPresentPerson, prepareBrowserReviewedClick, readBrowserFormBeforeInputApproval } from './browser.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '../projectActionIdsV1.js';
+import { ProjectSetupSetInputV1Schema, PROJECT_SETUP_VARIABLE_INHERITANCE_NOTICE_V1 } from '../../projects/projectSetupSetV1.js';
+import { readAcceptedProjectSetupV1 } from '../../projects/projectSetupV1.js';
+import { ArtifactActionOutputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
 import { DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { readMaintenanceDomainNames } from './deploymentAction.js';
 import { ActionInvokeInputSchema } from '../actionInvokeInput.js';
@@ -1029,6 +1033,35 @@ export async function prepareApprovalRequest(params: Readonly<{
       details: { kind: 'pendingApproval', code: 'project_setup_effect_changed', ...setupReview,
         ...(setupInput.data.consentScope ? { consentScope: setupInput.data.consentScope } : {}) },
     };
+  const setupEdit = params.actionId === PROJECT_SETUP_SET_ACTION_ID_V1
+    ? ProjectSetupSetInputV1Schema.safeParse(params.input).data : undefined;
+  let restoresProjectVariableInheritance = false;
+  if (setupEdit?.intent.kind === 'addVariableNames') {
+    const { context, deps } = params;
+    const unavailable = { ok: false, errorCode: 'project_setup_review_unavailable', error: 'project_setup_review_unavailable' } as const;
+    const row = await deps.readProjectSetupApprovalRow?.(setupEdit.projectRef, context);
+    if (!row) return unavailable;
+    if ('ok' in row) return row;
+    const currentRevision = row.revision < 0 ? 'absent' : row.revision;
+    // The writer uses this same expected revision. A different private list must get its own review.
+    if (currentRevision !== setupEdit.expectedRevision) return {
+      ok: true, result: { ok: false, errorCode: 'project_setup_conflict', currentRevision },
+    };
+    const accepted = await readAcceptedProjectSetupV1({ ...row.organization, signal: context.signal,
+      readArtifact: async artifactId => {
+        if (!deps.artifactAction) return null;
+        const raw = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId }, context,
+          signal: context.signal, readOnly: true });
+        const failure = readActionFailureEnvelope(raw);
+        if (failure) throw Object.assign(new Error(failure.error), failure, { code: failure.errorCode });
+        const opened = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(raw).data?.artifact;
+        return opened?.access === 'owner' ? opened : null;
+      },
+    });
+    if (accepted.kind === 'unavailable') return { ok: false, errorCode: accepted.code, error: accepted.code,
+      ...(accepted.failureCause ? { failureCause: accepted.failureCause } : {}) };
+    restoresProjectVariableInheritance = accepted.setupOverrides?.environmentVariables?.length === 0;
+  }
   const customizedSummary = typeof customizedRecord.summary === 'string'
     ? customizedRecord.summary.trim()
     : '';
@@ -1050,7 +1083,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     // review schema validates its safe projection, including live-only inputs
     // whose raw operands stay with the originating waiter.
     actionArgs: workflowStartReviewInput ?? (carriedContributedInput ? observedInput : projectApprovalReviewInput(spec, params.input)),
-    summary,
+    summary: restoresProjectVariableInheritance ? `${summary}\n\n${PROJECT_SETUP_VARIABLE_INHERITANCE_NOTICE_V1}` : summary,
     ...(accountSignIn ? { accountSignIn } : {}),
     ...(teamCredentialDefaults ? { teamCredentialDefaults } : {}),
     ...(teamCredentialSources.length ? { teamCredentialSources } : {}),

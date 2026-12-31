@@ -3550,6 +3550,7 @@ const Domain_actionConfirmationTranslations = (() => {
 type ActionConfirmationTranslations = Shared_actionConfirmationTranslations.ActionConfirmationTranslations;
 
 const actionConfirmationTranslations = { 'zh-Hans': {
+    restoreProjectVariableInheritance: '如果该项目还有其他密钥，将重新使用这些密钥。',
         governance: {
             status: {
                 pending: ({ change }) => `此请求将${change}。`,

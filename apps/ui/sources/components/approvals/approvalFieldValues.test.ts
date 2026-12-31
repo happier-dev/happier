@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { describeApprovalActionFields, describeApprovalRequestFields, projectApprovalStructuredAnswers, readAcknowledgedActionResult, resolveApprovalRequestApproveAdmission } from './approvalFieldValues';
 import { resolveAcknowledgedActionInverse } from './actionResultFacts';
-import { readApprovalPreviewSummary } from './actionApprovalPresentation';
+import { presentActionApproval, readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
@@ -13,6 +13,50 @@ import { resolveTargetApprovalDisplayStatus } from './approvalStatusLabel';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
+
+it('reads requested Project variable names without showing the setup intent object', () => {
+    const actionId = 'projects.setup.set';
+    const actionArgs = {
+        projectRef: { serverId: 'home', projectKey: 'project' },
+        workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'checkout', rootPath: '/repo' },
+        expectedRevision: 'absent',
+        intent: { kind: 'addVariableNames', names: ['BUILD_KEY', 'DEPLOY_TOKEN'] },
+    };
+    expect(presentActionApproval({ actionId, actionArgs }).summary).toContain('BUILD_KEY, DEPLOY_TOKEN');
+    const fields = describeApprovalActionFields({ actionId, actionArgs });
+    expect(fields.unrepresentable).toBeNull();
+    expect(fields.rows).toContainEqual(expect.objectContaining({ path: 'intent', technical: true }));
+});
+
+it('localizes a reviewed Project inheritance consequence in App confirmations and saved requests', async () => {
+    await preloadTranslations('de');
+    const language = getPreferredLanguage();
+    setPreferredLanguageFromSettings('de');
+    try {
+        const actionId = 'projects.setup.set';
+        const actionArgs = getActionSpec(actionId).inputSchema.parse({
+            projectRef: { serverId: 'home', projectKey: 'project' },
+            workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'checkout', rootPath: '/repo' },
+            expectedRevision: 1,
+            intent: { kind: 'addVariableNames', names: ['BUILD_KEY'] },
+        });
+        const base = 'BUILD_KEY.';
+        const warning = "If the Project has other keys, they will be used again.";
+        const translated = 'Falls das Projekt weitere Schlüssel hat, werden sie wieder verwendet.';
+        const preview = { summary: [base, warning].join('\n\n'), actionArgs };
+        const direct = presentActionApproval({ actionId, actionArgs, preview, kind: 'confirmation',
+            authoredSummary: preview.summary }).summary;
+        const saved = readApprovalPreviewSummary(preview, { actionId, actionArgs });
+        for (const summary of [direct, saved]) {
+            expect(summary).toContain('BUILD_KEY');
+            expect(summary?.split(translated)).toHaveLength(2);
+            expect(summary).not.toContain(warning);
+        }
+        expect(readApprovalPreviewSummary({ summary: base, actionArgs }, { actionId, actionArgs })).not.toContain(translated);
+    } finally {
+        setPreferredLanguageFromSettings(language);
+    }
+});
 
 it('names the Action, who uses it and the answer when a rule change asks for approval', () => {
     const rows = (actionArgs: Record<string, unknown>) => describeApprovalActionFields({ actionId: 'actions.policy.set', actionArgs }).rows

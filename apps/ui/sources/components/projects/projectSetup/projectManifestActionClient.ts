@@ -199,7 +199,7 @@ export function createProjectManifestActionClient(
 
   async function setSetup(request: Omit<ProjectSetupSetInputV1, 'workspace'>) {
     const result = await invoke('projects.setup.set', ProjectSetupSetInputV1Schema.parse({ ...request, workspace: input.workspace }), ProjectSetupSetOutputV1Schema);
-    if (result.ok && result.effectiveDefinition === null) {
+    if (result.ok && 'effectiveDefinition' in result && result.effectiveDefinition === null) {
       const { code, failureCause } = result.compositionUnavailable;
       const reason = code === 'invalid_manifest' ? t('projects.scripts.definition.invalid')
         : t('errors.errorWithCode', { message: t('projects.scripts.definition.partial'), code: failureCause?.errorCode ?? code });
