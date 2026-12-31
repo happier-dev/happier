@@ -11897,6 +11897,8 @@ const identityAdministrationTranslations = { zhHant: build({ ...en, companySignI
     removalPendingWorkos: "已關閉透過它登入，但該連線仍存在於 WorkOS 中。請在登入平台中檢查 WorkOS，然後再次移除該連線。",
     errorWorkosNotSaved: "WorkOS 未儲存。請檢查用戶端 ID、API 金鑰在 WorkOS 中是否有效，以及你是否透過平常的位址開啟此 Home，然後再次儲存。",
     errorKeyServiceRefused: "保管這些金鑰的服務未接受此變更。請過幾分鐘再試。",
+    errorKeyServiceNotConnected: "此 Home 尚未連接到保管這些金鑰的服務。請讓 Home 管理員進行連接。",
+    errorRefreshTokenStorage: "此 Home 不儲存更新權杖。請關閉「儲存更新權杖」後再次儲存。",
     githubKeysMissing: ({ fields }: { fields: string }) => `還需輸入：${fields}。App 的金鑰會一起更換。`,
     githubKeysReplace: "儲存後新金鑰會立即取代舊金鑰，即使變更仍在等待核准。如果金鑰已外洩，也請在 GitHub 上刪除舊金鑰。",
     githubKeyMismatch: "GitHub 不接受此 App 使用該金鑰。請檢查 App ID，並使用為該 App 建立的私密金鑰。",

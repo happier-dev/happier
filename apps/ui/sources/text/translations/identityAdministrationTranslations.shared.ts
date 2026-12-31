@@ -147,6 +147,8 @@ export type Words = LocaleCopyShape<typeof providerWords> & Readonly<{
     removalPendingWorkos: string;
     errorWorkosNotSaved: string;
     errorKeyServiceRefused: string;
+    errorKeyServiceNotConnected: string;
+    errorRefreshTokenStorage: string;
     githubKeysMissing: (params: { fields: string }) => string;
     githubKeysReplace: string;
     githubKeyMismatch: string;
@@ -386,6 +388,8 @@ export const en: Words = {
     removalPendingWorkos: "Sign-in through it is turned off, but the connection still exists in WorkOS. Check WorkOS under Sign-in platforms, then remove the connection again.",
     errorWorkosNotSaved: "WorkOS wasn’t saved. Check the client ID, that the API key works in WorkOS, and that you opened this Home at its usual address. Then save again.",
     errorKeyServiceRefused: "The service that keeps these keys didn’t accept the change. Try again in a few minutes.",
+    errorKeyServiceNotConnected: "This Home isn’t connected to the service that keeps these keys. Ask the Home’s administrator to connect it.",
+    errorRefreshTokenStorage: "This Home doesn’t store refresh tokens. Turn off “Store refresh token” and save again.",
     githubKeysMissing: ({ fields }: { fields: string }) => `Also enter: ${fields}. The keys of an App are replaced together.`,
     githubKeysReplace: "New keys replace the old ones as soon as you save, even while the change waits for approval. After a leak, also delete the old key on GitHub.",
     githubKeyMismatch: "GitHub doesn’t accept this key for this App. Check the App ID and use a private key made for that App.",

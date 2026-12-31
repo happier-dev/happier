@@ -11936,6 +11936,8 @@ const identityAdministrationTranslations = { ja: build({ ...en, companySignInRea
     removalPendingWorkos: "この接続でのサインインはオフになりましたが、WorkOS にはまだ接続が残っています。サインインプラットフォームで WorkOS を確認してから、もう一度接続を削除してください。",
     errorWorkosNotSaved: "WorkOS は保存されませんでした。クライアント ID、API キーが WorkOS で有効か、この Home を通常のアドレスで開いているかを確認して、もう一度保存してください。",
     errorKeyServiceRefused: "これらのキーを保管するサービスが変更を受け付けませんでした。数分後にもう一度お試しください。",
+    errorKeyServiceNotConnected: "この Home は、これらのキーを保管するサービスに接続されていません。Home の管理者に接続を依頼してください。",
+    errorRefreshTokenStorage: "この Home は更新トークンを保存しません。「更新トークンを保存」をオフにして、もう一度保存してください。",
     githubKeysMissing: ({ fields }: { fields: string }) => `次も入力してください: ${fields}。App のキーはまとめて置き換えられます。`,
     githubKeysReplace: "新しいキーは保存するとすぐに古いキーと置き換わります。変更が承認待ちの間も同じです。漏えいした場合は、GitHub 上の古いキーも削除してください。",
     githubKeyMismatch: "GitHub はこの App のキーとして受け付けませんでした。App ID を確認し、その App 用に作成した秘密鍵を使ってください。",

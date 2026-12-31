@@ -12014,6 +12014,8 @@ const identityAdministrationTranslations = { fr: build({ ...en, companySignInRea
     removalPendingWorkos: "La connexion par ce moyen est désactivée, mais elle existe encore dans WorkOS. Vérifie WorkOS dans les plateformes de connexion, puis supprime-la à nouveau.",
     errorWorkosNotSaved: "WorkOS n’a pas été enregistré. Vérifie l’ID client, que la clé API fonctionne dans WorkOS et que tu as ouvert ce Home à son adresse habituelle. Puis enregistre à nouveau.",
     errorKeyServiceRefused: "Le service qui conserve ces clés n’a pas accepté la modification. Réessaie dans quelques minutes.",
+    errorKeyServiceNotConnected: "Ce Home n’est pas connecté au service qui conserve ces clés. Demande à l’administrateur du Home de le connecter.",
+    errorRefreshTokenStorage: "Ce Home ne conserve pas de jetons de renouvellement. Désactive « Conserver le jeton de renouvellement » et enregistre à nouveau.",
     githubKeysMissing: ({ fields }: { fields: string }) => `Saisis aussi : ${fields}. Les clés d’une App sont remplacées ensemble.`,
     githubKeysReplace: "Les nouvelles clés remplacent les anciennes dès que tu enregistres, même si la modification attend encore une approbation. Après une fuite, supprime aussi l’ancienne clé sur GitHub.",
     githubKeyMismatch: "GitHub n’accepte pas cette clé pour cette App. Vérifie l’ID de l’App et utilise une clé privée créée pour elle.",

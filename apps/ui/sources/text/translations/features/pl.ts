@@ -12011,6 +12011,8 @@ const identityAdministrationTranslations = { pl: build({ ...en, companySignInRea
     removalPendingWorkos: "Logowanie przez to połączenie jest wyłączone, ale nadal istnieje ono w WorkOS. Sprawdź WorkOS w platformach logowania, a potem usuń połączenie ponownie.",
     errorWorkosNotSaved: "Nie zapisano WorkOS. Sprawdź identyfikator klienta, czy klucz API działa w WorkOS i czy ten Home jest otwarty pod zwykłym adresem. Potem zapisz ponownie.",
     errorKeyServiceRefused: "Usługa przechowująca te klucze nie przyjęła zmiany. Spróbuj ponownie za kilka minut.",
+    errorKeyServiceNotConnected: "Ten Home nie jest połączony z usługą przechowującą te klucze. Poproś administratora Home o jej połączenie.",
+    errorRefreshTokenStorage: "Ten Home nie przechowuje tokenów odświeżania. Wyłącz „Przechowuj token odświeżania” i zapisz ponownie.",
     githubKeysMissing: ({ fields }: { fields: string }) => `Podaj też: ${fields}. Klucze aplikacji są zastępowane razem.`,
     githubKeysReplace: "Nowe klucze zastępują stare, gdy tylko zapiszesz, nawet jeśli zmiana czeka jeszcze na zatwierdzenie. Po wycieku usuń też stary klucz na GitHubie.",
     githubKeyMismatch: "GitHub nie przyjmuje tego klucza dla tej aplikacji. Sprawdź identyfikator aplikacji i użyj klucza prywatnego utworzonego dla niej.",

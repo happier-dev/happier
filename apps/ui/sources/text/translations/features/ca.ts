@@ -11981,6 +11981,8 @@ const identityAdministrationTranslations = { ca: build({ ...en, companySignInRea
     removalPendingWorkos: "L’inici de sessió amb aquesta connexió està desactivat, però encara existeix a WorkOS. Comprova WorkOS a les plataformes d’inici de sessió i torna a eliminar la connexió.",
     errorWorkosNotSaved: "WorkOS no s’ha desat. Comprova l’ID de client, que la clau d’API funcioni a WorkOS i que hagis obert aquest Home a la seva adreça habitual. Després torna a desar.",
     errorKeyServiceRefused: "El servei que guarda aquestes claus no ha acceptat el canvi. Torna-ho a provar d’aquí a uns minuts.",
+    errorKeyServiceNotConnected: "Aquest Home no està connectat al servei que guarda aquestes claus. Demana a l’administrador del Home que el connecti.",
+    errorRefreshTokenStorage: "Aquest Home no desa testimonis de renovació. Desactiva «Desa el testimoni de renovació» i torna a desar.",
     githubKeysMissing: ({ fields }: { fields: string }) => `Introdueix també: ${fields}. Les claus d’una App se substitueixen totes alhora.`,
     githubKeysReplace: "Les claus noves substitueixen les antigues així que deses, fins i tot mentre el canvi espera aprovació. Després d’una filtració, elimina també la clau antiga a GitHub.",
     githubKeyMismatch: "GitHub no accepta aquesta clau per a aquesta App. Comprova l’ID de l’App i fes servir una clau privada creada per a ella.",

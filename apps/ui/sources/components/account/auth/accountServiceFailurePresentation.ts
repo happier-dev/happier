@@ -170,6 +170,9 @@ export function classifyOAuthProviderRejection(code: string): AccountServiceFail
         case 'server_error':
         case 'temporarily_unavailable':
         case 'oauth_not_configured':
+        case 'broker_not_configured':
+        case 'broker_operation_unavailable':
+        case 'broker_operation_outcome_uncertain':
         case 'workos_platform_unavailable':
             return { source: 'oauth_callback', code: 'service_unavailable' };
         default:

@@ -11876,6 +11876,8 @@ const identityAdministrationTranslations = { zhHans: build({ ...en, companySignI
     removalPendingWorkos: "已关闭通过它登录，但该连接仍存在于 WorkOS 中。请在登录平台中检查 WorkOS，然后再次移除该连接。",
     errorWorkosNotSaved: "WorkOS 未保存。请检查客户端 ID、API 密钥在 WorkOS 中是否有效，以及你是否通过平常的地址打开此 Home，然后再次保存。",
     errorKeyServiceRefused: "保管这些密钥的服务未接受此更改。请过几分钟再试。",
+    errorKeyServiceNotConnected: "此 Home 尚未连接到保管这些密钥的服务。请让 Home 管理员进行连接。",
+    errorRefreshTokenStorage: "此 Home 不保存刷新令牌。请关闭“保存刷新令牌”后再次保存。",
     githubKeysMissing: ({ fields }: { fields: string }) => `还需输入：${fields}。App 的密钥会一起替换。`,
     githubKeysReplace: "保存后新密钥会立即替换旧密钥，即使更改仍在等待批准。如果密钥已泄露，也请在 GitHub 上删除旧密钥。",
     githubKeyMismatch: "GitHub 不接受此 App 使用该密钥。请检查 App ID，并使用为该 App 创建的私钥。",
