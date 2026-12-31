@@ -210,6 +210,10 @@ export function projectBotTemplateContentV1(draft: BotTemplateDraftV1): BotTempl
   return projectBotTemplateDraftPublicationV1(draft).content;
 }
 
+export function projectPortableBotTemplateDraftV1(draft: BotTemplateDraftV1): BotTemplateDraftV1 {
+  return { ...draft, content: projectBotTemplateContentV1(draft), candidates: { memoryRules: [], skills: [] } };
+}
+
 export function projectBotTemplateReleaseV1(draft: BotTemplateDraftV1,
   metadata: Pick<BotTemplateReleaseV1, 'version' | 'releasedAtMs' | 'changelog'>): BotTemplateReleaseV1 {
   const { content, removed } = projectBotTemplateDraftPublicationV1(draft);

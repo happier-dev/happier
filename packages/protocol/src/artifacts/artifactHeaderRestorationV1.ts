@@ -16,6 +16,7 @@ import { retainStoredFields } from '../json/retainStoredFields.js';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readAccountNoticeArtifactV1 } from '../activity/usageNoticeArtifactV1.js';
 import { readSkillBundleContentV1 } from '../prompts/library/promptBundleShapeV1.js';
 import { buildSkillListSummaryV1 } from '../prompts/library/skills/skillListSummaryV1.js';
+import { canWriteTeamBotTemplateDraftV1 } from '../bots/templates/botTemplateArtifactSharingV1.js';
 
 type ArtifactSharedWriteContextV1 = Readonly<{ current: ArtifactSharingResourceV1; shared: boolean }>;
 
@@ -30,7 +31,8 @@ function requireSharedContent(header: Readonly<Record<string, unknown>>, body: A
   if (!context?.shared) return;
   // The host supplies the actual audience and opened current resource. Checking its
   // kind as well as the candidate prevents retagging from bypassing content policy.
-  if (!canShareArtifactWriteContentV1(context.current, header, body)) {
+  if (!canShareArtifactWriteContentV1(context.current, header, body)
+    && !canWriteTeamBotTemplateDraftV1(context.current, header, body)) {
     throw Object.assign(new Error('artifact_shared_content_forbidden'), { code: 'artifact_shared_content_forbidden' });
   }
 }

@@ -15,7 +15,7 @@ import { readSessionCapabilityOverrideV1 } from '../../reach/sessionCapabilitySe
 import { prepareBotTemplateInstantiationV1, type BotTemplateRecipientPortV1 } from './templateInstantiationOperations.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { readSessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
-import { readBotTemplateArtifactV1, projectBotTemplateFaceV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateDraftPublicationV1,
+import { readBotTemplateArtifactV1, projectBotTemplateFaceV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateDraftPublicationV1, projectPortableBotTemplateDraftV1,
   BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1StoredSchema, resolveBotTemplateArtifactReleaseSourceV2,
   type BotTemplateArtifactV1, type BotTemplateDraftV1, type BotTemplateReleaseV1, type BotTemplateReleaseSourceV1, type BotTemplateReleaseSourceV2,
   type ResolvedBotTemplateReleaseV1 } from './botTemplateV1.js';
@@ -254,9 +254,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
           ? { ...input.content, identity: { ...input.content.identity, face: projectBotTemplateFaceV1(sourceFace) } } : input.content;
         let draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef,
           releaseArtifactId: previous?.releaseArtifactId ?? port.randomId(), content, candidates };
-        if (portableDraft) {
-          draft = { ...draft, content: projectBotTemplateDraftPublicationV1(draft).content, candidates: emptyCandidates };
-        }
+        if (portableDraft) draft = projectPortableBotTemplateDraftV1(draft);
         if (!input.copy && !ref && !addressedDraft) {
           await port.writeSourceDraftRef(input.sourceSessionRef, { serverId, artifactId: draftArtifactId }, args.context);
         }
