@@ -306,7 +306,7 @@ function storedTrigger(triggerId: string, trigger: AutomationTriggerDefinitionIn
         return { ...structural, id: AutomationTriggerIdSchema.parse(triggerId), revision, createdAt: 1, updatedAt: 1,
             reachesOthers: false, triggerDefinitionEnvelope: JSON.stringify(triggerDefinitionEnvelope) };
     }
-    if (trigger.kind === 'pluginEvent') {
+    if (trigger.kind === 'pluginEvent' && !('homeViewCheck' in trigger)) {
         const id = AutomationTriggerIdSchema.parse(triggerId);
         const sourceSelectorId = 'sourceSelectorId' in trigger ? trigger.sourceSelectorId : AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
         if (!scope) throw new Error('Event fixture needs the serving Automation identity');
