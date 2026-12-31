@@ -1869,7 +1869,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 if (!transactionAdmittedTarget || !await canAttestWorkflowReturnInTx(tx, transactionAdmittedTarget, admission, work)) {
                     return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' } as const;
                 }
-                const retainedReceipt = readMatchingWorkflowReturnReceipt(retainedReplyRow?.inputAdmissionReceipt, transactionAdmittedTarget, work);
+                const retainedReceipt = readMatchingWorkflowReturnReceipt(
+                    readStoredSessionInputAdmissionReceipt(retainedReplyRow?.inputAdmissionReceipt), transactionAdmittedTarget, work);
                 if (retainedReplyRow && retainedReceipt) {
                     // Replay acknowledges the frozen delivery, even if the starter chain has since changed.
                     return {
@@ -2772,6 +2773,15 @@ async function readRetainedStartedWorkReceiptInTx(tx: Tx, sessionId: string, loc
     return receipt?.issuer === 'authenticatedMachine' ? receipt : undefined;
 }
 
+function readMatchingWorkflowReturnReceipt(
+    receipt: ReturnType<typeof readStoredSessionInputAdmissionReceipt> | undefined,
+    target: SessionInputMachineTargetV1,
+    work: SessionInputWorkflowRunReturnV1,
+) {
+    return receipt?.issuer === 'authenticatedMachine' && isDeepStrictEqual(receipt.admittedTarget, target)
+        && isDeepStrictEqual(receipt.startedWorkReturn, work) ? receipt : undefined;
+}
+
 /** Reads the retained decision without choosing a new Run or reading message content. */
 export async function readAcceptedWorkflowReturnByAuthenticatedMachine(
     request: SessionPendingWorkflowReturnCheckByMachineRequestV1,
@@ -2795,7 +2805,7 @@ export async function readAcceptedWorkflowReturnByAuthenticatedMachine(
             return { status: 'rejected', code: 'session_input_unauthorized' };
         }
         const receipt = await readRetainedStartedWorkReceiptInTx(tx, sessionId, localId);
-        return receipt && isDeepStrictEqual(receipt.admittedTarget, target) && isDeepStrictEqual(receipt.startedWorkReturn, startedWorkReturn)
+        return readMatchingWorkflowReturnReceipt(receipt, target, startedWorkReturn)
             ? { status: 'alreadyAccepted', localId }
             : { status: 'rejected', code: 'session_input_workflow_return_not_accepted' };
     });
