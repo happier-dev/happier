@@ -9100,7 +9100,7 @@ export const ru: TranslationStructure = {
       leadWith: ({ lead, names }: { lead: string; names: string }) => `${lead}, а также ${names}`,
       talkToLead: ({ lead }: { lead: string }) => `Вы говорите с агентом ${lead}. Остальные запускаются, когда нужны.`,
       keepRunningAsBot: "Продолжать работу как бот",
-      wholeHomeFolder: ({ count }: { count: number }) => `Агенты (${count}) будут работать во всей вашей домашней папке.`,
+      wholeHomeFolder: ({ count }: { count: number }) => count === 1 ? '1 агент будет работать во всей вашей домашней папке.' : `Агенты (${count}) будут работать во всей вашей домашней папке.`,
       botDescription: "Руководитель останется активным с именем и аватаром",
       useCrew: "Использовать команду",
       project: "Этот проект",
