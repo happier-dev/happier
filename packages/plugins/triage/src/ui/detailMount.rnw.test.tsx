@@ -5925,6 +5925,25 @@ it.each([true, false])('gives a viewer of a finished Task no way to a chat that 
     } finally { await graph.kit.dispose(); }
 });
 
+it('keeps saying which Discussion a Task came from while its tabs change on a phone', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'),
+            discussion: { serverId: graph.viewer.serverId, discussionId: 'falling' } };
+        const page = await openGraphPage(graph, 'old', { readSession: graphPiSession(), executeAction: async ({ action }) =>
+            action === 'discussion.get' ? { discussion: { title: 'Falling sales', capabilities: { postMessages: true } } } : undefined });
+        const saysOrigin = () => vi.waitFor(() => expect(document.body.textContent).toMatch(/From\s*Falling sales/));
+        await saysOrigin();
+        for (const name of ['Session', 'Overview', 'Session', 'Overview']) {
+            const tab = await page.findByRole('tab', { name });
+            await act(async () => { await page.press(tab); });
+            await expect(page.findByRole('tab', { name, state: { selected: true } })).resolves.toBeDefined();
+            await saysOrigin();
+        }
+    } finally { await graph.kit.dispose(); }
+});
+
 it('shows the worker on the Task and the earlier permission on its own Session card', async () => {
     const graph = await graphFixture();
     try {

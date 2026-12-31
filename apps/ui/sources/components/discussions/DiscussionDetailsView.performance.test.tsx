@@ -1474,6 +1474,16 @@ it.each(['standalone', 'embedded', 'phone'] as const)('opens a finished conversa
             await open();
             await act(async () => { expect(command('session.panel.chat.open')).toBe(true); });
             await returned();
+            // The way back a covering page draws itself (a Task's "From …") opens the Discussion it covers.
+            await open();
+            const { createPluginSurfaceLocalHostHandlers } = await import('@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers');
+            const taskPage = { pluginId: 'happier.triage', contributionId: 'tasks', surfaceId: 'task', placement: 'details' as const,
+                platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
+            await act(async () => {
+                expect(await createPluginSurfaceLocalHostHandlers({ surfaceContext: taskPage }).openResource!({ version: 1, requestId: 'back',
+                    surface: taskPage, method: 'openResource', payload: { kind: 'discussion', serverId, discussionId } })).toBeNull();
+            });
+            await returned();
         } else if (surface === 'standalone') {
             // Beside the thread the conversation closes from its own header, without opening a menu.
             await screen.pressByTestIdAsync('discussion-details-close');

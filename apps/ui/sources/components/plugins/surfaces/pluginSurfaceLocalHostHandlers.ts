@@ -27,6 +27,7 @@ import {
 import { isApprovalHref } from '@/components/approvals/approvalNavigation';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
 import { requestOpenResource, type OpenResourceContext } from '@/utils/url/openResource';
+import { uncoverDiscussion } from '@/components/discussions/coveredDiscussion';
 import { artifactResourceRoute } from '@/utils/url/resourceRoute';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
@@ -175,6 +176,7 @@ export function createPluginSurfaceLocalHostHandlers(
                     });
                     seedDiscussionDraft({ scope, address, text, mentions, attachments: [task.data], appendTaskReport: true });
                 }
+                if (uncoverDiscussion(resource)) return null;
                 router.push(buildDiscussionRouteHref({ target: {
                     kind: 'discussion', address: { serverId: resource.serverId }, discussionId: resource.discussionId,
                 } }) as Href);

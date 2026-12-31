@@ -134,7 +134,7 @@ export function HappierShareHelp(props: HappierShareHelpProps) {
   return <View testID={props.testID} style={styles.help}>
     {props.levels.length ? <HappierShareLevelMeanings host={host} levels={props.levels} /> : null}
     {props.note ? <View testID={props.testID ? `${props.testID}:note:0` : undefined} style={props.plain ? undefined : [styles.note, { backgroundColor: host.noteColor }]}>
-      {props.noteIcon}<View style={props.plain ? undefined : { flex: 1, minWidth: 0 }}><Text tone="secondary">{props.note}</Text></View>
+      {props.noteIcon}<View style={props.plain ? undefined : { flex: 1, minWidth: 0 }}><Text tone="secondary" {...(props.plain ? { variant: 'meta' as const } : {})}>{props.note}</Text></View>
     </View> : null}
   </View>;
 }

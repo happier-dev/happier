@@ -53,6 +53,7 @@ import { PluginSurfaceFocusEligibilityProvider, useLayoutPresentationActive } fr
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import type { DiscussionMobileSurface } from '@/components/workspaceCockpit/discussion/discussionCockpitState';
 import { resolveDiscussionMobileSurfaces } from '@/components/workspaceCockpit/discussion/discussionMobileSurfaces';
+import { registerCoveredDiscussion } from './coveredDiscussion';
 import { buildDiscussionPaneScopeId } from './discussionPaneScope';
 import { useDiscussionTitles } from './useDiscussionTitles';
 import {
@@ -123,6 +124,12 @@ function DiscussionDetailsPane(props: Readonly<{
     const namedIds = React.useMemo(() => phone && props.discussionId ? [props.discussionId] : [], [phone, props.discussionId]);
     const title = useDiscussionTitles({ address, discussionIds: namedIds }).get(props.discussionId ?? '') ?? '';
     const [band] = React.useState(createPhoneDetailsBandStore);
+    // The page under this cover is the Discussion: a Task's "From …" leads there by taking the cover away.
+    const covers = phone && pane.scopeState?.isOpen === true;
+    const { closeDetails } = pane;
+    React.useEffect(() => covers && props.serverId && props.discussionId
+        ? registerCoveredDiscussion({ serverId: props.serverId, discussionId: props.discussionId, uncover: closeDetails }) : undefined,
+    [closeDetails, covers, props.discussionId, props.serverId]);
     const { theme } = useUnistyles();
     const renderClose = React.useCallback(() => <IconButton variant="plain" size={DETAILS_TAB_STRIP_METRICS.actionSizePx}
         testID="discussion-details-close" accessibilityLabel={t('session.detailsPanel.closeA11y')} onPress={pane.closeDetails}

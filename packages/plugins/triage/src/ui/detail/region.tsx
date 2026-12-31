@@ -2301,8 +2301,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           onLoadMoreLinkedSessions: sessionSelection.onLoadMore,
         } : {})}
       />
-      {task.linkedDiscussion === undefined ? null : <TriageTaskDiscussionOrigin discussion={task.linkedDiscussion} onChange={reportOrigin} />}
-
       {pinned || publishTask ? null : actionRegion}
       {/* Without an action row (no workflow subject yet) the task's Status still leads its facts. */}
       {/* The task's Status keeps its own width at the start of the facts (lab t1 phone), never a bar. */}
@@ -2333,6 +2331,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     </Stack>
   ) : (
     <Stack gap="none" style={DETAIL_FILL_STYLE_V1}>
+    {/* Said once for the whole detail: on a phone each tab draws its own copy of the header above its story. */}
+    {task.linkedDiscussion === undefined ? null : <TriageTaskDiscussionOrigin discussion={task.linkedDiscussion} onChange={reportOrigin} />}
     <TriageJobNoticeSeat foot={answering && openTask === null ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{personFoot}</DetailsPaneFooter> : pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}>
     {/* The Collection's detail body owns the edge (given `detailHeader`); the footer below spans the detail. */}
     <Stack gap="medium" style={footed && sessionFocus && openTask === null ? DETAIL_ABOVE_FOOT_STYLE_V1 : DETAIL_FILL_STYLE_V1}>

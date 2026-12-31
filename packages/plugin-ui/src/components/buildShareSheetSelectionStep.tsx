@@ -46,6 +46,9 @@ export function ShareHelp<TRow extends ShareGrantRowModel>(props: Readonly<{
         note={[...(props.adapter.notes ?? []), ...(props.adapter.linkPath && !props.adapter.linkUrl ? [props.host.text('shareSheet.membersOnlyLink')] : [])].join(' ')} />;
 }
 
+/** A panel that only says who is in shows the people, so their faces are larger than an option's mark. */
+const ROSTER_FACE_SIZE_PX = 32;
+
 export type ShareSheetStepInput<TRow extends ShareGrantRowModel> = Readonly<{
     host: ShareSheetHost;
     model: ShareSheetModel<TRow>;
@@ -124,7 +127,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         [principal.accessibilityLabel, ...(adapter.principalTags?.(principal, row) ?? []),
             row?.operation.kind === 'error' ? row.operation.error.message : undefined].filter(Boolean).join(', ');
     const visual = (principal: SharePrincipalPresentation) => () => <SharePrincipalVisual host={host} principal={principal}
-        testID={`${idPrefix}${ns}-principal-visual:${principal.key}`} />;
+        {...(rosterOnly ? { size: ROSTER_FACE_SIZE_PX } : {})} testID={`${idPrefix}${ns}-principal-visual:${principal.key}`} />;
     const excluded = new Set(model.grants.map(({ principal }) => principal.directoryKey ?? principal.key));
     if (model.owner) excluded.add(model.owner.principal.key);
 
