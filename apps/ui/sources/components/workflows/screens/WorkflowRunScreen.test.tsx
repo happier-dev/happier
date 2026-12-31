@@ -29,6 +29,7 @@ import { ActionExecuteFailureSchema,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { ActionSessionAddressV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
@@ -53,6 +54,8 @@ import { createWorkflowAccountRunActionOwner, getActionSpec, actionSpecToActionD
 import { WorkflowRunGetResultV1Schema, type WorkflowInvocationGetResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -4506,6 +4509,134 @@ describe('WorkflowRunScreen', () => {
         await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
         const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
         expect(request.source).toMatchObject({ replay: { runId: routeState.runId } });
+    });
+
+    it('reviews the nested Session of a shared repeat, cancels cleanly, and sends the reviewed inputs', async () => {
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
+        const acceptedSession = { serverId: servedHomeId, sessionId: 'accepted-session' };
+        const changedSession = { serverId: servedHomeId, sessionId: 'changed-session' };
+        getStorage().getState().applySessions([
+            createSessionFixture({ id: acceptedSession.sessionId, serverId: servedHomeId,
+                metadata: { path: '/project', host: 'reviewer', summary: { text: 'Release notes', updatedAt: 1 } } }),
+            createSessionFixture({ id: changedSession.sessionId, serverId: servedHomeId,
+                metadata: { path: '/project', host: 'reviewer', summary: { text: 'Support inbox', updatedAt: 1 } } }),
+        ]);
+        const childRef = '22222222-2222-4222-8222-222222222222';
+        const child = createWorkflowDefinitionFixture({
+            inputs: [{ name: 'target', valueType: 'json', required: true, inputType: { hostType: 'session' } }],
+            defaults: { conversation: { kind: 'input', name: 'target' } },
+        });
+        const definition = createWorkflowDefinitionFixture({
+            inputs: [{ name: 'payload', valueType: 'json', required: true }],
+            blocks: [{ kind: 'workflow', id: 'nested', workflowRef: childRef,
+                input: { target: { kind: 'input', name: 'payload', path: ['destination'] } } }],
+        });
+        const acceptedInputs = { payload: { destination: acceptedSession } };
+        const changedInputs = { payload: { destination: changedSession } };
+        const preparation = {
+            definition,
+            admission: { kind: 'user' as const },
+            effects: {
+                readWorkflowDefinition: async () => ({ definition: child, sourceKey: childRef }),
+                resolveTargetAvailability: async () => true,
+                resolveSessionTarget: async (value: unknown) => ({ address: ActionSessionAddressV1Schema.parse(value), machineId: 'machine-1' }),
+                admitSessionAuthority: async () => true,
+            },
+            context: { ...ACCEPTED_CONTEXT, inputs: acceptedInputs, authorization: { principal: { kind: 'host' as const } } },
+        };
+        const admitted = await materializeWorkflowAcceptedSnapshotV1(preparation);
+        if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+        expect(admitted.snapshot.materializedLeaves.find(leaf => leaf.sourceKey === childRef)).toMatchObject({
+            selection: { conversation: { kind: 'existing_session', sessionId: acceptedSession.sessionId } },
+        });
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'succeeded',
+            ownerAccountId: 'account-a', visibleTeamId: 'team-a', workflowCustodyState: 'settled', origin: { kind: 'direct' } });
+        let modals: ReturnType<typeof useModal>['state']['modals'] = [];
+        function ReadModals() {
+            modals = useModal().state.modals;
+            return null;
+        }
+        const screen = await renderRunScreen({ run, acceptedSnapshot: admitted.snapshot,
+            wrap: () => <AppPaneProvider><ModalProvider><ReadModals /><WorkflowRunScreen /></ModalProvider></AppPaneProvider> });
+        const reviewText = () => {
+            const review = screen.findByTestId('workflow-run-reuse-again');
+            return review ? screen.getTextContent(review) : '';
+        };
+        const openChanged = async () => {
+            await screen.pressByTestIdAsync('workflow-run-run-again');
+            await vi.waitFor(() => expect(reviewText()).toContain('Release notes'));
+            expect(reviewText()).toContain('repeatResult.reuse.teamBody');
+            if (screen.findByTestId('workflow-run-reuse-changed')) await screen.pressByTestIdAsync('workflow-run-reuse-changed');
+            await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+            act(() => screen.changeTextByTestId('workflow-run-inputs-payload', JSON.stringify(changedInputs.payload)));
+            await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+            await vi.waitFor(() => expect(reviewText()).toContain('Support inbox'));
+            expect(reviewText()).not.toContain('Release notes');
+            expect(reviewText()).toContain('repeatResult.reuse.teamBody');
+        };
+
+        await openChanged();
+        const review = modals.find(modal => modal.type === 'custom' && modal.visible
+            && modal.chrome?.testID === 'workflow-run-again-inputs-modal');
+        if (review?.type !== 'custom' || !review.onRequestClose) throw new Error('Expected the shared Run review');
+        await act(async () => { review.onRequestClose?.(); });
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')).toBeNull());
+        expect(runStartCalls()).toHaveLength(0);
+
+        await openChanged();
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
+        const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+        expect(request).toMatchObject({ source: { replay: { runId: run.id } }, inputs: changedInputs });
+        const repeated = await materializeWorkflowAcceptedSnapshotV1({
+            ...preparation,
+            context: { ...preparation.context, inputs: request.inputs ?? {} },
+            replay: { snapshot: admitted.snapshot },
+        });
+        if (!repeated.ok) throw new Error(JSON.stringify(repeated.error));
+        expect(repeated.snapshot.inputs).toEqual(changedInputs);
+        expect(repeated.snapshot.materializedLeaves.find(leaf => leaf.sourceKey === childRef)).toMatchObject({
+            selection: { conversation: { kind: 'existing_session', sessionId: changedSession.sessionId } },
+        });
+    });
+
+    it('names shared repeat effects when a missing file prevents a private start', async () => {
+        const fileLabel = 'billing/november.csv';
+        const fileToken = '@' + fileLabel;
+        const effect = 'Post the report to the club';
+        const definition = createWorkflowDefinitionFixture({
+            inputs: [{ name: 'brief', valueType: 'string', required: true }],
+            blocks: [
+                { kind: 'step', id: 'read-file',
+                    document: { text: fileToken, references: [{
+                        kind: MENTION_KIND_V1.file, ref: buildMentionRefForKindV1(MENTION_KIND_V1.file, fileLabel), token: fileToken,
+                    }], attachments: [] } },
+                { kind: 'action', id: 'publish', name: effect, actionId: DISCUSSION_CREATE_ACTION_ID_V1,
+                    input: {
+                        title: { kind: 'literal', value: 'Shared report' },
+                        firstMessage: { kind: 'literal', value: { content: { v: 1, parts: [{ t: 'text', text: 'Finished' }] } } },
+                    } },
+            ],
+        });
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'succeeded',
+            ownerAccountId: 'account-a', visibleTeamId: 'team-a', workflowCustodyState: 'settled', origin: { kind: 'direct' } });
+        const acceptedContext = { ...ACCEPTED_CONTEXT, inputs: { brief: 'Accepted report' } };
+        const screen = await renderRunScreen({ definition, run, acceptedContext });
+        await screen.pressByTestIdAsync('workflow-run-run-again');
+        await screen.pressByTestIdAsync('workflow-run-reuse-private');
+        expect(screen.findByTestId('workflow-run-reuse-unavailable')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('repeatResult.reuse.fileGone');
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync('workflow-run-reuse-repeat');
+        const exactReview = screen.findByTestId('workflow-run-reuse-again');
+        if (!exactReview) throw new Error('Expected the exact repeat review');
+        expect(screen.getTextContent(exactReview)).toContain(effect);
+        act(() => screen.changeTextByTestId('new-session-composer-input', 'Different report'));
+        expect(screen.findByTestId('new-session-composer-input')?.props.value).toBe('Accepted report');
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
+        expect(WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]).inputs).toEqual(acceptedContext.inputs);
     });
 
     it('makes a private new Run from a Team Run with an editable file edition and retries the same reviewed request', async () => {

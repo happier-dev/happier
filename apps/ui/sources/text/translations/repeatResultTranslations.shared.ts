@@ -58,6 +58,9 @@ export type RepeatResultCopy = Readonly<{
         freshBody: string;
         exact: string;
         exactBody: string;
+        changed: string;
+        changedBody: string;
+        changeFirst: string;
         goesTo: string;
         team: string;
         teamBody: string;

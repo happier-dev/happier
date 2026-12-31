@@ -8,13 +8,21 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import type { WorkflowRunReuseChoice, WorkflowRunReuseReview } from './WorkflowRunComposer';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import type { WorkflowRunRepeatAudience, WorkflowRunReuseChoice, WorkflowRunReuseReview } from './WorkflowRunComposer';
 
 /**
- * A finished Run other people saw, used again: fresh and only for this person, or exactly as it was
+ * A finished Run other people saw, used again: fresh and only for this person, exactly as it was, or with other inputs
  * (lab agents-at-work, story 4, "Repeat it exactly"). It says who gets it and what does or doesn't happen a second time.
  */
-export function WorkflowRunReuseChoiceView(props: Readonly<{ review: WorkflowRunReuseReview; disabled: boolean }>) {
+export function WorkflowRunReuseChoiceView(props: Readonly<{
+    review: WorkflowRunReuseReview;
+    audience: WorkflowRunRepeatAudience | null;
+    canChangeInputs: boolean;
+    serverId?: string;
+    disabled: boolean;
+}>) {
     const { review } = props;
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
@@ -32,23 +40,35 @@ export function WorkflowRunReuseChoiceView(props: Readonly<{ review: WorkflowRun
         <HappierRadioChoiceList<WorkflowRunReuseChoice> presentation="rows" theme={pluginTheme} accessibilityLabel={t('repeatResult.again')}
             value={review.choice} disabled={props.disabled} onChange={review.onChangeChoice} options={[fresh, {
                 id: 'repeat', testID: 'workflow-run-reuse-repeat', title: t('repeatResult.reuse.exact'), description: t('repeatResult.reuse.exactBody'),
-                detail: review.choice === 'repeat' ? <ExactRepeat review={review} /> : undefined,
-            }]} />
+                detail: review.choice === 'repeat' ? <RepeatDetails audience={props.audience} effects={review.effects} serverId={props.serverId} /> : undefined,
+            }, ...(props.canChangeInputs ? [{
+                id: 'changed', testID: 'workflow-run-reuse-changed', title: t('repeatResult.reuse.changed'), description: t('repeatResult.reuse.changedBody'),
+                detail: review.choice === 'changed' ? <RepeatDetails audience={props.audience} effects={review.effects} serverId={props.serverId} /> : undefined,
+            } satisfies HappierRadioChoiceOption<WorkflowRunReuseChoice>] : [])]} />
     </CorePluginUiPresentationScope>;
 }
 
-function ExactRepeat({ review }: Readonly<{ review: WorkflowRunReuseReview }>) {
-    const { audience, privateStart } = review;
-    // The steps a fresh start leaves out are the ones that reach other people or things: here they happen a second time.
-    const again = privateStart.kind === 'ready' ? privateStart.omittedBlocks : [];
+function RepeatDetails({ audience, effects, serverId }: Readonly<{
+    audience: WorkflowRunRepeatAudience | null;
+    effects: WorkflowRunReuseReview['effects'];
+    serverId?: string;
+}>) {
+    const sessionIds = audience?.sessionIds;
+    const addresses = React.useMemo(() => (sessionIds ?? []).map(sessionId => ({ serverId, sessionId })), [serverId, sessionIds]);
+    const titles = useSessionDisplayTitles(addresses);
+    const isSessionVisible = useSessionRecordingVisibility();
     return <View testID="workflow-run-reuse-again" style={styles.detail}>
-        {audience.kind === 'accepted' ? <Group title={t('repeatResult.reuse.goesTo')}>
+        {audience === null ? <Group title={t('repeatResult.reuse.goesTo')}>
+            <Text variant="body" style={styles.quiet}>{t('repeatResult.reuse.changeFirst')}</Text>
+        </Group> : audience.visibleTeamId || audience.discussion || addresses.length > 0 ? <Group title={t('repeatResult.reuse.goesTo')}>
             {audience.visibleTeamId ? <Fact icon="users" title={audience.teamLabel ?? t('repeatResult.reuse.team')} body={t('repeatResult.reuse.teamBody')} /> : null}
             {audience.discussion ? <Fact icon="chats-circle" title={t('session.participants.talk.discussion')} body={t('repeatResult.reuse.discussionBody')} /> : null}
-            {audience.sessionIds.map((id, index) => <Fact key={id} icon="chat-circle" title={audience.sessionLabels[index]!} body={t('repeatResult.reuse.sessionBody')} />)}
+            {addresses.map((address, index) => <Fact key={address.sessionId} icon="chat-circle"
+                title={(isSessionVisible(address) ? titles[index] : null) ?? t('message.sessionReferenceUnavailable')}
+                body={t('repeatResult.reuse.sessionBody')} />)}
         </Group> : null}
         <Group title={t('repeatResult.reuse.happensAgain')}>
-            {again.map(block => <Fact key={block.blockId} icon="arrow-clockwise" title={block.name} />)}
+            {effects.map(effect => <Fact key={JSON.stringify([effect.sourceKey, effect.blockId])} icon="arrow-clockwise" title={effect.name} />)}
             <Text variant="body" style={styles.quiet}>{t('workflows.recovery.repeatedEffectWarning')}</Text>
         </Group>
     </View>;

@@ -4,11 +4,12 @@ import type { JsonValue } from '../json/strictJsonValue.js';
 import { readComposerReferenceChipLabelV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import { MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
 import type { WorkflowRunAcceptedContextV1 } from './actionsV1.js';
+import { collectWorkflowLeavesV1 } from './workflowDestinationsV1.js';
 import { findWorkflowBlock, removeWorkflowBlock, updateWorkflowBlock } from './workflowDefinitionEditV1.js';
 import { prepareWorkflowRunStartV1, type WorkflowRunStartPreparationV1 } from './workflowStartPreparationV1.js';
 import { workflowBlockReferenceLabel } from './workflowStepLabel.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
-import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefaultsV1, type WorkflowDefinitionV1 } from './workflowV1.js';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefaultsV1, type WorkflowDefinitionV1, type WorkflowLeafV1 } from './workflowV1.js';
 
 function privateSelection(selection: WorkflowDefaultsV1): WorkflowDefaultsV1 {
     const { conversation, providerSessionResume: _resume, connectedServices: _connections,
@@ -23,6 +24,43 @@ function privateSelection(selection: WorkflowDefaultsV1): WorkflowDefaultsV1 {
         ...(conversation?.kind === 'fresh' ? { conversation: { kind: 'fresh' } }
             : conversation?.kind === 'shared_run' || conversation?.kind === 'from_step' ? { conversation } : {}),
     };
+}
+
+function readRepeatedActionName(
+    block: Extract<WorkflowLeafV1, { kind: 'action' }>,
+    hasAcceptedSessionAuthority: boolean,
+): string | undefined {
+    const spec = findActionSpec(block.actionId);
+    if (block.canvasDiscussionPublication || (block.actionId !== NOTIFICATION_NOTIFY_ME_ACTION_ID
+        && (hasAcceptedSessionAuthority || isActionEffectHookableV1(spec?.sideEffectClass)))) {
+        return block.name ?? spec?.title ?? block.actionId;
+    }
+}
+
+export type WorkflowRepeatedEffectV1 = Readonly<{ sourceKey: string; blockId: string; name: string }>;
+
+/** The shared repeat can rerun these actions regardless of whether a private start can be prepared. */
+export function projectWorkflowRepeatedEffectsV1(params: Readonly<{
+    definition: WorkflowDefinitionV1;
+    acceptedContext: WorkflowRunAcceptedContextV1;
+}>): readonly WorkflowRepeatedEffectV1[] {
+    const { definition, acceptedContext } = params;
+    const sessionActionsBySource = new Map<string, Set<string>>();
+    for (const leaf of acceptedContext.materializedLeaves) {
+        if (leaf.kind !== 'action' || !leaf.sessionAuthorityBindings?.length) continue;
+        const actions = sessionActionsBySource.get(leaf.sourceKey) ?? new Set<string>();
+        actions.add(leaf.blockId);
+        sessionActionsBySource.set(leaf.sourceKey, actions);
+    }
+    const definitions = [['$root', definition] as const, ...Object.entries(acceptedContext.frozenChildren ?? {})];
+    return definitions.flatMap(([sourceKey, frozen]) => {
+        const sessionActions = sessionActionsBySource.get(sourceKey);
+        return collectWorkflowLeavesV1(frozen).flatMap(block => {
+            if (block.kind !== 'action') return [];
+            const name = readRepeatedActionName(block, sessionActions?.has(block.id) === true);
+            return name === undefined ? [] : [{ sourceKey, blockId: block.id, name }];
+        });
+    });
 }
 
 export type PrivateWorkflowRunStartReviewV1 =
@@ -79,17 +117,15 @@ export function preparePrivateWorkflowRunStartV1(params: Readonly<{
                     ?? workflowBlockReferenceLabel(block) };
         }
         if (block.kind === 'action') {
-            const spec = findActionSpec(block.actionId);
-            const personalNotice = block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID;
-            if (block.canvasDiscussionPublication || (!personalNotice
-                && (acceptedSessionActions.has(block.id) || isActionEffectHookableV1(spec?.sideEffectClass)))) {
+            const name = readRepeatedActionName(block, acceptedSessionActions.has(block.id));
+            if (name !== undefined) {
                 const removal = removeWorkflowBlock(definition, block.id);
                 if (removal.removed === null) return { kind: 'unavailable', reason: 'invalid_definition', blockId: block.id };
                 definition = removal.draft;
-                omittedBlocks.push({ blockId: block.id, name: block.name ?? spec?.title ?? block.actionId });
+                omittedBlocks.push({ blockId: block.id, name });
                 continue;
             }
-            if (personalNotice) {
+            if (block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID) {
                 // Use the new requester's delivery settings and the executor's link to the new Run.
                 const { channels: _channels, channelDestinations: _destinations, open: _link, ...input } = block.input;
                 definition = updateWorkflowBlock(definition, block.id, current =>

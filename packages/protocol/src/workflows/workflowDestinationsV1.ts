@@ -106,6 +106,8 @@ export function deriveWorkflowDestinationsV1(input: Readonly<{
   materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
   originSessionId?: string;
   inputs?: Readonly<Record<string, JsonValue>>;
+  /** Read editable bindings from the accepted leaves using this repeat's requested inputs. */
+  changedRepeatInputs?: Readonly<Record<string, JsonValue>>;
 }>): WorkflowDestinationsV1 {
   const leaves: WorkflowDestinationsV1['leaves'] = [];
   const targetSessionIds = new Set<string>();
@@ -120,7 +122,7 @@ export function deriveWorkflowDestinationsV1(input: Readonly<{
     leaves.push({ sourceKey, blockId, sessionIds, ...(position ? { ordinal: position.ordinal,
       name: workflowBlockReferenceLabel(position.leaf) } : {}) });
   };
-  if (input.materializedLeaves) {
+  if (input.materializedLeaves && input.changedRepeatInputs === undefined) {
     const positions = new Map<string, ReturnType<typeof collectWorkflowLeafPositionsV1>>();
     positions.set('$root', collectWorkflowLeafPositionsV1(input.definition));
     for (const [key, definition] of Object.entries(input.children ?? {})) positions.set(key, collectWorkflowLeafPositionsV1(definition));
@@ -134,7 +136,13 @@ export function deriveWorkflowDestinationsV1(input: Readonly<{
         actionTargets?.length ? { sessionIds: [...new Set(actionTargets)], usesOriginSession: false } : undefined);
     }
   } else {
-    const pending = [{ sourceKey: '$root', definition: input.definition, inputs: input.inputs ?? {} }];
+    const pending = [{ sourceKey: '$root', definition: input.definition, inputs: input.changedRepeatInputs ?? input.inputs ?? {} }];
+    const acceptedBySource = new Map<string, Map<string, WorkflowMaterializedLeafV1>>();
+    for (const leaf of input.materializedLeaves ?? []) {
+      const byBlock = acceptedBySource.get(leaf.sourceKey) ?? new Map<string, WorkflowMaterializedLeafV1>();
+      byBlock.set(leaf.blockId, leaf);
+      acceptedBySource.set(leaf.sourceKey, byBlock);
+    }
     const visited = new Set<string>();
     while (pending.length > 0) {
       const frame = pending.pop()!;
@@ -159,9 +167,12 @@ export function deriveWorkflowDestinationsV1(input: Readonly<{
           visit(frame.sourceKey, leaf.id, {}, position);
           continue;
         }
+        const accepted = acceptedBySource.get(frame.sourceKey)?.get(leaf.id);
         const conversation = leaf.execution?.conversation ?? frame.definition.defaults.conversation;
         let boundInput: Parameters<typeof visit>[4];
-        if (conversation?.kind === 'input') boundInput = sessionInput(conversation.name);
+        const editableSession = accepted?.sessionBindings?.inputName
+          ?? (conversation?.kind === 'input' ? conversation.name : undefined);
+        if (editableSession !== undefined) boundInput = sessionInput(editableSession);
         if (leaf.kind === 'action') {
           const names = actionInputNames(leaf);
           const sessionIds: string[] = [];
