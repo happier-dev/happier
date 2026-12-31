@@ -79,7 +79,7 @@ export function useProjectSources(scope: ServerAccountScope, options: Readonly<{
     return { state, controller, repositoryFacts };
 }
 
-type SourceReadState = Pick<ProjectSourcesState, 'current' | 'canManage' | 'detailStatus' | 'issue'>;
+type SourceReadState = Pick<ProjectSourcesState, 'current' | 'canManage' | 'detailStatus' | 'issue' | 'signInTeamId'>;
 const UNAVAILABLE_SOURCE_READ: SourceReadState = Object.freeze({ current: null, canManage: false, detailStatus: 'initial', issue: null });
 
 /** One accepted Source provenance demands its existing authorized reader, not a catalog scan. */
@@ -107,8 +107,8 @@ export function useProjectSource(lifetime: ServerAccountScopeLifetime | null, so
     const audience = React.useMemo(() => getProjectSourceSharingAudience({ current, canManage: state.canManage,
         detailStatus: state.detailStatus }), [current, state.canManage, state.detailStatus]);
     const resolveSource = React.useCallback(() => owner?.settle() ?? Promise.resolve(null), [owner]);
-    return React.useMemo(() => ({ status: state.detailStatus, issue: state.issue, source, audience, resolveSource }),
-        [source, audience, resolveSource, state.detailStatus, state.issue]);
+    return React.useMemo(() => ({ status: state.detailStatus, issue: state.issue, signInTeamId: state.signInTeamId, source, audience, resolveSource }),
+        [source, audience, resolveSource, state.detailStatus, state.issue, state.signInTeamId]);
 }
 
 function presentedProjectSource(state: SourceReadState, sourceId: string | null) {

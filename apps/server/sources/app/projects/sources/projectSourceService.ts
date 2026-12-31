@@ -156,6 +156,18 @@ export function composeProjectSourceAdmission(input: ProjectSourceAdmissionFacts
         const context = admittedTeam(teamId);
         return context?.membership ? { role: context.membership.role, groupIds: groups.get(teamId) ?? new Set<string>() } : undefined;
     });
+    const teamAuthenticationRequiredFor = (principal: ProjectSourceGrantV1['principal']): string | undefined => {
+        if (principal.kind === 'account' || qualified.get(principal.teamId)?.error !== 'team_authentication_required') return undefined;
+        const context = contexts.get(principal.teamId);
+        const membership = context?.membership;
+        if (!context || !membership || !isEffectiveTeamMembership({ accountStatus: context.accountStatus,
+            membershipStatus: membership.status, teamArchivedAt: context.team.archivedAt })) return undefined;
+        return projectSourcePrincipalCanRead(principal, actorAccountId, teamId => teamId === principal.teamId
+            ? { role: membership.role, groupIds: groups.get(teamId) ?? new Set<string>() } : undefined)
+            ? principal.teamId : undefined;
+    };
+    const canRead = (owner: ProjectSourceOwnerV1 | undefined, audience: readonly ProjectSourceGrantV1[]) =>
+        active && ((owner !== undefined && canReadPrincipal(owner)) || audience.some(({ principal }) => canReadPrincipal(principal)));
     return {
         facts: input,
         active,
@@ -165,7 +177,15 @@ export function composeProjectSourceAdmission(input: ProjectSourceAdmissionFacts
                 && admittedTeam(principal.teamId)?.teamCapabilities.manageSettings === true));
         },
         canRead(owner: ProjectSourceOwnerV1 | undefined, audience: readonly ProjectSourceGrantV1[]) {
-            return active && ((owner !== undefined && canReadPrincipal(owner)) || audience.some(({ principal }) => canReadPrincipal(principal)));
+            return canRead(owner, audience);
+        },
+        readFailure(owner: ProjectSourceOwnerV1 | undefined, audience: readonly ProjectSourceGrantV1[]) {
+            if (canRead(owner, audience)) return undefined;
+            const signInTeamId = [owner, ...audience.map(({ principal }) => principal)]
+                .map(principal => principal === undefined ? undefined : teamAuthenticationRequiredFor(principal))
+                .find(teamId => teamId !== undefined);
+            return signInTeamId === undefined ? undefined
+                : { ok: false as const, error: 'team_authentication_required' as const, signInTeamId };
         },
         canReadAsAccountOrTeamMember(owner: ProjectSourceOwnerV1, audience: readonly ProjectSourceGrantV1[]) {
             return active && [owner, ...audience.map(grant => grant.principal)].some(principal => canReadPrincipal(principal)
@@ -496,7 +516,10 @@ export interface ProjectSourceAccess {
     /** The actor's own identity plus the Source-scoped Teams and Groups it currently belongs to. */
     readonly effectivePrincipals: readonly PrincipalRefV1[];
 }
-export type ProjectSourceAccessResult = ProjectSourceAccess | Readonly<{ ok: false; failure: ReturnType<typeof unavailable> | ReturnType<typeof invalid> }>;
+type ProjectSourceAuthenticationFailure = Readonly<{ ok: false; error: 'team_authentication_required'; signInTeamId?: string }>;
+export type ProjectSourceAccessResult = ProjectSourceAccess | Readonly<{
+    ok: false; failure: ReturnType<typeof unavailable> | ReturnType<typeof invalid> | ProjectSourceAuthenticationFailure;
+}>;
 
 /** Singleton and set readers share one current Account, Team and credential census. */
 async function admitSourceRowsInTx(tx: Tx, actorAccountId: string, rows: readonly SourceRow[], authentication: Authentication,
@@ -528,7 +551,10 @@ function admitProjectSourceEntries(entries: readonly Readonly<{ row: ProjectSour
     owner: ProjectSourceOwnerV1 | undefined }>[], admission: ReturnType<typeof composeProjectSourceAdmission>) {
     const result = new Map<string, ProjectSourceAccessResult>();
     for (const { row, grants, owner } of entries) {
-        if (!admission.canRead(owner, grants)) { result.set(row.id, { ok: false, failure: unavailable() }); continue; }
+        if (!admission.canRead(owner, grants)) {
+            result.set(row.id, { ok: false, failure: admission.readFailure(owner, grants) ?? unavailable() });
+            continue;
+        }
         const parsed = sourceFromRow(row);
         if (!parsed.success) { result.set(row.id, { ok: false, failure: invalid() }); continue; }
         const currentOwner = sourceOwner(parsed.data);
@@ -767,7 +793,7 @@ export async function createProjectSourceInTx(tx: Tx, actorAccountId: string, in
 }
 
 /** Read disclosure is admitted from current Account, Team and Group lifetimes. */
-export async function readProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {}): Promise<Extract<ProjectSourcesReadOutputV1, { ok: true }> | (ProjectSourcesFailureV1 & { error: 'source_invalid' | 'source_unavailable' })> {
+export async function readProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {}): Promise<Extract<ProjectSourcesReadOutputV1, { ok: true }> | (ProjectSourcesFailureV1 & { error: 'source_invalid' | 'source_unavailable' | 'team_authentication_required' })> {
     const parsed = ProjectSourcesReadInputV1Schema.safeParse(input);
     if (!parsed.success) return invalid();
     const loaded = await resolveProjectSourceAccessInTx(tx, actorAccountId, parsed.data.sourceId, authentication);

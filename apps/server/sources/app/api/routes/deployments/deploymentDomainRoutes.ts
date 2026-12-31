@@ -22,7 +22,7 @@ function responses<T extends z.ZodMiniType>(schema: T) {
 }
 function status(result: { ok: boolean; error?: string; errorCode?: string }) {
     const code = result.errorCode ?? result.error;
-    return result.ok ? 200 : code === 'deployment_unavailable' ? 404 : code === 'deployment_access_denied' ? 403
+    return result.ok ? 200 : code === 'deployment_unavailable' ? 404 : code === 'deployment_access_denied' || code === 'team_authentication_required' ? 403
         : code === 'deployment_conflict' || code === 'deployment_content_unavailable' ? 409
             : code === 'machine_unavailable' ? 503 : code === 'quota_exceeded' ? 413 : 400;
 }

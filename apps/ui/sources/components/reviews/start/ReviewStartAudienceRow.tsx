@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { presentTeamEntryUnavailableReason } from '@/components/teams/entry/teamAuthenticationFailure';
 import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
 
@@ -12,6 +13,8 @@ function reviewAudienceRefusalWords(code: Extract<ReviewStartAudience, { kind: '
     case 'subject_ineligible': return t('reviewWalkthrough.start.sharedWithRefusedIneligible');
     case 'subject_not_found': return t('reviewWalkthrough.start.sharedWithRefusedTeamMissing');
     case 'source_unavailable': return t('reviewWalkthrough.start.sharedWithRefusedSourceUnavailable');
+    case 'team_authentication_required':
+      return presentTeamEntryUnavailableReason('sso_required')?.title ?? t('reviewWalkthrough.start.sharedWithUnavailable');
     case 'project_association_unavailable': return t('reviewWalkthrough.start.sharedWithAssociationUnavailable');
     case 'source_invalid':
     case 'owner_grant_invalid': return t('reviewWalkthrough.start.sharedWithUnavailable');

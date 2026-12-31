@@ -36,6 +36,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { DeploymentEnvironmentRows, SERVICES_APPS_COLUMNS_BINDING } from './DeploymentEnvironmentRows';
 import { ServicesPaging } from './ServicesViews';
 import { useCollectionRailWidth } from '@/components/ui/lists/collection/useCollectionRailWidth';
+import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { usePageSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
@@ -265,14 +266,16 @@ const ProjectDeploymentsPage = React.memo(
     const canCreate = newWorkEnabled && sourceAvailable && Boolean(props.actions?.prepareCreate);
     const openNewApp = useOpenNewApp();
     // A Source this person cannot read is a refusal, not a load failure: it says so and leads to another Source.
-    const sourceUnavailable = (size: React.ComponentProps<typeof SurfaceStateCard>['size'], code: string | null) => <SurfaceStateCard
+    const sourceUnavailable = (size: React.ComponentProps<typeof SurfaceStateCard>['size'], code: string | null) => sourceRead.signInTeamId ? <TeamSignInRequiredCard
+      testID="project-deployments.source.teamSignIn" teamId={sourceRead.signInTeamId} serverId={props.serverId} /> : <SurfaceStateCard
       testID="project-deployments.sourceUnavailable" size={size} kind="unavailable"
       title={t('projects.sources.unavailable')} reason={t('projects.open.sourceUnavailableHint')}
       diagnosticCode={code}
       action={{ label: t('projects.open.chooseSource'), onPress: () => router.push(projectSourceRoute(null)) }}
     />;
     // Only a refusal is "no longer available to you"; a Home that isn't answering is said once, by the list (R2-D3).
-    const sourceRefused = sourceRead.issue === 'source_unavailable' || sourceRead.issue === 'source_access_denied';
+    const sourceRefused = sourceRead.issue === 'source_unavailable' || sourceRead.issue === 'source_access_denied'
+      || sourceRead.signInTeamId !== undefined;
     // The identity the Prepare sheet needs before it can open a pull request. Both agent ways open one, so without a
     // repository neither is offered anywhere on the page (R16-D4); the Project page's agent row leads to its Source.
     const preparable = readProjectSourceRepositoryIdentityV1(sourceRead.source?.source.repository) !== null;
@@ -564,6 +567,10 @@ const ProjectDeploymentsPage = React.memo(
       [routeDetachTarget, router],
     );
 
+    // The Home lists no Environments of a Source it refuses: the sign-in is the page, not a line under "no Apps yet".
+    if (!selection.defaults && !environmentId && items.length === 0 && !sourceAvailable && sourceRead.signInTeamId) {
+      return <>{props.header}<ItemList testID="project-deployments.error">{sourceUnavailable(pageStateSize, sourceRead.issue)}</ItemList></>;
+    }
     if (!selection.defaults && !environmentId && !retained && status === 'unavailable') {
       const failureCode = readFailure?.code ?? null;
       // Retrying cannot change a refused read; only a transient failure offers Retry.
@@ -892,7 +899,8 @@ const ProjectDeploymentsPage = React.memo(
               /> : null}
               <DeploymentEnvironmentCollection
                 items={collection.snapshot.value ? items : null}
-                preparation={preparation}
+                // An open Environment of this Source says the sign-in itself, beside this list.
+                preparation={environmentId && sourceRead.signInTeamId ? null : preparation}
                 selectedId={environmentId}
                 stale={stale}
                 drafting={selection.drafting === true}

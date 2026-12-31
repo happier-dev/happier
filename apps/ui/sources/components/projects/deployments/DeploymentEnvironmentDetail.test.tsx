@@ -5237,6 +5237,35 @@ describe('Project deployments page', () => {
     } finally { controller.retire(); }
   });
 
+  it('keeps the open page and offers the Team sign-in when Deploy is refused for it', async () => {
+    const detail = environmentDetailForHome();
+    const { controller } = controllerFor({ detail });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createDeploymentActions } = await import('./deploymentActions');
+    await homes.setActionPolicy(scope.serverId, ['deployments.deploy'], 'ui', 'allowed');
+    const account = await captureLazyActionAccountContext(scope.serverId);
+    homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { status: 403,
+      body: { ok: false, error: 'team_authentication_required', signInTeamId: 'team-acme' } });
+    try {
+      const screen = await renderScreen(
+        <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
+          accountId={scope.accountId} serverId={scope.serverId} phone={false}
+          deploy={createDeploymentActions(account.accountLifetime, scope.projectSourceId).deploy}
+          review={noReview} onOpenReceipt={() => {}} />,
+      );
+      await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+      const card = 'project-deployments.environment.deploy.teamSignIn';
+      await waitForContent(screen, card);
+      expect(screen.findByTestId('project-deployments.environment.deploy')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.outcome.refused.other')).toBeNull();
+      routerMock.spies.push.mockClear();
+      await screen.pressByTestIdAsync(`${card}-action`);
+      const target = new URL(String(routerMock.spies.push.mock.calls[0]?.[0]), 'https://app.test');
+      expect(target.pathname).toBe('/teams/team-acme/sign-in');
+      expect(target.searchParams.get('serverId')).toBe(scope.serverId);
+    } finally { controller.retire(); account.dispose(); }
+  });
+
   it('opens the registry editor from a Deploy refusal about its missing secret', async () => {
     const detail = environmentDetailForHome();
     const { controller } = controllerFor({ detail });

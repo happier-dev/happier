@@ -62,7 +62,7 @@ export function canAdmitHostedDeployment(owner: ProjectSourceOwnerV1, actorAccou
     return isHostedDeploymentOwner(owner, actorAccountId) && authentication.authenticationAuthority === 'present_user';
 }
 /** Private diagnostics use one safe projector and sink without widening the public refusal. */
-export function deploymentFailure<TError extends Extract<DeploymentActionFailure['error'], 'deployment_invalid' | 'deployment_unavailable' | 'deployment_access_denied' | 'deployment_conflict' | 'deployment_cancel_too_late' | 'deployment_content_unavailable' | 'public_origin_unavailable' | 'deployment_teardown_required' | 'machine_unavailable' | 'unsupported_action' | 'client_required'>>(
+export function deploymentFailure<TError extends Extract<DeploymentActionFailure['error'], 'deployment_invalid' | 'deployment_unavailable' | 'deployment_access_denied' | 'deployment_conflict' | 'deployment_cancel_too_late' | 'deployment_content_unavailable' | 'public_origin_unavailable' | 'deployment_teardown_required' | 'machine_unavailable' | 'unsupported_action' | 'client_required' | 'team_authentication_required'>>(
     error: TError, diagnostic?: ActionFailureDiagnosticInput,
 ): Readonly<{ ok: false; error: TError }> {
     const failure = { ok: false as const, error };
@@ -215,6 +215,10 @@ export async function resolveDeploymentEnvironmentAdmissionInTx(tx: Tx, actorAcc
 
 export function projectDeploymentSourceAdmissionRead(read: ProjectSourceAccessResult | undefined):
     Readonly<{ ok: true; admission: DeploymentSourceAdmission }> | DeploymentFailure {
+    if (!read?.ok && read.failure.error === 'team_authentication_required') return {
+        ok: false as const, error: 'team_authentication_required' as const,
+        ...(read.failure.signInTeamId === undefined ? {} : { signInTeamId: read.failure.signInTeamId }),
+    };
     if (!read?.ok) return deploymentFailure('deployment_unavailable', {
         phase: 'deployment.source.admission.read',
         causeKind: read?.failure.error === 'source_invalid' ? 'incomplete' : 'not_found',

@@ -34,6 +34,7 @@ import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
+import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -480,14 +481,17 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
     return (
       <ItemList testID="projects.sources.detail.unavailable">
         {stateBack}
-        {banner ? (
+        {state.signInTeamId ? (
+          <TeamSignInRequiredCard testID="projects.sources.detail.teamSignIn"
+            teamId={state.signInTeamId} serverId={serverId} />
+        ) : (
           <AttentionBanner
             testID="projects.sources.detail.issue"
             title={banner.title}
             description={banner.description}
             tone={banner.tone}
           />
-        ) : null}
+        )}
       </ItemList>
     );
   }

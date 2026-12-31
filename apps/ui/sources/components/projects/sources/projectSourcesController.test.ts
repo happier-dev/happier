@@ -299,6 +299,19 @@ describe('Project Sources controller through Source Actions', () => {
         expect(controller.getSnapshot().current?.id).not.toBe('source-b');
     });
 
+    it('names the Team to sign in to when the Home asks for it, and forgets it once the Source opens', async () => {
+        let signedIn = false;
+        const controller = harness(async () => signedIn ? answer({ ok: true, source: source() })
+            : answer({ ok: false, error: 'team_authentication_required', signInTeamId: 'team-acme' }, 403));
+        await controller.select('source-a');
+        expect(controller.getSnapshot()).toMatchObject({ detailStatus: 'refused', current: null,
+            issue: 'team_authentication_required', signInTeamId: 'team-acme' });
+        signedIn = true;
+        await controller.select('source-a');
+        expect(controller.getSnapshot()).toMatchObject({ detailStatus: 'ready', issue: null });
+        expect(controller.getSnapshot().signInTeamId).toBeUndefined();
+    });
+
     it('retains a draft across offline and conflict outcomes until an acknowledged save', async () => {
         let mode = 'read';
         const controller = harness(async () => {

@@ -94,7 +94,8 @@ function responses<T extends z.ZodMiniType>(schema: T) {
 function status(result: { ok: boolean; error?: string }) {
     return result.ok ? 200 : result.error === 'deployment_unavailable' || result.error === 'account_not_found' || result.error === 'team_not_found' ? 404
         : result.error === 'deployment_access_denied' || result.error === 'broker_signer_unavailable'
-            || result.error === 'broker_credential_owner_required' || result.error === 'hosted_analytics_not_included' ? 403
+            || result.error === 'broker_credential_owner_required' || result.error === 'hosted_analytics_not_included'
+            || result.error === 'team_authentication_required' ? 403
         : result.error === 'deployment_conflict' || result.error === 'deployment_cancel_too_late' || result.error === 'telemetry_bearer_in_use'
             || result.error === 'deployment_in_progress' || result.error === 'deployment_preview_not_enrolled'
             || result.error === 'deployment_content_unavailable' || result.error === 'deployment_teardown_required'
@@ -149,7 +150,8 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
                 : code === 'resource_changed' || code === 'deployment_content_unavailable' || code === 'broker_operation_outcome_uncertain'
                     || code === 'deployment_conflict' ? 409
                 : code === 'deployment_access_denied' || code === 'resource_not_found' || code === 'hosted_worker_use_not_allowed'
-                    || code === 'broker_signer_unavailable' || code === 'broker_credential_owner_required' ? 403
+                    || code === 'broker_signer_unavailable' || code === 'broker_credential_owner_required'
+                    || code === 'team_authentication_required' ? 403
                 : 400).send({ ...failure, errorCode: code, ...(automationNotices ? { automationNotices: [...automationNotices] } : {}) });
         } finally {
             reply.raw.off('close', abort);

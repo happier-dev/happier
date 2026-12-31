@@ -19,5 +19,5 @@ export const ReviewCreationAudienceV1Schema = z.strictObject({
 export type ReviewCreationAudienceV1 = z.infer<typeof ReviewCreationAudienceV1Schema>;
 
 export const ReviewCreationAudienceErrorV1Schema = z.strictObject({
-  error: z.enum(['source_invalid', 'source_unavailable', 'owner_grant_invalid', 'subject_not_found', 'subject_ineligible']),
+  error: z.enum(['source_invalid', 'source_unavailable', 'team_authentication_required', 'owner_grant_invalid', 'subject_not_found', 'subject_ineligible']),
 });

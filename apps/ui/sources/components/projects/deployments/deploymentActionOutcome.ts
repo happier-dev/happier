@@ -106,7 +106,7 @@ export type DeploymentRefusalReason =
 
 type ReceiptResult =
   | Readonly<{ ok: true; deploymentId?: string; cancellation?: 'pending_controller' }>
-  | Readonly<{ ok: false; error: string; subject?: string; deploymentId?: string; details?: unknown; diagnostic?: unknown;
+  | Readonly<{ ok: false; error: string; subject?: string; deploymentId?: string; details?: unknown; diagnostic?: unknown; signInTeamId?: string;
       failureCause?: ActionExecuteFailure['failureCause']; effectAttempted?: boolean }>;
 
 /** A typed refusal code and the way a person can act on it; the one classifier for every deployment press. */
@@ -133,7 +133,8 @@ export function readDeploymentActionResult(
       ? { kind: 'receipt', deploymentId: result.deploymentId, ...(result.cancellation ? { cancellation: result.cancellation } : {}) }
       : { kind: 'started' };
   const details = result.details !== undefined ? result.details
-    : result.diagnostic !== undefined ? { diagnostic: result.diagnostic } : undefined;
+    : result.diagnostic !== undefined ? { diagnostic: result.diagnostic }
+      : result.signInTeamId !== undefined ? { signInTeamId: result.signInTeamId } : undefined;
   const failure: ActionExecuteFailure = { ok: false, error: result.error, errorCode: result.error,
     details, failureCause: result.failureCause, effectAttempted: result.effectAttempted };
   // Deploy follows existing work; disposition must explain why nothing was removed.

@@ -25,7 +25,7 @@ export async function admitHostedAnalyticsReadInTx(
     const loaded = await loadDeploymentEnvironmentForReadInTx(
         tx, actorAccountId, address.serverId, address.environmentId, authentication,
     );
-    if (!loaded.ok) return refuse(loaded.error === 'deployment_access_denied' ? 403 : 404, loaded.error);
+    if (!loaded.ok) return refuse(loaded.error === 'deployment_access_denied' || loaded.error === 'team_authentication_required' ? 403 : 404, loaded.error);
     if (loaded.row.deletedAt !== null) return refuse(404, 'deployment_unavailable');
     if (takesOut) return loaded;
     const inclusion = await readHostedAnalyticsInclusionInTx(tx, loaded.admission.owner, env);

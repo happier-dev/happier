@@ -73,6 +73,8 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { StatusPill, StatusWord } from '@/components/ui/status/StatusPill';
+import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
+import { readSignInTeamId } from '@/components/teams/entry/teamAuthenticationFailure';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
@@ -738,6 +740,9 @@ export const DeploymentEnvironmentDetail = React.memo(
       void refreshEnvironment();
     }, [refreshEnvironment]);
 
+    const signInTeamId = detail ? null : readSignInTeamId(environment.snapshot.failure?.details);
+    const signInCard = signInTeamId ? <TeamSignInRequiredCard testID="project-deployments.environment.teamSignIn"
+      teamId={signInTeamId} serverId={props.serverId} /> : null;
     if (tab === 'telemetry' && props.lifetime && !detail && environment.snapshot.status === 'unavailable') {
       const loading = <SurfaceStateCard kind="loading" title={t('common.loading')} />;
       return <ItemList testID="project-deployments.environment.state">
@@ -746,7 +751,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           <DeploymentEnvironmentSourceCapture lifetime={props.lifetime} environmentId={props.environmentId}
             projectSourceId={props.controller?.scope.projectSourceId}
             active={props.demand.mounted && props.demand.visible}
-            fallback={<SurfaceStateCard kind="unavailable"
+            fallback={signInCard ?? <SurfaceStateCard kind="unavailable"
               title={t('deploymentTelemetry.unavailable.title')} diagnosticCode={environment.snapshot.failure?.code} />} />
         </React.Suspense>
       </ItemList>;
@@ -762,7 +767,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       return (
         <ItemList testID="project-deployments.environment.state">
           <EnvironmentPageNavigation navigation={navigation} phone={props.phone} onSelect={selectPage} />
-          {environment.snapshot.status === 'unavailable' ? (
+          {signInCard ?? (environment.snapshot.status === 'unavailable' ? (
             <SurfaceStateCard
               kind="error"
               title={t(homeUnreachable ? 'projects.deployments.unavailableTitle' : 'projects.deployments.environmentErrorTitle')}
@@ -779,7 +784,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               kind="loading"
               title={t('common.loading')}
             />
-          )}
+          ))}
         </ItemList>
       );
     }
@@ -1692,6 +1697,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const refusalDetails = outcome?.kind === 'refused' ? outcome.failure?.details : undefined;
     const refusedSecretScope = refusalDetails && typeof refusalDetails === 'object' && 'secretScope' in refusalDetails
       ? DeploymentEnvironmentSecretScopeV1Schema.safeParse(refusalDetails.secretScope).data : undefined;
+    const refusedSignInTeamId = readSignInTeamId(refusalDetails);
     const secretScopeNotice = <DeploymentSecretBindingsNotice serverId={props.serverId}
       secretScope={refusedSecretScope ?? detail.secretScope}
       canManageBindings={detail.environment.capabilities.manageBindings}
@@ -1771,6 +1777,8 @@ export const DeploymentEnvironmentDetail = React.memo(
             />
           );
         case 'actionRefused':
+          if (refusedSignInTeamId) return <TeamSignInRequiredCard testID="project-deployments.environment.deploy.teamSignIn"
+            teamId={refusedSignInTeamId} serverId={props.serverId} />;
           if (refusedSecretScope) return tab === 'variables' && detail.secretScope?.reason === refusedSecretScope.reason
             ? null : secretScopeNotice;
           // Fall through to the generic Action presentation.

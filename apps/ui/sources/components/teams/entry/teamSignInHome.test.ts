@@ -146,6 +146,14 @@ describe('teamSignInOrigin', () => {
         expect(teamSignInOrigin(null)).toBeNull();
     });
 
+    it('comes back to the open Environment or Source of a Project page', () => {
+        expect(teamSignInOrigin({ pathname: '/deployments/source-app',
+            search: '?deploymentEnvironment=staging&deploymentTab=history&serverId=home-a&deploymentServiceEditDraftId=draft&token=secret' }))
+            .toBe('/deployments/source-app?serverId=home-a&deploymentEnvironment=staging&deploymentTab=history');
+        expect(teamSignInOrigin({ pathname: '/projects/sources', search: '?serverId=home-a&source=source-app&utm=x' }))
+            .toBe('/projects/sources?serverId=home-a&source=source-app');
+    });
+
     it('carries only draft identity or Share directory state for explicit origins', () => {
         const draft = new URLSearchParams({
             draftId: '88945c12-15d4-427f-b7c0-d37cd1c31a21',

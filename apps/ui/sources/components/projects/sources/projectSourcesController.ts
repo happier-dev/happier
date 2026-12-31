@@ -58,6 +58,8 @@ export type ProjectSourcesState = Readonly<{
     conflict: ProjectSourceV1 | null;
     mutation: 'idle' | 'saving' | 'deleting';
     issue: string | null;
+    /** With `team_authentication_required`: the Team whose sign-in opens the Source. */
+    signInTeamId?: string;
     moveFailure?: ActionExecuteFailure;
     moveDocumentRecipients?: readonly (string | null)[];
     uncertainCreate: boolean;
@@ -169,6 +171,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
     };
     const publish = (patch: Partial<ProjectSourcesState>) => {
         if (disposed) return;
+        if ('issue' in patch && !('signInTeamId' in patch) && state.signInTeamId) patch = { ...patch, signInTeamId: undefined };
         if ('issue' in patch && !('moveFailure' in patch) && state.moveFailure) patch = { ...patch, moveFailure: undefined };
         if ('issue' in patch && !('moveDocumentRecipients' in patch) && state.moveDocumentRecipients) patch = { ...patch, moveDocumentRecipients: undefined };
         if (Object.entries(patch).every(([key, value]) => Object.is(state[key as keyof ProjectSourcesState], value))) return;
@@ -207,7 +210,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         const rows = [...merged.values()];
         return rows.length === state.rows.length && rows.every((row, index) => row === state.rows[index]) ? state.rows : rows;
     }
-    function forgetUnavailable(sourceId: string, issue: string) {
+    function forgetUnavailable(sourceId: string, issue: string, signInTeamId?: string) {
         catalog?.removeCatalogSource(sourceId, issue);
         details.delete(sourceId);
         drafts.delete(sourceId);
@@ -216,7 +219,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         uncertainSources.delete(sourceId);
         if (state.selectedId === sourceId) resetAddress();
         publish({ rows: state.rows.filter((row) => row.id !== sourceId), ...(state.selectedId === sourceId ? {
-            current: null, canManage: false, detailStatus: 'refused' as const, draft: null, conflict: null, issue,
+            current: null, canManage: false, detailStatus: 'refused' as const, draft: null, conflict: null, issue, signInTeamId,
         } : {}) });
     }
     function forgetCatalog() {
@@ -230,9 +233,9 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         addressRequest?.abort(); addressRequest = null;
         publish({ addressResolution: { kind: 'idle' }, addressSaveDisabledReason: null });
     }
-    function domainFailure(result: Readonly<{ error: string; current?: ProjectSourceV1 }>, sourceId?: string, detailRead = false) {
-        if (sourceId && unavailable(result.error, detailRead)) {
-            forgetUnavailable(sourceId, result.error);
+    function domainFailure(result: Readonly<{ error: string; signInTeamId?: string; current?: ProjectSourceV1 }>, sourceId?: string, detailRead = false) {
+        if (sourceId && (unavailable(result.error, detailRead) || detailRead && result.signInTeamId !== undefined)) {
+            forgetUnavailable(sourceId, result.error, result.signInTeamId);
         } else {
             if (sourceId && result.current) conflicts.set(sourceId, result.current);
             if (!sourceId || state.selectedId === sourceId) publish({ issue: result.error, conflict: result.current ?? null,

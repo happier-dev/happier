@@ -83,6 +83,7 @@ function failureFromError(error: unknown): Extract<DeploymentReadResultV1<never>
     if (error instanceof HappyError) return { ok: false, failure: {
         code: error.code ?? 'deployment_read_failed',
         retryable: error.canTryAgain || deploymentReadIssue(error.code) === 'homeUnreachable',
+        ...(error.details === undefined ? {} : { details: error.details }),
         ...(error.failureCause === undefined ? {} : { failureCause: error.failureCause }),
         ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
         ...(error.effectAttempted === undefined ? {} : { effectAttempted: error.effectAttempted }),
@@ -104,9 +105,9 @@ async function readDeploymentEnvironmentAccess(lifetime: ServerAccountScopeLifet
         } },
     });
     if (!result.ok) {
-        const { retryable, failureCause, requestId, effectAttempted } = result.failure;
+        const { retryable, failureCause, requestId, effectAttempted, details } = result.failure;
         return { ok: false as const, failure: { code: homeDomainFailureCode(result.failure), retryable,
-            failureCause, requestId, effectAttempted } };
+            failureCause, requestId, effectAttempted, details } };
     }
     if (!result.value.ok) return failure(result.value.error);
     return { ok: true as const, value: { serverId, items: result.value.items } };

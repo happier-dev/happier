@@ -513,6 +513,7 @@ export const DeploymentActionFailureV1Schema = lazyZodSchema(() => z.union([
     'counted_filter_requires_plaintext', 'analytics_store_unavailable', 'hosted_analytics_writes_pending',
     'hosted_analytics_not_configured', 'hosted_analytics_events_limit', 'plan_config_unavailable',
     'account_not_found', 'team_not_found']) }),
+  z.strictObject({ ok: z.literal(false), error: z.literal('team_authentication_required'), signInTeamId: z.optional(DeploymentIdentifierV1Schema) }),
   z.strictObject({ ok: z.literal(false), error: z.literal('deployment_in_progress'),
     deploymentId: DeploymentIdentifierV1Schema, href: DeploymentIdentifierV1Schema }),
   DeploymentMachineUnavailableV1Schema,

@@ -31,7 +31,7 @@ import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymen
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { auth } from '@/app/auth/auth';
-import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -649,6 +649,39 @@ describe('Deployment wording versions through the Home', () => {
             const unqualified = await create(environment.id, withoutEvidence);
             expect([unqualified.statusCode, unqualified.json().error]).toEqual([403, 'credential_scope_denied']);
 
+            const opened = await app.inject({ method: 'GET',
+                url: `/v1/deployments/environments/${environment.id}?serverId=${serverId}`,
+                headers: { authorization: `Bearer ${withoutEvidence}` },
+            });
+            expect(opened.json()).toEqual({ ok: false, error: 'team_authentication_required', signInTeamId: team.id });
+            expect(opened.statusCode).toBe(403);
+
+            const deploy = await app.inject({ method: 'POST',
+                url: `/v1/deployments/environments/${environment.id}/deploy`,
+                headers: { authorization: `Bearer ${withoutEvidence}` },
+                payload: {
+                    serverId, environmentId: environment.id, expectedRevision: environment.revision,
+                    targetLinkId: randomUUID(), expectedTargetLinkRevision: 1, requestKey: randomUUID(),
+                    actionOperationId: randomUUID(), contentArtifactId: randomUUID(),
+                    contentHeaderVersion: 1, contentBodyVersion: 1,
+                },
+            });
+            expect(deploy.json()).toEqual({ ok: false, error: 'team_authentication_required', signInTeamId: team.id });
+            expect(deploy.statusCode).toBe(403);
+
+            const domain = await app.inject({ method: 'POST',
+                url: `/v1/deployments/environments/${environment.id}/domains`,
+                headers: { authorization: `Bearer ${withoutEvidence}` },
+                payload: {
+                    serverId, domainId: randomUUID(), environmentId: environment.id, expectedRevision: environment.revision,
+                    targetLinkId: randomUUID(), expectedTargetLinkRevision: 1, requestKey: randomUUID(),
+                    actionOperationId: randomUUID(), requestId: randomUUID(), placements: [], provider: true,
+                    contentArtifactId: randomUUID(), contentHeaderVersion: 1, contentBodyVersion: 1,
+                },
+            });
+            expect(domain.json()).toEqual({ ok: false, error: 'team_authentication_required', signInTeamId: team.id });
+            expect(domain.statusCode).toBe(403);
+
             const denied = await create(environment.id, signedIn);
             expect.soft([denied.statusCode, denied.json().error]).toEqual([403, 'team_authentication_required']);
             const created = await create(environment.id, signedIn, true);
@@ -658,6 +691,82 @@ describe('Deployment wording versions through the Home', () => {
                 path: '/', consent: 'refused', audience: { personId: 'visitor', groups: [] },
             }, created.json().token);
             expect(answer.statusCode, answer.body).toBe(200);
+        }, { authentication: 'real' });
+    });
+
+    it('keeps deployment unavailable for removed, suspended, non-member, and ungranted Team members', async () => {
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const removed = await createEnrolledE2eeFixtureAccount();
+            const suspended = await createEnrolledE2eeFixtureAccount();
+            const nonMember = await createEnrolledE2eeFixtureAccount();
+            const withoutGrant = await createEnrolledE2eeFixtureAccount();
+            const entitled = await createEnrolledE2eeFixtureAccount();
+            const ownerTeam = await db.team.create({ data: { name: 'Privacy Source Team' } });
+            const team = await db.team.create({ data: { name: 'Privacy Answer Team' } });
+            const unrelatedTeam = await db.team.create({ data: { name: 'Unrelated Team' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' },
+                { teamId: team.id, accountId: owner.id, role: 'owner' },
+                { teamId: team.id, accountId: removed.id, role: 'member' },
+                { teamId: team.id, accountId: suspended.id, role: 'member', status: 'suspended' },
+                { teamId: team.id, accountId: withoutGrant.id, role: 'member' },
+                { teamId: team.id, accountId: entitled.id, role: 'member' },
+                { teamId: unrelatedTeam.id, accountId: withoutGrant.id, role: 'member' },
+            ] });
+            await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: removed.id } });
+            const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Privacy readers') } });
+            const entitledMembership = await db.teamMembership.findUniqueOrThrow({ where: {
+                teamId_accountId: { teamId: team.id, accountId: entitled.id },
+            } });
+            await db.teamGroupMembership.create({ data: {
+                teamId: team.id, teamGroupId: group.id, teamMembershipId: entitledMembership.id, nativeContribution: true,
+            } });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, owner: { kind: 'team', teamId: ownerTeam.id }, requestKey: randomUUID(), name: 'Privacy Answer Site',
+                audience: [{ principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' }], repository,
+            }));
+            if (!source.ok) throw new Error('Expected a Team Project Source');
+            await db.team.update({ where: { id: team.id }, data: {
+                authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+            } });
+            await db.team.update({ where: { id: unrelatedTeam.id }, data: {
+                authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+            } });
+            const scope = { projectSourceId: source.source.id, createdByAccountId: owner.id,
+                purpose: 'standard', contentHeaderVersion: 0, contentBodyVersion: 0 };
+            const environment = await db.deploymentEnvironment.create({ data: { ...scope, protection: 'nonProduction', deployerMode: 'members' } });
+            const tokenFor = async (accountId: string) => {
+                const signIn = await db.accountSignIn.create({ data: { accountId, kind: 'account', method: 'qr' } });
+                return auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: { existing: signIn.id } });
+            };
+            const read = async (accountId: string) => {
+                const response = await app.inject({ method: 'GET',
+                    url: `/v1/deployments/environments/${environment.id}?serverId=${serverId}`,
+                    headers: { authorization: `Bearer ${await tokenFor(accountId)}` },
+                });
+                return { status: response.statusCode, body: response.json() };
+            };
+            const deploy = async (accountId: string) => {
+                const response = await app.inject({ method: 'POST',
+                    url: `/v1/deployments/environments/${environment.id}/deploy`,
+                    headers: { authorization: `Bearer ${await tokenFor(accountId)}` },
+                    payload: {
+                        serverId, environmentId: environment.id, expectedRevision: environment.revision,
+                        targetLinkId: randomUUID(), expectedTargetLinkRevision: 1, requestKey: randomUUID(),
+                        actionOperationId: randomUUID(), contentArtifactId: randomUUID(), contentHeaderVersion: 1, contentBodyVersion: 1,
+                    },
+                });
+                return { status: response.statusCode, body: response.json() };
+            };
+            const unavailable = { status: 404, body: { ok: false, error: 'deployment_unavailable' } };
+            for (const [label, accountId] of [['removed', removed.id], ['suspended', suspended.id], ['nonMember', nonMember.id], ['withoutGrant', withoutGrant.id]] as const) {
+                await expect(read(accountId), `${label} GET`).resolves.toEqual(unavailable);
+                await expect(deploy(accountId), `${label} POST`).resolves.toEqual(unavailable);
+            }
+            const authenticationRequired = { status: 403, body: { ok: false, error: 'team_authentication_required', signInTeamId: team.id } };
+            await expect(read(entitled.id)).resolves.toEqual(authenticationRequired);
+            await expect(deploy(entitled.id)).resolves.toEqual(authenticationRequired);
         }, { authentication: 'real' });
     });
 
