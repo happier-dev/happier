@@ -59,7 +59,7 @@ import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInst
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { encodeAutomationRunCause } from "@/app/automations/automationRunCauseCodec";
-import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
+import { AutomationStoredWorkflowDefinitionRecipeV2Schema, AutomationStoredWorkflowDefinitionV2Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from "@happier-dev/protocol/automations/automationSubjectV1";
 
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
@@ -970,7 +970,7 @@ describe("Automation current transport and retained 0.2 data", () => {
         });
         if (template.workflow.t !== "plain") throw new Error("Expected the plain Workflow recipe fixture");
         const recipe = { ...template, workflow: { t: "plain", v: {
-            ...template.workflow.v, repeatResult: true, onComplete: { kind: "originating_session" },
+            ...AutomationStoredWorkflowDefinitionV2Schema.parse(template.workflow.v), repeatResult: true, onComplete: { kind: "originating_session" },
         } } };
         const token = await createAccountTokenForTests(guest.id, { kind: "account", authority: "present_user", signIn: "new" });
         await withAuthenticatedTestApp(automationRoutes, async app => {
@@ -1025,7 +1025,7 @@ describe("Automation current transport and retained 0.2 data", () => {
         });
         if (template.workflow.t !== "plain") throw new Error("Expected the plain Workflow recipe fixture");
         const recipe = { ...template, reportOnly: true, workflow: { t: "plain", v: {
-            ...template.workflow.v, reportOnly: true, onComplete: { kind: "originating_session" },
+            ...AutomationStoredWorkflowDefinitionV2Schema.parse(template.workflow.v), reportOnly: true, onComplete: { kind: "originating_session" },
         } } };
         const token = await createAccountTokenForTests(guest.id, { kind: "account", authority: "present_user", signIn: "new" });
         await withAuthenticatedTestApp(automationRoutes, async app => {

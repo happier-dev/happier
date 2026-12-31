@@ -15,6 +15,7 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { AutomationDefinitionDetailSchema, AutomationV3RunMutationResponseSchema, AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerFailRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import { AutomationStoredWorkflowDefinitionV2Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationRunFailureDetailStoredContent";
 
 import { db } from "@/storage/db";
@@ -639,7 +640,7 @@ describe("automation daemon routes (integration)", () => {
         const limit = { basis: "tokens", unit: "total_tokens", amount: "1000", response: "pause",
             period: { kind: "month", timeZoneOffsetMinutes: 0 } } as const;
         const recipe = { ...fixture, workflow: { t: "plain" as const,
-            v: { ...fixture.workflow.v, spendingLimits: { [triggerId]: limit } } } };
+            v: { ...AutomationStoredWorkflowDefinitionV2Schema.parse(fixture.workflow.v), spendingLimits: { [triggerId]: limit } } } };
         const automation = await db.automation.create({ data: {
             accountId: account.id, name: "Two reports", templateVersion: 1,
             templateCiphertext: JSON.stringify(recipe),
