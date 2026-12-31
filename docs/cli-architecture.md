@@ -8314,7 +8314,12 @@ Local state lives under `~/.happier` (or `HAPPIER_HOME_DIR`):
 - `settings.json`: onboarding and profile settings (validated/migrated).
 - `access.key`: local key material for encryption/auth.
 - `daemon.state.json`: daemon PID + control port + version.
-- `logs/`: CLI/daemon logs.
+- `logs/`: CLI/daemon logs. In the 0.3 Session host, the process logger assigns
+  each admitted Session launch its own bounded log file before the Session id
+  is known. The owner metadata carries that path for the App log view and
+  selected-Session bug reports. The host writes process-level diagnostics to
+  its own log. Hosted logs use the host PID suffix for the existing retention
+  rules.
 
 In development source, settings reads and updates share the parser, migrations,
 and derived-field normalization in `persistence.ts`. Read-only `readSettings()`

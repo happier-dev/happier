@@ -6,7 +6,8 @@
  */
 
 import chalk from 'chalk'
-import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope'
+import type { HostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope'
+import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore'
 import { redactBugReportSensitiveText, trimBugReportTextHeadToMaxBytes } from '@happier-dev/protocol/bugs/reports/redaction';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -266,6 +267,7 @@ export class Logger {
   private hasLoggedFileWriteError: boolean = false
   private readonly processFileLogLevel: FileLogLevel
   private readonly fileAppender: BufferedFileAppender
+  private readonly hostedLogs = new WeakMap<HostedSessionScope, { path: string; appender: BufferedFileAppender }>()
   private readonly redactFileOutput: boolean
   private readonly pruneLogs: boolean
   private readonly pluginLogOccurrenceId = randomUUID()
@@ -285,12 +287,7 @@ export class Logger {
     this.pruneLogs = options.pruneCurrentProcessLogs !== false
     this.allowDangerousRemoteLogging = options.allowDangerousRemoteLogging !== false
     this.processFileLogLevel = resolveFileLogLevel({ env: process.env, isDaemonProcess: configuration.isDaemonProcess })
-    // One appender per file: the tail-window trim requires a single writer.
-    this.fileAppender = new BufferedFileAppender({
-      filePath: this.logFilePath,
-      tailWindowBytes: LOG_FILE_TAIL_WINDOW_BYTES,
-      onWriteError: (error) => this.handleFileWriteError(error),
-    })
+    this.fileAppender = this.createFileAppender(this.logFilePath)
     if (this.pruneLogs) this.schedulePruneLogsBestEffort()
 
     // Remote logging enabled only when explicitly set with server URL
@@ -300,6 +297,29 @@ export class Logger {
       this.processDangerouslyUnencryptedServerLoggingUrl = process.env.HAPPIER_SERVER_URL
       writeConsoleLogBestEffort(chalk.yellow('[REMOTE LOGGING] Sending logs to server for AI debugging'))
     }
+  }
+
+  private createFileAppender(filePath: string): BufferedFileAppender {
+    // The tail-window trim requires one appender per file.
+    return new BufferedFileAppender({
+      filePath,
+      tailWindowBytes: LOG_FILE_TAIL_WINDOW_BYTES,
+      onWriteError: (error) => this.handleFileWriteError(error),
+    })
+  }
+
+  private readHostedLog() {
+    const scope = readHostedSessionScope()
+    if (this !== logger || !scope?.end) return undefined
+
+    let log = this.hostedLogs.get(scope)
+    if (!log) {
+      // The launch scope exists before the Session id arrives. Keep the PID suffix for log retention.
+      const path = join(dirname(this.logFilePath), `session-${randomUUID()}-${createTimestampForFilename()}.log`)
+      log = { path, appender: this.createFileAppender(path) }
+      this.hostedLogs.set(scope, log)
+    }
+    return log
   }
 
   private get fileLogLevel(): FileLogLevel {
@@ -460,13 +480,15 @@ export class Logger {
     try {
       const detail = formatFatalErrorForLog(error)
       this.hasPendingFileWritesSincePrune = true
-      this.fileAppender.append(
+      const appender = this.readHostedLog()?.appender ?? this.fileAppender
+      appender.append(
         `[${this.localTimezoneTimestamp()}] [FATAL] Unhandled CLI error ${detail}\n`,
         { silent: !this.debugEnabled },
       )
     } catch {
       try {
-        this.fileAppender.append('[FATAL] Unhandled CLI error Unknown error\n', { silent: !this.debugEnabled })
+        const appender = this.readHostedLog()?.appender ?? this.fileAppender
+        appender.append('[FATAL] Unhandled CLI error Unknown error\n', { silent: !this.debugEnabled })
       } catch {
         // Fatal reporting must never replace or mask the originating failure.
       }
@@ -480,7 +502,7 @@ export class Logger {
   }
   
   getLogPath(): string {
-    return this.logFilePath
+    return this.readHostedLog()?.path ?? this.logFilePath
   }
 
   private schedulePruneLogsBestEffort(): void {
@@ -500,7 +522,8 @@ export class Logger {
     this.pruneInFlight = run
   }
 
-  flushSync(): void {
+  flushSync(scope = readHostedSessionScope()): void {
+    if (scope) this.hostedLogs.get(scope)?.appender.flushSync()
     this.fileAppender.flushSync()
     if (this.pruneLogs && (this.hasPendingFileWritesSincePrune || !this.hasPrunedAfterWrite)) {
       this.hasPendingFileWritesSincePrune = false
@@ -513,10 +536,13 @@ export class Logger {
     try {
       const line = `${JSON.stringify(requesterAccountId === undefined ? record : { ...record, requesterAccountId })}\n`
       this.hasPendingFileWritesSincePrune = true
-      this.fileAppender.append(this.redactFileOutput
+      const appender = this.readHostedLog()?.appender ?? this.fileAppender
+      appender.append(this.redactFileOutput
         ? redactBugReportSensitiveText(line)
         : line, { silent: true })
-      for (const changed of [...this.pluginLogWaiters]) changed()
+      if (appender === this.fileAppender) {
+        for (const changed of [...this.pluginLogWaiters]) changed()
+      }
     } catch {
       // Structured plugin diagnostics must never interfere with plugin work.
     }
@@ -761,7 +787,8 @@ export class Logger {
       })
     }
     
-    this.fileAppender.append(logLine, { silent: !this.debugEnabled })
+    const appender = this.readHostedLog()?.appender ?? this.fileAppender
+    appender.append(logLine, { silent: !this.debugEnabled })
   }
 
   private handleFileWriteError(error: unknown): void {

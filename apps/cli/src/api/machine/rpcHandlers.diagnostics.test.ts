@@ -22,6 +22,10 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
+import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
+import { bindHostedSessionId, runAddedHostedSession, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { bindProcessLogger, Logger, logger } from '@/ui/logger';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 
@@ -38,6 +42,94 @@ function createRpcHandlerManager(): { handlers: Map<string, Handler>; registerHa
 }
 
 describe('registerMachineDiagnosticsRpcHandlers', () => {
+  it('reads the selected hosted Session log across switches and reopen', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-session-log-view-' }, async ({ homeDir }) => {
+      const processPath = join(configuration.logsDir, 'runner.log');
+      const restoreLogger = bindProcessLogger(new Logger({ logFilePath: processPath, pruneCurrentProcessLogs: false }));
+      const manager = createRpcHandlerManager();
+      registerMachineDiagnosticsRpcHandlers({
+        rpcHandlerManager: manager as unknown as RpcHandlerManager,
+        filesystemEffectAdmission: createFilesystemEffectAdmission({
+          resolveHomeServerIdentityId: async () => 'home',
+          readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+        }),
+      });
+      const owner: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'present_user',
+        machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
+          installationId: 'installation', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };
+      const guest: RpcHandlerContext = { ...owner, machineAdmission: { ...owner.machineAdmission!,
+        actorAccountId: 'guest', role: 'use' } };
+      const read = async (path: string | undefined, context = owner) =>
+        manager.handlers.get(RPC_METHODS.DAEMON_SESSION_LOG_TAIL)!({ path }, context);
+      const publishLogPath = () => createSessionMetadata({
+        flavor: 'codex', machineId: 'machine', directory: homeDir,
+        launchControlMetadata: captureSessionLaunchControlMetadata(),
+      }).metadata;
+      const runHosted = (sessionId: string, label: string) => runAddedHostedSession({
+        environment: { HAPPIER_LOG_LEVEL: 'info' }, workingDirectory: homeDir, end: () => {},
+      }, async () => {
+        logger.infoFile(`${label} startup`);
+        const path = publishLogPath();
+        bindHostedSessionId(sessionId);
+        await Promise.resolve();
+        logger.infoFile(`${label} first line
+${label} continuation`);
+        logger.appendPluginInvocationLogRecord({ message: `${label} invocation` });
+        logger.fatal(new Error(`${label} fatal diagnostic`));
+        return path;
+      });
+      try {
+        logger.infoFile('shared host startup');
+        const [ownerMetadata, guestMetadata] = await Promise.all([
+          runHosted('owner-session', 'owner fixture'), runHosted('guest-session', 'guest fixture'),
+        ]);
+        const { sessionLogPath: ownerPath } = ownerMetadata;
+        const { sessionLogPath: guestPath } = guestMetadata;
+        await expect(read(ownerPath, guest)).resolves.toMatchObject({ success: false });
+        await expect(read(guestPath, guest)).resolves.not.toHaveProperty('tail');
+        const guestView = await read(guestPath);
+        expect(guestView).toMatchObject({ success: true, tail: expect.stringContaining('guest fixture startup') });
+        expect(guestView).toHaveProperty('tail', expect.stringContaining('guest fixture continuation'));
+        expect(guestView).not.toHaveProperty('tail', expect.stringContaining('owner fixture'));
+        expect(guestView).not.toHaveProperty('tail', expect.stringContaining('shared host startup'));
+        expect(guestView).toHaveProperty('tail', expect.stringContaining('guest fixture invocation'));
+        expect(guestView).toHaveProperty('tail', expect.stringContaining('guest fixture fatal diagnostic'));
+        const ownerView = await read(ownerPath);
+        expect(ownerView).toMatchObject({ success: true, tail: expect.stringContaining('owner fixture startup') });
+        expect(ownerView).not.toHaveProperty('tail', expect.stringContaining('guest fixture'));
+        await expect(read(guestPath)).resolves.toEqual(guestView);
+
+        await expect(read(guestPath, {
+          ...guest, machineAdmission: { ...guest.machineAdmission!, role: 'manage' },
+        })).resolves.toEqual(guestView);
+
+        const reopenedMetadata = mergeSessionMetadataForStartup({
+          current: guestMetadata,
+          next: await runHosted('guest-session', 'reopened fixture'),
+          mode: 'attach',
+          nowMs: Date.now(),
+        });
+        const reopened = await read(reopenedMetadata.sessionLogPath);
+        expect(reopened).toMatchObject({ success: true, tail: expect.stringContaining('reopened fixture startup') });
+        expect(reopened).not.toHaveProperty('tail', expect.stringContaining('guest fixture'));
+        await expect(read(ownerPath)).resolves.toEqual(ownerView);
+
+        const standalonePath = runInHostedSessionScope({ environment: { HAPPIER_LOG_LEVEL: 'info' } }, () => {
+          bindHostedSessionId('standalone-session');
+          logger.infoFile('standalone fixture');
+          logger.flushSync();
+          return publishLogPath().sessionLogPath;
+        });
+        expect(standalonePath).toBe(processPath);
+        const standalone = await read(standalonePath);
+        expect(standalone).toMatchObject({ success: true, tail: expect.stringContaining('standalone fixture') });
+        expect(standalone).not.toHaveProperty('tail', expect.stringContaining('guest fixture'));
+      } finally {
+        restoreLogger();
+      }
+    });
+  });
+
   it('refreshes redacted Doctor status through the Agent Action on the exact admitted Machine', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-agent-doctor-' }, async ({ homeDir }) => {
       const doctor = 'machines.doctor.snapshot';

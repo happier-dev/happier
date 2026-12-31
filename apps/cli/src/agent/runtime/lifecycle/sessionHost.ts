@@ -115,6 +115,9 @@ export async function startSessionHost(params: Readonly<{
       logger.warn('[session-host] Ending a hand-over that could not save the last output of these Sessions', { trackingKeys: [...unsaved] });
       logger.flushSync();
     }
+    for (const { scope } of sessions.values()) {
+      if (scope) logger.flushSync(scope);
+    }
     (params.exit ?? ((exitCode: number) => process.exit(exitCode)))(code);
   };
   const disconnectIdleReclaim = (): void => {
@@ -214,7 +217,10 @@ export async function startSessionHost(params: Readonly<{
       httpTransport.retire();
       const failureCause = session.scope?.failureCause;
       // Process-wide async resources can outlive the Session that first used them.
-      if (session.scope) session.scope.termination = null;
+      if (session.scope) {
+        session.scope.termination = null;
+        logger.flushSync(session.scope);
+      }
       const reportEnd = (): void => {
         sessions.delete(request.trackingKey);
         const settledExitCode = accountRevocation && failureCause?.code === accountRevocation.event.kind
@@ -269,6 +275,11 @@ export async function startSessionHost(params: Readonly<{
             }
           };
           return true;
+        }).catch((error: unknown) => {
+          logger.warn('[session-host] Session command failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          end(1);
         });
       });
     })().then(() => end(0), (error: unknown) => {
