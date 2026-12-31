@@ -40,7 +40,7 @@ const FAMILIES = [
   {
     title: 'Turn lifecycle',
     lede: 'A turn starts, runs, and ends exactly once. `turn-complete`, `turn-failed` and `turn-cancelled` are the three terminal events.',
-    kinds: ['turn-start', 'turn-progress', 'turn-agent-id-observed', 'turn-complete', 'turn-failed', 'turn-cancelled', 'turn-rollback-boundary', 'provider-session-id', 'runtime-ended'],
+    kinds: ['turn-start', 'turn-progress', 'turn-agent-id-observed', 'turn-permission-observed', 'turn-complete', 'turn-failed', 'turn-cancelled', 'turn-rollback-boundary', 'provider-session-id', 'runtime-ended'],
   },
   {
     title: 'Background continuation correlation',
