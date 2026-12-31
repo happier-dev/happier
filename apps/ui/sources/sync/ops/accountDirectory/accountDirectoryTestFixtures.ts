@@ -8,7 +8,6 @@ import type { OpenedAccountDirectoryHomeEntryV1 as AccountDirectoryHomeEntryV1 }
 import type { AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { encodeBase64 } from '@/encryption/base64';
-import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -36,19 +35,17 @@ export async function sealDirectoryHomeTokenForTest(params: Readonly<{
     const recipient = readHomeEnrollmentTokenRecipient(assertion.clientBoxPublicKeyBase64);
     if (!recipient) throw new Error('Invalid Home login test requester key');
     const plaintext = new TextEncoder().encode(JSON.stringify({ token }));
-    const envelope = recipient.profile === 'xwing-other'
-        ? await sealHomeEnrollmentTokenOther({
-            purpose: 'home-directory-approval',
-            admission: { homeId: assertion.audienceHomeServerIdentityId, accountId: homeAccountId,
-                admissionId: getHomeLoginAdmissionId(assertion, approvalId) },
-            plaintext,
-            maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
-            recipientPublicKey: recipient.publicKey,
-            randomBytes: tweetnacl.randomBytes,
-        })
-        : sealBoxBundle({ plaintext, recipientPublicKey: recipient.publicKey, randomBytes: tweetnacl.randomBytes });
+    const envelope = await sealHomeEnrollmentTokenOther({
+        purpose: 'home-directory-approval',
+        admission: { homeId: assertion.audienceHomeServerIdentityId, accountId: homeAccountId,
+            admissionId: getHomeLoginAdmissionId(assertion, approvalId) },
+        plaintext,
+        maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+        recipientPublicKey: recipient.publicKey,
+        randomBytes: tweetnacl.randomBytes,
+    });
     return {
-        ...(recipient.profile === 'xwing-other' ? { homeAccountId } : {}),
+        homeAccountId,
         sealedHomeTokenBase64Url: encodeBase64(envelope, 'base64url'),
     };
 }
@@ -160,11 +157,7 @@ export function createDirectoryHttpFixture(options: Readonly<{
         }
         if (path === '/v1/auth/home-login') {
             const body = JSON.parse(String(init?.body));
-            const recipient = readHomeEnrollmentTokenRecipient(body.assertion.clientBoxPublicKeyBase64);
-            if (!recipient) throw new Error('Invalid Home login test requester key');
-            const protectedToken = recipient.profile === 'xwing-other';
-            const account = protectedToken ? { homeAccountId } : {};
-            if (state.approval === 'required') return json({ v: 1, outcome: 'approval_required', ...account,
+            if (state.approval === 'required') return json({ v: 1, outcome: 'approval_required', homeAccountId,
                 homeServerIdentityId: home.homeServerIdentityId, approvalId: 'approval-b', deviceLabel: null, expiresAtMs: Date.now() + 180_000 }, 202);
             if (state.approval !== 'approved') return json({ error: state.approval === 'expired' ? 'approval_expired' : 'approval_rejected' }, 403);
             const sealed = await sealDirectoryHomeTokenForTest({
