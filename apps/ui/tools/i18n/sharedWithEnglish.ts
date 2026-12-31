@@ -55,7 +55,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'admin', 'admins', 'agent', 'agents', 'analytics', 'api', 'app', 'apps', 'args', 'argument', 'audio', 'aurora',
         'auth', 'auto', 'avatar', 'backend', 'backends', 'backup', 'backups', 'badge', 'badges', 'bindings', 'bio',
         'blink', 'blocker', 'board', 'boards', 'bot', 'bots', 'branch', 'branches', 'browser', 'bucket', 'build',
-        'cache', 'caches', 'canvas', 'chat', 'chats', 'checkout', 'checkouts', 'checkpoint', 'chrome', 'cloud',
+        'cache', 'caches', 'caching', 'canvas', 'chat', 'chats', 'checkout', 'checkouts', 'checkpoint', 'chrome', 'cloud',
         'coach', 'cockpit', 'code', 'collector', 'commit', 'commits', 'community', 'company', 'composer', 'computer',
         'controller', 'cookies', 'credits', 'crew', 'crews', 'cron', 'daemon', 'dashboard', 'dashboards', 'debug',
         'deepseek', 'default', 'definition', 'delegation', 'demo', 'deployments', 'design', 'desktop', 'detached',
