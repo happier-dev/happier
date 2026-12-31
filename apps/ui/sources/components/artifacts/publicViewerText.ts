@@ -27,6 +27,10 @@ export function getPreferredLanguage(): 'en' {
     return 'en';
 }
 
+export function usePreferredLanguage(): 'en' {
+    return getPreferredLanguage();
+}
+
 export function getTranslationValue(key: string): unknown {
     return key.split('.').reduce<unknown>(
         (node, part) => (typeof node === 'object' && node !== null ? Reflect.get(node, part) : undefined), en);
