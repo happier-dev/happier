@@ -215,6 +215,12 @@ export const MachineAvailabilityDiagnosticV1Schema = lazyZodSchema(() => z.union
 ]));
 export type MachineAvailabilityDiagnosticV1 = z.infer<typeof MachineAvailabilityDiagnosticV1Schema>;
 
+export function readMachineAvailabilityDiagnosticV1(details: unknown): MachineAvailabilityDiagnosticV1 | undefined {
+  return MachineAvailabilityDiagnosticV1Schema.safeParse(
+    typeof details === 'object' && details !== null && 'diagnostic' in details ? details.diagnostic ?? details : details,
+  ).data;
+}
+
 /** Internal result only; no public parser can mint an admission. */
 export type MachineAdmission =
   | Readonly<{ kind: 'admitted'; actorAccountId: string; custodianAccountId: string; machineId: string; installationId: string; role: MachineAccessRoleV1; encryptionMode: 'plain' | 'e2ee';

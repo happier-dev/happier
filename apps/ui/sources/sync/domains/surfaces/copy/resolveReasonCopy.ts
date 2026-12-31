@@ -10,7 +10,7 @@ import { ActionRefusalDiagnosticV1Schema } from '@happier-dev/protocol/actions/a
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginActionExecutionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, MachineAvailabilityDiagnosticV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, readMachineAvailabilityDiagnosticV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { isRpcMachineAdmissionUnavailable } from '@happier-dev/protocol/rpcErrors';
 import type { PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
@@ -1114,7 +1114,7 @@ export function resolveMachineTargetUnavailableReasonCopy(details: unknown, mach
 
 /** Why the asked Machine can't take the work, from the Home's typed refusal. */
 export function readMachineAvailabilityReason(details: unknown) {
-    return MachineAvailabilityDiagnosticV1Schema.safeParse(readRecord(details).diagnostic ?? details).data?.reason;
+    return readMachineAvailabilityDiagnosticV1(details)?.reason;
 }
 
 /**

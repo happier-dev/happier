@@ -10,6 +10,7 @@ import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import { deploymentInsightsPath } from '../deploymentInsightsNavigation';
 import { useDeploymentPlatformTargets } from '../DeploymentPlatformTargetSheet';
@@ -106,7 +107,12 @@ function NewChangePage({ lifetime, projectSourceId, environmentId, kind, first, 
     const buildDesign = React.useCallback(async (designId: string) => {
         const result = await buildFinishedDesign(designId, { lifetime, projectSourceId, environmentId, navigateToSession });
         if (result.kind === 'approvalNeeded') requestApproval(result.approvalId);
-        if (result.kind === 'unavailable') void Modal.alert(t('pageChanges.designNotOpened'), t('pageChanges.designNotOpenedBody'));
+        if (result.kind === 'outcomeUnknown') void Modal.alert(t('plugins.design.ui.deliveryCouldNotBeConfirmed'));
+        if (result.kind === 'unavailable') {
+            const fallback = t('pageChanges.designNotOpenedBody');
+            const reason = resolveActionExecutionFailureMessage(result.failure, fallback) ?? fallback;
+            void Modal.alert(t('pageChanges.designNotOpened'), reason);
+        }
     }, [environmentId, lifetime, navigateToSession, projectSourceId, requestApproval]);
     const drafts = useVisitorChangeDrafts(lifetime);
     const renderComposer = React.useCallback((say: NewChangeSay, around: NewChangeAround) =>

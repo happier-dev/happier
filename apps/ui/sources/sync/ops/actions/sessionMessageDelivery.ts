@@ -23,7 +23,8 @@ import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from 
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { isSessionWithoutRequesterSignInCauseV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAvailabilityDiagnosticV1Schema, readMachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { isSessionInputHandoffOfflineRefusal } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
 import { isSessionMachineNotSharedV1, refuseSessionMachineNotSharedV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { isMachineAwayUntilOwnDeviceStartsIt, isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { HomeResumeIntent } from '@/sync/domains/session/input/types';
@@ -501,15 +502,16 @@ export function createSessionMessageDelivery(params: Readonly<{
         serverId: account.serverId, runtimeAccountId: account.accountId,
         externalActionTarget: { kind: 'machine', machineId } };
       const execute = createUiAccountAction({ account });
-      const nameUnavailableAskMachine = (failure: ActionExecuteFailure): ActionExecuteFailure => {
-        if (args.reply !== 'return' || actionContext.surface !== 'ui' || failure.errorCode !== 'target_unavailable') return failure;
-        const details = failure.details;
-        const diagnostic = MachineAvailabilityDiagnosticV1Schema.safeParse(
-          typeof details === 'object' && details !== null && 'diagnostic' in details ? details.diagnostic : details,
-        ).data;
+      const nameUnavailableMachine = (failure: ActionExecuteFailure): ActionExecuteFailure => {
+        if (failure.errorCode !== 'target_unavailable' || !(
+          args.reply === 'return' && actionContext.surface === 'ui'
+          || isSessionInputHandoffOfflineRefusal(context, failure)
+        )) return failure;
+        const diagnostic = readMachineAvailabilityDiagnosticV1(failure.details);
         if (!diagnostic) return failure;
         const namedMachine = machine ?? resolveServerScopedMachine(storage.getState(), account.serverId, machineId);
-        return { ...failure, details: { diagnostic, machineDisplayName: getMachineDisplayName(namedMachine) } };
+        const machineDisplayName = getMachineDisplayName(namedMachine);
+        return machineDisplayName ? { ...failure, details: { diagnostic, machineDisplayName } } : failure;
       };
       let advertisedInputSchema: object | undefined;
       if (requiresReplyCustody) {
@@ -533,7 +535,7 @@ export function createSessionMessageDelivery(params: Readonly<{
           account.assertCurrent();
           const refusal = normalizeActionExecutorThrownError(schemaOutcome.reason, 'session.message.input_schema');
           if (args.reply === 'return' && actionContext.surface === 'ui' && refusal.errorCode === 'target_unavailable') {
-            return nameUnavailableAskMachine({ ok: false, ...refusal });
+            return nameUnavailableMachine({ ok: false, ...refusal });
           }
           return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
             failureCause: projectActionFailureCauseV1(schemaOutcome.reason, 'session.message.input_schema') };
@@ -562,6 +564,9 @@ export function createSessionMessageDelivery(params: Readonly<{
               return { ...refusal, ...projectUnexpectedActionFailureV1(false), effectAttempted: false };
             }
             return { ok: false, ...refusal, effectAttempted: false };
+          }
+          if (isSessionInputHandoffOfflineRefusal(context, refusal)) {
+            return nameUnavailableMachine({ ok: false, ...refusal, effectAttempted: false });
           }
           return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
             failureCause: refusal.failureCause };
@@ -680,7 +685,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         || receipt.data.status === 'alreadyAccepted' || receipt.data.status === 'replied')) {
         await observeComposerSubmissionCleanup(preparedAttachments.releaseOnRejection);
       }
-      return failure.success ? nameUnavailableAskMachine(failure.data) : receipt.success ? receipt.data : result;
+      return failure.success ? nameUnavailableMachine(failure.data) : receipt.success ? receipt.data : result;
     } finally {
       ownedAccount?.dispose();
     }

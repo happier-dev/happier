@@ -34,7 +34,7 @@ import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js'
 import { designMixDraftSaveFailure, designPanelMixDraft } from './designPanelMixDraft.js';
 import { createDesignPanelStartControl } from './designPanelStartControl.js';
 import { createDesignExploreComposer } from './designExploreComposer.js';
-import { designActionFailureWords, designCheckoutOfflineMessage, designMarkupApprovalInbox, errorMessage, isDesignCheckoutOffline, presentDesignActionFailure, readDesignHandoff, readDesignHandoffApproval, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
+import { designActionFailureWords, designCheckoutOfflineMessage, designMarkupApprovalInbox, errorMessage, isDesignCheckoutOffline, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, readDesignHandoffApproval, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
 import { fileDesignArtifact } from './designArtifactFolder.js';
 import { say } from './designText.js';
@@ -372,13 +372,9 @@ export async function mountDesignPage(context: RenderContext) {
                 breakpoints: projection.breakpoints, personalBreakpoints: projection.personalBreakpoints,
             } satisfies DesignBreakpointProjection } : {}),
         });
-        const handoff = readDesignHandoff(await executeAction(DESIGN_ACTION_IDS.mixHandoff, request, options));
-        if (!handoff.delivered && !handoff.approvalPending) {
-            const words = handoff.failure
-                ? await designActionFailureWords(hostApi, handoff.failure, options.signal).catch(() => undefined)
-                : undefined;
-            throw new Error(words ?? handoff.outcome);
-        }
+        const handoff = await presentDesignHandoff(hostApi,
+            readDesignHandoff(await executeAction(DESIGN_ACTION_IDS.mixHandoff, request, options)), options.signal);
+        if (!handoff.delivered && !handoff.approvalPending) throw new Error(handoff.outcome);
         return handoff;
     }
 
@@ -1182,9 +1178,12 @@ export async function mountDesignPage(context: RenderContext) {
                 const receipt = handoff.approvalPending;
                 const observation = readDesignHandoffApproval(await waitForHandoffApproval(receipt, panelSignal),
                     receipt.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? undefined : session);
+                const outcome = observation.settled
+                    ? await presentDesignHandoff(hostApi, observation.handoff, panelSignal)
+                    : undefined;
                 panelSignal.throwIfAborted();
-                showOutcome(observation.settled ? observation.handoff.outcome : designMarkupApprovalInbox(handoff.outcome));
-                return observation.settled && observation.handoff.delivered;
+                showOutcome(outcome?.outcome ?? designMarkupApprovalInbox(handoff.outcome));
+                return outcome?.delivered ?? false;
             },
             onRefine: refine,
             onPreviewDraft(opened, frameId) {

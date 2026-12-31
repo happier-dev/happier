@@ -4,7 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { v5 as uuidv5 } from 'uuid';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -182,7 +182,8 @@ type BuildFinishedDesignContext = Readonly<{
 }>;
 
 type BuildFinishedDesignResult = Readonly<{ kind: 'opened'; draftId: string } | { kind: 'session'; sessionId: string }
-    | { kind: 'approvalNeeded'; approvalId: string } | { kind: 'unavailable'; reason: string }>;
+    | { kind: 'approvalNeeded'; approvalId: string } | { kind: 'outcomeUnknown' }
+    | { kind: 'unavailable'; reason: string; failure?: ActionExecuteFailure }>;
 
 export async function buildFinishedDesign(id: string, context: BuildFinishedDesignContext,
     execute: ExecuteDesignAction = createFrontDoorActionExecute()): Promise<BuildFinishedDesignResult> {
@@ -210,7 +211,8 @@ export async function buildFinishedDesign(id: string, context: BuildFinishedDesi
                 input: prepareDesignVisitorTestHandoff(visitorTest, author.sessionId),
             }, actionContext);
             throwIfAborted(signal);
-            requireActionSuccess(sent);
+            if (!sent.ok) return isActionOutcomeUnknownErrorCodeV1(sent.errorCode) ? { kind: 'outcomeUnknown' }
+                : { kind: 'unavailable', reason: sent.errorCode, failure: sent };
             const settled = readDesignHandoff(sent.result);
             if (settled.delivered && settled.session) {
                 const { sessionId, serverId: sessionServerId } = settled.session;
@@ -225,7 +227,13 @@ export async function buildFinishedDesign(id: string, context: BuildFinishedDesi
                 return { kind: 'session', sessionId };
             }
             if (settled.approvalPending) return { kind: 'approvalNeeded', approvalId: settled.approvalPending.artifactId };
-            return { kind: 'unavailable', reason: settled.failure?.errorCode ?? 'operation_unavailable' };
+            const failure = settled.failure;
+            const receipt = settled.sendResult;
+            if (receipt && 'status' in receipt && receipt.status === 'outcomeUnknown' || isActionOutcomeUnknownErrorCodeV1(failure?.errorCode)) {
+                return { kind: 'outcomeUnknown' };
+            }
+            return failure ? { kind: 'unavailable', reason: failure.errorCode, failure }
+                : { kind: 'unavailable', reason: 'operation_unavailable' };
         }
         const origin = buildProjectNewSessionOrigin({ scope: lifetime.scope,
             workspace: workspaceAddressFromRefV2(checkout), page: 'deployments', routeParams: {} });

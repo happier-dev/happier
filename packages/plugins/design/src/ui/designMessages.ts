@@ -193,8 +193,9 @@ export function readDesignHandoff(result: unknown): DesignHandoff {
 }
 
 function refusedDesignHandoff(failure: HandoffFailure): DesignHandoff {
-    const outcome = failure.errorCode === 'attachment_too_large'
-        ? say('plugins.design.ui.theMarkedImageExceedsYour', 'The marked image exceeds your attachment size limit. Draw a smaller area and try again.')
+    const outcome = isActionOutcomeUnknownErrorCodeV1(failure.errorCode)
+        ? say('plugins.design.ui.deliveryCouldNotBeConfirmed', 'Delivery could not be confirmed. Check your Session before retrying.')
+        : failure.errorCode === 'attachment_too_large' ? say('plugins.design.ui.theMarkedImageExceedsYour', 'The marked image exceeds your attachment size limit. Draw a smaller area and try again.')
         : failure.errorCode === 'approval_rejected' ? say('plugins.design.ui.approvalWasDeclined', 'Approval was declined.')
         : failure.errorCode === 'approval_canceled' ? say('plugins.design.ui.theApprovalRequestWasCanceled', 'The approval request was canceled.')
         : readableDesignMessage(failure.error) ?? say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.');
@@ -203,7 +204,8 @@ function refusedDesignHandoff(failure: HandoffFailure): DesignHandoff {
 
 /** Keep the owner's refusal alongside its mounted presentation. */
 export async function presentDesignHandoff(host: FailureHost | undefined, handoff: DesignHandoff, signal: AbortSignal): Promise<DesignHandoff> {
-    if (!host || !handoff.failure || handoff.failure.errorCode === 'attachment_too_large') return handoff;
+    if (!host || !handoff.failure || handoff.failure.errorCode === 'attachment_too_large'
+        || isActionOutcomeUnknownErrorCodeV1(handoff.failure.errorCode)) return handoff;
     const words = await designActionFailureWords(host, handoff.failure, signal).catch(() => undefined);
     return words ? { ...handoff, outcome: words } : handoff;
 }
@@ -219,10 +221,10 @@ export async function presentDesignMarkupFailure(host: FailureHost | undefined, 
         ...(error.data.failureCause === undefined ? {} : { failureCause: error.data.failureCause }),
         ...(error.data.effectAttempted === undefined ? {} : { effectAttempted: error.data.effectAttempted }),
     };
-    const words = host ? await designActionFailureWords(host, error, signal).catch(() => undefined) : undefined;
     const handoff = refusedDesignHandoff(failure);
-    return failure.errorCode === 'attachment_too_large' ? handoff
-        : { ...handoff, outcome: words ?? await failureText(error, fallback, presentFailure, signal) };
+    if (failure.errorCode === 'attachment_too_large' || isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) return handoff;
+    const words = host ? await designActionFailureWords(host, error, signal).catch(() => undefined) : undefined;
+    return { ...handoff, outcome: words ?? await failureText(error, fallback, presentFailure, signal) };
 }
 
 export type DesignMarkupApprovalObservation = Readonly<{ settled: boolean; handoff: DesignHandoff }>;

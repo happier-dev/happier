@@ -4432,12 +4432,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Resolve declared operands before exact domain schemas parse them. The
     // snapshot is also the sole selection used by preparation and replay.
     let admittedInput: unknown = bound.input ?? {};
-    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && sessionInputEnqueue in ctx && ctx[sessionInputEnqueue] === true) {
+    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && sessionInputEnqueue in ctx
+      && (ctx[sessionInputEnqueue] === true || ctx[sessionInputEnqueue] === 'handoff')) {
       // The ordinary caller has passed its own binding. Retain the host's queue
       // intent as canonical Send input so approval and dispatch see the same value.
       admittedInput = { ...readRecord(admittedInput), requestedAction: DEFAULT_PENDING_REQUESTED_ACTION_V1 };
-      const { [sessionInputEnqueue]: _handoff, ...ordinaryContext } = ctx;
-      ctx = ordinaryContext;
+      if (ctx[sessionInputEnqueue] === true) {
+        const { [sessionInputEnqueue]: _enqueue, ...ordinaryContext } = ctx;
+        ctx = ordinaryContext;
+      }
     }
     if (actionId === PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 && inputAlreadyBound && options?.approvalReplay) {
       // The signed approval carries the exact review. The effect consumes its reviewed preview ID.

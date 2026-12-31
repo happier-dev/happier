@@ -1074,6 +1074,81 @@ describe('default Action executor mode and catalog contracts', () => {
     } finally { daemonAnswer = previousAnswer; }
   });
 
+  async function preparePluginInputRefusal(sessionId: string, diagnostic?: object) {
+    installSession(sessionId, { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' });
+    await answerSessionSendInputSchema();
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({
+      id: 'machine-a', accountId: 'alice', machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1 },
+    })]);
+    homes.answer(serverId, 'POST /v1/actions/action.spec.get', { status: 409, body: {
+      error: 'invalid_request', code: 'target_unavailable', ...(diagnostic ? {
+        diagnostic, failureCause: { phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: 'target_unavailable', httpStatus: 409 },
+      } : {}),
+    } });
+  }
+
+  function designPluginCaller() {
+    return { ...context(), surface: 'plugin', authority: 'account_automation', actionCaller: {
+      kind: 'plugin', pluginId: 'happier.design', contributionLocalId: 'mix/handoff', pluginVersion: '0.0.0',
+      mountedInvocationKind: 'clientPluginAction', occurrenceId: '["@happier-dev/plugins-design","happier.design","0.0.0"]',
+      sourceCustody: { kind: 'development', registeredRootId: 'design-test-root' },
+    } } as const;
+  }
+
+  const offlineInputDiagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
+
+  it('preserves the Home’s offline refusal before a plugin Session input can be admitted', async () => {
+    const sessionId = 'plugin-schema-offline';
+    await preparePluginInputRefusal(sessionId, offlineInputDiagnostic);
+    const { sessionInputEnqueue } = await import('@happier-dev/protocol/actions/executor/session/inputHandoff');
+    const caller = { ...designPluginCaller(), [sessionInputEnqueue]: 'handoff' };
+    const result = await createDefaultActionExecutor().execute('session.message.send', {
+      sessionId, message: 'Repair this page', reply: 'none', idempotencyKey: 'repair-offline',
+    }, caller);
+    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+      failureCause: { httpStatus: 409 } });
+    expect(result.ok ? undefined : result.details).toMatchObject({ diagnostic: offlineInputDiagnostic });
+    expect(homes.requests.filter(request => request.path.includes('/session.message.send') || request.path.endsWith('/pending'))).toEqual([]);
+  });
+
+  it.each(['offline', 'other refusal', 'unknown delivery'] as const)('presents the real Design handoff for %s', async scenario => {
+    const sessionId = 'repair-source-session';
+    const idempotencyKey = 'repair-source-attempt';
+    const { executeSessionInputHandoffV1 } = await import('@happier-dev/protocol/actions/executor/session/inputHandoff');
+    const { readDesignHandoff, presentDesignHandoff } = await import('../../../../../../packages/plugins/design/src/ui/designMessages');
+    const { presentActionExecutionFailure } = await import('./resolveActionExecutionFailureMessage');
+    const { t } = await import('@/text');
+    if (scenario !== 'unknown delivery') {
+      await preparePluginInputRefusal(sessionId, scenario === 'offline' ? offlineInputDiagnostic : undefined);
+    }
+    const executor = createDefaultActionExecutor();
+    const handoff = await executeSessionInputHandoffV1({
+      input: { v: 1, sessionChoice: { kind: 'existing', session: sessionId }, delivery: 'send',
+        input: { text: 'Repair this page' }, idempotencyKey },
+      context: designPluginCaller(), deps: {},
+      executeChild: (id, input, caller) => scenario === 'unknown delivery'
+        ? Promise.resolve({ ok: true, result: { status: 'outcomeUnknown', code: 'action_outcome_unknown', localId: caller.actionRequestId } })
+        : executor.execute(id, input, caller),
+    });
+    if (!handoff.ok) throw new Error(JSON.stringify(handoff));
+    const presented = await presentDesignHandoff({
+      version: () => ({ apiVersion: '1.0.0', wireVersion: 1, methods: ['presentActionFailure'] }),
+      presentActionFailure: async failure => presentActionExecutionFailure(failure),
+    }, readDesignHandoff(handoff.result), new AbortController().signal);
+    expect(presented.delivered).toBe(false);
+    if (scenario === 'offline') {
+      const { getMachineDisplayName } = await import('@/utils/sessions/machineDisplayNames');
+      const machine = getMachineDisplayName(resolveServerScopedMachine(storage.getState(), serverId, 'machine-a'));
+      expect(presented.outcome).toBe(machine ? t('errors.machineNotAnsweringNamed', { machine }) : t('errors.machineNotAnswering'));
+    } else if (scenario === 'other refusal') {
+      expect(presented.outcome).toBe('This Session could not accept the request.');
+      expect(presented.sendResult).toMatchObject({ status: 'rejected', code: 'session_input_target_unavailable' });
+    } else {
+      expect(presented.outcome).toBe('Delivery could not be confirmed. Check your Session before retrying.');
+      expect(presented.sendResult).toMatchObject({ status: 'outcomeUnknown', localId: idempotencyKey });
+    }
+  });
+
   it.each([
     ['the app knows it', 'uploaded', []],
     ['only the Home knows it', 'uploaded', ['action.spec.get']],

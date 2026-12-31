@@ -18,6 +18,7 @@ import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/session
 import { isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SessionBridgeLifecycleHookEventIdV1, ActionExecutorDeps, ActionExecutorContext, ComposerAttachmentInputV1, SessionMessageSendResultV1 } from '@happier-dev/protocol';
 import { rejectUnavailableSessionInputV1, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputLocalIdV2, buildTrustedHostSessionInputAdmissionV1, SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { isSessionInputHandoffOfflineRefusal } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -388,6 +389,7 @@ export function createCliMessageActionDeps(
         if (execution.ok) return execution.result;
         if (!pluginLocalId) return execution;
         if (execution.effectAttempted === false) {
+          if (isSessionInputHandoffOfflineRefusal(context, execution)) return execution;
           const rejection = SessionInputAdmissionRejectionCodeV1Schema.safeParse(execution.errorCode);
           if (rejection.success && rejection.data !== 'session_input_target_unavailable') {
             return { status: 'rejected' as const, code: rejection.data };

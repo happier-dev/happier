@@ -1,5 +1,6 @@
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
-import { projectActionExecuteFailure, type ActionExecuteResult } from '../../actionExecutionResult.js';
+import { projectActionExecuteFailure, type ActionExecuteFailure, type ActionExecuteResult } from '../../actionExecutionResult.js';
+import { readMachineAvailabilityDiagnosticV1 } from '../../../machines/machineAccessV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { completeActionResult } from '../resultProjection.js';
 import { resolveActionSessionAddress, resolveActionSessionTargets } from '../sessionTargets.js';
@@ -11,6 +12,16 @@ import type { ActionSessionAddressV1 } from '../../sessionAddressV1.js';
 
 /** Host-only handoff intent for the ordinary Send child. */
 export const sessionInputEnqueue = Symbol('sessionInputEnqueue');
+
+/** A handoff can carry an exact pre-effect refusal in its existing Action failure arm. */
+export function isSessionInputHandoffOfflineRefusal(
+  context: ActionExecutorContext | undefined,
+  failure: Pick<ActionExecuteFailure, 'errorCode' | 'details'>,
+): boolean {
+  return context !== undefined && sessionInputEnqueue in context && context[sessionInputEnqueue] === 'handoff'
+    && failure.errorCode === 'target_unavailable'
+    && readMachineAvailabilityDiagnosticV1(failure.details)?.reason === 'machine_offline';
+}
 
 /** The Session owner orchestrates ordinary child Actions; it never inherits their consent. */
 export async function executeSessionInputHandoffV1(args: Readonly<{
@@ -50,7 +61,7 @@ export async function executeSessionInputHandoffV1(args: Readonly<{
   };
   return completeActionResult(await runSessionInputHandoffV1(input, {
     send: ({ session, input: content, idempotencyKey }) => {
-      const sendContext = { ...childContext, serverId: session.serverId, [sessionInputEnqueue]: true };
+      const sendContext = { ...childContext, serverId: session.serverId, [sessionInputEnqueue]: 'handoff' as const };
       return child(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
         sessionId: session.sessionId, message: content.text,
         ...(context.actionCaller?.kind === 'plugin' ? { idempotencyKey } : {}),
