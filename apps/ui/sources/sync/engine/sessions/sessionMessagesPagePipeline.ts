@@ -456,6 +456,8 @@ type SessionMessagesPagePipelineParams = {
     onTaskLifecycleEvent?: (event: TaskLifecycleEvent) => void;
     onMessagesPage?: (page: SessionMessagesPageV1) => void;
     onNormalizedMessages?: (messages: NormalizedMessage[]) => void;
+    /** A normalized row and its opened source before normalization loses raw part boundaries. */
+    onNormalizedRow?: (message: NormalizedMessage, source: RawRecord) => void;
     log: { log: (message: string) => void };
 } & SessionMessagesPageOptions;
 
@@ -689,6 +691,7 @@ async function applySessionMessagesPage(
                     normalized.sidechainId = sidechainId;
                     normalized.isSidechain = true;
                 }
+                params.onNormalizedRow?.(normalized, rawRecord);
                 normalizedMessages.push(normalized);
                 appliedRowCurrentness.push({
                     messageId: normalized.id,

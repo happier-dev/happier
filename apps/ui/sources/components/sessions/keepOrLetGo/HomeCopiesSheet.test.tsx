@@ -33,6 +33,8 @@ import { SecretBoxEncryption } from '@/sync/encryption/encryptor';
 import { t } from '@/text';
 
 import { pageClaudeExternalSessionTranscript } from '../../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/transcript';
+import { projectCodexExternalSessionTranscriptPageToAgent } from '../../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/models';
+import { pageCodexExternalSessionTranscript } from '../../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/transcriptSource';
 
 import { showHomeCopiesSheet } from './HomeCopiesSheet';
 import { LeavingFoot } from './LeavingFoot';
@@ -46,13 +48,14 @@ const BEGAN = 1_760_000_000_000;
 const MINUTE = 60_000;
 
 /** A Session as the released 0.2 command line left it: one metadata document that names the Agent's own conversation. */
-function direct02(id: string, facts: Partial<V2SessionRecord> = {}): V2SessionRecord {
+function direct02(id: string, facts: Partial<V2SessionRecord> = {}, codexSessionId?: string): V2SessionRecord {
     const { ownerMetadata: _owner, ...record } = createPlainV2SessionRecordFixture({ id, seq: 4 });
     return { ...record, metadataLayoutVersion: 0, currentStorageState: 'hosted', createdAt: BEGAN, metadata: JSON.stringify({
-        path: '/home/mira/project', host: 'laptop', machineId: 'laptop-1', flavor: 'claude', claudeSessionId: `remote-${id}`,
+        path: '/home/mira/project', host: 'laptop', machineId: 'laptop-1', flavor: codexSessionId ? 'codex' : 'claude',
+        ...(codexSessionId ? { codexSessionId } : { claudeSessionId: `remote-${id}` }),
         summary: { text: `Title of ${id}`, updatedAt: 1 },
-        directSessionV1: { v: 1, providerId: 'claude', machineId: 'laptop-1', remoteSessionId: `remote-${id}`,
-            source: { kind: 'claudeConfig', configDir: null, projectId: null }, linkedAtMs: 1 },
+        directSessionV1: { v: 1, providerId: codexSessionId ? 'codex' : 'claude', machineId: 'laptop-1', remoteSessionId: codexSessionId ?? `remote-${id}`,
+            source: codexSessionId ? { kind: 'codexHome', home: 'user' } : { kind: 'claudeConfig', configDir: null, projectId: null }, linkedAtMs: 1 },
     }), ...facts } as V2SessionRecord;
 }
 
@@ -68,13 +71,23 @@ let onComputer: (page: Page) => unknown;
 
 /** What the person wrote in the Session, as the Home holds it; the shapes on both sides are what released 0.2 and Claude Code wrote. */
 let onHome: Record<string, readonly unknown[]>;
-let onHomeAgentPage: (beforeSeq: number) => Response | undefined;
+let onHomePageFailure: (beforeSeq: number) => Response | undefined;
+let homePageSize: number;
+let onHomePage: (beforeSeq: number) => void;
 let busyCopies: ReadonlySet<string>;
 const ASKED = ['Please answer ONE', 'And again TWO'];
-type HomeRow = Readonly<{ messageRole: string | null; content: unknown }>;
+type HomeRow = Readonly<{ messageRole: string | null; content: unknown; sidechainId?: string }>;
 const asked = (text: unknown) => ({ messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli', source: 'ui' } } } });
-const answered = (messageRole: 'agent' | null = 'agent') => ({ messageRole, content: { t: 'plain', v: { role: 'agent',
-    content: { type: 'acp', provider: 'claude', data: { type: 'message', message: 'Done.' } } } } });
+const answered = (messageRole: 'agent' | null = 'agent', text = 'Done.') => ({ messageRole, content: { t: 'plain', v: { role: 'agent',
+    content: { type: 'acp', provider: 'claude', data: { type: 'message', message: text } } } } });
+// cli-v0.2.29 buildStreamedTranscriptSegmentSnapshot.ts writes accumulated text in an ACP snapshot.
+const streamedAnswer = (provider: 'claude' | 'codex', text: string): HomeRow => ({ messageRole: 'agent', content: { t: 'plain', v: {
+    role: 'agent', content: { type: 'acp', provider, data: { type: 'message', message: text } },
+    meta: { sentFrom: 'cli', source: 'cli', happierStreamSegmentV1: {
+        v: 1, segmentKind: 'assistant', segmentLocalId: `${provider}-reply`, segmentState: 'complete',
+        startedAtMs: BEGAN, updatedAtMs: BEGAN + MINUTE,
+    } },
+} } });
 const homeTool = (): HomeRow => ({ messageRole: 'agent', content: { t: 'plain', v: { role: 'agent',
     content: { type: 'acp', provider: 'claude', data: { type: 'tool-call', callId: 'call-1', name: 'Read', input: { file_path: '/note' } } } } } });
 /** A text stands for the question and its answer. */
@@ -97,7 +110,9 @@ beforeEach(async () => {
         direct02('stays-on-computer', { currentStorageState: 'machine_only' })];
     archived = [direct02('archived', { archivedAt: 2 })];
     onHome = {};
-    onHomeAgentPage = () => undefined;
+    onHomePageFailure = () => undefined;
+    homePageSize = 1;
+    onHomePage = () => {};
     busyCopies = new Set();
     onComputer = ({ remoteSessionId }) => remoteSessionId === 'remote-gone'
         ? { ok: false, errorCode: 'invalid_request', error: 'candidate_not_found' } : page(ASKED.flatMap(text => [item(text), item('Done.', 'agent')]));
@@ -107,7 +122,7 @@ beforeEach(async () => {
             if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
             const call = payload as { method: string; params: Page };
             return { ok: true, result: call.method.endsWith(`:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE}`)
-                ? onComputer(call.params) : { ok: false, errorCode: 'agent_unavailable', error: 'not asked here' } };
+                ? await onComputer(call.params) : { ok: false, errorCode: 'agent_unavailable', error: 'not asked here' } };
         });
     });
     restoreActionLoader = await installRealActionExecutorModuleLoader();
@@ -164,14 +179,19 @@ async function connectHome(secret?: Uint8Array) {
                 // The Home pages from the newest row back and keeps to the roles it is asked for.
                 const before = Number(url.searchParams.get('beforeSeq') ?? Infinity);
                 const roles = url.searchParams.get('roles')?.split(',');
-                if (roles?.length === 1 && roles[0] === 'agent') {
-                    const override = onHomeAgentPage(before);
+                const scope = url.searchParams.get('scope');
+                onHomePage(before);
+                if (!roles || roles.includes('agent')) {
+                    const override = onHomePageFailure(before);
                     if (override) return override;
                 }
                 const rows = homeRows(onHome[messagesOf] ?? ASKED).filter(row => row.seq < before
+                    && (scope === 'all' || !row.sidechainId)
                     && (!roles || roles.includes(row.messageRole ?? 'user'))).reverse();
                 if (url.searchParams.has('afterSeq')) return Response.json({ messages: rows.reverse(), hasMore: false });
-                return Response.json({ messages: rows.slice(0, 1), hasMore: rows.length > 1, nextBeforeSeq: rows.length > 1 ? rows[0]!.seq : null });
+                const hasMore = rows.length > homePageSize;
+                return Response.json({ messages: rows.slice(0, homePageSize), hasMore,
+                    nextBeforeSeq: hasMore ? rows[homePageSize - 1]!.seq : null });
             }
             const held = [...listed, ...archived].find(record => path === `/v2/sessions/${record.id}`);
             return held ? Response.json({ session: held }) : null;
@@ -285,7 +305,7 @@ it('keeps the only copy reviewable when a Home read fails, including just before
     listed = [direct02('there')];
     archived = [];
     onHome = { there: [asked(ASKED[0]), homeTool(), answered(), homeTool()] };
-    onHomeAgentPage = () => new Response(null, { status: 503 });
+    onHomePageFailure = () => new Response(null, { status: 503 });
     const screen = await renderFoot();
     const retry = () => screen.findAll(node => typeof node.type === 'string'
         && node.props.accessibilityLabel === t('common.retry')
@@ -301,13 +321,13 @@ it('keeps the only copy reviewable when a Home read fails, including just before
 
     await screen.pressByTestIdAsync('home-copies-foot-review');
     await vi.waitFor(() => expect(retry()).toBeDefined());
-    onHomeAgentPage = () => undefined;
+    onHomePageFailure = () => undefined;
     const retryButton = retry()!;
     await act(async () => { await (retryButton.props.onPress ?? retryButton.props.onClick)(); });
     await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-there')).not.toBeNull());
 
     // A later answer page can fail even after the first page was read successfully.
-    onHomeAgentPage = beforeSeq => beforeSeq === 4 ? new Response(null, { status: 503 }) : undefined;
+    onHomePageFailure = beforeSeq => beforeSeq === 4 ? new Response(null, { status: 503 }) : undefined;
     await screen.pressByTestIdAsync('home-copies-delete-there');
     await vi.waitFor(() => {
         expect(screen.findByTestId('home-copies-row-there')).not.toBeNull();
@@ -414,7 +434,7 @@ it('offers a copy only where everything the person wrote is in the conversation 
         // The same words once more, later, don't make up for it.
         'asked-again-later': { home: [ONE, asked(TWO)], computer: [item(ONE), TWO, item(TWO)], deletable: false },
         // The Agent wrote the end of an answer while two messages waited, and got both as one.
-        'waiting-sent-as-one': { home: [ONE, 'And then', answered(), TWO], computer: [ONE, `And then\n${TWO}`], deletable: true },
+        'waiting-sent-as-one': { home: [ONE, asked('And then'), TWO], computer: [ONE, `And then\n${TWO}`], deletable: true },
         // The first of the two was stopped, so nobody answered it on either side.
         'stopped-then-asked-again': { home: [asked(ONE), TWO], computer: [item(ONE), TWO], deletable: true },
         // Stopped before any answer: there is none to miss.
@@ -426,7 +446,7 @@ it('offers a copy only where everything the person wrote is in the conversation 
         'cut-at-the-end': { computer: [ONE], deletable: false },
         'other-order': { computer: [TWO, ONE], deletable: false },
         // Lines put around the text, other line ends, and two waiting messages sent as one.
-        wrapped: { home: ['First line\r\nsecond line ', TWO], computer: [`<note>\nfrom the phone\n</note>\nFirst line\nsecond line\n${TWO}`], deletable: true },
+        wrapped: { home: [asked('First line\r\nsecond line '), TWO], computer: [`<note>\nfrom the phone\n</note>\nFirst line\nsecond line\n${TWO}`], deletable: true },
         'only-inside-a-word': { home: ['ok'], computer: ['Have a look at the book, ok?'], deletable: false },
         'slash-command': { home: [ONE, '/compact'], computer: [ONE, '<command-name>/compact</command-name>'], deletable: false },
         'only-an-attachment': { home: [ONE, ''], computer: [ONE, '[Image]'], deletable: false },
@@ -454,12 +474,75 @@ it('offers a copy only where everything the person wrote is in the conversation 
     expect(offered).toEqual(Object.keys(cases).filter(id => cases[id]!.deletable));
 });
 
+it('compares the answers too before offering Direct copies for removal', async () => {
+    const [one, two] = ASKED as [string, string];
+    const home = [asked(one), answered('agent', 'First answer.'), homeTool(), answered('agent', 'Second answer.'), two];
+    const matching = [item(one), item('First answer.', 'agent'), toolResult(), item('Second answer.', 'agent'), item(two), item('Done.', 'agent')];
+    const cases = {
+        matching: { home, computer: matching, expected: 'found' },
+        retargeted: { home, computer: [item(one), item('Start over.', 'agent'), item(two), item('Try later.', 'agent')], expected: 'missing' },
+        'first-of-several': { home, computer: [matching[0], item('A different first answer.', 'agent'), ...matching.slice(2)], expected: 'missing' },
+        reordered: { home, computer: [matching[0], matching[3], matching[2], matching[1], ...matching.slice(4)], expected: 'missing' },
+        omitted: { home, computer: [matching[0], ...matching.slice(2)], expected: 'missing' },
+        'inside-a-line': { home, computer: [matching[0], item('Quoted: First answer.', 'agent'), ...matching.slice(2)], expected: 'missing' },
+        'after-another-prompt': { home: [asked(one), answered('agent', 'First answer.')],
+            computer: [matching[0], item('Different prompt'), matching[1]], expected: 'missing' },
+        'after-an-undated-prompt': { home: [asked(one), answered('agent', 'First answer.')],
+            computer: [matching[0], item('Different prompt', 'user', null), matching[1]], expected: 'missing' },
+        'line-ends': { home: [asked(one), answered('agent', '\r\nFirst line\r\nSecond line\r\n\r\n')],
+            computer: [item(one), item('\nFirst line\nSecond line\n', 'agent')], expected: 'found' },
+        'shared-answer': { home: [asked(one), asked(two), answered('agent', 'Shared answer.')],
+            computer: [item(one + '\n' + two), item('Shared answer.', 'agent')], expected: 'found' },
+        unreadable: { home: [asked(one), { messageRole: 'agent', content: { t: 'plain', v: null } }, answered('agent', 'Second answer.')],
+            computer: [matching[0], matching[3]], expected: 'missing' },
+    };
+    const byId: Record<string, (typeof cases)[keyof typeof cases]> = cases;
+    const ids = Object.keys(byId);
+    listed = ids.map(id => direct02(id));
+    onHome = Object.fromEntries(ids.map(id => [id, byId[id]!.home]));
+    onComputer = ({ remoteSessionId }) => page(byId[remoteSessionId.slice('remote-'.length)]!.computer);
+    const results: [string, string][] = [];
+
+    await findDirectOriginals({
+        account: captureActiveServerAccountScopeLifetime()!,
+        sessionIds: ids,
+        signal: new AbortController().signal,
+        onResult: (id, result) => results.push([id, result]),
+    });
+
+    expect(results).toEqual(ids.map(id => [id, byId[id]!.expected]));
+});
+
+it('reads each Home transcript page once for a 2,000-row copy', async () => {
+    // Home's released-copy review uses the server's ordinary 150-row message page.
+    homePageSize = 150;
+    const turns = 20;
+    const questions = Array.from({ length: turns }, (_, turn) => `Question ${turn + 1}`);
+    const tools = Array.from({ length: 98 }, homeTool);
+    listed = [direct02('large')];
+    onHome = { large: questions.flatMap(question => [asked(question), ...tools, answered()]) };
+    onComputer = () => page(questions.flatMap(question => [item(question), item('Done.', 'agent')]));
+    const cursors: number[] = [];
+    onHomePage = cursor => cursors.push(cursor);
+    const onResult = vi.fn();
+
+    await findDirectOriginals({
+        account: captureActiveServerAccountScopeLifetime()!,
+        sessionIds: ['large'],
+        signal: new AbortController().signal,
+        onResult,
+    });
+
+    expect(onResult.mock.calls).toEqual([['large', 'found']]);
+    expect(cursors).toEqual([Infinity, ...Array.from({ length: 13 }, (_, index) => 1851 - index * homePageSize)]);
+});
+
 it.each([
     { name: 'tool work on every page', older: homeTool(), computerAnswered: false, expected: 'found' },
     { name: 'a real answer on a later page missing from the computer', older: answered(), computerAnswered: false, expected: 'missing' },
     { name: 'a real answer on a later page present on the computer', older: answered(), computerAnswered: true, expected: 'found' },
     { name: 'an unreadable later row', older: { messageRole: 'agent', content: { t: 'plain', v: null } }, computerAnswered: false, expected: 'missing' },
-])('checks Home history with $name', async ({ older, computerAnswered, expected }) => {
+])('checks Home history with $name', async ({ name, older, computerAnswered, expected }) => {
     const question = ASKED[0]!;
     // Pages hold one row. The real answer (if any) is behind the newest tool, with another tool on an older page.
     listed = [direct02('paged')];
@@ -467,18 +550,14 @@ it.each([
     onHome = { paged: [asked(question), homeTool(), older, homeTool()] };
     onComputer = () => page([item(question), toolResult(), ...(computerAnswered ? [item('Done.', 'agent')] : [])]);
     const cursors: number[] = [];
-    onHomeAgentPage = beforeSeq => {
-        cursors.push(beforeSeq);
-        return undefined;
-    };
+    onHomePage = beforeSeq => cursors.push(beforeSeq);
     const account = captureActiveServerAccountScopeLifetime()!;
     const onResult = vi.fn();
 
     await findDirectOriginals({ account, sessionIds: ['paged'], signal: new AbortController().signal, onResult });
 
     expect(onResult.mock.calls).toEqual([['paged', expected]]);
-    // Read through the tool-only history once, or stop when the answer or read failure settles the check.
-    expect(cursors).toEqual(expected === 'found' && !computerAnswered ? [Infinity, 4, 3] : [Infinity, 4]);
+    expect(cursors).toEqual(name === 'an unreadable later row' ? [Infinity, 4] : [Infinity, 4, 3, 2]);
 });
 
 // Body shapes from the cli-v0.2.29 Claude scanner, attachment router and transcript fixtures,
@@ -486,6 +565,79 @@ it.each([
 const claudeHomeOutput = (messageRole: HomeRow['messageRole'], data: unknown): HomeRow => ({
     messageRole, content: { t: 'plain', v: { role: 'agent', content: { type: 'output', data } } },
 });
+it.each([
+    {
+        name: 'a complete matching answer',
+        home: [asked(ASKED[0]), answered()],
+        computer: [item(ASKED[0]!), item('Done.', 'agent')],
+        expected: 'found',
+    },
+    {
+        name: 'a quoted whole line inside a different answer',
+        home: [asked(ASKED[0]), answered()],
+        computer: [item(ASKED[0]!), item('The earlier draft said:\nDone.\nThat was wrong. The work failed.', 'agent')],
+        expected: 'missing',
+    },
+    {
+        name: 'several Home answers quoted inside one different answer',
+        home: [asked(ASKED[0]), answered('agent', 'Tests passed.'), answered('agent', 'Deployed.')],
+        computer: [item(ASKED[0]!), item('These claims are false:\nTests passed.\nDeployed.', 'agent')],
+        expected: 'missing',
+    },
+    {
+        name: 'answered Home turns combined into one Computer turn',
+        home: [asked(ASKED[0]), answered('agent', 'First reply.'), asked(ASKED[1]), answered('agent', 'Second reply.')],
+        computer: [item(ASKED.join('\n')), item('First reply.', 'agent'), item('Second reply.', 'agent')],
+        expected: 'missing',
+    },
+    {
+        name: 'a Home-only peer report in the transcript',
+        home: [asked(ASKED[0]), claudeHomeOutput('user', {
+            type: 'user', uuid: 'local-peer-report',
+            origin: { kind: 'peer', from: 'a1', senderTaskId: 'a1', name: 'general-purpose', handback: true },
+            message: { role: 'user', content: 'From general-purpose:\n\nThe missing configuration is in /repo/settings.' },
+        }), answered()],
+        computer: [item(ASKED[0]!), item('Done.', 'agent')],
+        expected: 'missing',
+    },
+])('protects the copy with $name', async ({ home, computer, expected }) => {
+    listed = [direct02('there')];
+    archived = [];
+    onHome = { there: home };
+    onComputer = () => page(computer);
+    const onResult = vi.fn();
+
+    await findDirectOriginals({
+        account: captureActiveServerAccountScopeLifetime()!,
+        sessionIds: ['there'],
+        signal: new AbortController().signal,
+        onResult,
+    });
+
+    expect(onResult.mock.calls).toEqual([['there', expected]]);
+});
+
+it.each([
+    { name: 'exact reply text', home: 'print("ok")', computer: 'print("ok")', expected: 'found' },
+    { name: 'CRLF and outer blank lines', home: '\r\n\nDone.\r\n', computer: '\nDone.\n', expected: 'found' },
+    { name: 'reply indentation', home: '    print("ok")', computer: 'print("ok")', expected: 'missing' },
+])('normalizes only reply line endings and outer blank lines for $name', async ({ home, computer, expected }) => {
+    listed = [direct02('there')];
+    archived = [];
+    onHome = { there: [asked(ASKED[0]), answered('agent', home)] };
+    onComputer = () => page([item(ASKED[0]!), item(computer, 'agent')]);
+    const onResult = vi.fn();
+
+    await findDirectOriginals({
+        account: captureActiveServerAccountScopeLifetime()!,
+        sessionIds: ['there'],
+        signal: new AbortController().signal,
+        onResult,
+    });
+
+    expect(onResult.mock.calls).toEqual([['there', expected]]);
+});
+
 const stopHook = claudeHomeOutput('agent', { type: 'system', subtype: 'stop_hook_summary', uuid: 'sys-stop-1',
     hookCount: 1, hookInfos: [], hookErrors: [], preventedContinuation: false, stopReason: '' });
 const codexTokenCount: HomeRow = { messageRole: 'agent', content: { t: 'plain', v: { role: 'agent',
@@ -499,9 +651,6 @@ it.each([
         turnCompanion: true, usageLimitNote: 'wrap_up', message: { role: 'user', content: 'Wrap up now.' } })], newest: [], computerAnswered: true, expected: 'found' },
     { name: 'Claude tool results with a user tag', between: [claudeHomeOutput('user', { type: 'user', uuid: 'result',
         message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-1', content: 'ok' }] } })], newest: [], computerAnswered: true, expected: 'found' },
-    { name: 'Claude peer deliveries with a user tag', between: [claudeHomeOutput('user', { type: 'user', uuid: 'peer',
-        origin: { kind: 'peer', from: 'a1', senderTaskId: 'a1', name: 'general-purpose', handback: true },
-        message: { role: 'user', content: 'From general-purpose:\n\nDelivered report' } })], newest: [], computerAnswered: true, expected: 'found' },
     { name: 'an unsupported transcript record', between: [], newest: [{ messageRole: 'agent', content: { t: 'plain', v: {
         role: 'agent', content: { type: 'acp', agentId: 'claude',
             data: { type: 'event', id: 'broken-event', data: { type: 'worker-update' } } },
@@ -526,12 +675,24 @@ it.each([
 
 it('keeps a copy when the computer can no longer read a piece of the conversation', async () => {
     const [ONE, TWO] = ASKED as [string, string];
-    const line = (type: 'user' | 'assistant', text: string) => JSON.stringify({ type, uuid: `line-${++itemNumber}`, sessionId: 'local',
-        timestamp: new Date(BEGAN + MINUTE + itemNumber).toISOString(),
-        message: { role: type, content: type === 'user' ? text : [{ type: 'text', text }] } });
-    const before = [line('user', ONE), line('assistant', 'Let me look.')];
-    const after = [line('user', TWO), line('assistant', 'Done.')];
-    const answer = line('assistant', 'The answer to ONE.');
+    const line = (type: 'user' | 'assistant', content: unknown) => ({ type, uuid: `line-${++itemNumber}`, sessionId: 'local',
+        timestamp: new Date(BEGAN + MINUTE + itemNumber).toISOString(), message: { role: type, content } });
+    const text = (value: string) => ({ type: 'text', text: value });
+    const thinking = { type: 'thinking', thinking: 'Private thought.', signature: 'test' };
+    const tool = { type: 'tool_use', id: 'tool-1', name: 'Read', input: { file_path: '/note' } };
+    const prompt = line('user', ONE);
+    const mixedAnswer = line('assistant', [thinking, text('Let me look.'), tool]);
+    const splitAnswer = line('assistant', [thinking, text('Let me look.'), text('I’ll check the file.'), tool]);
+    const separatedAnswer = line('assistant', [text('Let me look.'), tool, text('I’ll check the file.')]);
+    const hiddenBoundary = line('assistant', [text('Let me look.'), { type: 'future-native-block' }, text('I’ll check the file.')]);
+    const report = 'Delivered report from the subagent.';
+    const peerOrigin = { kind: 'peer', from: 'a1', senderTaskId: 'a1', name: 'general-purpose', handback: true };
+    const peer = { ...line('user', report), origin: { ...peerOrigin, body: report } };
+    const homePeer = claudeHomeOutput('user', { ...line('user', `From general-purpose:\n\n${report}`), origin: peerOrigin });
+    const answer = JSON.stringify(line('assistant', [text('The answer to ONE.')]));
+    const after = [JSON.stringify(line('user', TWO)), JSON.stringify(line('assistant', [text('Done.')]))];
+    const before = [JSON.stringify(prompt), JSON.stringify(mixedAnswer)];
+    const split = [JSON.stringify(prompt), JSON.stringify(splitAnswer), answer, ...after];
     /** Claude Code's own files, read the way the computer reads them. */
     const files: Record<string, readonly string[]> = {
         whole: [...before, answer, ...after],
@@ -539,6 +700,17 @@ it('keeps a copy when the computer can no longer read a piece of the conversatio
         'half-written-answer': [...before, answer.slice(0, 60), ...after],
         // A line of a kind this version doesn't know holds none of the conversation.
         'unknown-line': [...before, answer, JSON.stringify({ type: 'future-line', sessionId: 'local' }), ...after],
+        'streamed-joined': split,
+        'raw-adjacent': split,
+        'same-tool-boundary': [JSON.stringify(prompt), JSON.stringify(separatedAnswer), answer, ...after],
+        'different-tool-boundary': split,
+        'unknown-block-boundary': split,
+        'distinct-native-rows': [JSON.stringify(prompt), JSON.stringify(line('assistant', [text('Let me look.')])),
+            JSON.stringify(line('assistant', [text('I’ll check the file.')])), answer, ...after],
+        'peer-handback': [JSON.stringify(prompt), JSON.stringify(peer), ...before.slice(1), answer, ...after],
+        'handback-as-primary': [JSON.stringify(prompt), JSON.stringify(line('assistant', [text(report)])), ...before.slice(1), answer, ...after],
+        'unavailable-child': [...before, answer, ...after],
+        'child-tool-only': [...before, answer, ...after],
     };
     const configDir = await mkdtemp(join(tmpdir(), 'happier-home-copies-'));
     try {
@@ -546,37 +718,119 @@ it('keeps a copy when the computer can no longer read a piece of the conversatio
         for (const [id, lines] of Object.entries(files)) {
             await writeFile(join(configDir, 'projects', 'project', `remote-${id}.jsonl`), `${lines.join('\n')}\n`);
         }
+        homePageSize = 20;
         listed = [...Object.keys(files), 'cut-off'].map(id => direct02(id));
+        // cli-v0.2.29 sessionClient.ts:prepareClaudeSessionMessage wraps the whole JSONL observation.
+        onHome = Object.fromEntries(Object.keys(files).map(id => [id, [
+            asked(ONE), claudeHomeOutput('agent', mixedAnswer), streamedAnswer('claude', 'The answer to ONE.'), TWO,
+        ]]));
+        // The released SDK and the native reader both join adjacent text blocks without a separator.
+        onHome['streamed-joined'] = [asked(ONE), streamedAnswer('claude', 'Let me look.I’ll check the file.'),
+            streamedAnswer('claude', 'The answer to ONE.'), TWO];
+        const restOfConversation = [streamedAnswer('claude', 'The answer to ONE.'), TWO];
+        for (const [id, row] of [
+            ['raw-adjacent', splitAnswer], ['same-tool-boundary', separatedAnswer],
+            ['different-tool-boundary', separatedAnswer], ['unknown-block-boundary', hiddenBoundary], ['distinct-native-rows', splitAnswer],
+        ] as const) {
+            onHome[id] = [asked(ONE), claudeHomeOutput('agent', row), ...restOfConversation];
+        }
+        const homeMain = onHome.whole!;
+        onHome['peer-handback'] = onHome['handback-as-primary'] = [homeMain[0], homePeer, ...homeMain.slice(1)];
+        onHome['unavailable-child'] = [...homeMain, { ...asked('Child prompt.'), sidechainId: 'child-1' },
+            { ...answered('agent', 'Child answer.'), sidechainId: 'child-1' }];
+        onHome['child-tool-only'] = [...homeMain, { ...homeTool(), sidechainId: 'child-1' }];
+        onHome['cut-off'] = ASKED.flatMap(question => [asked(question), answered()]);
         archived = [];
         onComputer = async ({ remoteSessionId, direction, cursor }) => remoteSessionId === 'remote-cut-off'
             // The reader had to stop here, and can't go on from here either.
             ? { ...page(ASKED.flatMap(text => [item(text), item('Done.', 'agent')])), truncated: true }
             : { ok: true, ...await pageClaudeExternalSessionTranscript({ source: { kind: 'claudeConfig', configDir, projectId: null }, env: process.env,
-                providerSessionId: remoteSessionId, direction: direction === 'older' ? 'older' : 'newer', cursor, maxBytes: 1_000_000, maxItems: 3 }) };
+                providerSessionId: remoteSessionId, direction: direction === 'older' ? 'older' : 'newer', cursor, maxBytes: 1_000_000, maxItems: 20 }) };
         const screen = await renderFoot();
         await act(async () => { showHomeCopiesSheet(); });
         await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-all')?.props.disabled).toBe(false));
-        expect(listed.map(({ id }) => id).filter(id => screen.findByTestId(`home-copies-delete-${id}`))).toEqual(['whole', 'unknown-line']);
+        const safeCopies = ['whole', 'unknown-line', 'streamed-joined', 'raw-adjacent', 'same-tool-boundary', 'peer-handback', 'child-tool-only'];
+        expect(listed.map(({ id }) => id).filter(id => screen.findByTestId(`home-copies-delete-${id}`))).toEqual(safeCopies);
 
         await screen.pressByTestIdAsync('home-copies-delete-all');
-        await vi.waitFor(() => expect(deleted).toHaveLength(2));
-        expect(deleted.sort()).toEqual(['unknown-line', 'whole']);
+        await vi.waitFor(() => expect(deleted).toHaveLength(safeCopies.length));
+        expect(deleted.sort()).toEqual([...safeCopies].sort());
     } finally {
         await rm(configDir, { recursive: true, force: true });
     }
 });
 
-it('keeps the Home copy when shell output is the only text after an unanswered prompt', async () => {
+it.each([
+    { boundary: 'one item', expected: 'found' },
+    { boundary: 'successive items', expected: 'missing' },
+    { boundary: 'reasoning between items', expected: 'missing' },
+])('checks a released Codex snapshot against $boundary', async ({ boundary, expected }) => {
+    const remoteSessionId = '11111111-1111-1111-1111-111111111111';
+    const codexHome = await mkdtemp(join(tmpdir(), 'happier-home-copy-codex-'));
+    const timestamp = new Date(BEGAN + MINUTE).toISOString();
     const question = ASKED[0]!;
+    const answerParts = ['First line.', ' Second line.'];
+    const record = (role: 'user' | 'assistant', content: unknown) => ({
+        type: 'response_item', timestamp: role === 'user' ? timestamp : new Date(BEGAN + MINUTE + 1_000).toISOString(),
+        payload: { type: 'message', role, content },
+    });
+    try {
+        const day = join(codexHome, 'sessions', '2025', '10', '09');
+        await mkdir(day, { recursive: true });
+        await writeFile(join(day, `rollout-2025-10-09T08-54-20-${remoteSessionId}.jsonl`), [
+            { type: 'session_meta', timestamp, payload: { id: remoteSessionId, timestamp, cwd: '/repo' } },
+            record('user', [{ type: 'input_text', text: question }]),
+            ...(boundary === 'one item' ? [record('assistant', answerParts.map(text => ({ type: 'output_text', text })))] : [
+                record('assistant', [{ type: 'output_text', text: answerParts[0] }]),
+                ...(boundary === 'reasoning between items' ? [{
+                    type: 'response_item', timestamp, payload: { type: 'reasoning',
+                        summary: [{ type: 'summary_text', text: 'First check' }] },
+                }] : []),
+                record('assistant', [{ type: 'output_text', text: answerParts[1] }]),
+            ]),
+        ].map(value => JSON.stringify(value)).join('\n') + '\n');
+
+        listed = [direct02('codex', {}, remoteSessionId)];
+        // cli-v0.2.29 joins blocks within an item with LF and appends successive items with no separator.
+        onHome = { codex: [asked(question), streamedAnswer('codex', answerParts.join(boundary === 'one item' ? '\n' : ''))] };
+        onComputer = async ({ direction, cursor }) => {
+            if (direction === 'newer') return { ok: false, errorCode: 'agent_unavailable', error: 'older only' };
+            const page = await pageCodexExternalSessionTranscript({
+                source: { kind: 'codexHome', home: 'user' }, env: { CODEX_HOME: codexHome }, remoteSessionId,
+                activeServerDir: join(codexHome, 'active-server'), direction: 'older', cursor, maxBytes: 1_000_000, maxItems: 10,
+            });
+            const projected = projectCodexExternalSessionTranscriptPageToAgent(page);
+            return projected ? { ok: true, ...projected } : { ok: false, errorCode: 'agent_error', error: 'invalid projection' };
+        };
+        const onResult = vi.fn();
+
+        await findDirectOriginals({
+            account: captureActiveServerAccountScopeLifetime()!,
+            sessionIds: ['codex'], signal: new AbortController().signal, onResult,
+        });
+
+        expect(onResult.mock.calls).toEqual([['codex', expected]]);
+    } finally {
+        await rm(codexHome, { recursive: true, force: true });
+    }
+});
+
+it.each([
+    { homeAnswer: asked('<bash-stdout>/home/mira</bash-stdout>'), expected: 'found' },
+    { homeAnswer: answered('agent', '```\n/home/mira\n```'), expected: 'missing' },
+])('distinguishes shell output from an answer ($expected)', async ({ homeAnswer, expected }) => {
+    const question = ASKED[0]!;
+    const shellInput = '<bash-input>pwd</bash-input>';
     listed = [direct02('there')];
     archived = [];
-    onHome = { there: [asked(question), answered()] };
+    // The released Claude bridge relayed the shell input and output as user text.
+    onHome = { there: [asked(question), asked(shellInput), homeAnswer] };
     const configDir = await mkdtemp(join(tmpdir(), 'happier-shell-home-copy-'));
     try {
         const directory = join(configDir, 'projects', 'project');
         await mkdir(directory, { recursive: true });
         await writeFile(join(directory, 'remote-there.jsonl'), [
-            question, '<bash-input>pwd</bash-input>', '<bash-stdout>/home/mira</bash-stdout>',
+            question, shellInput, '<bash-stdout>/home/mira</bash-stdout>',
         ].map((text, index) => JSON.stringify({
             type: 'user', uuid: `shell-history-${index}`, sessionId: 'remote-there',
             timestamp: new Date(BEGAN + MINUTE + index).toISOString(),
@@ -587,7 +841,7 @@ it('keeps the Home copy when shell output is the only text after an unanswered p
             ...await pageClaudeExternalSessionTranscript({
                 source: { kind: 'claudeConfig', configDir, projectId: null }, env: process.env,
                 providerSessionId: remoteSessionId, direction: direction === 'older' ? 'older' : 'newer', cursor,
-                maxBytes: 1_000_000, maxItems: 3,
+                maxBytes: 1_000_000, maxItems: 10,
             }),
         });
         const onResult = vi.fn();
@@ -597,7 +851,7 @@ it('keeps the Home copy when shell output is the only text after an unanswered p
             signal: new AbortController().signal,
             onResult,
         });
-        expect(onResult.mock.calls).toEqual([['there', 'missing']]);
+        expect(onResult.mock.calls).toEqual([['there', expected]]);
     } finally {
         await rm(configDir, { recursive: true, force: true });
     }
@@ -608,8 +862,8 @@ it('asks the computer once more right before it deletes', async () => {
     await act(async () => { showHomeCopiesSheet(); });
     await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-there')).not.toBeNull());
 
-    // The Agent cleared it away while the sheet stood open.
-    onComputer = () => ({ ok: false, errorCode: 'invalid_request', error: 'candidate_not_found' });
+    // The linked conversation has the same prompts with different answers when the person presses Remove.
+    onComputer = () => page(ASKED.flatMap(text => [item(text), item('A different answer.', 'agent')]));
     await screen.pressByTestIdAsync('home-copies-delete-there');
     await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-there')).toBeNull());
     expect(deleted).toEqual([]);

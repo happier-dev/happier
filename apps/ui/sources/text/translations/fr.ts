@@ -1544,7 +1544,7 @@ export const fr: TranslationStructure = {
             settingsRowDetail: "Enregistrées par Happier 0.2",
             foot: ({ home }: { home: string }) => `Tes sessions directes restent sur ton ordinateur. Des messages de ces sessions sont aussi enregistrés sur ${home}.`,
             title: ({ home }: { home: string }) => `Supprimer les copies sur ${home} ?`,
-            subtitle: "Tu peux supprimer une copie si tout ce que tu as écrit est aussi sur son ordinateur, avec une réponse. Happier ne compare pas le texte des réponses.",
+            subtitle: "Tu peux supprimer une copie si Happier retrouve aussi sur son ordinateur tout ce que tu as écrit et toutes les réponses qu’elle contient.",
             effects: "Sans la copie, tu ne peux lire une conversation que si son ordinateur est allumé et tant que l’agent l’y conserve. Les personnes avec qui tu l’as partagée la perdent, son lien public ne marche plus, les planifications de la session sont supprimées et sa consommation disparaît de tes totaux d’utilisation.",
             checking: ({ machine }: { machine: string }) => `Vérification de ${machine}…`,
             found: ({ machine }: { machine: string }) => `La conversation est sur ${machine}.`,

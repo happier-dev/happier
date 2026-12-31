@@ -1,4 +1,4 @@
-import { decodeClaudeShellOutput, readClaudeShellOutputText, readClaudeShellRow } from '@happier-dev/plugin-sdk/agents';
+import { decodeClaudeShellOutput, readClaudeShellOutputText, readClaudeShellRow, readClaudeTextBlockRun } from '@happier-dev/plugin-sdk/agents';
 import { normalizeNativeAskUserQuestionAnswers } from '../permissions/askUserQuestion.js';
 import { readTranscriptPeerSenderV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isAsyncSubagentLaunchToolResult } from '@happier-dev/plugin-sdk/sessions/subagents';
@@ -299,32 +299,20 @@ function readMessageContentParts(value: unknown, row: RawJSONLines, scriptResult
   if (!Array.isArray(value)) return [{ kind: 'unsupported', source: 'content' }];
 
   const parts: ClaudeNativeTranscriptContentPart[] = [];
-  const textParts: string[] = [];
-  const flushText = () => {
-    if (textParts.length === 0) return;
-    parts.push({ kind: 'text', text: textParts.join('') });
-    textParts.length = 0;
-  };
+  for (let index = 0; index < value.length;) {
+    const run = readClaudeTextBlockRun(value, index);
+    if (run) {
+      parts.push({ kind: 'text', text: run.text });
+      index = run.next;
+      continue;
+    }
 
-  for (const valuePart of value) {
+    const valuePart: unknown = value[index++];
     if (!isRecord(valuePart)) {
-      flushText();
       parts.push({ kind: 'unsupported', source: 'content' });
       continue;
     }
-    const type = typeof valuePart.type === 'string' ? valuePart.type : null;
-    if (type === 'text') {
-      const text = readTextContent(valuePart.text);
-      if (text !== null) {
-        textParts.push(text);
-        continue;
-      }
-      flushText();
-      parts.push({ kind: 'unsupported', source: 'content' });
-      continue;
-    }
-
-    flushText();
+    const type = valuePart.type;
     if (type === 'thinking') {
       const text = typeof valuePart.thinking === 'string' ? valuePart.thinking : null;
       parts.push(text === null
@@ -364,7 +352,6 @@ function readMessageContentParts(value: unknown, row: RawJSONLines, scriptResult
     }
     parts.push({ kind: 'unsupported', source: type === 'image' ? 'image' : 'content' });
   }
-  flushText();
   return parts;
 }
 
