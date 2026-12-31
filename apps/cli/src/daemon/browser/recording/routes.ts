@@ -27,6 +27,7 @@ export type RunBrowserFilm = RunFilmFailure | Readonly<{
   recordingId: string;
   mime: string;
   path: string;
+  originMs: number;
   chapters: readonly BrowserWorkflowFilmActionChapterV1[];
   discard(): Promise<void>;
 }>;
@@ -99,7 +100,7 @@ export function createBrowserRecordingRoutes(input: Readonly<{
           logger.warn('[recording] Run film capture unavailable after stop', { recordingId });
           return captureUnavailable;
         }
-        return { kind: 'captured', recordingId, path: capture.path, mime: capture.recording.mimeType,
+        return { kind: 'captured', recordingId, path: capture.path, originMs: capture.originMs, mime: capture.recording.mimeType,
           chapters: capture.chapters, discard: () => input.service.discardStorageRecording({ recordingId }) };
       };
       return { finish, discard: async () => {

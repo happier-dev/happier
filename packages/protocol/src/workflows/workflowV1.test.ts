@@ -19,6 +19,7 @@ import {
   workflowInputTitle,
   workflowInputToFieldHint,
   type WorkflowDefinitionV1,
+  readWorkflowPullRequestPolicyV1,
 } from './workflowV1.js';
 import {
   assignWorkflowIngressBlockId,
@@ -78,7 +79,7 @@ it('refuses turn purpose supplied in an authored Workflow step', () => {
 
 describe('Workflow failure and cleanup documents', () => {
   it('preserves pull request publication choices through authored YAML and normalized execution', async () => {
-    const pullRequests = { status: false, comment: 'always' } as const;
+    const pullRequests = { status: false, comment: 'always', pictures: 'failed' } as const;
     const document = { kind: 'happier.workflow', version: 1, definition: {
       version: 1, purpose: 'suite', pullRequests, inputs: [], defaults: {},
       blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] } }],
@@ -88,6 +89,8 @@ describe('Workflow failure and cleanup documents', () => {
     expect(parseWorkflowDocumentJsonV1(serializeWorkflowDocumentJsonV1(document))).toEqual(document);
     expect(createStoredReadSchema(WorkflowDefinitionSchema).parse(document.definition)).toEqual(document.definition);
     expect(normalizeWorkflowIngress(document.definition)).toMatchObject({ kind: 'parsed', definition: { pullRequests } });
+    expect(readWorkflowPullRequestPolicyV1(pullRequests)).toEqual({ status: false, comment: 'always', pictures: 'failed', posts: true });
+    expect(readWorkflowPullRequestPolicyV1(undefined).pictures).toBe('none');
   });
 
   it('keeps an explicit automatic repair opt-out in the repository file and stored suite', async () => {

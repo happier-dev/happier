@@ -3,6 +3,7 @@ import { defineProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { expect, it } from 'vitest';
 
 import { activate, activateAccount } from '../activate.js';
+import { githubConnectedAccountRuntime } from '../auth/connectedAccountRuntime.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1 } from './contribution.js';
 import {
@@ -146,4 +147,93 @@ it('publishes the final status and its comment in one authorized Action', async 
     await invoke(STATUS_ACTION, combined);
   });
   expect(fixture.writes).toEqual([{ operation: 'status', id: '91' }, { operation: 'create', id: 'comment-1' }]);
+});
+
+const jpeg = (text: string) => Buffer.from(text).toString('base64');
+const pictures = [{ title: 'Checkout', jpegBase64: jpeg('first') }, { title: 'Sign in', jpegBase64: jpeg('second') }];
+const pictureAddress = (number: number) => `https://github.com/user-attachments/assets/picture-${number}`;
+
+it('shows the pictures it was given under the comment and uploads none for a repeat', async () => {
+  const fixture = provider();
+  await usingActions(fixture, async invoke => {
+    expect(await invoke(COMMENT_ACTION, { ...publication, pictures })).toEqual({ kind: 'applied', effect: 'changed', commentId: 'comment-1' });
+    const comment = fixture.comments.get('comment-1')!;
+    expect(comment.startsWith(publication.body)).toBe(true);
+    expect(comment).toContain(`![Checkout](<${pictureAddress(1)}>)`);
+    expect(comment).toContain(`![Sign in](<${pictureAddress(2)}>)`);
+    // Also a repeat after a restart, which has no pictures any more, leaves them in the comment.
+    for (const repeat of [{ ...publication, pictures }, publication]) {
+      expect(await invoke(COMMENT_ACTION, repeat)).toEqual({ kind: 'applied', effect: 'alreadySatisfied', commentId: 'comment-1' });
+    }
+    expect(fixture.comments.get('comment-1')).toBe(comment);
+    // The next Run says something else and brings its own picture.
+    expect(await invoke(COMMENT_ACTION, { ...publication, body: 'Next result', pictures: [pictures[1]] })).toMatchObject({ effect: 'changed' });
+    expect(fixture.comments.get('comment-1')).not.toContain(pictureAddress(1));
+    expect(fixture.comments.get('comment-1')).toContain(pictureAddress(3));
+  });
+  expect(fixture.writes.map(write => write.operation)).toEqual(['create', 'edit']);
+  expect(fixture.uploads.map(upload => Buffer.from(upload.body!).toString())).toEqual(['first', 'second', 'second']);
+  const { searchParams, pathname } = new URL(fixture.uploads[0]!.url);
+  expect(pathname).toBe('/user-attachments/assets');
+  expect(Object.fromEntries(searchParams)).toEqual({ name: 'test-1.jpg', content_type: 'image/jpeg',
+    repository_id: target.localRef.collisionScope.split('/').at(-1)!.split(':').at(-1) });
+  expect(fixture.uploads[0]!.method).toBe('POST');
+  expect(new Set(fixture.stub.materializations.map(value => value.account.accountId))).toEqual(new Set([CONFIGURED_ACCOUNT.accountId]));
+});
+
+it.each([undefined, []])('uploads nothing for a comment without pictures (%j)', async none => {
+  const fixture = provider();
+  await usingActions(fixture, async invoke => {
+    await invoke(COMMENT_ACTION, { ...publication, ...(none ? { pictures: none } : {}) });
+  });
+  expect(fixture.uploads).toEqual([]);
+  expect(fixture.stub.materializations.map(value => value.materialization.origin)).toEqual(['https://api.github.com']);
+  expect(fixture.comments.get('comment-1')).toMatch(/^Suite result\n\n<!-- happier-check:[0-9a-f]+ -->$/u);
+});
+
+it('uploads nothing at a moved head and writes nothing when the head moves during the upload', async () => {
+  const moved = provider({ headSha: ADVANCED_HEAD });
+  await usingActions(moved, async invoke => {
+    expect(await invoke(COMMENT_ACTION, { ...publication, pictures })).toEqual({ kind: 'refused', reason: 'head_advanced' });
+  });
+  expect(moved.uploads).toEqual([]);
+
+  const moving = provider();
+  moving.answerUploads(() => { moving.setHead(ADVANCED_HEAD); return undefined; });
+  await usingActions(moving, async invoke => {
+    expect(await invoke(COMMENT_ACTION, { ...publication, pictures })).toEqual({ kind: 'refused', reason: 'head_advanced' });
+  });
+  expect(moving.writes).toEqual([]);
+});
+
+it.each([
+  [404, 'github_forbidden'], [413, undefined], [422, undefined], [429, 'github_rate_limited'],
+] as const)('keeps the comment with the pictures it has when GitHub refuses the next one with %i', async (statusCode, code) => {
+  const fixture = provider();
+  fixture.answerUploads(number => number === 2 ? { status: statusCode, headers: {}, body: { message: 'Refused' } } : undefined);
+  await usingActions(fixture, async invoke => {
+    const input = { ...status, comment: { mark: publication.mark, body: publication.body, pictures: [...pictures, pictures[0]] } };
+    expect(await invoke(STATUS_ACTION, input)).toMatchObject({ kind: 'combined', status: { kind: 'applied' },
+      comment: { kind: 'applied', effect: 'changed', pictureFailure: { code: code ?? expect.any(String) } } });
+    expect(await invoke(STATUS_ACTION, input)).toMatchObject({ comment: { effect: 'alreadySatisfied' } });
+  });
+  expect(fixture.uploads).toHaveLength(2);
+  expect(fixture.writes.map(write => write.operation)).toEqual(['status', 'create']);
+  expect(fixture.comments.get('comment-1')).toContain(pictureAddress(1));
+});
+
+it.each(['an App installation', 'an installation token'] as const)('comments without pictures through %s', async connection => {
+  const request = { kind: 'httpHeaders', origin: 'https://uploads.github.com', headerNames: ['authorization'] } as const;
+  const context = {
+    signal: new AbortController().signal, credentials: { get: async () => 'ghs_fixture' },
+    ...(connection === 'an App installation' ? { configuration: { target: { modeId: 'github-app-installation' }, values: {} } } : {}),
+  } as unknown as Parameters<NonNullable<typeof githubConnectedAccountRuntime.materialize>>[1];
+  const fixture = provider({ materializeUpload: async () => await githubConnectedAccountRuntime.materialize!(request, context) });
+  await usingActions(fixture, async invoke => {
+    expect(await invoke(COMMENT_ACTION, { ...publication, pictures })).toMatchObject({
+      kind: 'applied', effect: 'changed', pictureFailure: { code: 'github_picture_person_required' },
+    });
+  });
+  expect(fixture.uploads).toEqual([]);
+  expect(fixture.comments.get('comment-1')).not.toContain('![');
 });

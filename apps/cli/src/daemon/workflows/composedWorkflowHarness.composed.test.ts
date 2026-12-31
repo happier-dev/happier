@@ -9577,7 +9577,8 @@ describe('composed practical large Run without invented limits', () => {
   }, 120_000);
 });
 
-async function pullRequestPublicationFixture() {
+async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Array; pictures?: 'all' | 'failed' | 'none' }>) {
+  const { createFilmedBrowser, openFilmedPage } = await import('./workflowRunFilm.testkit');
   const directory = await projectDirectory();
   runGit(directory, ['init']);
   const commit = (title: string) => {
@@ -9589,14 +9590,15 @@ async function pullRequestPublicationFixture() {
   const noSourceRequester = 'qa-requester-without-source';
   const kit = await createWorkflowPullRequestPublicationTestkit(requester, machineId);
   onTestFinished(kit.dispose);
-  const refs = { red: randomUUID(), unready: randomUUID(), green: randomUUID() };
+  const refs = { red: randomUUID(), unready: randomUUID(), green: randomUUID(), opens: randomUUID() };
   const test = (blocks: WorkflowDefinitionV1['blocks']): WorkflowDefinitionV1 => ({
     version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(), blocks,
   });
   const children = {
-    red: test([step('check')]),
+    red: test([...(filmed ? [openFilmedPage] : []), step('check')]),
     unready: test([{ kind: 'group', id: 'setup', purpose: 'setup', body: [step('readiness')] }, step('ready')]),
-    green: test([step('green')]),
+    green: test([...(filmed ? [openFilmedPage] : []), step('green')]),
+    opens: test([openFilmedPage]),
   };
   const { BrowserAutomationActionRequestV1Schema } = await import('@happier-dev/protocol/browser/automation/v1');
   const click = {
@@ -9608,9 +9610,9 @@ async function pullRequestPublicationFixture() {
     input: Object.fromEntries(Object.entries(click).map(([field, value]) => [field, { kind: 'literal', value }])),
   }]);
   const definition: WorkflowDefinitionV1 = {
-    version: 1, purpose: 'suite', pullRequests: { status: true }, inputs: [],
+    version: 1, purpose: 'suite', pullRequests: { status: true, ...(filmed?.pictures ? { pictures: filmed.pictures } : {}) }, inputs: [],
     defaults: retainedConversationDefaults(), alwaysAtEnd: [step('cleanup')],
-    blocks: Object.entries(refs).map(([id, workflowRef]) => ({ id, kind: 'workflow', workflowRef, input: {}, onFailure: { then: 'continue' } })),
+    blocks: Object.entries(refs).filter(([id]) => filmed || id !== 'opens').map(([id, workflowRef]) => ({ id, kind: 'workflow', workflowRef, input: {}, onFailure: { then: 'continue' } })),
   };
   const definitionId = randomUUID();
   let artifact: ReturnType<typeof ArtifactCreateHttpResponseV1Schema.parse> | undefined;
@@ -9671,7 +9673,15 @@ async function pullRequestPublicationFixture() {
     const storageClient = createWorkflowRunStorageClient({
       token, machineId, serverHttpBaseUrl: 'https://workflow-home.test', createPublisherHeader: async () => null,
     });
-    const storage = { ...storageFixture, execute: storageClient.execute };
+    let uploadedFilms = 0;
+    const storage = { ...storageFixture, execute: storageClient.execute,
+      ...(filmed ? { writeFilm: async (_target: unknown, upload: Readonly<{ file?: unknown }>) => {
+        if (upload.file) uploadedFilms++;
+        return 'saved' as const;
+      } } : {}) };
+    // The failure lies about 3.5 s into the six seconds of film.
+    const browser = filmed ? await createFilmedBrowser({ bytes: filmed.film, stoppedAtOffsetMs: 3_500 }) : undefined;
+    if (browser) onTestFinished(browser.dispose);
     const sessionInput = sessionInputBoundary(passes ? {} : { check: 'failed', readiness: 'failed' }, { validateProtocol: true });
     const publisher = createWorkflowPullRequestPublisher({
       serverId: 'server-1', webappUrl: 'https://app.example.test', prepare: kit.prepare,
@@ -9693,6 +9703,10 @@ async function pullRequestPublicationFixture() {
     if (restart) kit.provider.observePending(() => interruption.abort(new WorkflowRuntimeInterruption()));
     const coordinate = workflowDaemonProcess({ directory, storage, sessionInput, accountId: owner, credentials,
       machineAdmissionTransport: async () => { throw new Error('Unexpected Machine relay for a retained Session'); },
+      ...(browser ? { action: { executor: browser.executor,
+        buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+        observeRun: async () => { throw new Error('Opening a page does not start a Run'); },
+      } } : {}),
       ...(locatorFailure ? { action: {
         executor: createActionExecutor({
           ...createUnavailableActionTransportDeps(),
@@ -9798,7 +9812,9 @@ async function pullRequestPublicationFixture() {
       expect(openRowProgress(storageFixture, missingControl)).toMatchObject({ reason: { code: 'selector_not_found' } });
       expect(repairHandoffs, fork ? 'fork after commit approval' : 'own pull request').toEqual(fork ? [] : [[missingControl.id]]);
     }
-    return { runId, readRun, repairHandoffs, replay: async () => {
+    const readFilms = async () => ({ finished: browser?.finishedFilms(), uploaded: uploadedFilms,
+      local: browser ? await fsPromises.readdir(browser.directory) : [] });
+    return { runId, readRun, readFilms, repairHandoffs, replay: async () => {
       const result = await coordinate({ ...claim, expectedRevision: storage.run().revision, acceptedEnvelope: await readAccepted() });
       await published;
       return result;
@@ -9891,6 +9907,37 @@ it('publishes the admitted requester’s QA suite through GitHub and edits its c
   await run(forkHead, requester, true, false, requester, false, true);
   expect(kit.asks.map(ask => ask.qualifiedActionId.split('/actions/')[1])).toEqual([status, status]);
   expect(kit.provider.statuses.get(forkHead)).toMatchObject({ state: 'success' });
+}, 120_000);
+
+it.each([undefined, 'none', 'failed', 'all'] as const)('shows pictures of a suite on its pull request as far as it allows them (%s)', async pictures => {
+  const { createColourFilm, readPictureColour } = await import('./workflowRunFilm.testkit');
+  const film = await createColourFilm(join(await projectDirectory(), 'colours.mp4'));
+  if (!film) throw new Error('The installed ffmpeg-static payload is unavailable');
+  const { commit, diagnostics, kit, requester, run } = await pullRequestPublicationFixture({ film, pictures });
+  const head = commit('Failing test suite');
+  kit.provider.setHead(head);
+  const red = await run(head, requester, false);
+  expect(kit.provider.writes.map(write => write.operation)).toEqual(['status', 'status', 'create']);
+  expect(kit.provider.comments.get('comment-1')).toMatch(/1 of 4 failed/);
+  const shown = pictures === 'failed' ? ['red'] : pictures === 'all' ? ['red', 'green', 'opens'] : [];
+  expect(kit.provider.uploads, JSON.stringify(diagnostics)).toHaveLength(shown.length);
+  expect([...kit.provider.comments.get('comment-1')!.matchAll(/!\[(\w+)\]/g)].map(match => match[1])).toEqual(shown);
+  // Only 'all' finishes a passed test's film, and even then that film stays off the Home.
+  await vi.waitFor(async () => expect(await red.readFilms()).toEqual({ finished: pictures === 'all' ? 3 : 1, uploaded: 1, local: [] }));
+  if (shown.length > 0) {
+    expect(await readPictureColour(kit.provider.uploads[0]!.body!)).toBe('green');
+    expect(kit.provider.comments.get('comment-1')).toMatch(/!\[red\]\(<https:\/\/github\.com\/user-attachments\/assets\/picture-1>\)/);
+    expect(kit.provider.stub.materializations.every(value => value.account?.accountId === CONFIGURED_ACCOUNT.accountId)).toBe(true);
+    await red.replay();
+    // A connection that GitHub takes no pictures from leaves text and link.
+    kit.provider.answerUploads(() => ({ status: 404, headers: {}, body: { message: 'Not Found' } }));
+    const next = commit('Still failing');
+    kit.provider.setHead(next);
+    await run(next, requester, false);
+    expect(diagnostics.map(({ code }) => code)).toEqual(['github_forbidden']);
+    expect(kit.provider.comments.get('comment-1')).not.toContain('![');
+    expect(kit.provider.writes.slice(3).map(write => write.operation)).toEqual(['status', 'status', 'edit']);
+  }
 }, 120_000);
 
 it.each(['approve', 'reject'] as const)('looks for a repair once when the person answers the GitHub question with %s', async decision => {

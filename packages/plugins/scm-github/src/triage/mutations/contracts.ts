@@ -1060,6 +1060,11 @@ const checkCommentFactShape = {
   body: CommentBodySchema,
   commentId: NodeIdSchema.optional(),
   mode: defineProtocolLiteral('update_only').optional(),
+  /** Shown under the text. A title is Markdown, like the body. */
+  pictures: defineProtocolArray(defineProtocolObject({
+    title: defineProtocolString({ minLength: 1 }),
+    jpegBase64: defineProtocolString({ minLength: 1 }),
+  }, { policy: 'closed' })).optional(),
 };
 export const GithubCheckStatusInputV1Schema = defineProtocolObject({
   ...checkPublicationTargetShape, ...checkStatusFactShape,
@@ -1090,7 +1095,9 @@ const GithubCheckStatusOutcomeV1Schema = defineProtocolUnion([
 export type GithubCheckStatusOutcomeV1 = ReturnType<typeof GithubCheckStatusOutcomeV1Schema.parse>;
 
 export const GithubCheckCommentResultV1Schema = defineProtocolUnion([
-  defineProtocolObject({ kind: appliedFields.kind, effect: appliedFields.effect, commentId: NodeIdSchema }, { policy: 'closed' }),
+  defineProtocolObject({ kind: appliedFields.kind, effect: appliedFields.effect, commentId: NodeIdSchema,
+    /** Why the comment stands without some of its pictures. */
+    pictureFailure: TriageSourceFailureV1Schema.optional() }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('absent') }, { policy: 'closed' }),
   CheckPublicationRefusedArmSchema, UncertainArmSchema, FailedArmSchema,
 ]);

@@ -13,7 +13,7 @@ import { createWorkflowRunRoute } from '@happier-dev/protocol/workflows/workflow
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_REF_V1, TriageResolveResourceActionResultV1Schema } from '@happier-dev/triage-protocol/v1';
 
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorResult } from './coordinator';
-import { collectWorkflowPullRequestTests, projectWorkflowPullRequestReport, renderWorkflowPullRequestComment } from './workflowPullRequestReport';
+import { collectWorkflowPullRequestTests, listWorkflowPullRequestPictures, projectWorkflowPullRequestReport, renderWorkflowPullRequestComment } from './workflowPullRequestReport';
 
 export type WorkflowPullRequestPublication = Readonly<{
   run: WorkflowRunSummaryV1;
@@ -26,6 +26,8 @@ export type WorkflowPullRequestPublication = Readonly<{
 export type FinishedWorkflowPullRequestPublication = Readonly<{
   result: WorkflowCoordinatorResult;
   readInvocations?: () => Promise<readonly WorkflowCoordinatorInvocation[]>;
+  /** The still of one test's film; without a record, of the Run's own test. */
+  readStill?: (recordId?: string) => Promise<Uint8Array | undefined>;
 }>;
 
 export type WorkflowPullRequestPublicationHandle = Readonly<{
@@ -157,7 +159,8 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
       };
       const mark = suiteIdentity(accepted);
       const actions = github.GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1;
-      const noteOutcome = (outcome: Readonly<{ kind: string; reason?: string; failure?: { code: string } }>) => {
+      const noteOutcome = (outcome: Readonly<{ kind: string; reason?: string; failure?: { code: string }; pictureFailure?: { code: string } }>) => {
+        if (outcome.pictureFailure) note(outcome.pictureFailure.code);
         if (outcome.kind === 'refused' && outcome.reason) note(outcome.reason);
         if (outcome.kind === 'uncertain') note('pull_request_publication_uncertain');
         if (outcome.kind === 'failed') note(outcome.failure?.code ?? 'pull_request_publication_unavailable');
@@ -195,7 +198,15 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
           note('pull_request_results_unavailable');
         }
       }
+      const pictures: Array<{ title: string; jpegBase64: string }> = [];
+      if (detailed && finished?.readStill) {
+        for (const { title, recordId } of listWorkflowPullRequestPictures(detailed, policy)) {
+          const still = await finished.readStill(recordId);
+          if (still) pictures.push({ title, jpegBase64: Buffer.from(still).toString('base64') });
+        }
+      }
       const comment = detailed?.comment ? { mark, body: renderWorkflowPullRequestComment(detailed),
+        ...(pictures.length > 0 ? { pictures } : {}),
         ...(detailed.comment === 'update_only' ? { mode: detailed.comment } : {}) } : undefined;
       if (status) {
         await call(actions.status, { ...body, state: status, context: `Happier checks / ${mark}`,

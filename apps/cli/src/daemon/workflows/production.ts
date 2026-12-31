@@ -179,7 +179,7 @@ import {
   type WorkflowAcceptedAuthorizationCurrentness,
   type WorkflowStepExecutor,
 } from './coordinator';
-import { publishWorkflowTestFilm } from './workflowRunFilms';
+import { publishWorkflowTestFilm, takeWorkflowTestStill } from './workflowRunFilms';
 import { createWorkflowHomeOriginInput, createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { materializeAuthorizedWorkflowSessionReview } from './reviewSessionStep';
 import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound } from './reviewRoundSettlement';
@@ -4305,6 +4305,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }
 
     let pullRequestPublication = cancellation?.pullRequestPublication;
+    // The local films are gone when the finished Run is published, so their stills wait here.
+    const testStills = new Map<string, Promise<Uint8Array | undefined>>();
+    const { comment: pullRequestComment, pictures: pullRequestPictures } = readWorkflowPullRequestPolicyV1(accepted.definition.pullRequests);
+    const wantsTestStills = Boolean(publishPullRequest) && pullRequestComment !== 'off' && pullRequestPictures !== 'none';
     async function prepareAdmittedPullRequest(run: WorkflowRunSummaryV1, store: DurableWorkflowCoordinatorStore, sendPending: boolean) {
       if (pullRequestPublication || !params.preparePullRequestPublication) return;
       const target = await readAdmittedPullRequest(store);
@@ -4332,7 +4336,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         } } : {}),
         ...(publication ? { publishPullRequest: () => publication.publishFinished({
           result,
-          ...(accepted.definition.purpose === 'suite' && readWorkflowPullRequestPolicyV1(accepted.definition.pullRequests).comment !== 'off'
+          ...(testStills.size > 0 ? { readStill: async (recordId?: string) =>
+            await testStills.get(recordId ?? store.checkpoint.rootRecordId) } : {}),
+          ...(accepted.definition.purpose === 'suite' && pullRequestComment !== 'off'
             ? { readInvocations: () => store.listByLifecycle({ runId: run.id, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 }) } : {}),
         }) } : {}),
         ...(publicationRecovery ? { publicationRecovery: true } : {}),
@@ -4953,10 +4959,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       serverId: params.execution.serverId,
       browserAccountId: initial.keyCensus.ownerAccountId,
       keepPassedTestFilms: accepted.keepPassedTestFilms,
-      ...(storage.writeFilm ? { publishTestFilm: film => publishWorkflowTestFilm({
-        ...film, accountId: initial.keyCensus.ownerAccountId, runId: claim.runId, parentAttempt: claim.attempt,
-        crypto: encryption.runCrypto, writeFilm: storage.writeFilm!,
-      }) } : {}),
+      finishPassedTestFilms: wantsTestStills && pullRequestPictures === 'all',
+      ...(storage.writeFilm ? { publishTestFilm: ({ invocationId, keep, fullyPassed, failedAtMs, capture }) => {
+        const still = wantsTestStills && (pullRequestPictures === 'all' || !fullyPassed)
+          ? takeWorkflowTestStill({ capture, failedAtMs, signal: claim.storageSignal }) : undefined;
+        if (still) testStills.set(invocationId, still);
+        return publishWorkflowTestFilm({ invocationId, keep, capture, still,
+          accountId: initial.keyCensus.ownerAccountId, runId: claim.runId, parentAttempt: claim.attempt,
+          crypto: encryption.runCrypto, writeFilm: storage.writeFilm!, executeStorage: storage.execute });
+      } } : {}),
       storageSignal: settlementSignal,
       cannotBeContinued,
       ...(takeStartCapacity ? { takeStartCapacity } : {}),

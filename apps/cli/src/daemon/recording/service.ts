@@ -125,6 +125,8 @@ export type BrowserRecordingDaemonService<R extends RecordingSession = BrowserRe
   readRetainedCaptureForRequester(recordingId: string, requesterAccountId: string): Readonly<{
     recording: R;
     path: string;
+    /** When the film's own time starts. */
+    originMs: number;
     chapters: readonly BrowserWorkflowFilmActionChapterV1[];
   }> | null;
   listRetainedCapturesForRequester(requesterAccountId: string): readonly R[];
@@ -312,6 +314,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   );
   type RetainedCapture = Readonly<{
     path: string;
+    originMs: number;
     cleanup: () => Promise<void>;
     requesterAccountId: string;
     chapters: readonly BrowserWorkflowFilmActionChapterV1[];
@@ -382,7 +385,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       if (!entry?.capture || entry.captureRequesterAccountId !== requesterAccountId) return null;
       const { recording, capture } = entry;
       if (recording.expiresAtMs !== undefined && recording.expiresAtMs <= Date.now()) return null;
-      return { recording, path: capture.path, chapters: capture.chapters };
+      return { recording, path: capture.path, originMs: capture.originMs, chapters: capture.chapters };
     };
 
   function projectStorageRecording(recording: R | null): BrowserRecordingStorageRecord | null {
@@ -561,7 +564,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         if (artifact.source.kind !== 'local-file' || !artifact.cleanup || !requesterAccountId) {
           throw new RecordingSaveError('workspace_write_failed');
         }
-        capture = { path: artifact.source.path, cleanup: artifact.cleanup, requesterAccountId,
+        capture = { path: artifact.source.path, originMs, cleanup: artifact.cleanup, requesterAccountId,
           chapters: capturedChapters?.map(({ chapter, automationRequestId }) => automationRequestId === undefined
             ? chapter : { ...chapter, automationRequestId }) ?? actionChapters };
       } else {

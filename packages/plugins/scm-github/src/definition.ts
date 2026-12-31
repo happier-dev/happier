@@ -93,6 +93,8 @@ import {
   GITHUB_CONNECTED_ACCOUNT_PURPOSE,
   GITHUB_PLUGIN_ID,
   GITHUB_PRIVATE_MEDIA_HOST_SUFFIXES_V1,
+  GITHUB_UPLOADS_HOST_ACCESS,
+  GITHUB_UPLOADS_ORIGIN,
   GITHUB_WEBHOOK_CONTRIBUTION_ID,
   GithubDeploymentMonitoringSelectionV1Schema,
   GithubDeploymentMonitoringSetupSelectionV1Schema,
@@ -469,6 +471,11 @@ function createGithubPlugin(): GithubPlugin {
         // granted "for symmetry".
         methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
       },
+    }, {
+      id: GITHUB_UPLOADS_HOST_ACCESS,
+      capability: 'network',
+      reason: 'Upload the pictures of a check comment with a person’s own GitHub connection.',
+      scope: { targets: [{ kind: 'fixedOrigin', origin: GITHUB_UPLOADS_ORIGIN }], methods: ['POST'] },
     }, {
       id: 'github-downloads',
       capability: 'network',

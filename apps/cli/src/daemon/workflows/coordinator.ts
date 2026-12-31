@@ -1462,12 +1462,16 @@ type TestFilmCapture = Promise<import('../browser/recording/routes').RunBrowserF
 type TestFilmOccurrence = Readonly<{
   invocationId: string;
   fullyPassed: boolean;
+  failedAtMs?: number;
   capture?: TestFilmCapture;
 }>;
 
 type PublishTestFilm = (film: Readonly<{
   invocationId: string;
   keep: boolean;
+  fullyPassed: boolean;
+  /** When its first step failed. */
+  failedAtMs?: number;
   capture: TestFilmCapture;
 }>) => Promise<void>;
 
@@ -1482,6 +1486,8 @@ export type WorkflowCoordinatorDependencies = Readonly<{
   retainAnswerRecording?: (recording: RetainedBrowserAnswers) => void;
   publishTestFilm?: PublishTestFilm;
   keepPassedTestFilms?: boolean;
+  /** Finish a passed test's film although it isn't kept, for a still of it. */
+  finishPassedTestFilms?: boolean;
   serverId?: string;
   /** Owner of the admitted Run, including starts without an originating Session. */
   browserAccountId?: string;
@@ -1951,7 +1957,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           }
         }
         if (browserRun.automatic.film) {
-          publishTestFilm(deps, { invocationId: rootOwnerKey, fullyPassed, capture: browserRun.film.capture });
+          const { capture, failedAtMs } = browserRun.film;
+          publishTestFilm(deps, { invocationId: rootOwnerKey, fullyPassed, capture, failedAtMs });
         }
         if (!handedOverRecording && changedSuite) {
           const prior = await trackedStore.readInvocationBindingRow(rootOwnerKey).catch(() => undefined);
@@ -2029,6 +2036,7 @@ function createWorkflowBrowserRun(invocationId: string, test?: Readonly<{ deps: 
   const film: {
     handle?: Parameters<NonNullable<typeof automatic.film>['retainFinish']>[0];
     capture?: TestFilmCapture;
+    failedAtMs?: number;
     missingReason?: string;
   } = {};
   let releaseRecordingBrowser: (() => void) | undefined;
@@ -2046,6 +2054,7 @@ function createWorkflowBrowserRun(invocationId: string, test?: Readonly<{ deps: 
 function publishTestFilm(deps: WorkflowCoordinatorDependencies, occurrence: TestFilmOccurrence) {
   if (!deps.publishTestFilm) return;
   void deps.publishTestFilm({ invocationId: occurrence.invocationId, keep: deps.keepPassedTestFilms === true || !occurrence.fullyPassed,
+    fullyPassed: occurrence.fullyPassed, ...(occurrence.failedAtMs === undefined ? {} : { failedAtMs: occurrence.failedAtMs }),
     capture: occurrence.capture ?? Promise.resolve(unavailableTestFilm) })
     .catch(() => logger.warn('[workflows] Test film publication failed.'));
 }
@@ -2057,7 +2066,8 @@ function readSuiteTestFilmSink(context: ExecutionContext, parentKey: string | un
 
 function canDeferTestFilmSettlement(browser: ExecutionContext['browserRun'], deps: WorkflowCoordinatorDependencies) {
   // A deferred rule result can still change the verdict, so it must settle first.
-  return browser.film.handle !== undefined && deps.keepPassedTestFilms !== true && browser.rulesFinishes.size === 0;
+  return browser.film.handle !== undefined && deps.keepPassedTestFilms !== true
+    && deps.finishPassedTestFilms !== true && browser.rulesFinishes.size === 0;
 }
 
 async function settlePreparedBrowsers(browser: ExecutionContext['browserRun'], discardFilm = false) {
@@ -3269,7 +3279,12 @@ async function executeBlock(
         throw await recordFailedLeaf(block, scope, bodyContext, parentKey, memberOrdinal, miss);
       }
     }
-    await executeBlockBody(block, scope, frame, bodyContext, parentKey, memberOrdinal, alwaysCleanupFollows, current, supplementalInputValues);
+    try {
+      await executeBlockBody(block, scope, frame, bodyContext, parentKey, memberOrdinal, alwaysCleanupFollows, current, supplementalInputValues);
+    } catch (error) {
+      if (!bodyContext.signal?.aborted && workflowHandlerFailure(error)) bodyContext.browserRun.film.failedAtMs ??= Date.now();
+      throw error;
+    }
   };
   await executeBlockWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, execute);
 }
@@ -6086,7 +6101,8 @@ async function executeWorkflowBlock(
     } finally {
       if (deferFilmSettlement) await settlePreparedBrowsers(childContext.browserRun, fullyPassed && !childContext.signal?.aborted);
       if (ownBrowser && childContext.browserRun.automatic.film) {
-        const occurrence = { invocationId: row.recordId, fullyPassed, capture: childContext.browserRun.film.capture };
+        const { capture, failedAtMs } = childContext.browserRun.film;
+        const occurrence = { invocationId: row.recordId, fullyPassed, capture, failedAtMs };
         if (retain) retain(occurrence);
         else publishTestFilm(context.deps, occurrence);
       }

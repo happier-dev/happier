@@ -226,7 +226,7 @@ Two settings in a suite's definition decide what follows a result:
 
 | Setting | When you leave it out |
 | --- | --- |
-| `pullRequests` | A suite started for a GitHub pull request sets a status there, and comments when something fails. If no test matches, it never reports success. Use `status: false` or `comment: 'off'` to stop either |
+| `pullRequests` | A suite started for a GitHub pull request sets a status there, and comments when something fails. If no test matches, it never reports success. Use `status: false` or `comment: 'off'` to stop either. `pictures: 'failed'` adds a picture of each failed browser test, taken from its film at the moment it failed; `'all'` also adds one of each other browser test, taken at its end. This doesn't keep the films of passed tests. The pictures are uploaded to GitHub with your own GitHub connection, not with a GitHub App. On a public repository everybody can see these pictures, including what a signed-in test page shows |
 | `automaticLocatorRepair` | After a red Run, Happier looks for a repair to a control it no longer finds and proposes it for review. Use `false` to stop it. Runs started with an API Token or for a fork never start this search |
 
 ## Retry or investigate

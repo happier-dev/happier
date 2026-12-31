@@ -10,9 +10,12 @@ import { readWorkflowPullRequestPolicyV1, walkWorkflowBlocks, workflowDefinition
 import { workflowInvocationKey, type WorkflowCoordinatorInvocation, type WorkflowCoordinatorResult } from './coordinator';
 
 type TestAttempt = Parameters<typeof readWorkflowTestOutcomeV1>[0][number];
-type TestFact = Readonly<{ testId: string; title?: string; row?: number; outcome: WorkflowTestOutcomeV1; setupReason?: string }>;
+type TestFact = Readonly<{ testId: string; title?: string; row?: number; outcome: WorkflowTestOutcomeV1; setupReason?: string;
+  /** The attempt this outcome comes from. */
+  recordId?: string }>;
 type ReportOutcome = 'passed' | 'failed' | 'not_set_up' | 'no_matching_tests' | 'cancelled' | 'interrupted' | 'skipped';
-type ReportTests = readonly (Pick<TestFact, 'testId' | 'title' | 'row'> & Readonly<{ attempts: readonly TestAttempt[] }>)[];
+type ReportTests = readonly (Pick<TestFact, 'testId' | 'title' | 'row'> & Readonly<{
+  attempts: readonly (TestAttempt & Readonly<{ recordId?: string }>)[] }>)[];
 
 type PullRequestReport = Readonly<{
   /** The suite's or test's own name. */
@@ -48,7 +51,7 @@ export function collectWorkflowPullRequestTests(records: readonly WorkflowCoordi
   definition: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0]): ReportTests {
   const titles = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
     .map(block => [block.id, workflowBlockReferenceLabel(block)]));
-  const tests = new Map<string, ReportTests[number] & { attempts: TestAttempt[] }>();
+  const tests = new Map<string, ReportTests[number] & { attempts: ReportTests[number]['attempts'][number][] }>();
   for (const record of records) {
     if (record.blockKind !== 'workflow' || record.path.scope.some(marker => marker.kind === 'workflow')) continue;
     const key = record.logicalInvocationRecordId ?? workflowInvocationKey({
@@ -59,7 +62,7 @@ export function collectWorkflowPullRequestTests(records: readonly WorkflowCoordi
     const test = tests.get(key) ?? { testId: record.blockId, ...(title === undefined ? {} : { title }),
       ...(row === undefined ? {} : { row }), attempts: [] };
     tests.set(key, test);
-    test.attempts.push({ index: { lifecycle: record.lifecycle },
+    test.attempts.push({ recordId: record.recordId, index: { lifecycle: record.lifecycle },
       progress: { reason: record.reason ? { code: record.reason } : undefined } });
   }
   return [...tests.values()];
@@ -95,11 +98,12 @@ export function projectWorkflowPullRequestReport(input: Readonly<
   const tests = input.tests.flatMap(({ attempts, ...test }): TestFact[] => {
     const outcome = readWorkflowTestOutcomeV1(attempts);
     if (!outcome) return [];
+    const current = attempts.filter(attempt => attempt.index.lifecycle !== 'superseded');
+    const recordId = current[0]?.recordId;
     const setupReason = outcome === 'not_set_up'
-      ? attempts.filter(attempt => attempt.index.lifecycle !== 'superseded')
-        .map(attempt => attempt.progress.reason?.code).find(isWorkflowNotSetUpCodeV1)
+      ? current.map(attempt => attempt.progress.reason?.code).find(isWorkflowNotSetUpCodeV1)
       : undefined;
-    return [{ ...test, outcome, ...(setupReason ? { setupReason } : {}) }];
+    return [{ ...test, outcome, ...(setupReason ? { setupReason } : {}), ...(recordId ? { recordId } : {}) }];
   });
   const safeReason = outcome === 'not_set_up' ? setupReason ?? (state === 'outcome_uncertain' ? 'outcome_uncertain' : 'run_failed')
     : outcome === 'cancelled' ? setupReason
@@ -162,13 +166,25 @@ const testWords = {
   failed: 'failed', not_set_up: 'couldn’t be set up', not_run: 'not run', flaky: 'passed on a second try',
 } satisfies Record<(typeof attention)[number], string>;
 
+const testTitle = (test: Pick<TestFact, 'testId' | 'title' | 'row'>) =>
+  plainMarkdown(test.title ?? test.testId) + (test.row === undefined ? '' : `, row ${test.row + 1}`);
+
+/** The tests whose picture the suite lets the pull request show. A test's own Run is that test. */
+export function listWorkflowPullRequestPictures(report: PullRequestReport, policy: WorkflowDefinitionV1['pullRequests']):
+readonly Readonly<{ title: string; recordId?: string }>[] {
+  const { pictures } = readWorkflowPullRequestPolicyV1(policy);
+  if (pictures === 'none' || !report.comment) return [];
+  if (report.purpose === 'test') return pictures === 'all' || report.outcome === 'failed' ? [{ title: plainMarkdown(report.name) }] : [];
+  return report.tests.flatMap(test => test.recordId && (pictures === 'all' || test.outcome === 'failed')
+    ? [{ title: testTitle(test), recordId: test.recordId }] : []);
+}
+
 export function renderWorkflowPullRequestComment(report: PullRequestReport): string {
   const cause = (reason?: string) => reason && Object.hasOwn(setupCauses, reason) ? setupCauses[reason] : undefined;
   const count = (outcome: WorkflowTestOutcomeV1) => report.tests.filter(test => test.outcome === outcome).length;
   const lines = attention.flatMap(outcome => report.tests.filter(test => test.outcome === outcome).map(test => {
-    const title = plainMarkdown(test.title ?? test.testId) + (test.row === undefined ? '' : `, row ${test.row + 1}`);
     const why = cause(test.setupReason);
-    return `- ${title}: ${testWords[outcome]}${why ? `. ${why}` : ''}`;
+    return `- ${testTitle(test)}: ${testWords[outcome]}${why ? `. ${why}` : ''}`;
   }));
   const quiet = [count('passed') > 0 ? `${count('passed')} passed` : null, count('skipped') > 0 ? `${count('skipped')} skipped` : null]
     .filter(part => part !== null).join(', ');

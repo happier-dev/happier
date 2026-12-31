@@ -179,6 +179,8 @@ export function createStubGithubTransport(input: Readonly<{
   binding?: Readonly<{ purpose: string; account?: ConnectedAccountRef }> | null;
   /** Generic custody boundary override; native credentials never enter the listed-account path. */
   nativeMaterialization?: ConnectedAccountMaterialization | (() => never);
+  /** The connection's answer for one origin; without one it hands out its own token. */
+  materializeOrigin?: (origin: unknown) => ConnectedAccountMaterialization | Promise<ConnectedAccountMaterialization> | undefined;
   /** Optional host Action boundary used by operations that coordinate through a canonical host owner. */
   executeAction?: (action: PluginReference, actionInput: unknown) => unknown | Promise<unknown>;
 }>): StubGithubTransport {
@@ -235,6 +237,8 @@ export function createStubGithubTransport(input: Readonly<{
       kind: 'httpHeaders';
       headers: Readonly<Record<string, string>>;
     }>> {
+      const answered = await input.materializeOrigin?.(request.materialization.origin);
+      if (answered?.kind === 'httpHeaders') return answered;
       return materializeAccount(request);
     },
   };

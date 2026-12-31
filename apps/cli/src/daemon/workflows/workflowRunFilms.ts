@@ -1,14 +1,38 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { sealWorkflowInvocationFilmStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import {
+  openWorkflowInvocationFilmStoredEnvelopeV1,
+  parseWorkflowStoredContentEnvelopeV1,
+  sealWorkflowInvocationFilmStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import type { WorkflowInvocationFilmV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sealResourceBinaryBytes } from '@/api/encryption/resourceBinaryContent';
 import { getRandomBytes } from '@/api/encryption';
 import { logger } from '@/ui/logger';
 import type { RunBrowserFilm } from '../browser/recording/routes';
+import { readFilmStill } from '../recording/still';
 import type { WorkflowRunStorageClient } from './workflowRunStorageClient';
 
 type RunCrypto = Readonly<{ mode: 'plain' }> | Readonly<{ mode: 'e2ee'; runDataKey: Uint8Array }>;
+
+/** What a test's film showed when the test stopped, or at its end. Without a film there is no picture. */
+export async function takeWorkflowTestStill(input: Readonly<{
+  capture: Promise<RunBrowserFilm>;
+  failedAtMs?: number;
+  signal?: AbortSignal;
+}>): Promise<Buffer | undefined> {
+  const settledAtMs = Date.now();
+  const capture = await input.capture;
+  if (capture.kind !== 'captured') return undefined;
+  try {
+    return await readFilmStill({ path: capture.path, atMs: (input.failedAtMs ?? settledAtMs) - capture.originMs, signal: input.signal });
+  } catch {
+    logger.warn('[workflows] Test picture could not be read from its film.');
+    return undefined;
+  }
+}
 
 export async function publishWorkflowTestFilm(input: Readonly<{
   accountId: string;
@@ -17,8 +41,11 @@ export async function publishWorkflowTestFilm(input: Readonly<{
   parentAttempt: number;
   crypto: RunCrypto;
   writeFilm: WorkflowRunStorageClient['writeFilm'];
+  executeStorage: WorkflowRunStorageClient['execute'];
   keep: boolean;
   capture: Promise<RunBrowserFilm>;
+  /** Settles when nobody else reads the local film any more. */
+  still?: Promise<unknown>;
 }>): Promise<void> {
   const { accountId, runId, invocationId, parentAttempt, crypto } = input;
   const target = { runId, invocationId };
@@ -34,12 +61,28 @@ export async function publishWorkflowTestFilm(input: Readonly<{
     const logPublicationFailure = (phase: string, reasonCode: string) =>
       logger.warn('[recording] Run film publication refused', { ...target, phase, reasonCode });
     const admission = await start;
+    let previousEnvelope = saving;
     if (admission !== 'saved') {
-      logPublicationFailure('saving', admission);
-      return;
+      // A reclaimed Run can inherit a saving receipt from the worker that lost its claim.
+      const detail = admission === 'storage_unavailable'
+        ? await input.executeStorage({ operation: 'invocations.get', ...target }).catch(() => undefined)
+        : undefined;
+      const receipt = isRecord(detail) && isRecord(detail.invocation) ? detail.invocation.filmEnvelope : undefined;
+      if (typeof receipt !== 'string') {
+        logPublicationFailure('saving', admission);
+        return;
+      }
+      const current = openWorkflowInvocationFilmStoredEnvelopeV1({
+        ...crypto, binding, envelope: parseWorkflowStoredContentEnvelopeV1(receipt),
+      });
+      if (current.kind !== 'available' || current.content.status !== 'saving') {
+        logPublicationFailure('saving', admission);
+        return;
+      }
+      previousEnvelope = receipt;
     }
     const finish = async (film: WorkflowInvocationFilmV1) => {
-      const result = await input.writeFilm(target, { parentAttempt, previousEnvelope: saving, filmEnvelope: serialized(film) });
+      const result = await input.writeFilm(target, { parentAttempt, previousEnvelope, filmEnvelope: serialized(film) });
       if (result !== 'saved') logPublicationFailure(film.status, result);
     };
     if (!input.keep) {
@@ -58,7 +101,7 @@ export async function publishWorkflowTestFilm(input: Readonly<{
         sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
       const filmEnvelope = serialized({ status: 'kept', chapters: [...capture.chapters], download });
       uploadResult = await input.writeFilm(target, {
-        parentAttempt, previousEnvelope: saving, filmEnvelope,
+        parentAttempt, previousEnvelope, filmEnvelope,
         file: { id: download.blobId, t: crypto.mode === 'plain' ? 'plain' : 'encrypted', storedSizeBytes: stored.byteLength },
       }, stored);
     } catch {
@@ -70,6 +113,7 @@ export async function publishWorkflowTestFilm(input: Readonly<{
     }
   } finally {
     if (capture.kind === 'captured') {
+      await input.still;
       await capture.discard().catch(() => logger.warn('[workflows] Local test film cleanup failed.'));
     }
   }

@@ -1,4 +1,5 @@
 import { admitGithubEntryInvocation } from '../admission.js';
+import { uploadGithubPicture } from '../../observations/githubApiClient.js';
 import type { GithubTriageInvocationContext } from '../invocation.js';
 import { publishGithubCheckComment } from './comments.js';
 import {
@@ -22,7 +23,8 @@ export async function publishGithubCheckStatusAction(input: unknown,
   const status = await publishGithubPullRequestStatus(target, { state, description, targetUrl, context: statusContext },
     host, undefined, true);
   if (!comment || status.kind === 'refused') return status;
-  return { kind: 'combined', status, comment: await publishGithubCheckComment({ ...target, ...comment }, host) };
+  return { kind: 'combined', status, comment: await publishGithubCheckComment({ ...target, ...comment }, host,
+    picture => uploadGithubPicture(context, parsed.data.instance.binding.account, picture)) };
 }
 
 export async function publishGithubCheckCommentAction(input: unknown,
@@ -32,5 +34,6 @@ export async function publishGithubCheckCommentAction(input: unknown,
   const admitted = await admitGithubEntryInvocation({ ...parsed.data, admissibleKinds: ['pull-request'] }, context);
   if (!admitted.ok) return { kind: 'failed', failure: admitted.failure };
   return publishGithubCheckComment({ ...parsed.data, localRef: admitted.localRef, route: admitted.route },
-    { client: admitted.client, now: Date.now, signal: admitted.signal });
+    { client: admitted.client, now: Date.now, signal: admitted.signal },
+    picture => uploadGithubPicture(context, parsed.data.instance.binding.account, picture));
 }
