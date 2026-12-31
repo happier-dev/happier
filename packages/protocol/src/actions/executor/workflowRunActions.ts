@@ -76,7 +76,7 @@ import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunRepositorySumma
   type WorkflowSuiteMemberResultV1 } from '../../workflows/actionsV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
-import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
+import { createWorkflowRunUsageAccumulatorV1, isWorkflowCodeFailureSettledV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListResultV1Schema,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema, WorkflowRunStartRequestV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
@@ -4199,9 +4199,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     // eligibility is derived from the exact causal leaves below.
     // The workspace owner refuses before execution admission. Its retained
     // typed failure proves inactivity; absence of execution by itself does not.
-    const codeProbeRefused = prior.index.lifecycle === 'failed' && prior.progress.blockKind === 'code'
-      && prior.progress.reason?.failureCause?.phase === WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1;
-    if (isStructuralRecoveryFrame(prior.progress.blockKind) || isPreExecutionWorkspaceFailure(prior.progress) || codeProbeRefused) {
+    const codeFailureSettled = prior.index.lifecycle === 'failed' && prior.progress.blockKind === 'code'
+      && isWorkflowCodeFailureSettledV1(prior.progress.reason?.code, prior.progress.reason?.failureCause);
+    if (isStructuralRecoveryFrame(prior.progress.blockKind) || isPreExecutionWorkspaceFailure(prior.progress) || codeFailureSettled) {
       return { activity: 'not_active' as const, canReattach: false, canContinueConversation: false };
     }
     deps.assertCurrent?.();

@@ -1402,7 +1402,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       executionTarget: { kind: 'session' },
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
     });
-    expect(failed.state).toBe('failed');
+    expect(failed).toMatchObject({ state: 'interrupted', reason: 'code_step_failed' });
     expect(failedSettled).toEqual([{ blockId: 'boom', lifecycle: 'failed' }]);
   });
 

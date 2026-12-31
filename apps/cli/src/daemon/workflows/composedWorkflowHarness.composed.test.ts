@@ -10638,3 +10638,89 @@ it.each([
     expect(replayed.delivered).toEqual([{ title: 'Second edit', message: 'v1' }]);
   }
 });
+
+it.each(['counted loop', 'for each', 'parallel', 'branch', 'saved workflow'] as const)(
+  'retries a failed Code leaf inside a %s and continues the Run',
+  async shape => {
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const body: WorkflowDefinitionV1['blocks'] = [
+      { kind: 'code', id: 'check-file', input: [], code: `
+        const { existsSync } = await import('node:fs');
+        if (!existsSync('ready')) throw new Error('Create the ready file before retrying');
+        return { ready: true };
+      ` },
+      step('remaining-body'),
+    ];
+    const childRef = randomUUID();
+    const definitionFor = (blocks: WorkflowDefinitionV1['blocks']): WorkflowDefinitionV1 => ({
+      version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks,
+    });
+    const container: WorkflowDefinitionV1['blocks'][number] = shape === 'counted loop'
+      ? { kind: 'loop', id: 'container', repetition: { kind: 'count', count: { kind: 'literal', value: 1 } }, body }
+      : shape === 'for each'
+        ? { kind: 'loop', id: 'container', repetition: { kind: 'items', items: { kind: 'literal', value: ['first'] },
+          execution: 'sequential', failurePolicy: 'fail_stop' }, body }
+        : shape === 'parallel'
+          ? { kind: 'parallel', id: 'container', failurePolicy: 'fail_stop', branches: [{ id: 'checks', blocks: body }] }
+          : shape === 'branch'
+            ? { kind: 'if', id: 'container', when: { kind: 'compare', operator: 'eq',
+              left: { kind: 'literal', value: true }, right: { kind: 'literal', value: true } }, then: body, otherwise: [] }
+            : { kind: 'workflow', id: 'container', workflowRef: childRef, input: {} };
+    const acceptedEnvelope = await sealDirectAccepted({
+      runId, directory, definition: definitionFor([step('before'), container, step('following')]),
+      readWorkflowDefinition: async () => ({ sourceKey: childRef, definition: definitionFor(body) }),
+    });
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const sessionInput = sessionInputBoundary();
+    const action = { executor: createActionExecutor(createUnavailableActionTransportDeps()),
+      buildContext: async (execution: Parameters<typeof buildWorkflowActionContext>[0]) => ({
+        ...buildWorkflowActionContext(execution), bypassApprovals: true, serverId: 'server-1', runtimeAccountId: accountId,
+      }),
+      observeRun: async () => { throw new Error('Code must not start a detached Run'); },
+    };
+    const coordinate = (attempt: number) => workflowDaemonProcess({ directory, storage, sessionInput, action })({
+      runId, attempt, expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope,
+    });
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, storage,
+      definitions: unexpectedWorkflowDefinitions(),
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      observeRecovery: ({ progress }) => observeWorkflowInvocationRecoveryEvidence({
+        runId, machineId, progress, credentials: { token: 'token', encryption: null },
+        getRun: async () => { throw new Error('Code has no detached Run'); },
+      }),
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } as const;
+
+    const first = await coordinate(0);
+    const failed = rowFor(storage, 'check-file')!;
+    expect(failed).toMatchObject({ attempt: '0', lifecycle: 'failed' });
+    expect(openRowProgress(storage, failed).reason).toMatchObject({
+      code: 'code_step_failed', message: 'Create the ready file before retrying',
+    });
+    expect(first).toMatchObject({ state: 'interrupted', reason: 'code_step_failed' });
+
+    const inspected = await owner.execute({
+      actionId: 'workflow.run.invocations.get', input: { runId, invocationId: failed.id }, context,
+    });
+    const retry = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(inspected).invocation.recoveryAvailability?.retry;
+    expect(retry).toMatchObject({ kind: 'available', causalInvocationIds: expect.arrayContaining([failed.id]) });
+    if (retry?.kind !== 'available') throw new Error('Missing Retry for the settled Code failure');
+
+    await writeFile(join(directory, 'ready'), '');
+    await expect(owner.execute({ actionId: 'workflow.run.invocations.retry', context, input: {
+      runId, expectedRevision: storage.run().revision, invocation: { recordId: failed.id },
+      causalInvocationIds: retry.causalInvocationIds, conversation: 'fresh_agent', input: { kind: 'original' },
+    } })).resolves.toMatchObject({ disposition: 'accepted', invocation: { attempt: '1' } });
+    await storage.execute({ operation: 'transition', runId, parentAttempt: 1,
+      expectedRevision: storage.run().revision, state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+    await expect(coordinate(1)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(storage.run().state).toBe('succeeded');
+    const retried = storage.rows().find(({ index }) => index.attempt === '1' &&
+      openRowProgress(storage, index).previousAttemptRecordId === failed.id)?.index;
+    expect(retried?.lifecycle).toBe('completed');
+    expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
+      .toEqual(['before', 'remaining-body', 'following']);
+  },
+);

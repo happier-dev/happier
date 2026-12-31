@@ -97,7 +97,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkflowReviewSessionScop
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { workflowActionApprovalIdV1, type WorkflowActionApprovalFactsV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { readWorkflowInvocationActionApprovalV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isWorkflowCodeFailureSettledV1, readWorkflowInvocationActionApprovalV1, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -4581,7 +4581,9 @@ async function executeCodeBlock(
       reasonMessage: codeResult.error,
       ...(codeResult.failureCause ? { failureCause: codeResult.failureCause } : {}),
     });
-    if (codeResult.failureCause?.phase === WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1) throw persistedFailure(failed, context.automationCause)!;
+    if (isWorkflowCodeFailureSettledV1(codeResult.errorCode, codeResult.failureCause)) {
+      throw persistedFailure(failed, context.automationCause)!;
+    }
     throw new WorkflowLeafFailure('failed', codeResult.errorCode, true);
   }
 

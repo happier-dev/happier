@@ -981,6 +981,14 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export type WorkflowProgressEnvelopeV1 = z.infer<typeof WorkflowProgressEnvelopeV1Schema>;
 
+/** A reported script failure or a refusal before launch needs no native execution observation. */
+export function isWorkflowCodeFailureSettledV1(
+  code: string | undefined,
+  failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'],
+): boolean {
+  return code === 'code_step_failed' || failureCause?.phase === WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1;
+}
+
 /** A skipped dated Wait preserves its sealed content. Its lifecycle records the date outcome. */
 export function workflowWaitDateSettlementReasonV1(
   lifecycle: WorkflowInvocationLifecycleV1,
