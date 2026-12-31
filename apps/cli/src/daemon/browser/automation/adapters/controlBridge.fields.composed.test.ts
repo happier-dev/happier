@@ -174,6 +174,87 @@ it.each(['id', 'data-testid'])('uses the returned row reference across a sort wi
   }
 });
 
+async function readReplicaReference(managed: Awaited<ReturnType<typeof openPage>>['managed']) {
+  const snapshot = await managed('semanticSnapshot');
+  expect(snapshot.status).toBe('succeeded');
+  const elements = snapshot.resultSummary.elements as Array<{ name: string; selector: string }>;
+  const reference = elements.find(entry => entry.name === 'Replicas')?.selector;
+  expect(reference).toBeTruthy();
+  return reference!;
+}
+
+function observeFieldEvents(field: HTMLInputElement) {
+  const events: string[] = [];
+  for (const type of ['focus', 'beforeinput', 'input', 'change', 'keydown']) {
+    field.addEventListener(type, () => events.push(type));
+  }
+  return () => ({ value: field.value, events: events.splice(0) });
+}
+
+const editCarriers = ['managed', 'linked'] as const;
+
+it.each(editCarriers)('%s keeps a section card when its slot ID moves', async carrier => {
+  const page = await openPage(`
+    <section><span>Staging</span><label>Replicas<input id="slot-0" value="3"></label></section>
+    <section><span>Production</span><label>Replicas<input id="slot-1" value="1"></label></section>`);
+  const [staging, production] = Array.from(document.querySelectorAll('input'));
+  const stagingState = observeFieldEvents(staging!);
+  const productionState = observeFieldEvents(production!);
+  const locator = await readReplicaReference(page.managed);
+  const write = async (value: string) => await page[carrier]('setValue', { locator, value });
+  const succeeded = carrier === 'managed' ? { status: 'succeeded' } : { ok: true };
+  const expectedEvents = carrier === 'managed' ? ['input', 'change'] : ['focus', 'input', 'change'];
+  expect(await write('4')).toMatchObject(succeeded);
+  expect(stagingState()).toEqual({ value: '4', events: expectedEvents });
+  staging!.blur();
+  production!.closest('section')!.before(staging!.closest('section')!);
+  staging!.id = 'slot-1';
+  production!.id = 'slot-0';
+  expect.soft(await write('7')).toMatchObject(succeeded);
+  expect.soft(stagingState()).toEqual({ value: '7', events: expectedEvents });
+  expect.soft(productionState()).toEqual({ value: '1', events: [] });
+});
+
+it.each(editCarriers)('%s refuses a unique field after its fieldset is renamed', async carrier => {
+  const page = await openPage('<fieldset><legend>Staging</legend><label>Replicas<input id="slot-0" value="3"></label></fieldset>');
+  const field = document.querySelector('input')!;
+  const state = observeFieldEvents(field);
+  const locator = await readReplicaReference(page.managed);
+  const write = async (value: string) => await page[carrier]('setValue', { locator, value });
+  expect(await write('4')).toMatchObject(carrier === 'managed' ? { status: 'succeeded' } : { ok: true });
+  expect(state()).toEqual({ value: '4', events: carrier === 'managed' ? ['input', 'change'] : ['focus', 'input', 'change'] });
+  field.blur();
+  document.querySelector('legend')!.textContent = 'Production';
+  expect.soft(await write('7')).toMatchObject({ errorCode: 'selector_not_found' });
+  expect.soft(state()).toEqual({ value: '4', events: [] });
+});
+
+it.each([
+  ['managed', 'type'], ['linked', 'type'], ['linked', 'setValue'],
+] as const)('%s %s refuses when focus moves the locator to a different field', async (carrier, action) => {
+  const page = await openPage(`
+    <section><h3>Staging</h3><label>Replicas<input value="3"></label></section>
+    <section><h3>Production</h3><label>Replicas<input value="1"></label></section>`);
+  const [staging, production] = Array.from(document.querySelectorAll('input'));
+  const stagingState = observeFieldEvents(staging!);
+  const productionState = observeFieldEvents(production!);
+  const locator = await readReplicaReference(page.managed);
+  const write = async (text: string) => await page[carrier](action, { locator, text, value: text });
+  expect(await write('4')).toMatchObject(carrier === 'managed' ? { status: 'succeeded' } : { ok: true });
+  expect(stagingState().value).not.toBe('3');
+  expect(productionState()).toEqual({ value: '1', events: [] });
+  staging!.blur();
+  staging!.value = '3';
+  const [first, second] = Array.from(document.querySelectorAll('h3'));
+  staging!.addEventListener('focus', () => {
+    first!.textContent = 'Production';
+    second!.textContent = 'Staging';
+  }, { once: true });
+  expect.soft(await write('7')).toMatchObject({ errorCode: 'selector_not_found' });
+  expect.soft(stagingState()).toEqual({ value: '3', events: ['focus'] });
+  expect.soft(productionState()).toEqual({ value: '1', events: [] });
+});
+
 it('names a row by its further cells when rows start alike and refuses once they no longer tell it apart', async () => {
   const render = (rows: readonly string[]) => {
     document.body.innerHTML = `<table><tbody>${rows.map((name, slot) =>

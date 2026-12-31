@@ -51,7 +51,14 @@ export async function createReviewedFormPage(snapshotFields?: Parameters<typeof 
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async sendJson(message) {
       const { id, method, params } = message as { id: number; method: string; params?: Record<string, unknown> };
-      if (method.startsWith('Input.')) deliver(params);
+      if (method === 'Input.insertText' && typeof params?.text === 'string') {
+        // Model Chromium's delivery to the focused text input at the CDP boundary.
+        const input = document.activeElement;
+        if (input instanceof HTMLInputElement) {
+          input.setRangeText(params.text, input.selectionStart ?? 0, input.selectionEnd ?? 0, 'end');
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      } else if (method.startsWith('Input.')) deliver(params);
       const result = method === 'Target.createTarget' ? { targetId: 'target' }
         : method === 'Target.attachToTarget' ? { sessionId: 'cdp' }
         : method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main-frame' } } }

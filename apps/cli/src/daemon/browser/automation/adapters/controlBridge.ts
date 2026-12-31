@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserActiveTargetV1Schema, normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
 import { browserViewContextId, browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import type { BrowserCheckExpectationV1 } from '@happier-dev/protocol/browser/automation/v1';
-import { isBrowserElementDisabled, namesBrowserAutomationTarget, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserAutomationFieldValue, readBrowserFocusedElement, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { browserLocatorChangeError, isBrowserElementDisabled, namesBrowserAutomationTarget, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserAutomationFieldValue, readBrowserFocusedElement, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 import { readBrowserCheckUrl, synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 import type { BrowserAutomationSecretFillRequestV1, BrowserAutomationActionRequestV1, BrowserAutomationJavaScriptDialogSummaryV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
@@ -167,6 +167,8 @@ function elementCenterReader(
     if (!focusTarget) return { errorCode: 'field_value_rejected' };` : 'const focusTarget = el;'}
     el.scrollIntoView({ block: 'center', inline: 'center' });
     if (typeof focusTarget.focus === 'function') { try { focusTarget.focus(); } catch {} }
+    ${typing ? `const errorCode = (${browserLocatorChangeError.toString()})(el, locate());
+    if (errorCode) return { errorCode, afterFocus: true };` : ''}
     const r = el.getBoundingClientRect();
     // An inline element can wrap: its union rectangle's center may hit empty
     // space between lines. Pointer input belongs inside an actual fragment.
@@ -998,12 +1000,16 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     const resolveTargetPoint = async (locator: string | ParsedLocator, requireFocus = false, observeOperand = false) => {
       const parsed = parseLocator(locator);
       const target = synthesizeLocatorTargetExpression(parsed, 'rendered');
-      const center = elementCenterReader(parsed, requireFocus, observeOperand, command.actionKind === 'type');
+      const typing = command.actionKind === 'type';
+      const center = elementCenterReader(parsed, requireFocus, observeOperand, typing);
+      const expression = typing ? `(() => { const locate = () => ${target}; return ${center}(locate()); })()`
+        : `${center}(${target})`;
       const lookup = await lookWhileLoading(
-        async () => evaluateValue(await readAndCheck(`${center}(${target})`, true)),
+        async () => evaluateValue(await readAndCheck(expression, true)),
         found => {
-          const errorCode = record(found)?.errorCode;
-          return !readPoint(found) && (errorCode === undefined || errorCode === 'selector_not_found');
+          const result = record(found);
+          return result?.afterFocus !== true && !readPoint(found)
+            && (result?.errorCode === undefined || result.errorCode === 'selector_not_found');
         });
       if (lookup.errorCode) return { ok: false, errorCode: lookup.errorCode } as const;
       const { value } = lookup;

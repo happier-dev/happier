@@ -169,14 +169,18 @@ type BrowserElementContext = Readonly<{
   labels: readonly string[];
   inRow: boolean;
   ambiguousName?: string;
-  /** The row or item around the element, also when nothing names it. */
+  /** The closest row or card around the element, also when nothing names it. */
   row?: BrowserLocatorScopeElement;
+  heading?: BrowserNameNode | null;
 }>;
 
 export function createBrowserElementContextReader(readText: typeof readBrowserLabelText) {
   const rowSelector = 'tr,[role="row"]';
   const listOrArticleSelector = 'li,article,[role="listitem"],[role="article"]';
-  const scopeSelector = rowSelector + ',section,fieldset,[role="region"],[role="group"],' + listOrArticleSelector;
+  const cardSelector = listOrArticleSelector + ',section,fieldset,[role="region"],[role="group"]';
+  const scopeSelector = rowSelector + ',' + cardSelector;
+  const headingSelector = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
+  const cardHeadingSelector = ':scope > legend,' + headingSelector.split(',').map(selector => ':scope > ' + selector).join(',');
   const rowHeaderSelector = ':scope > th[scope="row"],:scope > [role="rowheader"]';
   const cellSelector = 'td,th,[role="cell"],[role="gridcell"],[role="rowheader"],[role="columnheader"]';
   // These maps belong to one observation or locator lookup. A later write reads the current DOM.
@@ -193,15 +197,18 @@ export function createBrowserElementContextReader(readText: typeof readBrowserLa
       return context.normalize(referenced) || context.normalize(scope.getAttribute('aria-label') || '')
         || (label ? context.normalize(readText(label, mode)) : '');
     },
-    /** What tells one row or item from the others: its own name while no other bears it, otherwise its whole text. */
+    heading(scope: BrowserLocatorScopeElement): BrowserNameNode | null {
+      return scope.querySelector(scope.matches(rowSelector) ? rowHeaderSelector
+        : scope.matches(listOrArticleSelector) ? headingSelector : cardHeadingSelector);
+    },
+    /** A distinct name identifies a row or card. Otherwise its text can distinguish it. */
     member(scope: BrowserLocatorScopeElement): BrowserElementContext {
       const known = memberContexts.get(scope);
       if (known) return known;
       const isRow = scope.matches(rowSelector);
-      const members = isRow ? rowSelector : listOrArticleSelector;
-      const headerSelector = isRow ? rowHeaderSelector : 'h1,h2,h3,h4,h5,h6,[role="heading"]';
+      const members = isRow ? rowSelector : cardSelector;
       const mode = isRow ? 'row' : 'rendered';
-      const header = scope.querySelector(headerSelector);
+      const header = context.heading(scope);
       const name = context.explicitName(scope, header, mode);
       // A hidden row keeps its name, so another one cannot take its place under it.
       const ownName = name || context.explicitName(scope, header, 'hiddenRow');
@@ -209,7 +216,7 @@ export function createBrowserElementContextReader(readText: typeof readBrowserLa
       if (ownName && !holders) {
         holders = new Map();
         for (const other of Array.from(scope.ownerDocument.querySelectorAll?.(members) ?? [scope])) {
-          const label = other.querySelector(headerSelector);
+          const label = context.heading(other);
           const otherName = context.explicitName(other, label, mode) || context.explicitName(other, label, 'hiddenRow');
           if (!otherName) continue;
           // Nested items can share one heading.
@@ -219,36 +226,41 @@ export function createBrowserElementContextReader(readText: typeof readBrowserLa
         holdersByName.set(members, holders);
       }
       const ambiguousName = ownName && holders?.get(ownName)?.size !== 1 ? ownName : undefined;
-      const whole = isRow
-        ? [name, ...Array.from(scope.children).filter(cell => cell !== header && cell.matches(cellSelector))
-          .map(cell => context.normalize(readText(cell, 'row')))].filter(Boolean).join(' ')
-        : name && !ambiguousName ? '' : context.normalize(readText(scope, 'row'));
-      const labels = [ambiguousName ? '' : name, whole !== name ? whole : ''].filter(Boolean);
-      const result = { labels, inRow: isRow || !!ownName, ambiguousName, row: scope };
+      let labels: string[] | undefined;
+      const result = {
+        heading: header, inRow: isRow || !!ownName, ambiguousName, row: scope,
+        get labels() {
+          if (labels) return labels;
+          const whole = isRow
+            ? [name, ...Array.from(scope.children).filter(cell => cell !== header && cell.matches(cellSelector))
+              .map(cell => context.normalize(readText(cell, 'row')))].filter(Boolean).join(' ')
+            : name && !ambiguousName ? '' : context.normalize(readText(scope, 'row') || readText(scope, 'hiddenRow'));
+          labels = [ambiguousName ? '' : name, whole !== name ? whole : ''].filter(Boolean);
+          return labels;
+        },
+      };
       memberContexts.set(scope, result);
       return result;
     },
   };
 
-  return (element: BrowserLocatorScopeElement): BrowserElementContext => {
-    const itemTexts: string[] = [];
-    const labels = new Set<string>();
+  return (element: BrowserLocatorScopeElement, includeUnnamedCards = true): BrowserElementContext => {
+    const cardTexts: string[] = [];
     let row: BrowserLocatorScopeElement | undefined;
     for (let scope = element.parentElement; scope; scope = scope.parentElement) {
       if (!scope.matches(scopeSelector)) continue;
-      if (scope.matches(rowSelector + ',' + listOrArticleSelector)) {
-        const member = context.member(scope);
-        if (member.inRow) return row ? { ...member, labels: [...itemTexts, ...member.labels], row } : member;
-        // An item without a name of its own is known by its text, then by what is around it.
-        itemTexts.push(...member.labels);
-        row ??= scope;
-        continue;
+      const member = context.member(scope);
+      row ??= scope;
+      if (member.heading === element) continue;
+      if (member.inRow) {
+        if (scope === row) return member;
+        const labels = scope.matches(rowSelector) && !row.matches(listOrArticleSelector)
+          ? member.labels : [...cardTexts, ...member.labels];
+        return { ...member, labels, row };
       }
-      const heading = ':scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,:scope > h6';
-      const name = context.explicitName(scope, scope.querySelector(heading + ',:scope > legend'));
-      if (name) labels.add(name);
+      if (includeUnnamedCards || scope.matches(listOrArticleSelector)) cardTexts.push(...member.labels);
     }
-    return { labels: [...itemTexts, ...labels], inRow: false, row };
+    return { labels: cardTexts, inRow: false, row };
   };
 }
 
@@ -393,8 +405,8 @@ export function resolveBrowserPointerTarget<E extends Readonly<{
     if (target) return { errorCode: 'selector_ambiguous' };
     target = { element, fragmentIndex };
   }
-  if (target && locator?.strategy === 'role' && locator.context !== undefined) {
-    const members = 'tr,li,article,[role="row"],[role="listitem"],[role="article"]';
+  if (target && locator?.strategy === 'role' && locator.context !== undefined && elements.length > 1) {
+    const members = 'tr,li,article,[role="row"],[role="listitem"],[role="article"],section,fieldset,[role="region"],[role="group"]';
     const row = target.element.closest?.(members);
     // Another row fits the same reference, only hidden. The visible one may be a different row.
     if (elements.some(element => element.closest?.(members) !== row)) return { errorCode: 'selector_ambiguous' };
@@ -406,6 +418,13 @@ export function resolveBrowserPointerTarget<E extends Readonly<{
   }
   if (mode === 'allowHidden' && elements.length === 1) return { element: elements[0], fragmentIndex: null };
   return { errorCode: 'selector_not_found' };
+}
+
+export function browserLocatorChangeError<E>(element: E,
+  current: Readonly<{ element: E }> | Readonly<{ errorCode: string }>,
+): string | undefined {
+  if ('errorCode' in current) return current.errorCode;
+  return current.element === element ? undefined : 'selector_not_found';
 }
 
 /** Browser-safe resolution shared by CDP expressions and the installed collector; each serializes the name and role readers beside it. */
@@ -565,11 +584,11 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
         const entriesByLabel = new Map();
         for (const entry of group) {
           entry.repeated = group.length > 1;
-          const { labels, inRow, row } = readContext(entry.el);
+          const { labels, inRow, row } = readContext(entry.el, entry.repeated);
           entry.row = row;
-          // The name of a unique control can already be all that its unnamed item says.
+          // A unique control may supply all the text in its unnamed card.
           entry.labels = entry.repeated || inRow || (row && labels[0] !== entry.name) ? labels : [];
-          // An ID inside a row or item that nothing tells apart may only number its place.
+          // An ID can identify the position of a repeated control inside a card.
           entry.inRow = inRow;
           entry.placeOnly = entry.repeated && !!row;
           for (const label of entry.labels) {

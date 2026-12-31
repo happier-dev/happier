@@ -626,21 +626,23 @@ pixels are persisted only after the late census succeeds. Both daemon `snapshot`
 than an unmasked text fallback. Confidential-input holds, owner authorization, sensitive-origin
 and private-mode admission still apply. This is an unreleased 0.3 development contract.
 
-Controls with the same accessible name can include a distinguishing row or section label and
-the control's disabled state. A unique explicit row label can identify the row on its own.
-Other rows use the complete rendered cell text. Button, link and label text can identify a
-row. Control values stay out of the name. If the row name changes, read the page again before
-writing. List items and articles use an ARIA label or their first heading,
-otherwise their complete rendered text, then the label of the row or section around them. A label
-that another row or item also bears, even a hidden one, does not identify either of them. The
-capture owner omits context containing a masked value and gives the control a read-only
-position when masking changes its name, context or selector. References prefer the element's
-own unique ID or test ID, then a projected element's role, name and context. This includes
-headings, elements with explicit roles, and elements with ARIA labels. If semantic identity
-cannot distinguish an interactive control, a unique tag path below an identified row or section
-can identify it. Elements without a usable identity get a read-only position. Controls inside a
-row, list item or article carry that scope's label even when their role and name are unique.
-Repeated controls outside rows can use a distinguishing section label. The name can be empty. These
+Controls with the same accessible name can include a distinguishing row or card label and
+the control's disabled state. A unique row header identifies its row when other cells change.
+Other rows use rendered cell text, including button, link and label text. Control values stay
+out of the name. List items and articles use an ARIA label or their first heading. Sections,
+fieldsets, regions and groups use an ARIA label, heading or legend. When a card label is
+unavailable or shared, the card's text can distinguish a repeated control. A hidden copy
+can also make a label ambiguous. A field can carry its row or card label even when its
+accessible name is unique. Read the page again if that context changes.
+
+The capture owner omits context containing a masked value and gives the control a read-only
+position when masking changes its name, context or selector. References prefer distinguishing
+context over IDs that can number the slots of repeated controls. A reference can use a
+unique ID or test ID, or a projected element's role, name and context. This includes headings,
+elements with explicit roles and elements with ARIA labels. A unique tag path below an
+identified scope can identify a control. Elements without a usable identity get a read-only
+position. For a located text edit that focuses a field, the writer resolves the locator again
+after focus and stops if it no longer names that element. The name can be empty. These
 references resolve against the current page and refuse an effect if the identity is missing
 or ambiguous, including ambiguity from hidden copies. A `read-only=` position supports
 inspection only. The managed and installed pickers use the same identity rules when a person

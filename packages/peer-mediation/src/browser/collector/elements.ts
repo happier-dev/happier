@@ -6,7 +6,7 @@ import { normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '
 import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/browser/context/privacy';
 import { browserCaptureElements } from '@happier-dev/protocol/browser/context/sensitiveFieldRule';
 import { addBrowserSensitiveTextForms, collectBrowserSensitiveFieldValues } from '@happier-dev/protocol/browser/context/textMasking';
-import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, BROWSER_LOCATOR_READERS_RUNTIME, safeBrowserElementReference, isBrowserElementDisabled, namesBrowserAutomationTarget, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserAutomationFieldValue, readBrowserFocusedElement, resolveBrowserLocatorElements, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget } from '@happier-dev/protocol/browser/automation/locators';
+import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, BROWSER_LOCATOR_READERS_RUNTIME, browserLocatorChangeError, safeBrowserElementReference, isBrowserElementDisabled, namesBrowserAutomationTarget, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserAutomationFieldValue, readBrowserFocusedElement, resolveBrowserLocatorElements, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget } from '@happier-dev/protocol/browser/automation/locators';
 import { synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 
 const ELEMENT_DESCRIPTION_RUNTIME = `
@@ -511,6 +511,14 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
         return;
       }
+      function focusField() {
+        field.focus();
+        if (focused) return true;
+        var errorCode = (${browserLocatorChangeError.toString()})(node, automationEditTarget(payload, directEdit ? 'allowHidden' : 'rendered'));
+        if (!errorCode) return true;
+        postAutomationResult(command, startedAt, false, {}, errorCode);
+        return false;
+      }
       if (isNativeTextField(field)) {
         var prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         var prepared = prepareBrowserFieldValue(field, (append ? field.value : '') + text, prototype);
@@ -519,7 +527,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
           return;
         }
         if (!directEdit || field.value !== prepared.value) {
-          field.focus();
+          if (!focusField()) return;
           var result = setAutomationValue(field, prepared, function () {
             return focused ? { element: readBrowserFocusedElement(document) } : automationEditTarget(payload, directEdit ? 'allowHidden' : 'rendered');
           });
@@ -529,7 +537,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
           }
         }
       } else {
-        field.focus();
+        if (!focusField()) return;
         if (readBrowserFocusedElement(document) !== field || !insertAutomationText(field, text, append)) {
           postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
           return;
