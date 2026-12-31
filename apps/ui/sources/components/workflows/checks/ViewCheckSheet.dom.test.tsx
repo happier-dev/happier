@@ -162,9 +162,10 @@ async function restoreOrders(values: readonly number[], counted?: number, featur
     await account.publishMachines(scope.serverId, [createMachineFixture({ id: MACHINE, activeAt: Date.now(), accessClass: 'full', access: boundary.machine.access,
         installationId: boundary.machine.installationId, installationPublicKey: boundary.machine.installationPublicKey })]);
     return { invoked, answers,
-        saveChart: (id: string, title: string, query: Extract<Parameters<typeof encodeAnalyticsViewArtifact>[0]['source'], { kind: 'product-analytics' }>['query']) =>
+        saveChart: (id: string, title: string, query: Extract<Parameters<typeof encodeAnalyticsViewArtifact>[0]['source'], { kind: 'product-analytics' }>['query'],
+            collectorMachineId?: string) =>
             account.home.artifacts(scope.serverId).replaceStoredRow(createPlainArtifactHttpFixture({ ...encodeAnalyticsViewArtifact({ title,
-                source: { kind: 'product-analytics', query }, presentation: { kind: 'chart', measure: 'uniqueActors' } }), id, sourceServerId: scope.serverId, title,
+                source: { kind: 'product-analytics', query, ...(collectorMachineId ? { collectorMachineId } : {}) }, presentation: { kind: 'chart', measure: 'uniqueActors' } }), id, sourceServerId: scope.serverId, title,
                 isDecrypted: true, ownerAccountId: scope.accountId, access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 2, createdAt: 2, updatedAt: 2 }, scope.accountId)),
         readShared: (next: typeof sharedRead) => { sharedRead = next; },
         /** Somebody else keeps a check on this chart. */
@@ -318,6 +319,19 @@ it('waits as long as the person chose, and asks for a least count only where the
     await app.until(() => automations.creates.length === 1);
     expect(JSON.stringify(automations.creates[0])).toContain('"consecutiveReadings":2');
     expect(JSON.stringify(automations.creates[0])).toContain('"severeThreshold":');
+});
+
+it('offers a retry when the saved chart’s collector is gone and another computer is connected', async () => {
+    const orders = await restoreOrders([60, 62]);
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    orders.saveChart('visitors', 'Daily visitors', { operation: 'trend',
+        input: { serverId: scope.serverId, environmentId: 'shop', since: 0, until: 7 * DAY, bucketMs: DAY } }, 'removed-collector');
+
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: 'visitors', name: 'Daily visitors' }));
+    await app.until(() => app.find('view-check.not-read'));
+    expect(app.find('view-check.read-again')).not.toBeNull();
+    expect(app.find('view-check.submit')?.getAttribute('aria-disabled')).toBe('true');
 });
 
 it('says the wait in its sentence, and rings a day that is past the limit but not enough yet', async () => {

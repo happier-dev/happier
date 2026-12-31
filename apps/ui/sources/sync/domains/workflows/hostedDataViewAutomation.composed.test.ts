@@ -26,7 +26,7 @@ vi.mock('@/modal', async () => {
 
 const account = createProviderSettingsAccountHarness();
 const { callWorkflowAction } = await import('./callWorkflowAction');
-const { readHostedDataViewBacktestInput } = await import('./hostedDataViewAutomation');
+const { readHostedDataViewBacktestInput, readHostedDataViewBacktestSetup } = await import('./hostedDataViewAutomation');
 
 it.each(['creating', 'reenabling'])('shows the Home’s exact first run before %s a recurring hosted View', async mode => {
     const [{ Platform }, { Modal }, { captureActiveServerAccountScopeLifetime }, { createWorkflowAutomationDetailFixture },
@@ -91,11 +91,16 @@ it.each(['creating', 'reenabling'])('shows the Home’s exact first run before %
     expect(props?.consentLabel).toContain(formatNextScheduledRunAccessibilityLabel(nextRunAt));
 });
 
-it.each([false, true])('backtests a saved hourly database View with cold Machine discovery=%s', async cold => {
-    const machineId = 'database-machine';
+it.each(['database', 'cold database', 'product analytics'] as const)('previews a saved %s View', async kind => {
+    const cold = kind === 'cold database';
+    const machineId = 'view-action-machine';
+    const collectorMachineId = 'analytics-collector';
     const serverIdentityId = 'srv_data_view';
     await account.restore({ serverIdentityId, currentAccount: true,
-        machines: cold ? [] : [createMachineFixture({ id: machineId, active: true, activeAt: Date.now() })],
+        machines: cold ? [] : [
+            createMachineFixture({ id: machineId, active: true, activeAt: Date.now() }),
+            ...(kind === 'product analytics' ? [createMachineFixture({ id: collectorMachineId, active: true, activeAt: Date.now() })] : []),
+        ],
         features: createRootLayoutFeaturesResponse({
             capabilities: { serverIdentity: { serverIdentityId } },
             features: { plugins: {
@@ -177,6 +182,28 @@ it.each([false, true])('backtests a saved hourly database View with cold Machine
     expect(resolveCurrentContributedAction(() => projection, readSeries)?.kind).toBe('account');
     expect(resolveCurrentContributedAction(() => projection, preview)).toMatchObject({ kind: 'machine', origin: { machineId } });
 
+    const condition = WorkflowSeriesConditionV1Schema.parse({
+        kind: 'threshold', seasonality: 'none', direction: 'above', threshold: 10, cooldownMs: 0,
+        series: { kind: 'result', producer: { blockId: 'read-series' } },
+    });
+
+    if (kind === 'product analytics') {
+        const artifactId = 'daily-visitors-view';
+        const day = 86_400_000;
+        const artifact = encodeAnalyticsViewArtifact({ title: 'Daily visitors',
+            source: { kind: 'product-analytics', collectorMachineId, query: { operation: 'trend',
+                input: { serverId: scope.serverId, environmentId: 'shop', since: 0, until: 7 * day, bucketMs: day } } },
+            presentation: { kind: 'chart', measure: 'uniqueActors' } });
+        account.home.artifacts(scope.serverId).replaceStoredRow(createPlainArtifactHttpFixture({ ...artifact, id: artifactId,
+            sourceServerId: scope.serverId, title: 'Daily visitors', isDecrypted: true, ownerAccountId: scope.accountId,
+            access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, scope.accountId));
+
+        await expect(readHostedDataViewBacktestSetup(artifactId, condition, { accountLifetime, signal })).resolves.toMatchObject({
+            unit: 'count', input: { machineId: collectorMachineId, granularity: day, viewRef: { artifactId } },
+        });
+        return;
+    }
+
     const artifactId = 'hourly-sales-view';
     const queryRef = { ownerAccountId: scope.accountId, rowId: 'sales-query', revision: 1 };
     const artifact = encodeAnalyticsViewArtifact({ title: 'Hourly sales', source: { kind: 'database-query', savedQuery: queryRef },
@@ -215,10 +242,6 @@ it.each([false, true])('backtests a saved hourly database View with cold Machine
                 default: throw new Error('Unexpected database Action ' + buildQualifiedPluginContributionKey(invocation.action));
             }
         },
-    });
-    const condition = WorkflowSeriesConditionV1Schema.parse({
-        kind: 'threshold', seasonality: 'none', direction: 'above', threshold: 10, cooldownMs: 0,
-        series: { kind: 'result', producer: { blockId: 'read-series' } },
     });
     const actionId = WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1;
     const checkNow = async () => {

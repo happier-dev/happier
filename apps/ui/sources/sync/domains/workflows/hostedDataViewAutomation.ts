@@ -3,7 +3,8 @@ import {
     resolveAnalyticsViewHostedSourceV1, type AnalyticsViewHostedConsentInputV1, type SavedAnalyticsViewV1,
 } from '@happier-dev/database-protocol/v1';
 import type { ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
-import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolveProductAnalyticsPlacement } from '@happier-dev/plugin-sdk/database';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { finishBrokerScheduleReplacement } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
@@ -95,15 +96,15 @@ export async function readDataViewSeriesSource(artifactId: string, operation: Vi
     const view = openAnalyticsViewArtifact(await readViewArtifact(artifactId, operation));
     const series = resolveAnalyticsViewAlertSeriesV1(view);
     if (!series.ok) brokerRefusal(series.code);
-    return { viewRef: { artifactId, revision: view.revision }, granularity: series.granularity, sourceKind: view.source.kind,
+    return { viewRef: { artifactId, revision: view.revision }, granularity: series.granularity, source: view.source,
         unit: isDatabaseQueryAnalyticsViewV1(view)
             ? undefined : bindProductAnalyticsReadingV1({ source: view.source, presentation: view.presentation })?.unit };
 }
 
 export async function readHostedDataViewBacktestSetup(artifactId: string, condition: WorkflowSeriesCondition,
     operation: ViewOperation) {
-    const { viewRef, granularity, sourceKind, unit } = await readDataViewSeriesSource(artifactId, operation);
-    const machineId = await readDataViewSeriesMachine(sourceKind, operation);
+    const { viewRef, granularity, source, unit } = await readDataViewSeriesSource(artifactId, operation);
+    const machineId = await readDataViewSeriesMachine(source, operation);
     return { unit, input: { ...workflowSeriesConditionBacktestPolicy(condition), granularity, viewRef, ...(machineId ? { machineId } : {}) } };
 }
 
@@ -111,27 +112,25 @@ export async function readHostedDataViewBacktestInput(artifactId: string, condit
     return (await readHostedDataViewBacktestSetup(artifactId, condition, operation)).input;
 }
 
-async function readDataViewSeriesMachine(sourceKind: SavedAnalyticsViewV1['source']['kind'], operation: ViewOperation) {
+async function readDataViewSeriesMachine(source: SavedAnalyticsViewV1['source'], operation: ViewOperation) {
+    if (source.kind === 'product-analytics') {
+        const placement = resolveProductAnalyticsPlacement({ telemetryMachineId: source.collectorMachineId, telemetryPlacement: 'hosted' });
+        return placement.kind === 'collector' ? placement.machineId : undefined;
+    }
+
+    // The Account Action needs the View preview's Machine to read the saved query.
     const { accountLifetime, signal } = operation;
     const { scope } = accountLifetime;
-    let machineId: string | null | undefined;
-    if (sourceKind === 'database-query') {
-        // The Account Action needs the View preview's Machine to read the saved query.
-        const readProjection = () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true });
-        const identity = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read };
-        const preview = resolveCurrentContributedAction(readProjection, identity);
-        machineId = preview?.kind === 'machine' ? preview.origin.machineId : resolveUiAccountActionFallbackMachineId(scope);
-        if (!machineId) {
-            const settled = await acquireCurrentContributedAction({
-                readProjection, identity, scope, signal,
-                admission: readCommittedAppShellClientActionAdmission(), callerLifetime: accountLifetime, isCurrent: accountLifetime.isCurrent,
-            });
-            machineId = settled?.kind === 'machine' ? settled.origin.machineId : resolveUiAccountActionFallbackMachineId(scope);
-        }
-    } else {
-        machineId = viewAuthoringContext(operation.accountLifetime, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1).externalActionTarget?.machineId;
-    }
-    return machineId;
+    const readProjection = () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true });
+    const identity = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read };
+    const preview = resolveCurrentContributedAction(readProjection, identity);
+    const machineId = preview?.kind === 'machine' ? preview.origin.machineId : resolveUiAccountActionFallbackMachineId(scope);
+    if (machineId) return machineId;
+    const settled = await acquireCurrentContributedAction({
+        readProjection, identity, scope, signal,
+        admission: readCommittedAppShellClientActionAdmission(), callerLifetime: accountLifetime, isCurrent: accountLifetime.isCurrent,
+    });
+    return settled?.kind === 'machine' ? settled.origin.machineId : resolveUiAccountActionFallbackMachineId(scope);
 }
 
 type RangedReadingBinding = Extract<WorkflowReadingBindingV1, { rangeInput: string }>;
@@ -168,7 +167,7 @@ export async function readDataViewCheckAdmission(chartRef: AutomationCheckChartR
         || source.viewRef.revision.bodyVersion !== chartRef.revision.bodyVersion) {
         brokerRefusal('analytics_view_revision_conflict');
     }
-    const machineId = chosenMachineId ?? await readDataViewSeriesMachine(source.sourceKind, operation);
+    const machineId = chosenMachineId ?? await readDataViewSeriesMachine(source.source, operation);
     const action = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.readAdmission };
     const readAccess = await callWorkflowAction({
         actionId: ACTION_INVOKE_ACTION_ID_V1, ...operation,
