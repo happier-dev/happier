@@ -2027,6 +2027,7 @@ export type WorkflowsActionResultById = {
             fromOccurrencePath: ActionDtoShape_0269b4fb99fe078f;
             seed?: ActionDtoShape_26bb2be04a280255;
         };
+        reviewImproveWithoutRoundLimit?: true | undefined;
         triggerEventValues?: undefined | {
             event: {
                 kind: 'action';
