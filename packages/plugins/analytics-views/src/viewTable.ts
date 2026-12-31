@@ -1,5 +1,6 @@
 import { measureDatabaseStatementTableJson, type DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { computeSha256HexDigest, createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk/protocol';
 import {
     MAX_PLUGIN_DECLARATIVE_DOCUMENT_PLAIN_VALUES_V1,
     MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1,
@@ -64,6 +65,10 @@ export function viewTableCursor(completeness: Completeness | undefined) {
     const cursor = completeness?.complete === false ? completeness.continuation : undefined;
     if (cursor?.kind === 'provider' || cursor?.kind === 'rerun' && cursor.demand.window?.kind === 'rows') return cursor;
     return undefined;
+}
+
+export function viewTableInputBinding(binding: Binding, revision: Revision) {
+    return computeSha256HexDigest(createCanonicalJsonSigningInput({ ...viewBindingInput(binding), revision }));
 }
 
 export function viewTablePageInput(binding: Binding, revision: Revision, cursor: ReturnType<typeof viewTableCursor> | null) {

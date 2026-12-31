@@ -35,7 +35,7 @@ import { observeAnalyticsView } from './viewObservation.js';
 import {
     consentToHostedAnalyticsView, listAnalyticsViews, readAnalyticsView, readPinnedAnalyticsView, updateAnalyticsView,
 } from './viewStorage.js';
-import { viewTableCursor, viewTableDemand, viewTableStatement } from './viewTable.js';
+import { viewTableCursor, viewTableDemand, viewTableInputBinding, viewTableStatement } from './viewTable.js';
 
 type ActionContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs' | 'chosenMachine' | 'caller'> & {
     services: { actions: Pick<ActionsService, 'execute'> };
@@ -112,6 +112,7 @@ const write = { ...common, dangerLevel: 'writesRemote' } as const;
 type ReadInput = ProtocolSchemaOutput<typeof AnalyticsViewReadInputV1Schema>;
 export type AnalyticsViewReadAction = typeof readSafety & {
     title: PluginActionDefinition['title'];
+    description: string;
     inputSchema: typeof AnalyticsViewReadInputV1Schema;
     resultSchema: ReadResultSchema;
     observeRead: PluginActionReadObserver<ReadInput, Parameters<typeof observeAnalyticsView>[3]>;
@@ -124,6 +125,7 @@ type DaemonReadAction = typeof common & AnalyticsViewReadAction;
 export function createAnalyticsViewReadAction(queryReadAction: PluginContributionRef, hostedOnly = false): AnalyticsViewReadAction {
     return {
         ...readSafety, title: { key: 'plugins.analytics-views.actions.read', fallback: 'Read Data View' },
+        description: 'Read the rows or the chart of a Data View. For the next page of a table, send the returned cursor and tableRevision as page, with the same artifactId, parameters and range as before.',
         inputSchema: AnalyticsViewReadInputV1Schema,
         resultSchema: readResult,
         observeRead(input, invalidate, context) {
@@ -149,8 +151,15 @@ export function createAnalyticsViewReadAction(queryReadAction: PluginContributio
                     || caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
             const pageableTable = !preview && 'revision' in view && isDatabaseQueryAnalyticsViewV1(view)
                 && view.presentation.kind === 'table' && pricing?.kind !== 'estimate';
+            const binding = pageableTable
+                ? { artifactId: input.artifactId, ...(range ? { range } : {}), ...(parameters ? { parameters } : {}) }
+                : undefined;
             const cursor = page && viewTableCursor({ complete: false, reason: 'page', continuation: page.cursor });
-            if (page && (!pageableTable || !cursor)) throw new PluginError({ code: 'analytics_view_invalid' });
+            if (page && (!binding || !cursor
+                || (!mounted && cursor.inputBinding !== viewTableInputBinding(binding, page.revision)))) {
+                throw new PluginError({ code: 'analytics_view_invalid',
+                    message: 'This cursor belongs to another read. Send it with the same View, revision, parameters and range as the page before, or read again from the first page.' });
+            }
             if (!isDatabaseQueryAnalyticsViewV1(view)) {
                 if (parameters !== undefined) throw new PluginError({ code: 'analytics_view_invalid' });
                 if (pricing?.kind === 'estimate') return { kind: 'source-estimate' };
@@ -159,9 +168,9 @@ export function createAnalyticsViewReadAction(queryReadAction: PluginContributio
             }
             const chartRange = range && view.presentation.kind === 'chart';
             const continuationDemand = cursor?.kind === 'rerun' ? cursor.demand : undefined;
-            const demand = mounted && pageableTable ? {
+            const demand = mounted && pageableTable && binding ? {
                 ...viewTableDemand({
-                    binding: { artifactId: input.artifactId, ...(range ? { range } : {}), ...(parameters ? { parameters } : {}) },
+                    binding,
                     revision: view.revision, title: view.title, observedAtMs: context.invokedAtMs,
                     sourceRevision: view.source.savedQuery.revision,
                     detailPage: caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID,
@@ -215,10 +224,17 @@ export function createAnalyticsViewReadAction(queryReadAction: PluginContributio
                     ...(result.cost === undefined ? {} : { sourceCost: result.cost }),
                 });
             }
-            const tableRevision = pageableTable && (mounted || viewTableCursor(viewTableStatement(result.results)?.completeness))
-                ? view.revision : undefined;
+            const statement = pageableTable ? viewTableStatement(result.results) : undefined;
+            const next = viewTableCursor(statement?.completeness);
+            const tableRevision = pageableTable && (mounted || next) ? view.revision : undefined;
+            const tableResult = !mounted && binding && tableRevision && next && statement?.completeness.complete === false
+                ? { ...result, results: [{ ...statement, completeness: {
+                    ...statement.completeness,
+                    continuation: { ...next, inputBinding: viewTableInputBinding(binding, tableRevision) },
+                } }] }
+                : result;
             return projectReadResult({
-                ...data, result,
+                ...data, result: tableResult,
                 ...(tableRevision === undefined ? {} : { tableRevision }),
                 ...(view.presentation.kind === 'chart' ? {
                     chartSeries: view.presentation.series,

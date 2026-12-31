@@ -8,8 +8,12 @@ import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
 import { createRegisteredWorkbenchFixture, sourceRefusalCode } from './databaseWorkbench.testkit.js';
 import { plugin } from './manifest.js';
 
-it('pages a saved Data View from an Agent Session and refuses the same cursor to a requester without source access', async () => {
+it('binds an Agent table continuation to its View, parameters, and range', async () => {
     const artifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
+    const otherArtifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abeee';
+    const range = { from: 1, to: 4097 };
+    const north = [{ type: 'text', value: 'north' }] as const;
+    const south = [{ type: 'text', value: 'south' }] as const;
     const revision = { headerVersion: 1, bodyVersion: 1 };
     const savedQuery = { ownerAccountId: 'query-owner', rowId: 'query', revision: 3 };
     const ownerAccountId = 'view-owner';
@@ -17,20 +21,36 @@ it('pages a saved Data View from an Agent Session and refuses the same cursor to
     const refusedAccount = 'other-view-reader';
     const artifact = {
         ...encodeAnalyticsViewArtifact({ title: 'Recent orders', source: { kind: 'database-query', savedQuery },
-            presentation: { kind: 'table' } }),
+            presentation: { kind: 'table' }, parameters: [...south] }),
         artifactId, revision, ownerAccountId, access: 'view', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
     };
     const workbench = await createRegisteredWorkbenchFixture([{
         ...savedQuery,
-        // The 4096-row fixture crosses the Workbench response envelope with these wide rows.
-        definition: { sql: 'SELECT id, hex(zeroblob(4000)) AS detail FROM orders ORDER BY id', parameters: [] },
+        definition: {
+            // Each region crosses the Workbench response envelope with these wide rows.
+            sql: `WITH regions AS (
+                      SELECT id, CAST(substr(id, 3) AS INTEGER) AS n,
+                          CASE CAST(substr(id, 3) AS INTEGER) % 2 WHEN 1 THEN 'north' ELSE 'south' END AS region
+                      FROM orders
+                  )
+                  SELECT id, region, hex(zeroblob(8000)) AS detail FROM regions
+                  WHERE region = ? AND n >= ? AND n < ? ORDER BY id`,
+            parameters: [
+                { name: 'region', defaultValue: north[0] },
+                { name: 'from', defaultValue: { type: 'integer', value: String(range.from) } },
+                { name: 'to', defaultValue: { type: 'integer', value: String(range.to) } },
+            ],
+        },
     }], { queryViewers: [agentAccount, refusedAccount], connectionViewers: [agentAccount] });
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
     function read(input: JsonValue, accountId = agentAccount) {
         const sessionId = `${accountId}-session`;
         const execute = async (action: string | PluginContributionRef, operand: JsonValue) => {
             if (typeof action === 'object') return workbench.invoke(action, operand, accountId, sessionId);
-            if (action === 'artifact.get') return { artifact };
+            if (action === 'artifact.get' && operand && typeof operand === 'object' && 'artifactId' in operand) {
+                if (operand.artifactId === artifactId) return { artifact };
+                if (operand.artifactId === otherArtifactId) return { artifact: { ...artifact, artifactId: otherArtifactId } };
+            }
             throw new Error(`Unexpected fixture Action ${action}`);
         };
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
@@ -49,8 +69,11 @@ it('pages a saved Data View from an Agent Session and refuses the same cursor to
         if (!result.ok || result.operation !== 'statement.run' || !result.results[0]) throw new Error('Expected saved query rows');
         return result.results[0];
     }
+    function firstRowOrError(input: JsonValue) {
+        return read(input).then(output => statement(output).rows[0]?.cells.slice(0, 2), error => ({ code: error.code }));
+    }
     try {
-        const first = await read({ artifactId });
+        const first = await read({ artifactId, parameters: [...north], range });
         const firstPage = statement(first);
         expect(firstPage.rows[0]?.cells[0]).toEqual({ type: 'text', value: 'R-00001' });
         const cursor = firstPage.completeness.complete ? undefined : firstPage.completeness.continuation;
@@ -58,15 +81,18 @@ it('pages a saved Data View from an Agent Session and refuses the same cursor to
         if (!cursor) throw new Error('Expected a continuation from the Workbench Action');
         const nextRevision = first && typeof first === 'object' && 'tableRevision' in first
             ? AnalyticsViewRevisionV1Schema.parse(first.tableRevision) : revision;
-        const next = { artifactId, page: { revision: nextRevision, cursor } };
+        const next = { artifactId, parameters: [...north], range, page: { revision: nextRevision, cursor } };
         const secondPage = statement(await read(next));
         expect(first).toHaveProperty('tableRevision', revision);
-        const nextId = `R-${String(firstPage.rows.length + 1).padStart(5, '0')}`;
-        expect(secondPage.rows[0]?.cells[0]).toEqual({ type: 'text', value: nextId });
-        expect(secondPage.rows.at(-1)?.cells[0]).toEqual({ type: 'text', value: 'R-04096' });
-        expect(firstPage.rows.length + secondPage.rows.length).toBe(4096);
+        expect(secondPage.completeness.complete).toBe(true);
+        expect([...firstPage.rows, ...secondPage.rows].map(row => row.cells[0])).toEqual(
+            Array.from({ length: 2048 }, (_, index) => ({ type: 'text', value: `R-${String(2 * index + 1).padStart(5, '0')}` })),
+        );
+        await expect(firstRowOrError({ artifactId, range, page: next.page })).resolves.toEqual({ code: 'analytics_view_invalid' });
+        await expect(firstRowOrError({ ...next, artifactId: otherArtifactId })).resolves.toEqual({ code: 'analytics_view_invalid' });
+        await expect(firstRowOrError({ ...next, range: { ...range, from: range.from + 1 } })).resolves.toEqual({ code: 'analytics_view_invalid' });
         await expect(read(next, refusedAccount)).rejects.toMatchObject({ code: sourceRefusalCode });
-        await expect(read({ artifactId, page: { revision: { ...nextRevision, bodyVersion: nextRevision.bodyVersion + 1 }, cursor } }))
+        await expect(read({ ...next, page: { revision: { ...nextRevision, bodyVersion: nextRevision.bodyVersion + 1 }, cursor } }))
             .rejects.toMatchObject({ code: 'version_mismatch' });
         expect(workbench.readSecretsFor).toEqual([agentAccount, agentAccount]);
     } finally {
