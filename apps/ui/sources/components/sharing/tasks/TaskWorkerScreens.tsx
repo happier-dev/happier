@@ -18,6 +18,8 @@ type Worker = TaskWorkerScreensProps['workers'][number];
 const BAR = 18, SHAPE = 0.63, WIDEST = 257;
 /** The Session is laid out at this width and drawn as small as its window. */
 const SESSION_WIDTH = 440;
+/** A picture has no scrollbar: the transcript's own one falls outside the window. */
+const SCROLLBAR = 10;
 
 /** Each agent at work on a Task of a small job: its Session in a small window over the Task's name. Pressed, the Task opens. */
 export function TaskWorkerScreens({ workers, scope }: Readonly<{ workers: readonly Worker[]; scope: ServerAccountScope }>) {
@@ -33,7 +35,7 @@ function WorkerScreen({ worker: { title, sessionId, onOpen }, scope, width }: Re
     const { theme } = useUnistyles();
     const claim = React.useMemo(() => ({ sessionId }), [sessionId]);
     const worker = useTaskWorker({ scope, claim });
-    const height = Math.round(width * SHAPE), scale = width / SESSION_WIDTH;
+    const height = Math.round(width * SHAPE), scale = width / (SESSION_WIDTH - SCROLLBAR);
     return <HappierPressable testID={`task-worker-screen:${sessionId}`} accessibilityRole="link" onPress={onOpen} style={{ width }}
         accessibilityLabel={`${title}, ${t('sessionWork.cameBack.person.agentOnIt')}`}>
         <View style={[styles.window, { height }]} pointerEvents="none" aria-hidden>
@@ -46,7 +48,7 @@ function WorkerScreen({ worker: { title, sessionId, onOpen }, scope, width }: Re
         </View>
         <View style={styles.name}>
             <ActivitySpinner size="small" />
-            <Text variant="label" emphasis="medium" numberOfLines={1} style={styles.title}>{title}</Text>
+            <Text variant="body" emphasis="medium" numberOfLines={1} style={styles.title}>{title}</Text>
         </View>
     </HappierPressable>;
 }

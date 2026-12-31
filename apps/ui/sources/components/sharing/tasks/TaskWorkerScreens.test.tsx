@@ -13,8 +13,11 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
-// The Session's own view is a whole screen with its own tests.
-vi.mock('@/components/sessions/panes/SessionInPane', () => ({ SessionInPane: () => <View testID="session-content" /> }));
+// The Session's own view is a whole screen with its own tests. Like its transcript, this one reports to the head it stands under.
+vi.mock('@/components/sessions/panes/SessionInPane', async () => {
+    const { usePaneHeaderScrollSink } = await import('@/components/appShell/panes/paneHeaderScroll');
+    return { SessionInPane: () => <View testID={usePaneHeaderScrollSink() === null ? 'session-content' : 'session-content-moves-the-page-head'} /> };
+});
 
 const homes = createHomeGovernanceHarness();
 const boundary = { ...homes, request: createSessionReadBatchFetchBoundary(homes.request) };
@@ -55,8 +58,9 @@ it('shows the Session of every agent the reader may open, and only a lock for th
     homes.answer(serverId, '/v2/sessions/worker-closed', { status: 404, body: { error: 'Session not found' } });
     const { TaskWorkerScreens } = await import('./TaskWorkerScreens');
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
-    const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
-        <TaskWorkerScreens workers={WORKERS} scope={{ serverId, accountId: 'sam' }} /></InjectedAuthProvider>);
+    const { PaneHeaderScrollScope } = await import('@/components/appShell/panes/paneHeaderScroll');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><PaneHeaderScrollScope>
+        <TaskWorkerScreens workers={WORKERS} scope={{ serverId, accountId: 'sam' }} /></PaneHeaderScrollScope></InjectedAuthProvider>);
     await act(async () => screen.findByTestId('task-worker-screens')!.props.onLayout({ nativeEvent: { layout: { width: 1064 } } }));
     await vi.waitFor(() => expect(screen.findAllByTestId('session-content')).toHaveLength(1));
     expect(screen.getTextContent()).toContain('Agree on the texts');
