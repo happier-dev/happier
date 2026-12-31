@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
@@ -10,9 +11,10 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
 
-const { authenticateDeclaredAcpAgentMock, createCliCapabilitiesServiceMock, resolveMergedContributionRegistryMock } = vi.hoisted(() => ({
+const { authenticateDeclaredAcpAgentMock, resolveMergedContributionRegistryMock, callExactMachineRpc, resolveDaemon } = vi.hoisted(() => ({
   authenticateDeclaredAcpAgentMock: vi.fn(),
-  createCliCapabilitiesServiceMock: vi.fn(),
+  callExactMachineRpc: vi.fn(),
+  resolveDaemon: vi.fn(),
   resolveMergedContributionRegistryMock: vi.fn(),
 }));
 
@@ -28,13 +30,12 @@ vi.mock('@/plugins/projection/registry/createResolvedContributionRegistry', asyn
   };
 });
 
-vi.mock('@/rpc/handlers/capabilities', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/rpc/handlers/capabilities')>();
-  return {
-    ...actual,
-    createCliCapabilitiesService: createCliCapabilitiesServiceMock,
-  };
-});
+vi.mock('@/daemon/multiDaemon', () => ({ resolveLiveDaemonControlTargetForServer: resolveDaemon }));
+vi.mock('@/session/transport/rpc/machineRpc', () => ({ callExactMachineRpc }));
+vi.mock('@/persistence', async importOriginal => ({
+  ...await importOriginal<typeof import('@/persistence')>(),
+  readStoredCredentials: async () => ({ token: 'fixture-token' }),
+}));
 
 import { handleAgentsCommand } from './agents';
 
@@ -65,7 +66,9 @@ describe('happier agents --json', () => {
   beforeEach(async () => {
     authenticateDeclaredAcpAgentMock.mockReset();
     authenticateDeclaredAcpAgentMock.mockResolvedValue(undefined);
-    createCliCapabilitiesServiceMock.mockReset();
+    callExactMachineRpc.mockReset();
+    resolveDaemon.mockReset();
+    resolveDaemon.mockResolvedValue({ machineId: 'local-machine' });
     resolveMergedContributionRegistryMock.mockReset();
     envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'PATH']);
     home = await createTempDir('happier-agents-json-');
@@ -106,44 +109,42 @@ describe('happier agents --json', () => {
             pluginDiagnosticsByPluginId: {},
     });
 
-    createCliCapabilitiesServiceMock.mockResolvedValue({
-      invoke: vi.fn(async ({ id, method }: { id: string; method: string }) => {
-        if (id !== 'cli.acme.providers.list') {
-          return { ok: false, error: { code: 'unsupported-capability', message: id } };
-        }
-        if (method === 'probeModels') {
-          return {
-            ok: true,
-            result: {
-              provider: 'acme.providers.list',
-              source: 'dynamic',
-              supportsFreeform: true,
-              availableModels: [{ id: 'model-a', name: 'Model A' }],
-            },
-          };
-        }
-        if (method === 'probeModes') {
-          return {
-            ok: true,
-            result: {
-              provider: 'acme.providers.list',
-              source: 'static',
-              availableModes: [],
-            },
-          };
-        }
-        if (method === 'probeConfigOptions') {
-          return {
-            ok: true,
-            result: {
-              provider: 'acme.providers.list',
-              source: 'static',
-              configOptions: [],
-            },
-          };
-        }
-        return { ok: false, error: { code: 'unsupported-method', message: method } };
-      }),
+    callExactMachineRpc.mockImplementation(async ({ request: { id, method } }: { request: { id: string; method: string } }) => {
+      if (id !== 'cli.acme.providers.list') {
+        return { ok: false, error: { code: 'unsupported-capability', message: id } };
+      }
+      if (method === 'probeModels') {
+        return {
+          ok: true,
+          result: {
+            provider: 'acme.providers.list',
+            source: 'dynamic',
+            supportsFreeform: true,
+            availableModels: [{ id: 'model-a', name: 'Model A' }],
+          },
+        };
+      }
+      if (method === 'probeModes') {
+        return {
+          ok: true,
+          result: {
+            provider: 'acme.providers.list',
+            source: 'static',
+            availableModes: [],
+          },
+        };
+      }
+      if (method === 'probeConfigOptions') {
+        return {
+          ok: true,
+          result: {
+            provider: 'acme.providers.list',
+            source: 'static',
+            configOptions: [],
+          },
+        };
+      }
+      return { ok: false, error: { code: 'unsupported-method', message: method } };
     });
   });
 
@@ -253,6 +254,10 @@ describe('happier agents --json', () => {
       expect(parsed.v).toBe(1);
       expect(parsed.ok).toBe(true);
       expect(parsed.kind).toBe('agents_probe');
+      expect(callExactMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
+        machineId: 'local-machine', method: RPC_METHODS.CAPABILITIES_INVOKE,
+        request: expect.objectContaining({ id: 'cli.acme.providers.list', method: 'probeModels' }),
+      }));
       expect(parsed.data).toEqual({
         agentId: 'acme.providers.list',
         title: 'Acme Providers List',
@@ -280,6 +285,22 @@ describe('happier agents --json', () => {
     }
   });
 
+  it('names the required local daemon when a model probe cannot reach it', async () => {
+    resolveDaemon.mockResolvedValue(null);
+    const output = captureConsoleLogAndMuteStdout();
+    const exitCode = process.exitCode;
+    try {
+      await handleAgentsCommand(['probe', 'acme.providers.list', '--models', '--json']);
+      expect(JSON.parse(output.logs.join('\n'))).toMatchObject({
+        ok: false, error: { code: 'daemon_unavailable', message: expect.stringContaining('daemon') },
+      });
+      expect(callExactMachineRpc).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = exitCode;
+      output.restore();
+    }
+  });
+
   it('prints the redacted model refresh detail after the typed failure', async () => {
     const { probeAgentModelsBestEffort } = await import('@/capabilities/probes/agentModelsProbe');
     const id = 'acme.providers.list';
@@ -295,11 +316,9 @@ describe('happier agents --json', () => {
         }),
       }),
     } as const;
-    createCliCapabilitiesServiceMock.mockResolvedValue({
-      invoke: async () => ({
-        ok: true, result: await probeAgentModelsBestEffort({ agentId: id, catalogEntry, cwd: home }),
-      }),
-    });
+    callExactMachineRpc.mockImplementation(async () => ({
+      ok: true, result: await probeAgentModelsBestEffort({ agentId: id, catalogEntry, cwd: home }),
+    }));
     const output = captureConsoleLogAndMuteStdout();
     try {
       await handleAgentsCommand(['probe', id, '--models']);

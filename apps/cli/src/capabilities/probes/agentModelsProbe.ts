@@ -13,7 +13,8 @@ import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { AcpProbeBackend } from '@/agent/acp/runtime/acpRuntimeBackendContract';
 import { readSessionModelStateFromConfigOptions } from '@/agent/acp/sessionSettings/sessionSettingsState';
-import { readNativeInternalErrorReason } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
+import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
+import { projectNativeStartupFailureMessage, readNativeInternalErrorReason } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import type { CatalogAgentLookupId } from '@/agent/catalog/ids';
 import { resolveAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
@@ -580,9 +581,14 @@ async function probeAgentModels(params: {
     const lastGood = cached2?.kind === 'success' && cached2.value.source !== 'unavailable' ? cached2.value : null;
     let spawnFailure: SpawnFailure | undefined;
     let failureCause: ProbedAgentModelsResult['failureCause'];
+    let refreshErrorMessage: string | undefined;
     const observeFailure = (error: unknown) => {
       if (error instanceof SpawnFailureError) spawnFailure = error.spawnFailure;
       failureCause = projectSessionRuntimeFailureCause(error, 'client_start', 'capabilities.preflight.models');
+      if (error instanceof Error && readJsonRpcApplicationRejection(error)?.method === 'session/new') {
+        refreshErrorMessage = readNativeInternalErrorReason(error)
+          ?? (error.message === 'Internal error' ? undefined : projectNativeStartupFailureMessage(error.message));
+      }
       if (failureCause?.actionCause?.errorCode === 'plugin_exec_system_tool_unavailable' && failureCause.providerErrorMessage) {
         logger.warnLocalFile('[agent-preflight] Model list launch refused', { reason: failureCause.providerErrorMessage });
       }
@@ -596,7 +602,7 @@ async function probeAgentModels(params: {
       const acceptedScopeObservation = params.configOptionOverrides
         && Object.keys(params.configOptionOverrides).length > 0 && cold.source === 'dynamic' && cold.observedAt !== undefined;
       const result = projectModelProbeRefreshFailure(catalogObserved || acceptedScopeObservation ? cold : lastGood ?? cold, {
-        refreshErrorMessage: cold.refreshErrorMessage,
+        refreshErrorMessage: cold.refreshErrorMessage ?? refreshErrorMessage,
         failureCause: cold.failureCause ?? failureCause,
         spawnFailure,
       });

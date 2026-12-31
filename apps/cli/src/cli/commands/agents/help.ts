@@ -22,7 +22,7 @@ export function usage(agentRows: readonly Readonly<{ id: string; title: string; 
         usage: [
             { label: 'happier agents list [--json]', description: 'List agents and whether they are installed' },
             { label: 'happier agents status [--json]', description: 'Show agent status for the current environment' },
-            { label: 'happier agents probe <agentId> [--models] [--modes] [--config-options] [--json]', description: 'Probe agent model, mode, and config-option availability' },
+            { label: 'happier agents probe <agentId> [--models] [--modes] [--config-options] [--json]', description: 'Probe model, mode, and config-option availability through the connected local daemon' },
             { label: 'happier agents auth login <agentId>', description: 'Authenticate an agent-owned managed ACP runtime' },
             { label: 'happier agents browse [query] [--source <source>]', description: 'Browse registry Agents' },
             { label: 'happier agents add <source>/<item> [--version <version>] [--install now|first-use] [--machine <id>]', description: 'Add a pinned registry Agent' },

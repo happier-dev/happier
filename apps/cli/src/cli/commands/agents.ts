@@ -19,7 +19,10 @@ import type { ResolvedContributionRegistry, ResolvedAgentContribution } from '@/
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { promptMultipleSelection } from '@/terminal/prompts/promptMultipleChoice';
 import { cmd, createOutputBuilder, dim, errorFrame, kv, neutral, ok, renderHelpPage } from '@happier-dev/cli-common/output';
-import type { CapabilityId } from '@happier-dev/protocol';
+import type { CapabilityId, CapabilitiesInvokeResponse } from '@happier-dev/protocol';
+import { parseCapabilitiesInvokeResponse } from '@happier-dev/protocol/capabilities/invokeResponse';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readSessionRuntimeFailureCause, readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { AgentCliInstallOutcome } from '@/cli/actions/adapters/agentsArgv';
@@ -322,22 +325,40 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
         const methods = parseAgentProbeMethods(probeArgs);
         const timeoutMs = parsePositiveIntFlag(probeArgs, '--timeout-ms') ?? parsePositiveIntFlag(probeArgs, '--timeout');
         const cwd = readFlagValue(probeArgs, '--cwd') ?? readFlagValue(probeArgs, '--path') ?? process.cwd();
-        const { createCliCapabilitiesService } = await import('@/rpc/handlers/capabilities');
-        const service = await createCliCapabilitiesService();
+        const [{ resolveLiveDaemonControlTargetForServer }, { readStoredCredentials }, { callExactMachineRpc }] = await Promise.all([
+            import('@/daemon/multiDaemon'), import('@/persistence'), import('@/session/transport/rpc/machineRpc'),
+        ]);
+        const [daemon, credentials] = await Promise.all([
+            resolveLiveDaemonControlTargetForServer(null),
+            readStoredCredentials(),
+        ]);
         const capabilityId = `cli.${agentId}` as CapabilityId;
         const probes: Record<string, unknown> = {};
 
-        const probeResults = await Promise.all(methods.map(async (method) => ({
-            method,
-            result: await service.invoke({
-                id: capabilityId,
-                method,
-                params: {
-                    cwd,
-                    ...(timeoutMs ? { timeoutMs } : {}),
-                },
-            }),
-        })));
+        // The local daemon owns the applied Agent catalog and serves the same probe to the App.
+        const invoke = async (method: AgentProbeMethod): Promise<CapabilitiesInvokeResponse> => {
+            if (!credentials) {
+                return { ok: false, error: { code: 'not_authenticated', message: 'Sign in to the active Home to probe this computer.' } };
+            }
+            if (!daemon?.machineId) {
+                return { ok: false, error: { code: 'daemon_unavailable', message: 'Start and connect the local daemon to the active Home to probe this computer.' } };
+            }
+            try {
+                const response = await callExactMachineRpc({
+                    credentials, machineId: daemon.machineId, method: RPC_METHODS.CAPABILITIES_INVOKE,
+                    request: { id: capabilityId, method, params: { cwd, ...(timeoutMs ? { timeoutMs } : {}) } },
+                    timeoutMs: null,
+                    requireCurrentMachine: true,
+                });
+                return parseCapabilitiesInvokeResponse(response) ?? {
+                    ok: false, error: { code: 'probe_failed', message: 'The local daemon did not return a capability probe result.' },
+                };
+            } catch (error) {
+                return { ok: false, error: { code: readRpcErrorCode(error) ?? 'daemon_unavailable',
+                    message: 'The active Home could not complete the probe on the daemon on this computer.' } };
+            }
+        };
+        const probeResults = await Promise.all(methods.map(async method => ({ method, result: await invoke(method) })));
         for (const { method, result } of probeResults) {
             if (!result.ok) {
                 const code = typeof result.error?.code === 'string' ? result.error.code : 'probe_failed';
