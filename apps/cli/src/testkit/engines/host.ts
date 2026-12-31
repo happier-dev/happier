@@ -14,6 +14,7 @@ import { NativeSubagentControlResultV1Schema } from '@happier-dev/protocol/sessi
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import type { SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputCausalPermissionAuthorityV1';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
@@ -1364,8 +1365,10 @@ export async function startRun(
     },
     deleteAppRun: () => host.deleteForRequest(runId, attribution, undefined),
     takeParentWorkerUpdate: () => session ? host.takeWorkerUpdate(session.sessionId, new AbortController().signal) : null,
-    sendAppRun: (message: string, resume?: true, busy?: Pick<ExecutionRunSendRequest, 'delivery' | 'structuredInput' | 'localInputId'>) =>
-      app.detachedExecutionRunSend!(appScope, { runId, message, ...(busy ?? { localInputId: nextInput() }), ...(resume ? { resume } : {}) }, appOptions),
+    sendAppRun: (message: string, resume?: true, busy?: Pick<ExecutionRunSendRequest, 'delivery' | 'structuredInput' | 'localInputId'>,
+      causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1) =>
+      app.detachedExecutionRunSend!(appScope, { runId, message, ...(busy ?? { localInputId: nextInput() }), ...(resume ? { resume } : {}) },
+        { ...appOptions, causalPermissionAuthority }),
     stopAppResponse: (input: { runId: string; occurrenceId: string; turnId: string }) =>
       app.executionRunCancelTurn!(appScope, input, appOptions),
     stopAppRun: () => app.executionRunStop!(appScope, { runId }, appOptions),

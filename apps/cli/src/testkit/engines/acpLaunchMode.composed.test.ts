@@ -2,11 +2,12 @@ import { expect, it, vi } from 'vitest';
 
 import { getAgentSessionModeDescriptor, resolveSessionModeKind } from '@happier-dev/agents';
 import { applyAcpSessionModeIntentSessionMetadata, applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { AGENT_STARTUP_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
 import {
   withAntigravityEngine, withCodeBuddyEngine, withCopilotEngine, withCursorEngine,
-  withDevinEngine, withGeminiEngine, withGrokEngine, withKiloEngine, withKimiPlanEngine, withOhMyPiEngine,
+  withDevinEngine, withGeminiEngine, withGooseEngine, withGrokEngine, withKiloEngine, withKimiPlanEngine, withOhMyPiEngine,
   withOpenCodeAcpEngine, withQwenEngine, withQwenModeOptionEngine,
 } from './acp';
 import { withCodexEngine } from './codex';
@@ -399,6 +400,146 @@ it.each([true, false])('stays in Kilo Plan and says so when Kilo does not tell w
     } finally { await session.dispose(); }
   }));
 
+it.each([
+  ['yolo', 'auto'],
+  ['safe-yolo', 'smart_approve'],
+] as const)('refuses Default in a Run after Goose reopens in saved mode %s', (access, nativeMode) =>
+  withGooseEngine(async engine => {
+    const { vendor } = engine;
+    const run = await startRun(engine, 'First input', { permissionMode: access });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({ mode: nativeMode }), { timeout: 5_000 });
+      await vendor.say('Done.');
+      await vendor.finishTurn();
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      await vi.waitFor(() => expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false }), { timeout: 15_000 });
+      await run.stopRun();
+      await run.waitForRunTerminal();
+
+      const result = await run.sendAppRun('Default input after reopen', true, undefined, {
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
+      });
+      expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_permission_intent_unsupported' });
+      expect(vendor.prompts).toHaveLength(1);
+    } finally { await run.dispose(); }
+  }));
+
+it('continues a Default Run after Goose reopens in its own mode', () => withGooseEngine(async engine => {
+  const { vendor } = engine;
+  const run = await startRun(engine, 'First Default input', { permissionMode: 'default' });
+  try {
+    await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({ mode: 'auto' }), { timeout: 5_000 });
+    await vendor.say('Done.');
+    await vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(() => expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false }), { timeout: 15_000 });
+    await run.stopRun();
+    await run.waitForRunTerminal();
+
+    expect(await run.sendAppRun('Default input after reopen', true, undefined, {
+      kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
+    })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({
+      mode: 'auto', resumed: vendor.prompts[0]!.conversation,
+    }), { timeout: 5_000 });
+    await vendor.say('Done.');
+    await vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await run.dispose(); }
+}));
+
+it('reopens a Default Session in the mode Goose saved', () => withGooseEngine(async engine => {
+  const { vendor } = engine;
+  let session = await openSession(engine, 'First Default input');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({ mode: 'auto' }), { timeout: 5_000 });
+    await vendor.say('Done.');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+
+    session = await session.reopen('Default input after reopen');
+    await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({
+      mode: 'auto', resumed: vendor.prompts[0]!.conversation,
+    }), { timeout: 5_000 });
+    await vendor.say('Done.');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await session.dispose(); }
+}));
+
+it('refuses a Session change to Default after Goose reopens in saved Full access', () => withGooseEngine(async engine => {
+  const { vendor } = engine;
+  let callerConstrained = false;
+  const sessionEngine = {
+    ...engine,
+    callerInputConstraints: {
+      models: null,
+      get permissionModes() { return callerConstrained ? ['default' as const] : null; },
+    },
+  };
+  let session = await openSession(sessionEngine, 'Full access input', undefined, undefined, undefined, 'yolo');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({ mode: 'auto' }), { timeout: 5_000 });
+    await vendor.say('Done.');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    session = await session.reopen(null);
+    const result = await session.updateConfiguration({ permissionMode: 'default' });
+    expect(result).toMatchObject({
+      status: 'unsupported',
+      diagnostic: { code: 'acp_default_mode_restore_unsupported' },
+    });
+    const preview = AGENT_STARTUP_FAILURE_PREVIEWS.acp_permission_intent_unsupported;
+    for (const constrained of [false, true]) {
+      callerConstrained = constrained;
+      const previousPreviews = session.shown().split(preview).length;
+      await session.send(constrained ? 'Default input with a Default ceiling' : 'Default input after reopen', 'default');
+      expect(await session.outcome()).toMatchObject({ status: 'failed' });
+      expect(session.shown().split(preview).length).toBeGreaterThan(previousPreviews);
+      expect(vendor.prompts).toHaveLength(1);
+    }
+
+    callerConstrained = false;
+    await session.send('Full input after refusal', 'yolo');
+    await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({
+      mode: 'auto', resumed: vendor.prompts[0]!.conversation, text: expect.stringContaining('Full input after refusal'),
+    }), { timeout: 5_000 });
+    await vendor.say('Full access still works.');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+
+    await session.send('Read only input after refusal', 'read-only');
+    await vi.waitFor(() => expect(vendor.prompts[2]).toMatchObject({
+      mode: 'approve', resumed: vendor.prompts[0]!.conversation, text: expect.stringContaining('Read only input after refusal'),
+    }), { timeout: 5_000 });
+    await vendor.say('Read only still works.');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    expect(vendor.prompts).toHaveLength(3);
+  } finally { await session.dispose(); }
+}));
+
+it('restores an ordinary mode that Goose saved before reopening a Session', () => withGooseEngine(async engine => {
+  const { vendor } = engine;
+  let session = await openSession(engine, 'Read only input', undefined, undefined, undefined, 'read-only');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({ mode: 'approve' }), { timeout: 5_000 });
+    await vendor.say('Done.');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    session = await session.reopen(null);
+    expect(await session.updateConfiguration({ permissionMode: 'yolo' })).toMatchObject({ status: 'applied' });
+    expect(await session.updateConfiguration({ permissionMode: 'default' })).toMatchObject({ status: 'applied' });
+    await session.send('Default input after reopen', 'default');
+    await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({
+      mode: 'approve', resumed: vendor.prompts[0]!.conversation,
+    }), { timeout: 5_000 });
+    await vendor.say('Done.');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await session.dispose(); }
+}));
+
 it('answers in OpenCode ACP when its own default mode is Plan', () => withOpenCodeAcpEngine(async engine => {
   const { vendor } = engine;
   const session = await openSession(engine, 'First input', undefined, undefined, undefined, 'yolo');
@@ -585,6 +726,40 @@ async function expectWorkspaceEdit(
     await expect(edit).resolves.toBe('allowed');
   }
 }
+
+it('restores the Qwen opening mode for the next Default input in a kept Run', () => withQwenEngine(async engine => {
+  const { vendor } = engine;
+  const run = await startRun(engine, 'First input', { permissionMode: 'default' });
+  const finishInput = async (reply: string) => {
+    await vendor.say(reply);
+    await vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(() => expect(run.readRun(), reply).toMatchObject({
+      status: 'running', turnInFlight: false,
+    }), { timeout: 15_000 });
+  };
+  try {
+    await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({ mode: 'auto' }), { timeout: 5_000 });
+    const { conversation } = vendor.prompts[0]!;
+    await finishInput('Ready.');
+
+    expect(await run.sendAppRun('Inspect the workspace', undefined, undefined, {
+      kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only',
+    })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({ mode: 'plan', conversation }));
+    await expectWorkspaceEdit(run, vendor.askForFileEdit({
+      path: 'draft.txt', oldText: 'draft', newText: 'revision',
+    }), 'refused');
+    await finishInput('Inspected.');
+
+    expect(await run.sendAppRun('Update the draft')).toEqual({ ok: true });
+    await vi.waitFor(() => expect(vendor.prompts[2]).toMatchObject({ mode: 'auto', conversation }));
+    await expectWorkspaceEdit(run, vendor.askForFileEdit({
+      path: 'draft.txt', oldText: 'draft', newText: 'revision',
+    }), 'asked');
+    await finishInput('Updated.');
+  } finally { await run.dispose(); }
+}, undefined, ['auto', 'plan', 'default', 'auto-edit', 'yolo']));
 
 it.each([false, true])('restores Qwen rights after Read only (explicit Plan: %s)', explicitPlan =>
   withQwenEngine(async engine => {

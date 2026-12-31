@@ -2852,6 +2852,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         ?? backend.getSessionModelState()?.availableModels.some(model => model.id === 'default'))
       ? configuration : { ...configuration, model: { ...configuration.model, value: null } }
   );
+  const resolveDefaultOpeningMode = (modes: ReturnType<AcpBackend['getSessionModeState']>) => {
+    // An elevated Run launch or resumed Session may report the elevated mode as its opening mode.
+    const launchPermissionIntent = request.configuration?.permissionIntent.value ?? 'default';
+    const launchWasElevated = launchPermissionIntent === 'safe-yolo' || launchPermissionIntent === 'yolo';
+    if (launchWasElevated && (executionRunRequest !== null || request.kind !== 'create') && openedModeId !== null
+      && (openedModeId === resolvePermissionMode(permissionMapping?.['safe-yolo'], modes)
+        || openedModeId === resolvePermissionMode(permissionMapping?.yolo, modes))) return undefined;
+    return openedModeId;
+  };
   const applyConfigurationControls = async (
     update: AgentSessionConfigurationSnapshot,
     previous: AgentSessionConfigurationSnapshot | null,
@@ -3000,8 +3009,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         // At an opening that is needed only where the Agent can still be in an earlier permission's Plan.
         const restoresOpenedMode = !applyOptions?.initial
           || (planModeEntry !== undefined && (permissionOnlyPlan || backend.hasAdoptedAgent()));
-        const nextMode = (selection === null || leavesAgentMode) && restoresOpenedMode
-          ? mappedMode ?? await readReturnModeId(nextConfiguration) : mappedMode;
+        const restoresOwnMode = (selection === null || leavesAgentMode) && restoresOpenedMode
+          && (mappedMode === null || mappedMode === undefined);
+        if (restoresOwnMode && (permissionIntent === null || permissionIntent === 'default')
+          && resolveDefaultOpeningMode(advertisedModes) === undefined) {
+          return {
+            status: 'unsupported',
+            diagnostic: diagnostic('acp_default_mode_restore_unsupported',
+              AGENT_STARTUP_FAILURE_PREVIEWS.acp_permission_intent_unsupported),
+          };
+        }
+        const nextMode = restoresOwnMode ? await readReturnModeId(nextConfiguration) : mappedMode;
         if (typeof nextMode === 'string' && nextMode.trim().length > 0
           && !(defaultCandidates && nextMode === advertisedModes?.currentModeId)) {
           await applyMode(nextMode, nextMode === mappedMode && nextMode === modeDescriptor?.planModeId);
@@ -3335,8 +3353,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             && (currentConfiguration?.mode.value ?? null) === (request.configuration?.mode.value ?? null)) {
             return { status: 'applied', changed: [] };
           }
-          const mappedMode = resolvePermissionMode(permissionMapping?.[admittedPermissionIntent], backend.getSessionModeState());
-          if (typeof mappedMode !== 'string' || mappedMode.trim().length === 0) {
+          const modes = backend.getSessionModeState();
+          const mappedMode = resolvePermissionMode(permissionMapping?.[admittedPermissionIntent], modes);
+          const nextMode = admittedPermissionIntent === 'default' && mappedMode === null
+            ? resolveDefaultOpeningMode(modes) : mappedMode;
+          if (typeof nextMode !== 'string' || nextMode.trim().length === 0) {
             return { status: 'unsupported', diagnostic: diagnostic('execution_run_permission_intent_unsupported',
               'ACP cannot apply the admitted input permission policy.') };
           }
@@ -3349,7 +3370,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           const update = { ...previous, ...(!permissionSessionModeIds ? { mode: { value: null, updatedAtMs } } : {}),
             permissionIntent: { value: admittedPermissionIntent, updatedAtMs },
           };
-          const result = await applyConfigurationControls(update, previous, { signal: sendOptions?.signal, admittedInputMode: mappedMode });
+          const result = await applyConfigurationControls(update, previous, { signal: sendOptions?.signal, admittedInputMode: nextMode });
           if (result.status === 'applied') currentConfiguration = mergeConfigurationSnapshot(previous, update);
           return result;
         };

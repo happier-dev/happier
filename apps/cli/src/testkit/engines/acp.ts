@@ -9,6 +9,7 @@ import { normalizePluginDeclarativeAcpRuntime } from '@/agent/acp/runtime/defini
 import { createHostDeclarativeAcpAgentRuntimeFactory } from '@/plugins/runtime/runner/createHostDeclarativeAcpAgentRuntimeFactory';
 import { createGeminiAgentRuntime } from '../../../../../packages/plugins/gemini/src/agent/runtime/factory';
 import { GEMINI_PLUGIN } from '../../../../../packages/plugins/gemini/src/manifest';
+import { GOOSE_PERMISSION_MODE_MAPPING } from '@happier-dev/protocol/acp/catalog/registry/mapAcpRegistryAgentV1';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createKiloAgentRuntime } from '../../../../../packages/plugins/kilo/src/agent/runtime/factory';
 import { createCursorAgentRuntime } from '../../../../../packages/plugins/cursor/src/agent/runtime/engine';
@@ -80,7 +81,7 @@ type AcpWire = Readonly<{
   muteSessionOpen?: true;
   systemCodexAcp?: true;
   /** The person configured this Agent with their own executable. */
-  configured?: true;
+  configured?: true | 'goose';
   recordLaunchArguments?: true;
   kimiVersion?: string;
   agentVersion?: string;
@@ -165,6 +166,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let live: { socket: Socket; sessionId: string; promptId: Message['id']; correlationId: string; turnId: number } | null = null;
     const answers = new Map<Message['id'], { socket: Socket; resolve(result: Message['result']): void; reject(error: Error): void }>();
     let heldLoad: ((load: HeldLoad) => void) | undefined;
+    const savedGooseModes = new Map<string, string>();
     let restoredPlanMode: string | undefined;
     let recordedApproval: Promise<void> | undefined;
     let recordedStop: (() => Promise<void>) | undefined;
@@ -357,6 +359,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             }
             const start = () => {
               const sessionId = newSession(params.cwd);
+              if (wire.configured === 'goose' && mode) savedGooseModes.set(sessionId, mode);
               const file = geminiChat(sessionId);
               if (file) {
                 mkdirSync(dirname(file), { recursive: true });
@@ -379,7 +382,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             } else {
               const sessionId: string = params.sessionId;
               const lastMode = wire.loadsLastMode ? prompts.findLast(prompt => prompt.conversation === sessionId)?.mode : undefined;
-              const finish = (currentModeId = lastMode ?? mode) => {
+              const finish = (currentModeId = savedGooseModes.get(sessionId) ?? lastMode ?? mode) => {
                 mode = currentModeId;
                 resumed = sessionId;
                 write(socket, { id, result: describe() });
@@ -433,6 +436,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             modeRequests.push(params.modeId);
             if (agentId === 'qwen' && mode !== 'plan' && params.modeId === 'plan') prePlanMode = mode;
             mode = params.modeId;
+            if (wire.configured === 'goose') savedGooseModes.set(params.sessionId, params.modeId);
             write(socket, { id, result: {} });
           }
           else if (method === 'session/set_model') {
@@ -643,6 +647,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         ...(registration ? { cliSessionCommand: registration.cliSessionCommand, connectedAccountLaunch: registration.connectedAccountLaunch } : {}),
         ...(wire.configured ? { configuredAcp: { id: 'own-agent', name: 'own-agent', title: 'My own agent', createdAt: 1, updatedAt: 1, env: {},
           launch: { kind: 'command' as const, command: process.execPath, args: [relay] },
+          ...(wire.configured === 'goose' ? { runtime: { permissionModeMapping: GOOSE_PERMISSION_MODE_MAPPING } } : {}),
           capabilities: { supportsLoadSession: true, supportsModes: 'unknown' as const, supportsModels: 'unknown' as const, supportsConfigOptions: 'unknown' as const, promptImageSupport: 'unknown' as const } } } : {}),
         ...(agentId === 'gemini' ? { launchSecret: { name: 'GEMINI_API_KEY', value: 'gemini-fixture-key' } } : {}),
         services: { exec, settings, connectedAccounts, logger: { debug() {}, info() {}, warn() {}, error() {} } },
@@ -829,6 +834,9 @@ export const withRecordedAntigravityModelEngine = (recordedModelCatalog: AcpMode
   acpEngine('antigravity', createAntigravityAgentRuntime, { agentVersion: antigravityVersion, effortOption: 'thought_level', recordedModelCatalog });
 export const withQuietAntigravityEngine = acpEngine('antigravity', createAntigravityAgentRuntime, { ...antigravityWire, quietStart: true });
 export const withCustomAcpEngine = acpEngine('custom-acp', createCustomAcpAgentRuntime, { configured: true });
+export const withGooseEngine = acpEngine('custom-acp', createCustomAcpAgentRuntime, {
+  configured: 'goose', modes: ['auto', 'approve', 'smart_approve', 'chat'],
+});
 export const withCustomAcpModeOptionEngine = acpEngine('custom-acp', createCustomAcpAgentRuntime, {
   configured: true, modes: ['auto', 'plan', 'default', 'auto-edit', 'yolo'], modeConfigOption: true,
 });

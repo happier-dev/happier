@@ -1251,7 +1251,11 @@ export async function runPermissionModePromptLoop(opts: {
       try {
         const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: runtimePermissionMode });
         // Legacy Agents may return void while preparing their first prompt, including on resume.
-        if ((outcome || sessionIsFresh || currentRuntimeRestartModeHash === null) && isRuntimeConfigUpdateOutcomeApplied(outcome)) {
+        if (outcome?.diagnostic?.code === 'acp_default_mode_restore_unsupported') {
+          refusedPreparation = { error: Object.assign(new Error(outcome.diagnostic.message), {
+            code: 'acp_permission_intent_unsupported',
+          }) };
+        } else if ((outcome || sessionIsFresh || currentRuntimeRestartModeHash === null) && isRuntimeConfigUpdateOutcomeApplied(outcome)) {
           runtimePermissionModeApplied = runtimePermissionMode;
         } else {
           permissionModeRequiresRestart = true;
@@ -1481,6 +1485,9 @@ export async function runPermissionModePromptLoop(opts: {
         opts.permissionHandler.setPermissionMode(runtimePermissionMode);
         if (runtimePermissionModeApplied !== runtimePermissionMode) {
           const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: runtimePermissionMode });
+          if (outcome?.diagnostic?.code === 'acp_default_mode_restore_unsupported') {
+            throw Object.assign(new Error(outcome.diagnostic.message), { code: 'acp_permission_intent_unsupported' });
+          }
           if (causalAuthority && !isRuntimeConfigUpdateOutcomeApplied(outcome)) {
             throw new PreTurnPromptFailure({
               code: 'permission_mode_not_granted', message: 'permission_mode_not_granted', retryable: false,
