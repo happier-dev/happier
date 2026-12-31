@@ -2137,12 +2137,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Adopt the saved checkout or the exact Artifact receipt before an optional scene reload. */
-  async function adoptMutation(result: unknown, what?: keyof typeof APPROVAL_WAITS, refresh?: boolean | { frameId: string; frameRevision: number }, refuse?: RefuseSave) {
+  async function adoptMutation(result: unknown, what?: keyof typeof APPROVAL_WAITS, refresh?: boolean | { frameId: string; frameRevision: number },
+    refuse?: RefuseSave, keepReopen?: KeepSaveReopen) {
     if (what && awaitingApproval(result, what, refuse)) {
       if (!repo && refresh !== false) await reopen();
       return false;
     }
-    if (repo) return adoptRepoMutation(result, repo, refuse);
+    if (repo) return adoptRepoMutation(result, repo, keepReopen);
     const revision = readRevision(result);
     adoptArtifactRevision(revision);
     if (root && !input.signal.aborted) await input.onSavedRevision?.(revision);
@@ -2160,11 +2161,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const saved = await send(refuse, snapshot, keepReopen);
       if (!saved) return;
       const finish = () => { if (!stopped()) onReopened?.(saved); };
-      if (!repo) keepReopen(async () => {
-        await reopenWork(saved);
+      const keepReopening: KeepSaveReopen = read => keepReopen(async () => {
+        await read();
         finish();
       });
-      if (!await adoptMutation(saved.result, undefined, undefined, refuse)) return;
+      if (!repo) keepReopening(() => reopenWork(saved));
+      if (!await adoptMutation(saved.result, undefined, undefined, refuse, keepReopening)) return;
       if (write.reopenSaved) await write.reopenSaved();
       else finish();
     };
@@ -2197,40 +2199,39 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     acceptRepoObservations(basis, diagnostics);
   }
 
-  async function adoptRepoMutation(result: unknown, checkout: NonNullable<typeof repo>, refuse?: RefuseSave) {
+  async function adoptRepoMutation(result: unknown, checkout: NonNullable<typeof repo>, keepReopen?: KeepSaveReopen) {
     if (!isRecord(result)) throw new Error(say('plugins.design.ui.theSavedDesignWorkCould', 'The saved Design work could not be read.'));
     const next = DesignWorkV1Schema.parse(result.work);
     const basis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
     const diagnostics = DesignRepoReadResultSchema.shape.diagnostics.optional().parse(result.diagnostics);
-    let current: DesignRepoEditorOpened | undefined;
-    if ([...collectDesignSceneAssetIds(next)].some(id => !media?.assets.has(id))) {
-      // Keep the open scene and its pictures together until the new scene can be shown.
-      try {
-        current = await readRepoDesignEditor(input.executeAction, checkout.ref, input.signal);
-      } catch (error) {
-        refuse?.(error);
-        await presentActionFailure(error, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'));
-        return false;
-      }
-    }
     if (stopped()) return false;
-    const nextWork = current?.work ?? next;
-    if (!checkout.draft) {
+    acceptRepoSave(basis, result.workspaceFileWrite, diagnostics);
+    if ([...collectDesignSceneAssetIds(next)].some(id => !media?.assets.has(id))) {
+      // The write landed. Keep the visible scene until its pictures can be read.
+      const read = async () => {
+        const current = await readRepoDesignEditor(input.executeAction, checkout.ref, input.signal);
+        if (stopped()) return;
+        markOverlaps(current.work);
+        const matches = matchesRepoSceneBasis(basis, current.repoSaveBasis);
+        installRepoWork(current, undefined, matches ? basis : undefined);
+        if (matches) acceptRepoSave(basis, result.workspaceFileWrite, current.diagnostics);
+      };
+      if (keepReopen) keepReopen(read);
+      else await read();
+    } else {
+      markOverlaps(next);
+      layerHistory.invalidate(entry => historyLost(entry, committed, next));
+      committed = next;
+    }
+    return !stopped();
+
+    function markOverlaps(nextWork: DesignWorkV1) {
+      if (checkout.draft) return;
       // A queued edit still belongs to the scene the person saw before this receipt.
       for (const [entry, overlapped] of checkout.pendingEdits) {
         if (!overlapped && historyLost(entry, committed, nextWork)) checkout.pendingEdits.set(entry, true);
       }
     }
-    if (current) {
-      const matches = matchesRepoSceneBasis(basis, current.repoSaveBasis);
-      installRepoWork(current, undefined, matches ? basis : undefined);
-      if (matches) acceptRepoSave(basis, result.workspaceFileWrite, current.diagnostics);
-    } else {
-      layerHistory.invalidate(entry => historyLost(entry, committed, next));
-      acceptRepoSave(basis, result.workspaceFileWrite, diagnostics);
-      committed = next;
-    }
-    return true;
   }
 
   async function sendPage(snapshot: DesignWorkV1, refuse: RefuseSave) {
@@ -3769,6 +3770,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const settled = () => root && !input.signal.aborted && repo && !repo.refreshing && !repo.failure
       && !writes && work === committed && !restoredCheckoutDraft();
     if (!repo || !settled()) return;
+    const queued = pending;
+    if ((await queued)?.retry || queued !== pending || !settled()) return;
     const { ref, basis } = repo;
     try {
       const current = await readRepoDesignEditor(input.executeAction, ref, input.signal);
@@ -4296,8 +4299,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         failure = prior;
         return;
       }
-      if (repo?.failure) { refuse(repo.failure.cause); return; }
       if (write?.reopenSaved) return write.reopenSaved();
+      if (repo?.failure) { refuse(repo.failure.cause); return; }
       if (!committed) await reopen();
       if (stopped()) return;
       if (!canEdit && write?.waitingText) {
@@ -4318,14 +4321,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }).catch(async error => {
       refuse(error);
       if (onFailure) return onFailure(error);
-      if (!repo) {
+      const reopening = Boolean(write?.reopenSaved);
+      if (!repo || reopening) {
         const offline = Boolean(write && !input.readOnly && !input.frozenPreview && isDesignNetworkFailure(error));
         const cause = offline && !isPluginError(error) ? new PluginError({ code: 'network_error' }) : error;
-        const reopening = Boolean(write?.reopenSaved);
         const fallback = reopening ? say('plugins.design.ui.theWorkCouldNotBe', 'The design could not be reopened.')
           : say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.');
-        const reason = cause instanceof Error && !isPluginError(cause) ? cause.message
-          : await failureText(cause, fallback, input.presentFailure, input.signal);
+        const reason = repo ? await checkoutRefreshFailureMessage(cause)
+          : cause instanceof Error && !isPluginError(cause) ? cause.message
+            : await failureText(cause, fallback, input.presentFailure, input.signal);
         const message = !reopening && write && isPluginError(error) && error.code === 'version_mismatch'
           && isRecord(error.details) && typeof error.details.frameRevision === 'number'
           ? `${reason} ${say('plugins.design.ui.retryReplacesTheOtherVersion', 'Retry replaces the other version, which stays in History.')}`
@@ -4382,7 +4386,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }).finally(() => {
       writes--;
       if (writes > 0) return;
-      if (!offlineRetry && !repo?.failure && committed && !restoredCheckoutDraft()) {
+      if (!offlineRetry && !repo?.failure && !(repo && failure?.retry) && committed && !restoredCheckoutDraft()) {
         work = committed;
         observeLibraries();
         if (artifact && (projectedWork !== work || projectedRevision !== artifact.revision)) {

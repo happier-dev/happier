@@ -5262,6 +5262,153 @@ describe('Studio tools on a brand-new Work', () => {
     });
 
 
+    async function checkoutStudioFixture(image?: ReturnType<typeof createDesignPackageAssetV1>) {
+        const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { openLocalWorktreeCheckout } = await import('../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout');
+        const { OS_USER_FILESYSTEM_ACCESS_POLICY } = await import('../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy');
+        const { decodeDesignRepoManifest, encodeDesignRepoFrame } = await import('../artifacts/designRepoFormat.js');
+        const { copyDesignWorkToRepo } = await import('../actions/designRepoWork.js');
+        const { DesignRepoWorkReadResultSchema } = await import('../actions/designRepoContracts.js');
+        const { readRepoDesignEditor } = await import('./repoDesignEditor.js');
+        const design = await import('../manifest.js');
+        const directory = await mkdtemp(resolve(tmpdir(), 'happier-design-studio-checkout-'));
+        const lifetime = new AbortController();
+        onTestFinished(async () => { lifetime.abort(); await rm(directory, { recursive: true, force: true }); });
+        const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+        if (!disk) throw new Error('Temporary checkout could not be opened.');
+        const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+            return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+        } };
+        const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/pricing/work.json' } as const;
+        const frameId = 'pricing-page';
+        const siblingId = 'checkout';
+        const work = createPricingWork();
+        work.frames[frameId]!.layerTree = importDesignHtml('<h1 data-node-id="pricing-title">Pricing</h1>');
+        work.frames[siblingId]!.layerTree = importDesignHtml('<h1 data-node-id="checkout-title">Checkout</h1>');
+        if (image) work.assets = [image.assetId];
+        await copyDesignWorkToRepo(checkout, { ref, title: 'Pricing', work, ...(image ? { media: { assets: [image] } } : {}) });
+        const editFrameFile = async (id: string, layerTree: ReturnType<typeof importDesignHtml>) => {
+            const manifest = decodeDesignRepoManifest(await readFile(resolve(directory, ref.path))).value;
+            const path = resolve(directory, ref.path, '..', manifest.frames[id]!.file);
+            await writeFile(path, encodeDesignRepoFrame({ ...work.frames[id]!, layerTree }).html);
+        };
+
+        const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+            worktreeEnvironment: { admitCheckout: async () => checkout, readDotenv: async () => undefined, listDotenv: async () => undefined },
+        } });
+        onTestFinished(() => daemon.dispose());
+        const copies = new Map<string, DesignArtifactEditorOpened>();
+        const accountId = 'designer';
+        const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+            actions: { async execute(id, value, options) {
+                if (typeof id !== 'string') return daemon.invokeAction(id.localId, value, { surface: 'plugin', requesterAccount: { accountId } });
+                if (id !== 'artifact.create' || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error(String(id));
+                const artifactId = typeof value.artifactId === 'string' ? value.artifactId : 'copy';
+                const upload = typeof value.uploadHandle === 'string'
+                    ? options?.artifactBinaryTransfer?.consume?.({ artifactId, uploadHandle: value.uploadHandle }) : undefined;
+                const media = upload && decodeDesignPackageV1(upload.bytes);
+                const snapshot = media?.snapshot ?? value.body;
+                if (typeof snapshot !== 'string') throw new Error('Expected the saved copy body.');
+                const revision = { headerVersion: 1, bodyVersion: 1 };
+                copies.set(artifactId, { artifactId, revision, title: 'Pricing', work: DesignWorkV1Schema.parse(JSON.parse(snapshot)), media });
+                return { artifactId, revision };
+            } } as PluginAccountActionContext['services']['actions'],
+            storage: { account: { kv: { async get() { return null; } } } } as PluginAccountActionContext['services']['storage'],
+        } });
+        onTestFinished(() => account.dispose());
+        const invoke = (id: string, value: JsonValue) => account.invokeAction(
+            id, value, { surface: 'ui', accountScope: { serverId: 'home', accountId } },
+        );
+        const opened = await readRepoDesignEditor(invoke, ref, lifetime.signal);
+        const read = async () => DesignRepoWorkReadResultSchema.parse(
+            await invoke(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }),
+        );
+        return { ref, opened, read, invoke, editFrameFile, frameId, siblingId, copies };
+    }
+
+    const checkoutPictures = [
+        Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aezQAAAAASUVORK5CYII='), char => char.charCodeAt(0)),
+        Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg=='), char => char.charCodeAt(0)),
+    ];
+
+    it('retries the checkout read after New page and then saves the waiting sibling edit', async () => {
+        const { DesignRepoPagesResultSchema, DesignRepoWorkReadResultSchema } = await import('../actions/designRepoContracts.js');
+        const image = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const { opened, read, invoke, editFrameFile, frameId, siblingId } = await checkoutStudioFixture(image);
+        expect(opened.media?.assets.has(image.assetId) ?? false).toBe(false);
+        const tree = importDesignHtml('<img alt="Collaborator picture">');
+        const picture = tree.nodes[tree.roots[0]!]!;
+        if (picture.kind !== 'element') throw new Error('Expected a picture layer.');
+        picture.assetId = image.assetId;
+        const reading = Promise.withResolvers<void>();
+        const failRead = Promise.withResolvers<void>();
+        onTestFinished(() => failRead.resolve());
+        const pageWrites: unknown[] = [];
+        const siblingWrites: unknown[] = [];
+        const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
+        const refusal = new PluginError({ code: 'network_error', message: 'Checkout read failed.' });
+        let sceneReads = 0;
+        let pageBasis: typeof opened.repoSaveBasis | undefined;
+        let recoveryBasis: typeof opened.repoSaveBasis | undefined;
+        const studio = await mountBlank({ opened, onStatus, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.pages) {
+                pageWrites.push(value);
+                const result = await invoke(id, value);
+                pageBasis = DesignRepoPagesResultSchema.parse(result).repoSaveBasis;
+                return result;
+            }
+            if (id === DESIGN_ACTION_IDS.read && pageBasis) {
+                if (++sceneReads === 1) {
+                    reading.resolve();
+                    await failRead.promise;
+                    throw refusal;
+                }
+                const result = await invoke(id, value);
+                recoveryBasis = DesignRepoWorkReadResultSchema.parse(result).repoSaveBasis;
+                return result;
+            }
+            if (id === DESIGN_ACTION_IDS.edit) siblingWrites.push(value);
+            return invoke(id, value);
+        } });
+        // A collaborator bound an existing checkout asset by editing just the frame file.
+        await editFrameFile(frameId, tree);
+        await act(async () => studio.button('New page').click());
+        await vi.waitFor(() => expect(pageBasis).toBeDefined());
+        await reading.promise;
+        const sibling = [...studio.host.querySelectorAll(`[data-dce-placement^="${siblingId}:"]`)]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>('h1[data-sc-layer]')).find(Boolean)!;
+        expect(sibling).toBeDefined();
+        await act(async () => {
+            sibling.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(sibling.getAttribute('contenteditable')).toBe('plaintext-only');
+            sibling.textContent = 'Waiting sibling edit';
+            sibling.dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(siblingWrites).toHaveLength(0);
+        await act(async () => failRead.resolve());
+        await studio.settle();
+        expect(siblingWrites).toHaveLength(0);
+        const retry = onStatus.mock.lastCall?.[1];
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+
+        expect(pageWrites).toHaveLength(1);
+        expect(sceneReads).toBe(2);
+        expect(siblingWrites).toEqual([expect.objectContaining({ frameId: siblingId, repoSaveBasis: recoveryBasis })]);
+        expect(recoveryBasis).toMatchObject(pageBasis!);
+        const saved = await read();
+        expect(saved.work.roots).toHaveLength(opened.work.roots.length + 1);
+        expect(Object.values(saved.work.frames[siblingId]!.layerTree.nodes)).toContainEqual(
+            expect.objectContaining({ kind: 'text', text: 'Waiting sibling edit' }),
+        );
+        expect(Object.values(saved.work.frames[frameId]!.layerTree.nodes)).toContainEqual(
+            expect.objectContaining({ tag: 'img', assetId: image.assetId }),
+        );
+        expect(saved.media?.assets).toContainEqual(expect.objectContaining({ assetId: image.assetId }));
+    });
+
     it.each(['page', 'viewport'] as const)('draws a checkout picture first seen in a %s receipt', async mutation => {
         const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
         const work = createPricingWork();
