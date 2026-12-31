@@ -765,6 +765,7 @@ describe('Discussion quote admission and storage inventory batching SQL cost & p
                         discussionId,
                         ownerAccountId: owner.id,
                         storageMode: 'plain',
+                        viewerAccountMode: 'plain',
                         access: { level: 'view', ownerAccountId: owner.id, encryptionMode: 'plain' },
                         keyReadiness: true,
                         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
