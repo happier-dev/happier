@@ -1234,6 +1234,7 @@ export type WorkflowsActionResultById = {
             at?: string | undefined;
             origin?: undefined | ActionDtoShape_ca61539e30025c1d | ActionDtoShape_b6248636b6f618bc;
             ownerAccountId?: string | undefined;
+            workspaceRefId?: string | undefined;
             memberResults?: undefined | {
                 at: string;
                 workflowRef: string;

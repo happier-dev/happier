@@ -3,7 +3,7 @@
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_1bfb493795982cef, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_37e6a595f412a355, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_5612721319e5dde7, ActionDtoShape_6312a54c986300c3, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_7d917989e67547d1, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_9460ef8b4ec81f44, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_a72513205e583987, ActionDtoShape_c5f96bee3698cc1d, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_da872101393cd06a, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_f34f01cf94ab096f, ActionDtoShape_f75945dfd74794eb } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_37e6a595f412a355, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_5612721319e5dde7, ActionDtoShape_6312a54c986300c3, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_7d917989e67547d1, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_9460ef8b4ec81f44, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_a72513205e583987, ActionDtoShape_b5954bf6dc3f1170, ActionDtoShape_c5f96bee3698cc1d, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_da872101393cd06a, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_f34f01cf94ab096f, ActionDtoShape_f75945dfd74794eb } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type SessionTranscriptsActionInputById = {
@@ -92,7 +92,7 @@ export type SessionTranscriptsActionInputById = {
 export type SessionTranscriptsActionResultById = {
     readonly "session.input.result.get": {
         ok: false;
-        code: 'attachment_unavailable' | 'cancelled' | 'encryption_material_unavailable' | 'invalid_local_id' | 'model_not_granted' | 'permission_mode_not_granted' | 'result_read_failed' | 'session_access_forbidden' | 'session_id_ambiguous' | 'session_input_archived' | 'session_input_cancelled' | 'session_input_encryption_mode_mismatch' | 'session_input_idempotency_conflict' | 'session_input_invalid' | 'session_input_machine_binding_unavailable' | 'session_input_muted' | 'session_input_permission_ceiling_rejected' | 'session_input_recovery_stale' | 'session_input_source_authority_mismatch' | 'session_input_storage_unavailable' | 'session_input_target_unavailable' | 'session_input_target_update_required' | 'session_input_unauthorized' | 'session_input_untrusted_assertion' | 'session_input_workflow_return_not_accepted' | 'session_lookup_timeout' | 'session_model_transition_apply_failed' | 'session_not_found' | 'session_team_credential_binding_rejected' | 'team_credential_binding_not_current' | 'unsupported';
+        code: 'attachment_unavailable' | 'cancelled' | 'encryption_material_unavailable' | 'invalid_local_id' | 'model_not_granted' | 'permission_mode_not_granted' | 'result_read_failed' | 'session_access_forbidden' | 'session_id_ambiguous' | 'session_input_archived' | 'session_input_cancelled' | 'session_input_encryption_mode_mismatch' | 'session_input_idempotency_conflict' | 'session_input_invalid' | 'session_input_machine_binding_unavailable' | 'session_input_muted' | 'session_input_permission_ceiling_rejected' | 'session_input_recovery_stale' | 'session_input_run_handover_not_accepted' | 'session_input_source_authority_mismatch' | 'session_input_storage_unavailable' | 'session_input_target_unavailable' | 'session_input_target_update_required' | 'session_input_unauthorized' | 'session_input_untrusted_assertion' | 'session_input_workflow_return_not_accepted' | 'session_lookup_timeout' | 'session_model_transition_apply_failed' | 'session_not_found' | 'session_team_credential_binding_rejected' | 'team_credential_binding_not_current' | 'unsupported';
         candidates?: string[] | undefined;
         failureCause?: ActionFailureCauseV1 | undefined;
     } | {
@@ -212,7 +212,7 @@ export type SessionTranscriptsActionResultById = {
             followDeliveryProjection?: ActionDtoShape_cbfa97b8aa3d1361;
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;
             accountActor?: ActionDtoShape_9460ef8b4ec81f44;
-            inputAdmissionReceipt?: ActionDtoShape_1bfb493795982cef;
+            inputAdmissionReceipt?: ActionDtoShape_b5954bf6dc3f1170;
             localId?: null | string | undefined;
             sidechainId?: null | string | undefined;
             messageRole?: 'agent' | 'event' | 'unknown' | 'user' | null | undefined;
@@ -242,7 +242,7 @@ export type SessionTranscriptsActionResultById = {
             followDeliveryProjection?: ActionDtoShape_cbfa97b8aa3d1361;
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;
             accountActor?: ActionDtoShape_9460ef8b4ec81f44;
-            inputAdmissionReceipt?: ActionDtoShape_1bfb493795982cef;
+            inputAdmissionReceipt?: ActionDtoShape_b5954bf6dc3f1170;
             localId?: null | string | undefined;
             sidechainId?: null | string | undefined;
             messageRole?: 'agent' | 'event' | 'unknown' | 'user' | null | undefined;
