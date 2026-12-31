@@ -337,6 +337,15 @@ export function readDiscussionQuotedAnswer(
     remark: remark.length > 0 ? { ...content, parts: remark } : null };
 }
 
+/**
+ * An Agent that answered before writes a link and, on the line under it, whether anything is newer. On one line
+ * those are two sentences, so the first one ends as the second does.
+ */
+export function endDiscussionPointerSentence(text: string): string {
+  return text.replace(/^(\s*\[[^\]\n]+\]\(\/discussions\/[^)\s]+\?messageId=[^)\s]+\))[^\S\n]*\n\s*(?=\S)/u,
+    text.trimEnd().endsWith('。') ? '$1。' : '$1. ');
+}
+
 /** Readable message content as one preview line; unknown mentions never expose raw ids. */
 export function readDiscussionMessagePreview(
   content: DiscussionOpenedMessageV1['content'],
@@ -345,7 +354,7 @@ export function readDiscussionMessagePreview(
   if (!content) return null;
   const { inline, parts, readableText } = projectDiscussionMessageReferences(content, labels, 'preview');
   const text = stripMarkdown(inline.size === 0
-    ? readableText
+    ? endDiscussionPointerSentence(readableText)
     : parts.map(part => typeof part === 'string' ? part : { literal: part.marker }));
   if (isDiscussionDocEditProposalContentV1(content)) {
     const title = t('artifacts.browser.proposal.title');

@@ -1226,7 +1226,7 @@ describe('DiscussionDetailsView selection', () => {
       expect(screen.findByTestId('discussion-earlier-answer-a2-quote')).not.toBeNull();
       expect(screen.findByTestId('discussion-earlier-answer-a2-look-again')).toBeNull();
       // What was asked again quotes that answer by its words, never by its link.
-      expect(screen.findByTestId('discussion-reply-quote-again.text')?.props.children).toMatch(/^I answered that before\s+Nothing newer has come in since then\.$/u);
+      expect(screen.findByTestId('discussion-reply-quote-again.text')?.props.children).toBe('I answered that before. Nothing newer has come in since then.');
       expect(screen.findByTestId('discussion-earlier-answer-a3-look-again')).not.toBeNull();
     } finally {
       thread.messages = original;

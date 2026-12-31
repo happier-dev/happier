@@ -25,6 +25,17 @@ describe('readDiscussionMessagePreview', () => {
             .toBe('Release checklist Review status and check Release notes with @Reviewer release_ready = true');
     });
 
+    it.each([
+        ['Nothing newer has come in since then.', 'I answered that before. Nothing newer has come in since then.'],
+        ['此后没有新内容。', 'I answered that before。此后没有新内容。'],
+        ['', 'I answered that before'],
+    ])('reads an answer given before and what is newer (%s) as sentences', (newer, preview) => {
+        const content = DiscussionMessageContentV1Schema.parse({ v: 1, parts: [
+            { t: 'text', text: `[I answered that before](/discussions/discussion-a?messageId=q1)\n\n${newer}` },
+        ] });
+        expect(readDiscussionMessagePreview(content)).toBe(preview);
+    });
+
     it('keeps reference markers literal while formatting authored Markdown around them', () => {
         const id = '762847e4-14cb-45c2-9e3a-06db902a417a';
         const content = DiscussionMessageContentV1Schema.parse({ v: 1, parts: [

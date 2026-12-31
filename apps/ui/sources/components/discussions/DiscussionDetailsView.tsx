@@ -12,7 +12,7 @@ import * as React from 'react';
 import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
-import { discussionMessageReferencesRun, projectDiscussionMessageReferences } from './discussionTimelineProjection';
+import { endDiscussionPointerSentence, discussionMessageReferencesRun, projectDiscussionMessageReferences } from './discussionTimelineProjection';
 import { projectDiscussionMessageLabels, EMPTY_DISCUSSION_MESSAGE_LABELS, type DiscussionMessageLabelProjection } from './discussionTimelineProjection';
 import { prepareDiscussionContentForPassage, readDiscussionContentPassage } from './discussionComposerDocument';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -2875,7 +2875,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                         : message.replyTarget?.kind === 'message' ? <ReplyQuote testID={`discussion-reply-quote-${message.id}`} kind="message"
                             source={props.parentMessage?.content
                                 ? { state: 'available', label: props.parentAuthorLabel ?? t('session.collaboration.discussion.quote.message'),
-                                    text: stripMarkdown(textOf(props.parentMessage, props.resolveAccountLabel, props.resolveSessionLabel)),
+                                    text: stripMarkdown(endDiscussionPointerSentence(textOf(props.parentMessage, props.resolveAccountLabel, props.resolveSessionLabel))),
                                     onPress: () => props.onOpenMessage(props.parentMessage!.id) }
                                 : { state: 'unavailable', label: t('session.collaboration.discussion.quote.message'),
                                     reason: t('session.collaboration.discussion.quote.unavailable') }} />

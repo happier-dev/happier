@@ -1146,6 +1146,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const id = `discussion-details-method-${row.definitionId}`;
         await waitForHomeGovernance(() => expect(screen.findByTestId(id)).not.toBeNull());
         expect(screen.getTextContent()).toContain('Two opinions');
+        expect(screen.getTextContent()).toContain('workflows.triggers.summary.manual');
         await screen.pressByTestIdAsync(`discussion-details-method-menu-${row.definitionId}`);
         // Without a trigger there is nothing to turn off.
         expect(screen.findByTestId('toggle')).toBeNull();
@@ -1158,6 +1159,73 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         await screen.update(details(true));
         expect(screen.findByTestId(id)).toBeNull();
         expect((await getWorkflowDefinition({ definitionId: row.definitionId })).metadata?.title).toBe('Two opinions');
+    });
+
+    it('says in Details how each linked method starts, and asks the Home no more for several than for one', async () => {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { DiscussionWorkGroups } = await import('@/components/discussions/DiscussionWorkGroups');
+        const { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary } =
+            await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const discussionId = await answerCaptureDiscussion();
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('missing_account_scope');
+        const save = (title: string, linkedTo: string) => createWorkflowDefinition({ definition: savedDefinition().definition, metadata: {
+            title, captureProvenance: { discussion: { serverId, discussionId: linkedTo }, messages: [] } } });
+        const automation = createWorkflowAutomationHttpBoundary();
+        for (const route of ['POST /v3/automations/query', 'GET /v3/automations']) home.answer(serverId, route, { select: async (_input, request) => {
+            const response = await automation.handle(new URL(request.url), request.init);
+            if (!response) throw new Error('unexpected_automation_request');
+            return { status: response.status, body: await response.json() };
+        } });
+        const schedule = (n: number, workflowDefinitionId: string, change: object) => {
+            const id = `00000000-0000-4000-8000-0000000004${n}0`, triggerId = `00000000-0000-4000-8000-0000000004${n}1`;
+            const row = createWorkflowAutomationDetailFixture({ id, revision: 1, triggerId, workflowDefinitionId });
+            const recipe = row.executionRecipe;
+            if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain saved recipe');
+            automation.rows.set(id, { ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: {
+                ...AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v),
+                workflowTarget: { workflowDefinitionId, owner: { kind: 'account', accountId: 'account-a' } },
+            } } }, ...change } as typeof row);
+            return triggerId;
+        };
+        const work = { tasks: [], status: 'ready', workflowRuns: [], managedRuns: { runs: [] } } as unknown as React.ComponentProps<typeof DiscussionWorkGroups>['work'];
+        const open = async (id: string) => {
+            const before = home.requests.length;
+            const screen = await renderScreen(<DiscussionWorkGroups serverId={serverId} discussionId={id} accountLifetime={accountLifetime}
+                open work={work} messages={[]} resolveTaskSource={() => null} onOpenTaskSource={() => {}} onOpenMessage={() => {}} />);
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+            return { screen, requests: home.requests.slice(before).map(({ method, path }) => `${method} ${path.split('?')[0]}`) };
+        };
+        const elsewhere = await save('Payroll check', 'somebody-elses-discussion');
+        const none = await open(discussionId);
+        expect(none.screen.getTextContent()).not.toContain('Payroll check');
+        await none.screen.unmount();
+
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const changed = () => act(async () => { publishHomeAccountChange(serverId, undefined, { changeKinds: ['artifact', 'automation'] }); });
+        const daily = await save('Daily summary', discussionId);
+        schedule(1, daily.definitionId, {});
+        await changed();
+        const one = await open(discussionId);
+        await waitForHomeGovernance(() => expect(one.screen.findByTestId(`discussion-details-method-${daily.definitionId}`)).not.toBeNull());
+        await one.screen.unmount();
+
+        const manual = await save('Launch checklist', discussionId);
+        const held = await save('Monthly report', discussionId);
+        const timer = schedule(2, held.definitionId, {});
+        automation.rows.set('00000000-0000-4000-8000-000000000420', { ...automation.rows.get('00000000-0000-4000-8000-000000000420')!,
+            scheduleHolds: [{ triggerId: timer, reason: 'machine_access_ended' }] } as never);
+        schedule(3, elsewhere.definitionId, {});
+        await changed();
+        const several = await open(discussionId);
+        const lineOf = (id: string) => several.screen.findByTestId(`discussion-details-method-${id}`)?.props;
+        await waitForHomeGovernance(() => expect(several.screen.getTextContent()).toContain('workflows.triggers.row.heldByEndedAccessShort'));
+        const text = several.screen.getTextContent();
+        expect(lineOf(manual.definitionId)).toBeTruthy();
+        expect(text).toContain('workflows.triggers.summary.manual');
+        expect(text).toMatch(/workflows\.triggers\.row\.heldByEndedAccessShort\s·\sworkflows\.triggers\.summary\.everyHours\(count=24\)/u);
+        expect(text).not.toContain('Payroll check');
+        expect(several.requests.length).toBeLessThanOrEqual(one.requests.length);
     });
 
     it('opens and unlinks the Discussion Workflow through sealed Artifact metadata', async () => {

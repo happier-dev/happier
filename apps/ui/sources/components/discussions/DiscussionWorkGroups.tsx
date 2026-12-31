@@ -22,6 +22,8 @@ import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
 import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { readNextScheduledRunRefreshAtMs } from '@/components/workflows/triggers/formatTriggerSummary';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -111,7 +113,9 @@ function SavedMethodRow({ method, icon, onOpen }: Readonly<{
     icon: React.ReactElement;
     onOpen: () => void;
 }>) {
-    const { toggle, unlink, title } = method;
+    const { toggle, unlink, title, nextRunAt } = method;
+    const readNextRefresh = React.useCallback((nowMs: number) => readNextScheduledRunRefreshAtMs(nextRunAt, nowMs), [nextRunAt]);
+    const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, nextRunAt !== null);
     const [unlinking, setUnlinking] = React.useState(false);
     const actions: ItemAction[] = [
         ...(toggle ? [{ id: 'toggle', title: t(toggle.labelKey), icon: toggle.off ? 'play' as const : 'pause' as const,
@@ -123,7 +127,7 @@ function SavedMethodRow({ method, icon, onOpen }: Readonly<{
         } }] : []),
     ];
     return <Item testID={`discussion-details-method-${method.definitionId}`} title={title} titleLines={2}
-        subtitle={toggle?.off ? t('workflows.destination.off') : t('workflows.start.workflow')} icon={icon}
+        subtitle={method.describe(nowMs)} subtitleLines={2} icon={icon}
         onPress={onOpen} showChevron={false}
         {...(actions.length > 0 ? { rightElementOutsidePressable: true, rightElement: <ItemRowActions title={title} actions={actions} overflowOnly
             overflowTriggerTestID={`discussion-details-method-menu-${method.definitionId}`}
