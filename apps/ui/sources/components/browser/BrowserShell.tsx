@@ -486,7 +486,6 @@ export function BrowserShell(props: Readonly<{
     const activeViewNavigationKey = activeView
         ? `${activeView.viewId}:${activeView.navigationGeneration}`
         : '';
-    const toolbar = selectBrowserToolbarModel(activeView, props.interactionEnabled !== false);
     const activeSession = props.state.sessionsById[props.browserSessionId] ?? null;
     const launchpadRows = props.launchpadRows ?? EMPTY_LAUNCHPAD_ROWS;
     const plugins = useBrowserPluginActions({
@@ -507,6 +506,9 @@ export function BrowserShell(props: Readonly<{
     });
     const showLaunchpad = !activeView;
     const streamedChrome = useBrowserStreamedChrome(props.streamedBrowserRuntime ?? null);
+    const reopenPage = activeView ? streamedChrome?.onReopen : undefined;
+    const refreshDiscovery = streamedChrome?.onRetry;
+    const toolbar = selectBrowserToolbarModel(activeView, props.interactionEnabled !== false, Boolean(reopenPage));
     const pageIdentity = activeView ? JSON.stringify([activeView.browserSessionId, activeViewNavigationKey]) : null;
     const [guestHover, setGuestHover] = React.useState<{ pageIdentity: string | null; destination: string } | null>(null);
     const onGuestHover = React.useCallback((destination: string | null) => {
@@ -559,16 +561,22 @@ export function BrowserShell(props: Readonly<{
         activeView,
         bridge: browserDiagnostics?.bridge ?? props.browserAutomation?.engineBridge ?? props.navigationBridge,
     });
+    const pageEditorRef = React.useRef<PageEditorHandle>(null);
+    const retryEditorPage = React.useCallback((refresh: () => void) => pageEditorRef.current?.reopenPage(refresh), []);
     const urlFieldRef = React.useRef<BrowserUrlFieldHandle | null>(null);
     const dispatchViewCommand = React.useCallback((kind: 'goBack' | 'goForward' | 'reload' | 'stop' | 'closeView') => {
         if (!activeView) return;
+        if (kind === 'reload' && reopenPage) {
+            void ((refreshDiscovery && retryEditorPage(refreshDiscovery)) ?? reopenPage());
+            return;
+        }
         return onCommand({
             kind,
             commandId: createCommandId(kind, activeView.viewId),
             browserSessionId: activeView.browserSessionId,
             viewId: activeView.viewId,
         });
-    }, [activeView?.browserSessionId, activeView?.viewId, onCommand]);
+    }, [activeView?.browserSessionId, activeView?.viewId, onCommand, refreshDiscovery, reopenPage, retryEditorPage]);
 
     const dispatchNavigate = React.useCallback((url: string) => {
         if (!activeView) {
@@ -584,6 +592,10 @@ export function BrowserShell(props: Readonly<{
             onNavigateInPlace(target, { platform: props.platform });
             return;
         }
+        if (reopenPage) {
+            void reopenPage(url);
+            return;
+        }
         onCommand({
             kind: 'navigate',
             commandId: createCommandId('navigate', activeView.viewId),
@@ -591,7 +603,7 @@ export function BrowserShell(props: Readonly<{
             viewId: activeView.viewId,
             url,
         });
-    }, [activeView, onCommand, props]);
+    }, [activeView, onCommand, props, reopenPage]);
 
     const desktopNativeDevtoolsAvailable = Boolean(props.onOpenDevtools)
         && canOpenDesktopBrowserDevtools(activeView, props.desktopWebViewAvailability);
@@ -619,9 +631,6 @@ export function BrowserShell(props: Readonly<{
 
     // Changing a page is another way to use the Browser, like marking it up: only one of the two is on.
     const [pageEditorSlot] = React.useState(createPageEditorSlot);
-    const pageEditorRef = React.useRef<PageEditorHandle>(null);
-    const retryEditorPage = React.useCallback((refresh: () => void) =>
-        pageEditorRef.current?.reopenPage(refresh) ?? refresh(), []);
     const [pageEditorMode, setPageEditorMode] = React.useState<PageEditorMode | null>(null);
     // While the person only looks at a change, the page stays the ordinary page under their pointer.
     const editingPage = pageEditorMode !== null, workingOnPage = editingPage && pageEditorMode !== 'look';
@@ -722,9 +731,10 @@ export function BrowserShell(props: Readonly<{
         const dispatch = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
         return dispatch.success && dispatch.data.status === 'dispatched';
     }, [dispatchViewCommand]);
-    useMountedDetailsTabCloser(activeView ? closeView : null);
-    // The host removes the tab on the view-closed receipt, or when the Machine never answers. An empty launchpad can close directly.
-    const closePage = activeView ? closeView : props.onCloseTab ?? closeView;
+    // Discovery can confirm that only the tab's presentation remains. Details can close it directly.
+    const hasPageToClose = activeView && !streamedChrome?.closedAfterRestart && !streamedChrome?.missingView;
+    useMountedDetailsTabCloser(hasPageToClose ? closeView : null);
+    const closePage = hasPageToClose ? closeView : props.onCloseTab ?? closeView;
     // A Session viewer docked here floats again from the page menu (the Computer pane's same entry).
     const inViewer = useSessionViewerBodyPresentation() === 'viewer';
     // N4: under a pane header (the Session side pane) the page's tools fold into that header's one ⋯,
@@ -793,10 +803,10 @@ export function BrowserShell(props: Readonly<{
     const pageHeldByAgent = agentDrivesPage || Boolean(activeView && isDaemonAuthoritativeBrowserView(activeView)
         && activeView.automationController?.interruptionSettling === true);
     const onAddressEdit = React.useCallback(() => {
-        if (!toolbar.canNavigate || !agentDrivesPage || !activeView?.automationController) return;
+        if (reopenPage || !toolbar.canNavigate || !agentDrivesPage || !activeView?.automationController) return;
         const { browserSessionId, viewId } = activeView;
         onCommand({ kind: 'takeControl', commandId: createCommandId('takeControl', viewId), browserSessionId, viewId });
-    }, [activeView, agentDrivesPage, onCommand, toolbar.canNavigate]);
+    }, [activeView, agentDrivesPage, onCommand, reopenPage, toolbar.canNavigate]);
     // The page tools act on the page in view. The launchpad has no page, so they are not offered there
     // (a disabled pair could only say the target cannot be opened, which is not what the launchpad is).
     const browserContextPresent = Boolean(props.browserContext) && Boolean(activeView) && !pageHeldByAgent;

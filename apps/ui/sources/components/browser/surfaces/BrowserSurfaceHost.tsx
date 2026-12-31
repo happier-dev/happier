@@ -516,8 +516,11 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         const closedViews: Array<Readonly<{ view: Readonly<{ browserSessionId: string; viewId: string }>; closeTab: boolean }>> = [];
         const browserState = events.reduce((state, event) => {
             const next = applyBrowserControlEvent(state, event);
-            if (event.kind === 'viewClosed' && state.viewsById[event.viewId] && !next.viewsById[event.viewId]) {
-                closedViews.push({ view: state.viewsById[event.viewId]!, closeTab: event.reasonCode !== 'daemon_restarted' });
+            if (event.kind === 'viewClosed' && state.viewsById[event.viewId]) {
+                const restarted = event.reasonCode === 'daemon_restarted';
+                if (restarted || !next.viewsById[event.viewId]) {
+                    closedViews.push({ view: state.viewsById[event.viewId]!, closeTab: !restarted });
+                }
             }
             return next;
         }, current.browserState);
@@ -1230,6 +1233,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         // rehydrate from the daemon rather than keep a baseline for the discarded state.
         <BrowserStreamedSurfaceRuntimeHost key={props.surfaceKey} input={{
             view: focusedView ?? null,
+            profileId: activeProfileId,
             browserSessionId: discoveryBrowserSessionId,
             enabled: policy.browserEnabled && policy.viewTargetsEnabled && visible && hostActivelyViewed,
             machineId: props.pluginBrowserActionContext?.machineId,

@@ -63,7 +63,11 @@ export function selectActiveBrowserView(
     return null;
 }
 
-export function selectBrowserToolbarModel(view: BrowserControlViewState | null, interactionEnabled = true): BrowserToolbarModel {
+export function selectBrowserToolbarModel(
+    view: BrowserControlViewState | null,
+    interactionEnabled = true,
+    canReopen = false,
+): BrowserToolbarModel {
     if (!view) {
         return {
             canNavigate: false,
@@ -85,13 +89,14 @@ export function selectBrowserToolbarModel(view: BrowserControlViewState | null, 
     const historyUnavailableReason = !back.available && back.reasonCode === 'page_history_uncontrollable'
         ? back.reasonCode
         : null;
+    const isLoading = view.loadingState === 'loading' && !canReopen;
     return {
         canNavigate: interactionEnabled && navigation.canNavigate && !ended,
-        canGoBack: interactionEnabled && navigation.canGoBack && view.canGoBack && !ended,
-        canGoForward: interactionEnabled && navigation.canGoForward && view.canGoForward && !ended,
+        canGoBack: interactionEnabled && navigation.canGoBack && view.canGoBack && !ended && !canReopen,
+        canGoForward: interactionEnabled && navigation.canGoForward && view.canGoForward && !ended && !canReopen,
         canReload: interactionEnabled && navigation.canReload,
-        canStop: interactionEnabled && navigation.canStop && view.loadingState === 'loading',
-        isLoading: view.loadingState === 'loading',
+        canStop: interactionEnabled && navigation.canStop && isLoading,
+        isLoading,
         showBackForward: navigation.canGoBack || navigation.canGoForward || historyUnavailableReason !== null,
         showReloadStop: navigation.canReload || navigation.canStop,
         historyUnavailableReason,

@@ -3090,7 +3090,9 @@ describe('BrowserSurfaceHost', () => {
             const control = readRegisteredBrowserRuntimeControlAdapter('session_1', 'agent-view');
             await act(async () => control?.applyDaemonEvents?.([closed]));
             expect(onCloseTab).not.toHaveBeenCalled();
-            expect(screen.findByType(BrowserShell).props.state.viewsById['agent-view']).toBeUndefined();
+            expect(screen.findByType(BrowserShell).props.state.viewsById['agent-view']).toMatchObject({
+                viewId: 'agent-view', lastError: 'daemon_restarted',
+            });
             await screen.unmount();
             const reentered = await renderScreen(host(false));
             try {

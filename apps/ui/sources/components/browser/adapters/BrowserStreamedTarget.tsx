@@ -104,7 +104,7 @@ export type BrowserStreamedSurfaceRuntime = Readonly<{
     /** Where the browser runs, for honest copy ("It runs on MacBook Pro"). */
     machineName: string | null;
     closedAfterRestart?: Extract<import('@happier-dev/protocol/browser/control/v1').BrowserCommandV1, { kind: 'openView' }>;
-    onReopen?: () => Promise<void>;
+    onReopen?: (address?: string) => Promise<void>;
     /** The player's state for this view's stream, or null when no stream could be opened. */
     playerState: (LiveStreamPlayerDisplayState & Readonly<{ avccChunks?: readonly Uint8Array[] }>) | null;
     /** The view's source is known and the stream is opening (no frame yet). */
@@ -573,7 +573,8 @@ export function BrowserStreamedTarget(props: Readonly<{
         );
     }
     if (surfaceState === 'unavailable' || !playerState) {
-        const onRetry = props.runtime?.onRetry;
+        const onReopen = props.runtime?.onReopen;
+        const onRetry = onReopen ? () => onReopen() : props.runtime?.onRetry;
         const fallback = props.runtime?.terminal ? t('browserPresence.stream.endedBody')
             : props.agentless ? t('browserPresence.stream.unavailableBodyAgentless')
             : t('browserPresence.stream.unavailableBody', { agent: props.agentName });

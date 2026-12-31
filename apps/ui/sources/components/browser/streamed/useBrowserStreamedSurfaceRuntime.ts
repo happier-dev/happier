@@ -2,6 +2,7 @@ import * as React from 'react';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { randomUUID } from '@/platform/randomUUID';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { t } from '@/text';
 import { createRemoteViewerClipboardShortcut } from '@/components/stream/remoteViewerClipboard';
@@ -24,10 +25,11 @@ const sharedUtf8Decoder = new TextDecoder();
 import { useSimulatorRelayIngestion, type SimulatorRelayTransport } from '@/components/devices/simulator/relay/useSimulatorRelayIngestion';
 import { VIEWER_UNREACHABLE_STATE, useMachineLiveStreamRelaySocket } from '@/components/stream/useMachineLiveStreamRelaySocket';
 import { useMachineLiveStreamId } from '@/components/stream/useMachineLiveStreamId';
-import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
+import { isDaemonAuthoritativeBrowserView, isManagedBrowserView } from '@/sync/domains/browser/control/commands';
 import { dispatchBrowserDaemonControlCommandViaMachineRpc, listBrowserDaemonViewsViaMachineRpc, watchBrowserDaemonViewsViaMachineRpc, type BrowserDaemonControlDispatchClientResult } from '@/sync/domains/browser/control/machineRpc';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { readChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
+import { resolveBrowserViewPageTarget, resolveExternalUrlTargetFromInput } from '@/sync/domains/browser/shell/address';
 import { resolveBrowserDaemonStreamTarget } from '@/sync/domains/browser/store';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { readBrowserSandboxInstallOutcome, type BrowserOpenFirstUse } from '@/sync/domains/browser/firstUse/browserFirstUse';
@@ -68,7 +70,7 @@ export function BrowserStreamedSurfaceRuntimeHost(props: Readonly<{
 type Discovery =
     | Readonly<{ status: 'idle' }>
     | Readonly<{ status: 'discovering' }>
-    | Readonly<{ status: 'ready'; views: readonly BrowserDaemonViewV1[]; closedAfterRestart?: BrowserDaemonViewV1['closedAfterRestart']; machineId: string; scope: string;
+    | Readonly<{ status: 'ready'; views: readonly BrowserDaemonViewV1[]; machineId: string; scope: string;
         failure?: Extract<BrowserDaemonControlDispatchClientResult, { ok: false }> }>
     | Readonly<{ status: 'failed'; result: Extract<BrowserDaemonControlDispatchClientResult, { ok: false }> }>;
 
@@ -85,6 +87,7 @@ type Discovery =
 export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     view: BrowserControlViewState | null;
     browserSessionId?: string | null;
+    profileId?: string;
     refreshKey?: string;
     enabled?: boolean;
     machineId?: string | null;
@@ -137,7 +140,6 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         for (const event of reconciled.events) onBrowserEventRef.current?.(event);
         if (reconciled.views !== previous) input.onDiscoveredViews?.(reconciled.views);
         setDiscovery(previous => retainShallow(previous, { status: 'ready', machineId: requestedMachineId || sourceMachineId || '', scope: discoveryScope,
-            closedAfterRestart: reconciled.views.find(candidate => candidate.closedAfterRestart)?.closedAfterRestart,
             views: reconciled.views }));
     });
 
@@ -386,11 +388,14 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         // The page may be found again unchanged, and an unchanged page never reopens a picture that failed.
         if (pictureFailed) retryPicture();
     }, [pictureFailed, retryPicture]);
-    const closedAfterRestart = discovery.status === 'ready' && discovery.scope === discoveryScope
-        ? discovery.closedAfterRestart : undefined;
+    const discoveredViews = currentDiscovery?.views;
+    const retainedOpen = React.useMemo(() => discoveredViews?.find(candidate => candidate.closedAfterRestart)?.closedAfterRestart,
+        [discoveredViews]);
+    const closedAfterRestart = view ? listedView?.closedAfterRestart : retainedOpen;
+    const reopenMissingView = missingView && isManagedBrowserView(view);
     // The watch knows pages by their id, so it can miss that the page it last told as closed was opened again
     // before it began. The page shown again says so.
-    const closedViewId = closedAfterRestart?.viewId;
+    const closedViewId = retainedOpen?.viewId;
     const previousViewId = React.useRef(viewId);
     React.useEffect(() => {
         const openedAgain = previousViewId.current === null && viewId !== null && viewId === closedViewId;
@@ -399,16 +404,37 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         setDiscovery({ status: 'discovering' });
         setAttempt((current) => current + 1);
     }, [closedViewId, viewId]);
-    const reopen = useEventCallback(async () => {
-        if (!closedAfterRestart || !machineId) return;
+    const reopen = useEventCallback(async (address?: string) => {
+        if ((!closedAfterRestart && !reopenMissingView) || input.interactionEnabled === false
+            || (!requestedMachineId && !sessionRpcSessionId)) return;
+        const target = address === undefined ? closedAfterRestart?.target ?? resolveBrowserViewPageTarget(view)
+            : resolveExternalUrlTargetFromInput(address);
+        const profileId = input.profileId ?? retainedOpen?.profileId;
+        const page = closedAfterRestart ?? (view && {
+            kind: 'openView' as const,
+            browserSessionId: view.browserSessionId,
+            viewId: view.viewId,
+            platform: view.platform,
+            focus: true,
+            ...(profileId ? { profileId } : {}),
+        });
+        if (!target || !page) {
+            if (address === undefined) retry();
+            return;
+        }
+        // A typed address replaces both address hints from the retained open.
+        const destination = { target, engineOverride: 'managed' as const,
+            ...(address === undefined ? {} : { currentUrl: address, currentUrlExpiresAt: undefined }),
+        };
         if (!requestedMachineId) {
             // Somebody the Session is shared with has no Machine to address the Action to; without one it would open the
             // page on their own device. Their command goes through the Session, as every other one does.
             const sent = await dispatchBrowserDaemonControlCommandViaMachineRpc({
-                sessionId: sessionRpcSessionId, serverId, command: { ...closedAfterRestart, commandId: randomUUID() },
+                sessionId: sessionRpcSessionId, serverId, command: { ...page, ...destination, commandId: randomUUID() },
             });
             const code = !sent.ok ? sent.errorCode ?? sent.reason : sent.result.status === 'failed' ? sent.result.error.code : null;
-            if (!code) return retry();
+            if (!code || isActionOutcomeUnknownErrorCodeV1(code)) retry();
+            if (!code) return;
             alertActionFailure({ reason: presentActionExecutionFailure({ ok: false, errorCode: code, error: code }).reason, code });
             return;
         }
@@ -420,9 +446,10 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         };
         const open = async (): Promise<void> => {
             const result = await executeForPresentation('browser.view.open',
-                { ...closedAfterRestart, commandId: randomUUID() }, operation);
+                { ...page, ...destination, commandId: randomUUID() }, operation);
             if (!result) return;
-            if (result.ok) return retry();
+            if (result.ok || isActionOutcomeUnknownErrorCodeV1(result.errorCode)) retry();
+            if (result.ok) return;
             alertActionExecutionFailure(result, result.errorCode === 'sandbox_unavailable' ? {
                 title: t('browserPresence.stream.sandboxNeededTitle'),
                 fallbackMessage: t('browserPresence.chromeEnd.openFailed'),
@@ -455,11 +482,18 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         // Before any view exists the empty Session Browser still explains what keeps the agent's
         // browser from opening: the typed first-use state of its open, or an actionable prerequisite
         // discovery names. Any other discovery failure stays quiet.
-        if (!discoveredView && closedAfterRestart) return { machineName, playerState: null, closedAfterRestart,
-            // Whoever only watches is told the page is closed; opening it is not theirs.
-            ...(interactionEnabled ? { onReopen: reopen } : {}),
-            // A page still on screen says that it ended, with the same way back.
-            ...(view ? { terminal: true, ...(interactionEnabled ? { onRetry: () => { void reopen(); } } : {}) } : {}) };
+        if (!discoveredView && closedAfterRestart && !view) return { machineName, playerState: null, closedAfterRestart,
+            ...(interactionEnabled ? { onReopen: () => reopen() } : {}) };
+        if (view && !discoveredView && (closedAfterRestart || reopenMissingView)) return {
+            machineName,
+            playerState: null,
+            terminal: true,
+            closedAfterRestart,
+            ...(missingView ? { missingView: true } : {}),
+            ...(!closedAfterRestart && view.loadingState === 'failed' && view.lastError ? { diagnosticCode: view.lastError } : {}),
+            // The editor can refresh discovery after restoring its own page and request rules.
+            ...(interactionEnabled ? { onReopen: reopen, onRetry: retry } : {}),
+        };
         if (!view) {
             const prerequisite = unavailableReason === 'managed_package_missing' || unavailableReason === 'session_not_running'
                 ? unavailableReason : undefined;
@@ -487,5 +521,5 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
                     saveDownload, clipboardShortcut, ...(inputStopped ? { hoveredLink: null } : {}) }
                 : null,
         };
-    }, [closedAfterRestart, discoveredView, interactionEnabled, reopen, clipboardShortcut, inputStopped, discoveryStatus, failedDiscovery, firstUse, firstUseFailure, firstUseTargetUrl, machineName, metadata, missingView, playerState, retry, saveDownload, sendControl, sendInput, socket, socketFailure, sourceId, streamId, unavailableReason, view, viewerKey]);
+    }, [closedAfterRestart, discoveredView, interactionEnabled, reopen, reopenMissingView, clipboardShortcut, inputStopped, discoveryStatus, failedDiscovery, firstUse, firstUseFailure, firstUseTargetUrl, machineName, metadata, missingView, playerState, retry, saveDownload, sendControl, sendInput, socket, socketFailure, sourceId, streamId, unavailableReason, view, viewerKey]);
 }

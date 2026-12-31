@@ -291,10 +291,12 @@ function StreamedBrowserView(props: Readonly<{
     const runtime = useBrowserStreamedPicture(props.runtime);
     const { retryEditorPage } = props;
     const onRetry = runtime?.onRetry;
+    const onReopen = runtime?.onReopen;
     const retry = React.useCallback(() => {
-        if (onRetry) return retryEditorPage?.(onRetry);
-    }, [onRetry, retryEditorPage]);
-    return <BrowserStreamedTarget runtime={runtime?.missingView && onRetry && retryEditorPage ? { ...runtime, onRetry: retry } : runtime} agentName={identity.name} agentless={identity.agentless} onPageRectChange={props.onPageRectChange}
+        if (onRetry) return retryEditorPage?.(onRetry) ?? onReopen?.() ?? onRetry();
+    }, [onReopen, onRetry, retryEditorPage]);
+    const editorCanReopen = onRetry && retryEditorPage && (runtime?.missingView || (runtime?.terminal && onReopen));
+    return <BrowserStreamedTarget runtime={editorCanReopen && runtime ? { ...runtime, onRetry: retry, onReopen: undefined } : runtime} agentName={identity.name} agentless={identity.agentless} onPageRectChange={props.onPageRectChange}
         onPagePress={props.onPagePress} takesPage={props.takesPage} onOpenPageHere={props.onOpenPageHere} onClosePage={props.onClosePage} pageHost={props.pageHost}
         humanInControl={props.humanInControl} chromeTabEnd={props.chromeTabEnd} testID={props.testID} />;
 }

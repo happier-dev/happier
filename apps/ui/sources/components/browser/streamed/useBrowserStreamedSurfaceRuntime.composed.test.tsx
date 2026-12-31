@@ -342,9 +342,12 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             await rendered.rerender({ selectedView: view, interactionEnabled: false });
             expect(rendered.getCurrent()).toMatchObject({ closedAfterRestart: command });
             expect(rendered.getCurrent()?.onReopen).toBeUndefined();
+            expect(rendered.getCurrent()?.onRetry).toBeUndefined();
             await rendered.rerender({ selectedView: view });
             expect(rendered.getCurrent()?.input).toBeUndefined();
-            expect(retainedState.viewsById[view.viewId]).toBeUndefined();
+            expect(retainedState.viewsById[view.viewId]).toMatchObject({
+                viewId: view.viewId, lastError: 'daemon_restarted',
+            });
             const activeDaemon = restarted;
             const checkRefusal = !profileId && !asWindow && !openNewView && !renewWhileReopening;
             let refusal: 'browser_limit_reached' | 'sandbox_unavailable' | null = checkRefusal ? 'browser_limit_reached' : null;
@@ -575,8 +578,10 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             await act(async () => { await vi.waitFor(() => expect(lists()).toBeGreaterThan(before)); });
         } finally { await hook.unmount(); }
     });
-    it('keeps Reopen in an open Session Browser tab after Try again retires its page', async () => {
-        const { BrowserLaunchpad } = await import('../launchpad/BrowserLaunchpad');
+    it('keeps the displayed Session Browser page stopped when discovery reports its restart retirement', async () => {
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { closeMountedDetailsTabs, detailsTabNavigationKey, DetailsTabLifetimeScope } =
+            await import('@/components/appShell/panes/details/workspace/detailsTabLifetime');
         const live = daemonView();
         const command = { kind: 'openView', commandId: 'original-open', browserSessionId: view.browserSessionId,
             viewId: view.viewId, platform: 'web', target: view.target, focus: true };
@@ -587,11 +592,14 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         const watch = createDeferred<unknown>();
         boundary.views = [live];
         boundary.watchViews = async () => watch.promise;
-        const screen = await renderScreen(<BrowserSurfaceHost
-            browserSessionId={view.browserSessionId} platform="web"
-            initialBrowserState={applyBrowserControlEvent(createBrowserControlState(), live.events[0])}
-            pluginBrowserActionContext={{ sessionId: 'coding-session', machineId: 'machine_1', serverId }}
-            policy={{ browserEnabled: true, viewTargetsEnabled: true }} />);
+        const screen = await renderScreen(<AppPaneProvider>
+            <DetailsTabLifetimeScope scopeId="browser-session" tabKey="restart-page">
+                <BrowserSurfaceHost browserSessionId={view.browserSessionId} platform="web"
+                    initialBrowserState={applyBrowserControlEvent(createBrowserControlState(), live.events[0])}
+                    pluginBrowserActionContext={{ sessionId: 'coding-session', machineId: 'machine_1', serverId }}
+                    policy={{ browserEnabled: true, viewTargetsEnabled: true }} />
+            </DetailsTabLifetimeScope>
+        </AppPaneProvider>);
         try {
             await flushHookEffects();
             // The old Machine transport ends its watch. Its replacement serves the retained page to the existing tab.
@@ -601,9 +609,88 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             expect(retry).toBeDefined();
             await act(async () => retry.onPress());
             await flushHookEffects();
-            expect(screen.findByType(BrowserLaunchpad).props.agentBrowser).toMatchObject({
-                reasonCode: 'daemon_restarted', onRetry: expect.any(Function),
+            expect(screen.findByType(BrowserShell).props.viewId).toBe(view.viewId);
+            expect(screen.findByType(SurfaceStateCard).props.action?.onPress).toBeTypeOf('function');
+            const finishClose = vi.fn();
+            await act(async () => {
+                await closeMountedDetailsTabs([detailsTabNavigationKey('browser-session', 'restart-page')], finishClose);
             });
+            expect(finishClose).toHaveBeenCalledOnce();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['retry', 'reload', 'address'] as const)('reopens the displayed page through %s when discovery only knows an older page', async (entry) => {
+        const previousUrl = 'http://localhost:5173/previous';
+        const enteredUrl = 'http://localhost:5173/entered';
+        const olderTarget = { kind: 'externalUrl', targetId: 'older', url: 'http://localhost:5173/older' };
+        const live = daemonView();
+        const opened = live.events[0];
+        if (opened?.kind !== 'viewOpened') throw new Error('Expected the daemon opening event');
+        const reopenedSourceId = 'reopened';
+        const capture = { v: 1, sourceId: reopenedSourceId, sourceKind: 'browser', supportedCodecs: ['image.mjpeg'],
+            inputMode: 'shared', sidebands: [], health: { status: 'available' } };
+        const retired = { ...live, viewId: 'older', sourceId: 'restarted:older', target: olderTarget,
+            closedAfterRestart: { kind: 'openView', commandId: 'old-open', browserSessionId: view.browserSessionId,
+                viewId: 'older', platform: 'web', target: olderTarget, focus: true },
+            events: [{ kind: 'viewClosed', eventId: 'restarted:older', browserSessionId: view.browserSessionId,
+                viewId: 'older', occurredAt: 2, reasonCode: 'daemon_restarted' }],
+        };
+        boundary.views = [retired];
+        const sent: { actionId: string; input: unknown }[] = [];
+        boundary.actionDispatch = async (actionId, input) => {
+            sent.push({ actionId, input });
+            const { BrowserOpenViewCommandV1Schema } = await import('@happier-dev/protocol/browser/control/v1');
+            const command = BrowserOpenViewCommandV1Schema.parse(input);
+            boundary.views = [{ ...live, sourceId: reopenedSourceId, captureSource: capture, target: command.target, events: [
+                { ...opened, target: command.target, currentUrl: command.target.kind === 'externalUrl' ? command.target.url : undefined,
+                    eventId: 'reopened-view' },
+            ] }];
+            if (entry === 'retry') throw new TypeError('Open response lost');
+            return { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] };
+        };
+        const actionHome = await network.addHome(home.serverUrl, home.accountId, { serverIdentityId: 'srv_browser_stream' });
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        await restoreServerAccountForTest({ serverUrl: home.serverUrl, serverIdentityId: 'srv_browser_stream',
+            credentials: { token: actionHome.token }, request: network.request });
+        const state = applyBrowserControlEvent(
+            applyBrowserControlEvent(createBrowserControlState(), { ...opened, kind: 'viewOpened', viewId: 'older',
+                target: olderTarget, eventId: 'older-view' }),
+            { ...opened, kind: 'viewOpened', currentUrl: previousUrl });
+        // The tab opened on the displayed page before learning there was another view in the Session.
+        const initialBrowserState = { ...state, viewsById: {
+            [view.viewId]: state.viewsById[view.viewId]!, older: state.viewsById.older!,
+        } };
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+            <BrowserSurfaceHost browserSessionId={view.browserSessionId} platform="web" testID="restart-browser"
+                initialBrowserState={initialBrowserState}
+                pluginBrowserActionContext={{ sessionId: view.browserSessionId, machineId: 'machine_1', serverId }}
+                policy={{ browserEnabled: true, viewTargetsEnabled: true }} />
+        </PluginSurfaceFocusEligibilityProvider>);
+        try {
+            await flushHookEffects();
+            expect(screen.findByType(BrowserShell).props.viewId).toBe(view.viewId);
+            if (entry === 'retry') {
+                const action = screen.findByType(SurfaceStateCard).props.action;
+                await act(async () => { await action.onPress(); });
+            } else if (entry === 'reload') {
+                await screen.pressByTestIdAsync('restart-browser-reload');
+            } else {
+                const address = () => screen.findHostByTestId('restart-browser-address')!;
+                await act(async () => { await invokeTestInstanceHandler(address(), 'onChangeText', enteredUrl); });
+                await act(async () => { await invokeTestInstanceHandler(address(), 'onSubmitEditing'); });
+            }
+            await flushHookEffects();
+            const expectedUrl = entry === 'address' ? enteredUrl : previousUrl;
+            expect(sent, JSON.stringify(network.httpRequests.map(request => ({
+                method: request.method, path: new URL(request.url).pathname,
+            })))).toEqual([{ actionId: 'browser.view.open', input: expect.objectContaining({
+                browserSessionId: view.browserSessionId, viewId: view.viewId, target: expect.objectContaining({ url: expectedUrl }),
+            }) }]);
+            expect(screen.findByType(BrowserShell).props.viewId).toBe(view.viewId);
+            const lists = boundary.requests.filter(request =>
+                (request as { method: string }).method === RPC_METHODS.DAEMON_BROWSER_VIEW_LIST);
+            expect(lists).toHaveLength(2);
+            expect(screen.findByType(BrowserShell).props.state.viewsById[view.viewId]).toMatchObject({ currentUrl: expectedUrl });
         } finally { await screen.unmount(); }
     });
 
@@ -1767,6 +1854,20 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             viewId: view.viewId, eventId: 'parent-open', occurredAt: 1, platform: 'web', adapterKind: 'chromiumSidecar',
             engineKind: 'streamedSurface', target: view.target, adapterCapabilities: view.adapterCapabilities });
         const initialBrowserState = applyBrowserControlEvent(createBrowserControlState(), parentOpened);
+        const openRequests: unknown[] = [];
+        if (closePath === 'adapter-unavailable-empty') {
+            boundary.actionDispatch = async (_actionId, input) => {
+                const { BrowserOpenViewCommandV1Schema } = await import('@happier-dev/protocol/browser/control/v1');
+                const command = BrowserOpenViewCommandV1Schema.parse(input);
+                openRequests.push(command);
+                return { v: 1, commandId: command.commandId, status: 'failed', adapterKind: 'chromiumSidecar',
+                    completion: 'known', error: { code: 'browser_limit_reached', message: 'Browser limit reached.', retryable: true } };
+            };
+            const actionHome = await network.addHome(home.serverUrl, home.accountId, { serverIdentityId: 'srv_browser_stream' });
+            const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+            await restoreServerAccountForTest({ serverUrl: home.serverUrl, serverIdentityId: 'srv_browser_stream',
+                credentials: { token: actionHome.token }, request: network.request });
+        }
         const screen = await renderScreen(<BrowserSurfaceHost browserSessionId={view.browserSessionId} platform="web"
             initialBrowserState={initialBrowserState}
             pluginBrowserActionContext={{ machineId: 'machine_1', serverId, sessionId: 'session_1' }}
@@ -1886,9 +1987,14 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             }
             if (unavailable) {
                 const readsBeforeRetry = discoveryReadCount();
-                await act(async () => { screen.findByType(SurfaceStateCard).props.action.onPress(); });
+                await act(async () => { await screen.findByType(SurfaceStateCard).props.action.onPress(); });
                 await flushHookEffects({ cycles: 6, turns: 6 });
-                expect(discoveryReadCount()).toBe(readsBeforeRetry + 1);
+                if (closePath === 'adapter-unavailable-empty') {
+                    expect(openRequests).toEqual([expect.objectContaining({ viewId: 'popup', engineOverride: 'managed' })]);
+                    expect(discoveryReadCount()).toBe(readsBeforeRetry);
+                } else {
+                    expect(discoveryReadCount()).toBe(readsBeforeRetry + 1);
+                }
                 expect(details.tabsByKey[tab.key]).toBeDefined();
                 expect(screen.findByType(SurfaceStateCard).props.diagnosticCode).toBe('cdp_transport_closed');
                 expect(screen.findByType(BrowserShell).props.state.viewsById.popup.loadingState).toBe('failed');
