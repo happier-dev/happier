@@ -49,7 +49,6 @@ export async function startFixtureForegroundSession(params: Readonly<{
   const cliEnv = machine.cliEnv;
   const launch = await resolveCliTestLaunchSpec({ testDir, env: cliEnv }, {
     preferSourceEntrypoint: true,
-    skipSharedDepsBuild: true,
   });
   const proc = spawnLoggedProcess({
     command: launch.command,
