@@ -1,6 +1,5 @@
 import { readForeignRetainedSessionTranscriptTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, prepareExternalActionResponseEnvelopeV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecuteResult, ExternalActionDaemonDispatchRequest, ExternalActionDaemonDispatchResultV1 } from '@happier-dev/protocol';
 import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -17,6 +16,7 @@ import type {
 } from '@/daemon/externalActions/executeExternalAction';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { UNAVAILABLE_ON_SOMEONE_ELSES_COMPUTER_MESSAGE } from '@/api/externalActionExecutionAuthorization';
+import { externalActionShutdownRefusal } from '@/daemon/externalActions/response';
 import { traceExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import type { ExternalActionTargetRefusalCode, ExternalActionTargetRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { isGuestApiTokenActionCustody, isGuestApiTokenLocalHistoryRead, isRetainedSessionAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -162,12 +162,7 @@ export function registerExternalActionRpcHandler(
 
     // Birth recovery observes an earlier invocation. Only refuse new Action work here.
     if (method === EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 && !request.observeSessionBirth && options.isFinalShutdown?.()) {
-      return {
-        kind: 'invalid_request',
-        errorCode: 'target_unavailable',
-        ...(request.envelope.requestId === undefined ? {} : { requestId: request.envelope.requestId }),
-        machineAvailabilityDiagnostic: MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC,
-      } as const;
+      return externalActionShutdownRefusal(request.envelope.requestId);
     }
 
     const signal = context?.signal;

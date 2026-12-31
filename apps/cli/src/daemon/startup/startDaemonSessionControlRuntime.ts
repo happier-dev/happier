@@ -14486,7 +14486,8 @@ export async function startDaemonSessionControlRuntime(
             // This daemon stopping ends the work without taking anybody's access away, so it is named as a stop.
             const isRetainedCustodyCurrent = async () => !controlRuntimeResourcesDisposed
               && !shutdownCancellationDomains.daemonWorkSignal.aborted
-              || recordRequesterCurrentnessRefusal('local_abort_signal');
+              || recordRequesterCurrentnessRefusal(params.admissionDrain?.isFinalShutdown()
+                ? 'daemon_shutting_down' : 'local_abort_signal');
             let executeManagedFiniteWake: ((request: ManagedMachinePolicyRequest) => Promise<ActionExecuteResult>) | undefined;
             const resolveRequesterSessionBootstrap: NonNullable<Parameters<typeof prepareInstalledRequesterAccountActionContext>[0]['resolveRequesterSessionBootstrap']> = async (sessionId, attribution) => {
               const runtime = await params.resolveRequesterSessionRuntimeContext?.(sessionId, attribution);

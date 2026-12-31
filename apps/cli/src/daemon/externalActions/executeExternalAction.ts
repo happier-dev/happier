@@ -108,13 +108,13 @@ import { setApprovalTraceArtifactId, timeApprovalPhase, timeApprovalPhaseSync, t
 import { AccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, projectUnexpectedActionFailureV1,
   type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { captureRequesterCurrentnessRefusal, readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { ownerShareRefusal } from '@/api/machine/machineOwnerShareMaterial';
 import { ManagedAcquireInputV1Schema, isManagedPresetAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { logger } from '@/ui/logger';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { preparedResponse, beforeEffectResponse } from './response';
+import { preparedResponse, beforeEffectResponse, externalActionShutdownRefusal } from './response';
 import type { RetainedApprovalProgress, SignedRootActionApprovalAcknowledgement } from './signedRootActionApproval';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { sameMachineServiceLogsResourceInput, parseMachineServiceLogsResourceResponse } from './machineServiceLogsResource';
@@ -232,6 +232,7 @@ export type PrepareExternalActionRequesterAccountContext = (input: Readonly<{
 }> | null>;
 
 export type ExecuteExternalActionResult = Readonly<
+  | ReturnType<typeof externalActionShutdownRefusal>
   | {
     kind: 'invalid_request';
     errorCode: ExternalActionPreOpenFailureCode;
@@ -1412,11 +1413,21 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ?? input.executionAuthorization?.requesterAccountProjection;
   if (requesterProjection && admittedAuthorization) {
     trace('requester_account_currentness.begin');
-    const current = requesterProjection.accountId === admittedAuthorization.binding.accountId
+    const check = () => runExternalActionPhase('requester_account_currentness', input.currentMachineId,
+      () => requesterProjection.isCurrent());
+    const checked = requesterProjection.accountId === admittedAuthorization.binding.accountId
       && requesterProjection.serverId === input.currentServerId && !input.signal?.aborted
-      ? await runExternalActionPhase('requester_account_currentness', input.currentMachineId,
-          () => requesterProjection.isCurrent()) : null;
+      ? actionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1
+        ? await captureRequesterCurrentnessRefusal(check)
+        : { value: await check(), branch: undefined }
+      : null;
+    const current = checked?.value;
     if (!current?.ok) {
+      // The exact Session custody check can end when the receiving daemon stops.
+      // No executor has been handed this Send yet.
+      if (checked?.branch === 'daemon_shutting_down' && !input.signal?.aborted && !current?.executionFailure) {
+        return externalActionShutdownRefusal(envelope.data.requestId);
+      }
       return prepare({ v: 1, actionId: actionId.data,
         ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
         execution: current?.executionFailure ?? { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } });
