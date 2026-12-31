@@ -21,8 +21,8 @@ export type PluginCollectionSharingActionInputById = {
             cursor?: string | undefined;
             limit?: number | undefined;
         };
-        projection?: 'identity' | undefined;
         limit?: number | undefined;
+        projection?: 'identity' | undefined;
         sharedWithTeamId?: string | undefined;
     } & {
         clientId?: string | undefined;
@@ -51,8 +51,8 @@ export type PluginCollectionSharingActionInputById = {
     readonly "plugins.collections.shared.grants.set": {
         expectedRevision: number;
         principal: ActionDtoShape_b72d4ec032684819;
-        rowId: string;
         accessLevel: 'edit' | 'view';
+        rowId: string;
         collectionRef: ActionDtoShape_0209542ace379966;
     } & {
         clientId?: string | undefined;

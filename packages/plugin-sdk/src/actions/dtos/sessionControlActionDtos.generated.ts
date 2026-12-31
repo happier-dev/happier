@@ -302,9 +302,9 @@ export type SessionControlActionInputById = {
                 kind: 'command';
                 input: {
                     command: string;
-                    env?: Record<string, string> | undefined;
                     successExitCodes?: number[] | undefined;
                     stdin?: unknown;
+                    env?: Record<string, string> | undefined;
                 };
                 report: ActionDtoShape_e98680b07cce2ebb;
             } | {
