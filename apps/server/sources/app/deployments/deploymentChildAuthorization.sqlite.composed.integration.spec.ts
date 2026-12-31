@@ -4760,7 +4760,7 @@ describe('deployment children retain their controller Action authority', () => {
             : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(reasonBody,
                 f.artifactKeys.get(f.receipt.contentArtifactId)!)));
         const wire = signTransition({ ...body, contentUpdate: ArtifactJsonUpdateHttpInputV1Schema.parse({
-            expectedBodyVersion: f.receipt.contentBodyVersion, body: storedReason }) });
+            expectedHeaderVersion: f.receipt.contentHeaderVersion, expectedBodyVersion: f.receipt.contentBodyVersion, body: storedReason }) });
         const path = `/v1/deployments/environments/${f.environment.id}/deployments/${f.receipt.id}/transitions`;
         const headers = (path: string, body: unknown, method: 'GET' | 'POST' = 'POST') => ({
             ...currentAccountStoredContentCompatibilityHeaders,
@@ -11586,9 +11586,9 @@ describe('deployment children retain their controller Action authority', () => {
             : new Uint8Array(await sealSessionDataKeyBundleV0(sharedTunnel, f.artifactKeys.get(environment.contentArtifactId)!));
         const payload = { serverId, environmentId: input.environmentId, domainId: input.domainId,
             expectedDomainRevision: created.domain.revision, actionOperationId, capture,
-            contentUpdate: { body: privacyKit.encodeBase64(bytes), expectedBodyVersion: capture.content.contentBodyVersion },
+            contentUpdate: { body: privacyKit.encodeBase64(bytes), expectedHeaderVersion: capture.content.contentHeaderVersion, expectedBodyVersion: capture.content.contentBodyVersion },
             environmentContentUpdate: { body: privacyKit.encodeBase64(environmentBytes),
-                expectedBodyVersion: environment.contentBodyVersion } };
+                expectedHeaderVersion: environment.contentHeaderVersion, expectedBodyVersion: environment.contentBodyVersion } };
         const path = `/v1/deployments/environments/${input.environmentId}/domains/${input.domainId}/prepared-content`;
         const acquire = async (reference: typeof capture.content) => {
             const read = await readArtifactForCallerInTx(db, { actorAccountId: f.account.id, artifactId: reference.contentArtifactId,
@@ -13433,7 +13433,8 @@ describe('deployment children retain their controller Action authority', () => {
             machineId: f.member.id, installationId: f.member.installationId, kind: 'settle' as const, state: 'succeeded' as const,
             contentArtifactId: f.receipt.contentArtifactId, contentHeaderVersion: f.receipt.contentHeaderVersion,
             contentBodyVersion: f.receipt.contentBodyVersion,
-            contentUpdate: ArtifactJsonUpdateHttpInputV1Schema.parse({ expectedBodyVersion: f.receipt.contentBodyVersion,
+            contentUpdate: ArtifactJsonUpdateHttpInputV1Schema.parse({
+                expectedHeaderVersion: f.receipt.contentHeaderVersion, expectedBodyVersion: f.receipt.contentBodyVersion,
                 body: contentMode === 'plain' ? encodePlainArtifactStoredContent(updatedBody)
                     : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(updatedBody,
                         f.artifactKeys.get(f.receipt.contentArtifactId)!))) }) };

@@ -5138,8 +5138,8 @@ async function readTeamPlatformLogArtifactForCarrier(verified: VerifiedSignedChi
     return inReadSnapshot(async tx => {
         const operand = { artifactId: pinnedContent.contentArtifactId, pinnedContent };
         const requester = await readArtifactForCallerInTx(tx, { ...operand, actorAccountId: verified.binding.accountId,
-            authentication: { authenticationAuthority: verified.effectiveAuthority,
-                authenticationEvidence: verified.principal.authenticationEvidence } });
+            authentication: { authority: verified.effectiveAuthority,
+                authenticationEvidence: verified.principal.authenticationEvidence, env: process.env } });
         if (!requester.ok || requester.artifact.encryptionMode !== 'e2ee') return null;
         const installed = await readArtifactForCallerInTx(tx, { ...operand, actorAccountId: verified.binding.custodianAccountId,
             projection: 'headers' });
@@ -5153,7 +5153,7 @@ async function readDeploymentNativeReadHttpPurpose(verified: VerifiedSignedChild
     proof: ExternalActionExecutionRequestProof, exactTransportPurpose: boolean): Promise<Pick<VerifiedExternalActionExecutionRequest,
         'acceptedDeploymentReceipt' | 'deploymentChildArtifactRead'> | false> {
     const admission = verified.binding.deploymentReadAdmission;
-    if (!admission || admission.actionId === PROJECT_READINESS_ACTION_IDS_V1[0]
+    if (!admission || admission.actionId === PROJECT_READINESS_ACTION_IDS_V1[0] || 'teamPicker' in admission
         || admission.actionId === ACTION_INVOKE_ACTION_ID_V1 || !isDeploymentReadActionIdV1(verified.binding.actionId)) return false;
     const openLogs = admission.actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1;
     const buildLogCarrier = verified.boundMachineSigned && isExactDeploymentBuildLogCarrierAdmissionV1(admission, verified.binding.machineId);
