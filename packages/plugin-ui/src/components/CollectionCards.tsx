@@ -17,6 +17,7 @@ import {
 import type { HappierTypeRole } from '../environment/types.js';
 import type { HappierCollectionKey, HappierCollectionSection } from '../presentation/collection/collectionModel.js';
 import { resolveHappierCollectionGridRows } from '../presentation/collection/collectionModel.js';
+import { useHappierPrecisePointer } from '../presentation/interaction/precisePointer.js';
 import { HappierCardActionsCornerContext, HappierCardFillsCellContext, HappierCardSelectionRingContext, HappierCollectionRowActionsAtRestContext } from '../presentation/collection/CollectionList.js';
 import { HAPPIER_COLLECTION_GRID_MIN_CARD_WIDTH_PX, resolveHappierCollectionGridGeometry } from '../presentation/collection/collectionTable.js';
 import { useHappierCollectionViewport, type HappierCollectionModel, type HappierCollectionViewport } from '../presentation/collection/useCollection.js';
@@ -238,6 +239,12 @@ function SelectedRing(props: Readonly<{ color: string; testID?: string }>): Reac
 // Board
 // ---------------------------------------------------------------------------------------------------------------
 
+/** A card's ⋯ waits for the pointer only where one can hover: under a finger, or where the page asks for it, it is always drawn. */
+function useCardActionsAlwaysDrawn(): boolean {
+  const asked = useContext(HappierCollectionRowActionsAtRestContext);
+  return !useHappierPrecisePointer() || asked;
+}
+
 function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; selected: boolean;
   /**
    * A board card (lab c7 board): its mark and title share one line, and the title is the item's identity ("Retry
@@ -286,7 +293,7 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   const actionsCorner = useContext(HappierCardActionsCornerContext);
   const swapsAge = board && actionsCorner !== null && anatomy.card?.headerRight === undefined && !present(action);
   // A ⋯ that is always drawn has its own place beside the age; else the two take turns in one.
-  const actionsAtRest = useContext(HappierCollectionRowActionsAtRestContext);
+  const actionsAtRest = useCardActionsAlwaysDrawn();
   // The right slot says one thing: the item's own state when it speaks, else the marks of what it brings together.
   const ownHeaderRight = anatomy.card?.headerRight?.(item);
   const headerRight = swapsAge ? !present(age) ? null : <ListItemTrailingValue><Slot value={age} tone="muted" /></ListItemTrailingValue>
@@ -414,7 +421,7 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
   const hovered = useHappierListRowHovered();
   const actionsCorner = useContext(HappierCardActionsCornerContext);
   const mark = anatomy.glyph(item);
-  const actionsAtRest = useContext(HappierCollectionRowActionsAtRestContext) && actionsCorner !== null;
+  const actionsAtRest = useCardActionsAlwaysDrawn() && actionsCorner !== null;
   const age = (anatomy.card?.age ?? anatomy.age)?.(item);
   const facts = anatomy.card?.facts?.(item) ?? anatomy.description?.(item);
   const footer = anatomy.card?.footer?.render(item);
