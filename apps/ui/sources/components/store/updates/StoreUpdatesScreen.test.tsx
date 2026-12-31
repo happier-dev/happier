@@ -258,7 +258,8 @@ it('waits for the Home copy inventory and recovers it before checking a copied i
             expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false);
         });
         await screen.pressByTestIdAsync('store.updates.checkNow');
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${source.sourceId} · ${t('promptLibrary.registriesStatus.invalidSource')}`));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('promptLibrary.registriesStatus.invalidSource')));
+        expect(screen.getTextContent()).not.toContain(source.sourceId);
     } finally {
         stalled.resolve();
         await screen.unmount();

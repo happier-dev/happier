@@ -1518,7 +1518,7 @@ const enPluginSurfaces = {
       reason:
         'Showing the last available content in read-only mode until reconnection.',
       reasonUsable:
-        'Anything that runs on this machine waits until it reconnects.',
+        'Anything that runs there waits until the connection is back.',
       titleNothingLoaded: 'This machine is offline',
       nothingCached: 'Offline · nothing cached yet',
       reasonNothingLoaded:

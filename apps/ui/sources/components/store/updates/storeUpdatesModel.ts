@@ -5,7 +5,7 @@ import type {
   RegistryUpstreamV1,
 } from '@happier-dev/protocol/registries';
 
-import { describeRegistrySourceStatus, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
+import { registrySourceFailureLine, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import type { RegistryUpdateCheckState } from '@/registries/useRegistryUpdateCheck';
 import { contentRefLabel } from '@/components/settings/skills/updates/useSkillsUpdates';
 import type { CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
@@ -356,8 +356,8 @@ export function buildStoreUpdates(
 }
 
 /**
- * One line per failing source and reason, naming the source the native result labelled (`sourceTitle`, else
- * `sourceId`). A result without a label stays unlabeled: the reason alone, never an invented name.
+ * One line per failing source and reason, in the shared outage words. A source without a title is never named by its
+ * id, which says nothing to a person.
  */
 export function describeUncheckedSources(
   results: RegistryUpdateCheckResultV1['results'],
@@ -365,9 +365,7 @@ export function describeUncheckedSources(
   const lines = new Set<string>();
   for (const result of results) {
     if (result.upstream.state !== 'unchecked') continue;
-    const reason = describeRegistrySourceStatus(result.upstream.reason);
-    const source = result.sourceTitle ?? result.sourceId;
-    lines.add(source ? `${source} · ${reason}` : reason);
+    lines.add(registrySourceFailureLine({ status: result.upstream.reason }, result.sourceTitle ?? null).message);
   }
   return [...lines];
 }
