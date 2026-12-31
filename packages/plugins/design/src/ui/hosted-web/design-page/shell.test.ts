@@ -19,9 +19,10 @@ it('shows a readable busy status before Studio JavaScript runs', async () => {
 
 it('keeps a notice above the bar for a drawing', () => {
     const status = document.querySelector<HTMLElement>('#status')!;
+    const editor = document.createElement('div');
+    document.querySelector('#work')!.append(editor);
+    status.textContent = 'The drawing was not cleared.';
     const plain = parseFloat(getComputedStyle(status).bottom);
-    const bar = document.createElement('div');
-    bar.className = 'dce-markbar';
-    document.querySelector('#work')!.append(bar);
+    editor.className = 'dce-markbar';
     expect(parseFloat(getComputedStyle(status).bottom)).toBeGreaterThan(plain);
 });
