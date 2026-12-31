@@ -8,7 +8,6 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 
 import {
     describeWorkflowInvocationLifecycle,
-    type WorkflowRunStatePresentation,
     type WorkflowLifecycleMarker,
     type WorkflowInvocationLifecycleContext,
     type WorkflowLifecyclePresentation,
@@ -111,7 +110,7 @@ export function WorkflowLifecycleStatus(props: Readonly<{
  * `uwr-halo`). Decorative: the sentence is the accessible statement.
  */
 export function WorkflowRunStateMark(props: Readonly<{
-    presentation: Pick<WorkflowRunStatePresentation, 'marker' | 'variant'>;
+    presentation: Pick<WorkflowLifecyclePresentation, 'marker' | 'variant'>;
     /** The mark's size where it stands in a quiet meta line (a Discussion run's end row); the outcome line's by default. */
     size?: number;
     testID?: string;

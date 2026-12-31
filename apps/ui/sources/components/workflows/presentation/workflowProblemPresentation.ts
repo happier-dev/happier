@@ -14,6 +14,7 @@ import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions
 import { AutomationReplyHandoffBlockedCodeV1Schema } from '@happier-dev/protocol/automations/event';
 import {
     readWorkflowOperationProblemCopyV1,
+    SESSION_TRIGGER_PROJECT_MISMATCH,
     WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1,
     WORKFLOW_CODE_TIMEOUT_PHASE_V1,
     WORKFLOW_RUN_MACHINE_ENDED_V1,
@@ -96,6 +97,7 @@ import {
 export type WorkflowProblemRepair = 'retry' | 'refresh' | 'settings' | 'agent_setup' | 'none';
 
 type WorkflowProblemCode = WorkflowOperationErrorCodeV1 | typeof WORKFLOW_TEST_EVENT_VALUE_MISSING | typeof WORKFLOW_RUN_MACHINE_ENDED_V1
+    | typeof SESSION_TRIGGER_PROJECT_MISMATCH
     | keyof typeof WORKFLOW_REMOTE_SESSION_START_REFUSAL_COPY;
 
 export type WorkflowProblemPresentation = Readonly<{
@@ -920,7 +922,7 @@ export function describeKnownWorkflowRunFailure(
     if (code === WORKFLOW_TEST_EVENT_VALUE_MISSING) return present(code, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.testEventValueMissing',
     });
-    if (code === 'session_trigger_project_mismatch') return present(code, {
+    if (code === SESSION_TRIGGER_PROJECT_MISMATCH) return present(code, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.placementRequiresSessionMachine',
     });
     if (code === 'invalid_parameters') return present(null, { ...GENERIC_RUN_FAILURE, messageKey: 'pluginRuntime.invalidParameters' });
