@@ -5,6 +5,7 @@ import {
     SendChannelAnswerResultV1Schema,
 } from '@happier-dev/channels-protocol/v1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/invokeActionIdV1';
 import { readSessionApprovalConsentInstructionV1, type SessionApprovalConsentRowV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -67,7 +68,7 @@ export function readAnswerApprovalArtifactId(tool: ToolCall): string | null {
     if (tool.state !== 'completed' || !isChannelAnswerCall(tool)) return null;
     for (const said of readHappierActionToolResultCandidates(tool.result, tool.input).filter(isRecord)) {
         const asked = ActionApprovalRequestCreatedResultSchema.safeParse('result' in said ? said.result : said);
-        if (asked.success && asked.data.actionId === SEND_CHANNEL_ANSWER_ACTION_REF) return asked.data.artifactId;
+        if (asked.success && asked.data.actionId === ACTION_INVOKE_ACTION_ID_V1) return asked.data.artifactId;
     }
     return null;
 }

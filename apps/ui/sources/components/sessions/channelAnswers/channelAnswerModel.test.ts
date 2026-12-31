@@ -1,4 +1,5 @@
 import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/invokeActionIdV1';
 import { expect, it } from 'vitest';
 
 import { makeToolCall } from '@/dev/testkit';
@@ -36,8 +37,29 @@ it('shows the provider and owner once when the sending account has no label or i
 });
 
 it('finds the request the person decides for an answer, so its letter can stand at the call once it is sent', () => {
-    const asked = { ok: true, result: { kind: 'approval_request_created', artifactId: 'answer-1', actionId: SEND_CHANNEL_ANSWER_ACTION_REF } };
+    const asked = { ok: true, result: { kind: 'approval_request_created', artifactId: 'answer-1', actionId: ACTION_INVOKE_ACTION_ID_V1 } };
     expect(readAnswerApprovalArtifactId(call(asked))).toBe('answer-1');
     expect(readAnswerApprovalArtifactId(call(asked, 'dev.other/actions/send'))).toBeNull();
     expect(readAnswerApprovalArtifactId(call({ ok: true, allowedInSession: true, result: accepted }))).toBeNull();
+});
+
+it('finds the waiting letter from a native contributed Action result', () => {
+    const result = {
+        value: JSON.stringify({
+            kind: 'approval_request_created',
+            artifactId: 'answer-1',
+            actionId: ACTION_INVOKE_ACTION_ID_V1,
+        }),
+        _mcp: { serverId: 'happier', toolId: 'action_execute' },
+        _happier: {
+            v: 3,
+            protocol: 'native',
+            agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            rawToolName: 'mcp__happier__action_execute',
+            canonicalToolName: 'mcp__happier__action_execute',
+        },
+        _acp: {},
+    };
+    expect(readAnswerApprovalArtifactId(call(result, 'dev.other/actions/send'))).toBeNull();
+    expect(readAnswerApprovalArtifactId(call(result))).toBe('answer-1');
 });
