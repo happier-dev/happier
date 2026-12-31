@@ -118,6 +118,7 @@ import { DiscussionCheckInBanner } from './DiscussionCheckInBanner';
 import { DiscussionEarlierAnswer, readDiscussionEarlierAnswer } from './DiscussionEarlierAnswer';
 import { DiscussionReplySendToSession } from './DiscussionReplySendToSession';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { stripMarkdown } from '@/utils/sessions/messageUtils';
 import { useSessionExecutionRunLaunchability } from '@/hooks/session/useSessionExecutionRunLaunchability';
 import { useSessionAgentActivityRoster } from '@/hooks/session/useSessionAgentActivity';
 import { useSessionRunListUnanswered } from '@/hooks/session/useSessionRunningExecutionRuns';
@@ -2874,7 +2875,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                         : message.replyTarget?.kind === 'message' ? <ReplyQuote testID={`discussion-reply-quote-${message.id}`} kind="message"
                             source={props.parentMessage?.content
                                 ? { state: 'available', label: props.parentAuthorLabel ?? t('session.collaboration.discussion.quote.message'),
-                                    text: textOf(props.parentMessage, props.resolveAccountLabel, props.resolveSessionLabel),
+                                    text: stripMarkdown(textOf(props.parentMessage, props.resolveAccountLabel, props.resolveSessionLabel)),
                                     onPress: () => props.onOpenMessage(props.parentMessage!.id) }
                                 : { state: 'unavailable', label: t('session.collaboration.discussion.quote.message'),
                                     reason: t('session.collaboration.discussion.quote.unavailable') }} />
