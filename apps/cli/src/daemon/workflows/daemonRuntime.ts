@@ -378,7 +378,7 @@ const actionRunMethods = {
 } as const;
 
 /** A helper started in a Session is known to that Session's host; any other Run to this computer. */
-async function requestActionRun(
+export async function requestActionRun(
   executor: Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>,
   computer: Readonly<{ machineId: string; machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport }>,
   actionId: keyof typeof actionRunMethods,
@@ -388,8 +388,9 @@ async function requestActionRun(
 ): Promise<unknown> {
   if (!sessionId) return await computer.machineActionDirectTargetTransport.invoke(
     actionRunMethods[actionId], request, signal ? { signal } : undefined);
+  // This is background account automation observing a Run it started in that Session.
   const result = await executor.execute(actionId, { sessionId, ...request }, {
-    surface: 'agent', authority: 'account_automation', executionRunTargetMachineId: computer.machineId,
+    surface: 'cli', authority: 'account_automation', executionRunTargetMachineId: computer.machineId,
     ...(signal ? { signal } : {}),
   });
   return result.ok ? result.result : result;
