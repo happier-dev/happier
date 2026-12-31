@@ -2283,8 +2283,8 @@ it('executes an authored Account Action through restricted Agent capability cust
       } });
       const outcome = await invoke();
       expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, result: { key: 'restricted', surface: 'agent' } });
-      expect(capabilities[0]?.operation).toMatchObject({ kind: 'action.execute', actionId: 'action.spec.get' });
-      expect(capabilities.some(request => request.operation.kind === 'action.execute' && request.operation.actionId === 'action.invoke')).toBe(true);
+      expect(capabilities.map(request => request.operation.kind === 'action.execute' && request.operation.actionId))
+        .toEqual(['action.invoke']);
       expect(f.observations.some(observation => observation.path.includes('action.invoke/execution-authorization'))).toBe(false);
       const clientStart = capabilities.length;
       const clientOutcome = await runtime.executeTool({ toolName: 'action_execute', args: {
@@ -2294,7 +2294,7 @@ it('executes an authored Account Action through restricted Agent capability cust
       expect(clientAction.effects()).toBe(1);
       // The daemon decides with the turn's admitted requester, so the call keeps the Session's own channel.
       expect(capabilities.slice(clientStart).map(request => request.operation.kind === 'action.execute' && request.operation.actionId))
-        .toEqual(['action.spec.get', 'action.invoke']);
+        .toEqual(['action.invoke']);
       current = false;
       expect(await invoke()).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     } finally {
