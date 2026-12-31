@@ -1033,11 +1033,23 @@ export class ApiClient {
             && response.data.launchWitness !== undefined) {
             const { accountEncryptionMode, acceptedTeamCredentialBinding, pendingExecutionRunIds, projectKey } =
               launchWitnessAnswer.parse(response.data.launchWitness);
+            const rawOrigin = raw.origin;
+            const originKind = typeof rawOrigin === 'object' && rawOrigin !== null && 'kind' in rawOrigin
+              ? rawOrigin.kind : undefined;
+            const unfamiliarOrigin = !origin.success && typeof originKind === 'string'
+              && !SessionAwarenessOriginV1Schema.shape.kind.safeParse(originKind).success;
             launchWitness = {
               accountEncryptionMode,
               ownerReadAuthority: { serverHttpBaseUrl: serverBaseUrl, tokenHash: hashCommittedLaunchBearer(this.credential.token) },
               ...(accountEncryptionCurrentness.mode === accountEncryptionMode ? { accountEncryptionCurrentness } : {}),
-              rawSession: sessionRecordAnswer.parse({ ...raw, acceptedTeamCredentialBinding, pendingExecutionRunIds, projectKey }),
+              rawSession: sessionRecordAnswer.parse({
+                ...raw,
+                // Omit unfamiliar provenance. Known kinds still have to carry their required facts.
+                origin: origin.success ? origin.data : unfamiliarOrigin ? undefined : rawOrigin,
+                acceptedTeamCredentialBinding,
+                pendingExecutionRunIds,
+                projectKey,
+              }),
             };
           }
           const machineAccessBindingCommittedFor = response.data.created === true

@@ -80,7 +80,14 @@ it('keeps the accepted birth body and surfaces a late Home encryption refusal af
                 updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
             },
         });
-        expect(prepared.attachPayload.encryptionMode).toBe('plain');
+        expect(prepared.attachPayload).toMatchObject({
+            encryptionMode: 'plain',
+            snapshot: {
+                metadata: { v: 1 },
+                metadataVersion: 0,
+                ownerMetadata: { workspace: { path: '/test/workspace', host: 'localhost' } },
+            },
+        });
         const result = await prepared.submit(new AbortController().signal).catch(error => error);
         expect(readHomeRefusalCode(result)).toBe('storage_policy_requires_e2ee');
         expect(bodies).toEqual([
@@ -135,5 +142,65 @@ it('retries a rate-limited pending birth with the same request and creates one S
         expect(bodies[0]).toMatchObject({ tag: 'pending-birth-retry', preparedFinalSessionId: prepared.sessionId });
         expect(bodies[1]).toEqual(bodies[0]);
         expect([...accepted]).toEqual([['pending-birth-retry', prepared.sessionId]]);
+    });
+});
+
+it.each([
+    {
+        variation: 'additive fields',
+        origin: { kind: 'discussion', discussionParticipant: { discussionId: 'discussion-1', participantSlotId: 'slot-1', futureHint: true }, futureHint: true },
+    },
+    { variation: 'unfamiliar origin', origin: { kind: 'future_origin' } },
+    { variation: 'incomplete known origin', origin: { kind: 'discussion' }, refusal: 'discussionParticipant' },
+    { variation: 'unfamiliar policy', origin: { kind: 'future_origin' }, policy: { preset: 'future_policy' }, refusal: 'preset' },
+])('reads create and rejoin answers from a newer Home ($variation)', async ({ origin, policy, refusal }) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: {}, capabilities: { encryption: {
+        storagePolicy: 'plaintext_only', allowAccountOptOut: false, defaultAccountMode: 'plain',
+    } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+    get.mockResolvedValue({ status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
+        contentKeyFingerprint: null, updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } });
+    let created = true;
+    post.mockImplementation(async (_url: string, body: { sharedMetadata: { ciphertext: string }; ownerMetadata: unknown }) => ({
+        status: 200,
+        data: {
+            created, futureHint: true,
+            organizationPlacement: { folderId: 'folder-1', tagIds: ['tag-1', 'new-tag'], futureHint: true },
+            ...(created ? { launchWitness: { v: 1, accountEncryptionMode: 'plain', projectKey: null,
+                acceptedTeamCredentialBinding: null, pendingExecutionRunIds: [], futureHint: true } } : {}),
+            session: { id: 'session-newer-home', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+                encryptionMode: 'plain', dataEncryptionKey: null, metadataLayoutVersion: 1, metadataVersion: 1,
+                metadata: JSON.stringify({ ...JSON.parse(body.sharedMetadata.ciphertext), futureHint: true }),
+                ownerMetadata: body.ownerMetadata, agentState: null, agentStateVersion: 0, share: null,
+                manager: { sessionId: 'lead-session', futureHint: true, ...(policy ? { policy } : {}) }, origin, futureHint: true },
+        },
+    }));
+    const api = await ApiClient.create({ token: 'test-token', encryption: null });
+    await runWithServerHttpBaseUrl('https://newer-birth.test', async () => {
+        const options = { tag: 'newer-birth', metadata: { path: '/test/workspace', host: 'localhost' },
+            state: null, requestLaunchWitness: true };
+        if (refusal) {
+            await expect(api.getOrCreateSession(options)).rejects.toThrow(refusal);
+            return;
+        }
+        const expectedOrigin = origin.kind === 'discussion'
+            ? { kind: 'discussion', discussionParticipant: { discussionId: 'discussion-1', participantSlotId: 'slot-1' } }
+            : undefined;
+        for (const disposition of ['created', 'rejoined'] as const) {
+            created = disposition === 'created';
+            const result = await api.getOrCreateSession(options);
+            expect(result).toMatchObject({
+                id: 'session-newer-home', manager: { sessionId: 'lead-session' }, metadata: { path: '/test/workspace' },
+                sessionCreationOutcome: { disposition, organizationPlacement: { folderId: 'folder-1', tagIds: ['tag-1', 'new-tag'] } },
+            });
+            expect(result?.manager).toEqual({ sessionId: 'lead-session' });
+            expect(result?.origin).toEqual(expectedOrigin);
+            if (created) {
+                expect(result?.launchWitness).toMatchObject({ accountEncryptionMode: 'plain',
+                    rawSession: { id: 'session-newer-home', manager: { sessionId: 'lead-session' } } });
+                expect(result?.launchWitness?.rawSession.origin).toEqual(expectedOrigin);
+            } else {
+                expect(result?.launchWitness).toBeUndefined();
+            }
+        }
     });
 });

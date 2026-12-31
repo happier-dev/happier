@@ -1,6 +1,8 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ReactionFactV1Schema } from '../../expressions/reactionsV1.js';
+import { knownValues } from '../../features/payload/capabilities/knownValues.js';
+import { createAnswerReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { MessageActionReferenceV1Schema } from './messageActionReferenceV1.js';
 import { SessionMessageAccountActorV1Schema } from './sessionMessageAccountActorV1.js';
 import { SessionInputAdmissionReceiptV1Schema, sessionInputAdmissionReceiptAnswer } from './sessionInputAdmission.js';
@@ -24,11 +26,13 @@ export const SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1 = 'claimedInput' as const;
 /** Reply recovery's owner-only exact read can also find the retained Pending original without a transcript position. */
 export const SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1 = 'retainedInput' as const;
 
+const reactions = lazyZodSchema(() => z.array(ReactionFactV1Schema));
+
 /** Additive reader projection; unknown presentation fields are dropped, never trusted. */
 export const SessionMessageV1Schema = lazyZodSchema(() => z.object({
   ...SessionStoredTranscriptRowV1Schema.shape,
   attentionImpact: z.optional(SessionMessageAttentionImpactSchema),
-  reactions: z.optional(z.array(ReactionFactV1Schema)),
+  reactions: z.optional(reactions),
   toolOutputAvailability: z.optional(SessionMessageToolOutputAvailabilitySchema),
   toolOutputPart: z.optional(StrictSessionStoredMessageContentEnvelopeSchema),
   sourceCreatedAt: z.optional(z.number().check(z.int(), z.minimum(0))),
@@ -48,6 +52,9 @@ export type SessionMessageV1 = z.infer<typeof SessionMessageV1Schema>;
 
 /** Home can show a stored message even when this version cannot admit its input. */
 export const SessionMessagePageRowV1Schema = lazyZodSchema(() => z.extend(SessionMessageV1Schema, {
+  // An unfamiliar reaction can be omitted from a page without losing the transcript row.
+  reactions: defineStoredReadProjection(z.optional(reactions),
+    () => z.optional(knownValues(createAnswerReadSchema(ReactionFactV1Schema)))),
   inputAdmissionReceipt: z.pipe(z.optional(z.unknown()), z.transform((receipt) => {
     if (receipt === undefined) return undefined;
     const parsed = sessionInputAdmissionReceiptAnswer.safeParse(receipt);

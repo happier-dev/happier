@@ -73,6 +73,33 @@ describe('sessionMessageCatchUp (stored-content envelopes)', () => {
     expect(lastObservedUserMessageSeq).toBe(15);
   });
 
+  it('passes received rows through the real input handler during catch-up', async () => {
+    vi.spyOn(axios, 'get').mockResolvedValueOnce({ status: 200, data: {
+      messages: rows.map(row => ({ ...row, futureHint: true })), futureHint: true, hasMore: false, nextAfterSeq: null,
+    } });
+    const updates: Update[] = [];
+    const emit = vi.fn();
+    const receivedMessageIds = new Set<string>();
+    let lastObservedMessageSeq = 10;
+    let lastObservedUserMessageSeq = 10;
+    await catchUpSessionMessagesAfterSeq({
+      mode: 'plain', ctx: null, token: 't', sessionId: 's1', afterSeq: 10,
+      onUpdate: update => {
+        updates.push(update);
+        const result = handleSessionNewMessageUpdate({
+          mode: 'plain', ctx: null, serverId: 'home', sessionId: 's1', receivedMessageIds,
+          lastObservedMessageSeq, lastObservedUserMessageSeq, emit, debug: vi.fn(), update,
+        });
+        lastObservedMessageSeq = result.lastObservedMessageSeq;
+        lastObservedUserMessageSeq = result.lastObservedUserMessageSeq;
+      },
+    });
+    expect(updates).toHaveLength(5);
+    expect([...receivedMessageIds]).toEqual(['m11', 'm15']);
+    expect(lastObservedUserMessageSeq).toBe(15);
+    expect(emit.mock.calls.filter(([kind]) => kind === 'user-message')).toEqual([]);
+  });
+
   it('rejects malformed page metadata before publishing valid rows', async () => {
     vi.spyOn(axios, 'get').mockResolvedValueOnce({
       status: 200,
@@ -89,12 +116,14 @@ describe('sessionMessageCatchUp (stored-content envelopes)', () => {
     })).rejects.toMatchObject({ code: 'session_transcript_stored_content_unavailable' });
     expect(updates).toEqual([]);
   });
-  it('replays a message with an additive reaction presentation field', async () => {
+  it.each(['additive field', 'future reaction kind'])('replays a message with a reaction $0', async variant => {
     const content = { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'history' } } };
     const reaction = { targetKind: 'session_message', targetId: 'm11', actorId: 'account',
       equalityToken: 'A'.repeat(43), encryptedPayload: { t: 'plain', v: { kind: 'unicode', emoji: '👍' } } };
     const message = { id: 'm11', seq: 11, createdAt: 1, content,
-      reactions: [{ ...reaction, presentationHint: true }] };
+      reactions: [{ ...reaction, presentationHint: true }, ...(variant === 'future reaction kind'
+        ? [{ ...reaction, encryptedPayload: { t: 'plain', v: { kind: 'future_reaction' } } }]
+        : [])] };
     vi.spyOn(axios, 'get').mockResolvedValueOnce({
       status: 200, data: { messages: [message], hasMore: false, nextAfterSeq: null },
     });
