@@ -1127,6 +1127,38 @@ test('of the runs that wait for a worker, the one that has waited longest goes f
   assert.deepEqual(order, ['long', 'late']);
 });
 
+test('a run names the waiting one that has the same command and a patch from the same folder', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, worker, launcher: command } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', smallPlaces: 1 }] }));
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qam', 'all'], { cwd: repo });
+  mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
+  const holder = spawn('flock', ['-F', join(worker, '.happier-stack/run/places/small-1'), 'sleep', '50'], { stdio: 'ignore' });
+  t.after(() => holder.kill());
+  const patch = name => {
+    mkdirSync(dirname(join(base, name)), { recursive: true });
+    writeFileSync(join(base, name), `diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+${name}\n`);
+    return `--patch=${join(base, name)}`;
+  };
+  const wait = async (file, word) => {
+    const child = spawn(command, ['--worker', patch(file), '--', 'echo', word], { cwd: repo, env, detached: true });
+    t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} });
+    let said = '';
+    await new Promise(resolve => child.stderr.on('data', data => { said += data; if (/are taken|came earlier/.test(said)) resolve(); }));
+    return { pid: child.pid, said };
+  };
+  const first = await wait('mine/1.patch', 'a');
+  assert.doesNotMatch(first.said, /already waits/);
+  assert.match((await wait('mine/2.patch', 'a')).said, new RegExp(`already waits .*: kill ${first.pid} `));
+  // Its mark stays when it is killed, and its number may go to another program.
+  const marks = join(repo, '.git/direct-tests/answers-13/turn.small.-');
+  const mark = readdirSync(marks).find(name => name.endsWith(`.${first.pid}`));
+  writeFileSync(join(marks, `1.${process.pid}`), readFileSync(join(marks, mark)));
+  assert.doesNotMatch((await wait('mine/2.patch', 'a')).said, new RegExp(`kill .*\\b${process.pid}\\b`));
+  // Another person's patch, and another command.
+  assert.doesNotMatch((await wait('theirs/2.patch', 'a')).said, /already waits/);
+  assert.doesNotMatch((await wait('mine/3.patch', 'b')).said, /already waits/);
+});
+
 test('a run behind another one waits without asking again, and goes on as soon as that one leaves', { skip, timeout: 90_000 }, async t => {
   const { base, repo, env, worker, launcher: command } = checkout(t);
   mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });

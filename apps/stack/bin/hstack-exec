@@ -812,6 +812,14 @@ run_there() {
   if [ -z "$target" ]; then
     turn=$answers/turn.$size.$needs; mkdir -p "$turn"; turn=$turn/$(($(date +%s) + shift_by)).$$
     exec 7>"$turn"; lock 7
+    # Queued again with a newer patch, the older run is often of no use any more. Only its owner knows.
+    if [ -n "$patches" ]; then
+      one=${patches%%$'\n'*}; same=$(printf '%s\n' "$folder" "${one%/*}" "$*" | cksum); echo "$same" >&7
+      # Another program may have the number of a killed run by now.
+      older=$(grep -lxF "$same" "${turn%/*}"/* 2>/dev/null | grep -vF "$turn" | while IFS= read -r one; do
+        [[ "$(ps -o args= -p "${one##*.}")" != *hstack-exec* ]] || printf '%s ' "${one##*.}"; done)
+      [ -z "$older" ] || say "the same command already waits with a patch from the same folder; if this one replaces it: kill $older"
+    fi
     kind=${turn%/*}; kind=${kind##*/turn.}
   fi
   # The sort of some Linux systems starts a thread for each processor, also for two lines.
