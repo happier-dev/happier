@@ -1,4 +1,5 @@
 import { useCallback, type ReactElement, type ReactNode } from 'react';
+import { View } from 'react-native';
 
 import {
   useSessionState,
@@ -8,11 +9,12 @@ import {
   HAPPIER_WORK_STATUS_SEMANTIC_TONE,
   type HappierWorkStatusTone,
 } from '../presentation/work/workStatus.js';
-import { IconButton } from './Button.js';
-import { Icon } from './Icon.js';
+import { Button } from './Button.js';
 import { BrandMark } from './Image.js';
 import { usePluginTranslation } from './PluginUiProvider.js';
+import { Row } from './Layout.js';
 import { Status } from './Status.js';
+import { Text } from './Text.js';
 import { WidgetFrame } from './WidgetFrame.js';
 
 /** The state sentence a card shows: the host's own Work word by default, or the caller's sentence for it. */
@@ -38,11 +40,11 @@ export type SessionCardProps = Readonly<{
   lead?: string;
   /** Your sentence for the Session's state. Omitted, the host's own word; `null` shows no status. */
   status?: SessionCardStatus | null;
-  /** Opens the Session: the trailing arrow. */
+  /** Opens the Session: the card's own button. */
   onOpen: () => void;
   openBusy?: boolean;
   openDisabled?: boolean;
-  /** A press on the card itself (show this Session in place); without it only the arrow is pressable. */
+  /** A press on the card itself (show this Session in place); without it only the button is pressable. */
   onPress?: () => void;
   /** A quiet line about this card under its identity: why it could not open, that another is opening. */
   notice?: ReactNode;
@@ -89,7 +91,7 @@ function readSessionWhere(read: SessionStateReadV1): string | undefined {
 
 /**
  * A Session working on something your plugin shows: the agent's mark, the Session's name, where it works, its
- * state, and the arrow that opens it. Draw it wherever an entry, task or record names the agent working on it
+ * state beneath the name, and the button that opens it. Draw it wherever an entry, task or record names the agent working on it
  * (a detail, the end of an activity timeline, a widget) so every surface shows that Session the same way.
  *
  * The title is the host's: a Session that has not been read yet is not "untitled", and one this Account cannot
@@ -146,21 +148,28 @@ export function SessionCard(props: SessionCardProps): ReactElement {
       accessibilityLabel={title}
       {...(props.onPress === undefined ? {} : { onOpen: props.onPress })}
       {...(props.notice === undefined || props.notice === null ? {} : { facts: props.notice })}
-      {...(where === undefined ? {} : { source: where })}
       {...(status === null
-        ? {}
+        ? where === undefined ? {} : { source: where }
         : {
-            meta: (
-              <Status
-                tone={HAPPIER_WORK_STATUS_SEMANTIC_TONE[status.tone]}
-                label={status.label}
-                pulsing={status.live === true}
-              />
+            // The state stands beneath the name (lab story, "Claude's work"). It is words, so a press goes to the card.
+            source: (
+              <View pointerEvents="none">
+                <Row gap="xsmall" align="center">
+                  <Status
+                    tone={HAPPIER_WORK_STATUS_SEMANTIC_TONE[status.tone]}
+                    label={status.label}
+                    pulsing={status.live === true}
+                  />
+                  {where === undefined ? null : <Text variant="micro" tone="secondary" value={`· ${where}`} numberOfLines={1} />}
+                </Row>
+              </View>
             ),
           })}
       accessory={
-        <IconButton
-          icon={<Icon name="external" tone="secondary" />}
+        <Button
+          title={translate('happier.plugin-ui.sessionCard.open', 'Open session')}
+          variant="secondary"
+          size="small"
           accessibilityLabel={openLabel}
           busy={props.openBusy === true}
           disabled={props.openDisabled === true}

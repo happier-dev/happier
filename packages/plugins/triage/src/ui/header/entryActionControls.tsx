@@ -310,7 +310,7 @@ function TriageEntryActionButton(props: Readonly<{
   joinedEdge?: 'end';
   singleLine?: boolean;
   /** Drawn as this glyph alone, named by its words for assistive technology (Ask in the pinned phone band). */
-  glyph?: 'conversations';
+  glyph?: 'chat';
   /** This press is starting: the button's own busy state, which keeps its idle width. */
   busy?: boolean;
   onPress: (request: TriageEntryActionRequestV1) => void;
@@ -566,7 +566,7 @@ export function TriageEntryActionControls(
   // A renamed control shows the person's own words in every locale; a still-shipped one keeps its translation.
   // `titleKey` is therefore resolved from the record, never stored in it.
   const button = (action: TriageActionV1, onPress: (request: TriageEntryActionRequestV1) => void, label?: string,
-    glyph?: 'conversations') => (
+    glyph?: 'chat') => (
     <TriageEntryActionButton
       key={action.actionId}
       action={action}
@@ -772,7 +772,7 @@ export function TriageEntryActionControls(
   const besideLabel = beside === secondaryFix ? secondaryLabel : undefined;
   const besideButton = beside === null ? null : button(beside, pressButton, besideLabel,
     // The question's sign belongs to Ask; Fix beside Investigate keeps its word.
-    compact && beside !== secondaryFix ? 'conversations' : undefined);
+    compact && beside !== secondaryFix ? 'chat' : undefined);
   const askControl = compact && besideButton !== null ? <Stack style={COMPACT_KEEP_STYLE_V1}>{besideButton}</Stack> : besideButton;
   const moreControl = (
     <>

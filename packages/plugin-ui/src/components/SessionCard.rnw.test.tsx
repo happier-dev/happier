@@ -44,6 +44,8 @@ describe('SessionCard read facts', () => {
       });
       expect(view.container.textContent).toContain(SESSION.title);
       expect(view.container.textContent).toContain('Working');
+      const open = view.container.querySelector(`[aria-label="Open ${SESSION.title}"]`);
+      expect(open?.textContent).toBe('Open session');
     } finally { view.unmount(); }
   });
 

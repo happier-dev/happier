@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type {
   PluginUiActionReference,
   PluginUiActionControl,
@@ -8,6 +8,7 @@ import type {
 import { PluginError, type JsonValue, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import { usePluginHostApi } from '../hostApi/context.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
+import { PluginUiPhoneSheetActionContext, type ButtonSize } from './Button.js';
 import { usePluginTranslation } from './PluginUiProvider.js';
 import { resolveAuthorText } from './resolveAuthorText.js';
 
@@ -21,6 +22,8 @@ export type ActionControlProps = Readonly<{
   titleKey?: string;
   accessibilityLabel?: string;
   variant?: PluginUiActionControlPresentation['variant'];
+  /** `small` beside a dense layout's small Buttons, where the host draws the control in place. A phone's foot keeps its own. */
+  size?: ButtonSize;
   /** Leading glyph from the portable icon vocabulary. */
   icon?: PluginUiActionControlPresentation['icon'];
   /** One line under the title; the host then draws the control as a pressable row, not a button. */
@@ -44,6 +47,7 @@ export function ActionControl(props: ActionControlProps): ReactNode {
   const host = usePluginHostApi();
   const renderInline = useOptionalPluginUiPresentationHost()?.renderActionControl;
   const translate = usePluginTranslation();
+  const size = useContext(PluginUiPhoneSheetActionContext) ? 'sheet' as const : props.size;
   const title = resolveAuthorText(translate, props.title, props.titleKey)
     ?? translate('happier.plugin-ui.action.execute', 'Run');
   const { accessibilityLabel, disabled, variant, icon, description, disclosure, signal } = props;
@@ -126,7 +130,8 @@ export function ActionControl(props: ActionControlProps): ReactNode {
   }, [host, actionKey, signal, title, accessibilityLabel, disabled, variant, icon, description, disclosure]);
 
   if (unavailable) return props.fallback ?? null;
-  return renderInline ? renderInline({ control: bound, presentation: nextPresentation, reviewedInput: props.reviewedInput }) : null;
+  return renderInline ? renderInline({ control: bound, presentation: nextPresentation, reviewedInput: props.reviewedInput,
+    ...(size === undefined ? {} : { size }) }) : null;
 }
 
 // The host draws it as a labelled button: in a stretching column it keeps its own width (`isHappierInlineControl`).

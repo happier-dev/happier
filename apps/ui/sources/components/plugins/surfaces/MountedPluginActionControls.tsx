@@ -20,7 +20,7 @@ import { PluginSurfaceProjectionDemand } from './PluginSurfaceProjectionDemand';
 const DISPLAY = { primary: 'default', secondary: 'secondary', plain: 'inverted', destructive: 'destructive' } as const satisfies Record<string, RoundButtonDisplay>;
 
 /** The one physical host button for a registered control, in the slot or at its declaration. */
-function PluginActionControlButton({ controls, id, contributedPluginId, contributedActionId, presentation, busy, reviewedInput }: Readonly<{
+function PluginActionControlButton({ controls, id, contributedPluginId, contributedActionId, presentation, busy, reviewedInput, size = 'normal' }: Readonly<{
     controls: PluginSurfaceActionControls;
     /** Absent until the host admits the registration: the button holds its place but does nothing. */
     id: string | undefined;
@@ -29,6 +29,7 @@ function PluginActionControlButton({ controls, id, contributedPluginId, contribu
     presentation: PluginUiActionControlPresentationV1;
     busy: boolean;
     reviewedInput?: PluginUiJsonValueV1;
+    size?: 'normal' | 'small' | 'sheet';
 }>) {
     const { theme } = useUnistyles();
     const testID = id === undefined ? {} : { testID: `plugin-surface-action-control:${id}` };
@@ -45,7 +46,8 @@ function PluginActionControlButton({ controls, id, contributedPluginId, contribu
     // A described control is a row (glyph, title over its line, the disclosure when it leads somewhere): the list
     // row's own anatomy, so it reads like every other row that opens something.
     // The host's button for an author's Action.Control stands at the plugin Button's own default size (`normal`, the page
-    // control height), so it lines up with the author's Buttons and segmented controls beside it (DBW 02:57Z, Run).
+    // control height), so it lines up with the author's Buttons and segmented controls beside it (DBW 02:57Z, Run); the author's size
+    // reaches it where it is drawn in place.
     return <>
         {/* Targeted mounts can render this control before its callee's Action slice has been read. */}
         {controls.projectionScope && contributedPluginId
@@ -61,7 +63,7 @@ function PluginActionControlButton({ controls, id, contributedPluginId, contribu
                 {...testID}
                 onPress={onPress} />
             // `inline`: one label across primary and secondary, the same the author's own Buttons beside it draw.
-            : <RoundButtonSizeScope size="normal" presentation="inline"><RoundButton title={presentation.title}
+            : <RoundButtonSizeScope size={size} presentation="inline"><RoundButton title={presentation.title}
                 accessibilityLabel={presentation.accessibilityLabel}
                 display={DISPLAY[presentation.variant ?? 'secondary']}
                 leading={presentation.icon
@@ -91,11 +93,12 @@ const NO_CONTROL: MountedPluginActionControl | undefined = undefined;
  * (dialog, sheet, pane) that hosts it, in that presentation's focus order. Press authority is unchanged:
  * only this host button reaches `press`.
  */
-export function PluginInlineActionControl({ controls, control, presentation, reviewedInput }: Readonly<{
+export function PluginInlineActionControl({ controls, control, presentation, reviewedInput, size }: Readonly<{
     controls: PluginSurfaceActionControls;
     control: object | null;
     presentation: PluginUiActionControlPresentationV1;
     reviewedInput?: PluginUiJsonValueV1;
+    size?: 'normal' | 'small' | 'sheet';
 }>) {
     const id = control === null ? undefined : readPluginActionControlPlacement(control);
     React.useLayoutEffect(() => id === undefined ? undefined : controls.placeInline(id), [controls, id]);
@@ -105,7 +108,7 @@ export function PluginInlineActionControl({ controls, control, presentation, rev
     // A bound control the mount no longer offers (Actions unavailable, released) draws nothing, as in the slot.
     if (id !== undefined && view === undefined) return null;
     return <PluginActionControlButton controls={controls} id={view?.id} contributedPluginId={view?.contributedPluginId} contributedActionId={view?.contributedActionId}
-        presentation={view?.presentation ?? presentation} busy={view?.busy ?? false} reviewedInput={reviewedInput} />;
+        presentation={view?.presentation ?? presentation} busy={view?.busy ?? false} reviewedInput={reviewedInput} size={size} />;
 }
 
 // Inset like the page's content, so the press is never cut by the pane's edge or corner.

@@ -396,6 +396,7 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.select.noMatches': t('common.noMatches'),
         'happier.plugin-ui.detailsPane.back': t('common.back'),
         // The public `SessionCard`: a Session's name as Happier says it, before and after it is read.
+        'happier.plugin-ui.sessionCard.open': t('inbox.work.groups.openSession'),
         'happier.plugin-ui.sessionCard.untitled': t('session.untitled'),
         'happier.plugin-ui.sessionCard.reading': t('common.loading'),
         'happier.plugin-ui.sessionCard.missing': t('errors.sessionNotFound'),

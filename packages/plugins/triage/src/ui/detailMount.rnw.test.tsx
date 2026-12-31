@@ -5687,7 +5687,11 @@ it.each([false, true])('exposes an asked Task’s claim binding only while it is
     } finally { await graph.kit.dispose(); }
 });
 
-it('reads an archived worker by ID and shows its stop beside the saved status on a freshly opened Task', async () => {
+it.each([
+    // What the App publishes for a stopped worker (pluginSurfaceSessionState.test.ts): its Session is still open, or archived since.
+    ['open', { lifecycle: 'cancelled', workStatus: { state: 'stopped', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Stopped' } }],
+    ['archived', { lifecycle: 'archived', workStatus: { state: 'archived', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Archived' } }],
+] as const)('reads a stopped worker by ID and shows its stop beside the saved status on a freshly opened Task (Session %s)', async (_session, published) => {
     const graph = await graphFixture();
     try {
         startGraphTaskWithPi(graph, 'old');
@@ -5695,9 +5699,8 @@ it('reads an archived worker by ID and shows its stop beside the saved status on
         const page = await openGraphPage(graph, 'old', { readSession: ({ sessionId, includeArchivedStop }) => {
             readIds.push(sessionId);
             return {
-                sessionId, lifecycle: 'archived', runtime: 'offline', operational: 'none', pendingPermissions: [],
-                workStatus: { state: 'archived', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Archived' },
-                ...(includeArchivedStop ? { archivedStopWord: 'Stopped' } : {}),
+                sessionId, runtime: 'offline', operational: 'none', pendingPermissions: [], ...published,
+                ...(includeArchivedStop && published.lifecycle === 'archived' ? { archivedStopWord: 'Stopped' } : {}),
             };
         } });
         await expect(page.findByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();

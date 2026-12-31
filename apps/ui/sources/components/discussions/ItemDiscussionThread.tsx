@@ -19,6 +19,7 @@ import { DiscussionDetailsView } from './DiscussionDetailsView';
 import { DiscussionInlineCreateComposer } from './DiscussionInlineCreateComposer';
 import { discussionFailureLabel } from './discussionFailureLabel';
 import { useDiscussionDraftSessionMentionLabel } from './useDiscussionDraft';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import {
   useItemCommentAudience,
@@ -120,7 +121,9 @@ function ItemDiscussionThreadContent(
   const testID = props.testID ?? 'item-discussion-thread';
   // An item's comments are part of its page: the composer is the page's flat card, flush with the Activity edge,
   // and its empty line says what a comment here can do.
-  const placeholder = t('session.collaboration.discussion.controls.itemCommentPlaceholder');
+  const phone = useDeviceType() === 'phone';
+  const placeholder = phone ? t('session.collaboration.discussion.controls.itemCommentPlaceholderShort')
+    : t('session.collaboration.discussion.controls.itemCommentPlaceholder');
   const sourceName = props.sourceName?.trim() || undefined;
   const choose = React.useCallback((next: ItemCommentAudience) => writeItemCommentAudience(audienceKey, next), [audienceKey]);
   const audienceChoice = React.useMemo(() => externalComment === undefined ? undefined : {

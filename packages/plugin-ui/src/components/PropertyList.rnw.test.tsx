@@ -616,6 +616,38 @@ describe('a full pill row beside its verbs', () => {
       } finally { mount.unmount(); }
     });
   });
+  it('keeps one line when the pills stop short of fitting by less than a pixel', async () => {
+    // The web's layout event says whole pixels: rounded, 4 pills of 100.3 beside the verbs would fit in 582.9.
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function boxOf(this: HTMLElement) {
+      const width = this.dataset.testid === 'pills' ? 582.9
+        : this.querySelector('[data-testid="verbs"]') !== null ? 150
+          : this.querySelector('[data-testid="pills.more"]') !== null ? 30 : 100.3;
+      return new DOMRect(0, 0, width, 28);
+    };
+    const offset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+    const observer = Object.getOwnPropertyDescriptor(window, 'ResizeObserver');
+    Object.defineProperty(window, 'ResizeObserver', { configurable: true, value: class {
+      constructor(private readonly report: (entries: ReadonlyArray<Readonly<{ target: Element }>>) => void) {}
+      observe(target: Element) { queueMicrotask(() => { this.report([{ target }]); }); }
+      unobserve() {}
+      disconnect() {}
+    } });
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true,
+      get(this: HTMLElement) { return Math.round(this.getBoundingClientRect().width); } });
+    try {
+      const mount = mountWithPopoverHost(row(() => undefined));
+      try {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+        expect(shown(mount.container)).toEqual(['status', 'who', 'due']);
+      } finally { mount.unmount(); }
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = original;
+      if (offset) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', offset);
+      if (observer) Object.defineProperty(window, 'ResizeObserver', observer);
+      else Reflect.deleteProperty(window, 'ResizeObserver');
+    }
+  });
   it('gives up only what the line lacks room for, and nothing when all of it fits', async () => {
     await withLayout(560, async () => {
       const mount = mountWithPopoverHost(row(() => undefined));

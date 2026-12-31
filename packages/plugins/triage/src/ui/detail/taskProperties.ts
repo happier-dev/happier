@@ -295,7 +295,8 @@ export function projectTriageTaskPropertiesV1(
     if (field === 'assigneeIds') {
       const current = values.assigneeIds ?? [];
       const nameOf = (id: string) => {
-        const name = input.assigneeLabels?.has(id) ? input.assigneeLabels.get(id) : id;
+        // Another source's id can be a readable name; a Happier Account id never is.
+        const name = input.assigneeLabels?.has(id) ? input.assigneeLabels.get(id) : happier ? null : id;
         return name ?? null;
       };
       const shown = current.flatMap(id => { const name = nameOf(id); return name === null ? [] : [name]; });

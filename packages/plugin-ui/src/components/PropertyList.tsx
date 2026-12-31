@@ -590,8 +590,8 @@ function PropertyPillsFlow(props: Readonly<{
     pillRefCallbacks.current.set(key, callback);
     return callback;
   };
-  const measurePill = (key: string) => (event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number }> }> }>) => {
-    const width = event.nativeEvent.layout.width;
+  const measurePill = (key: string) => (event: MeasuredLayoutEvent) => {
+    const { width } = readMeasuredLayout(event);
     setWidths(current => current.get(key) === width ? current : new Map(current).set(key, width));
   };
   // A property takes another room with a value than without one, so the two are measured apart. Until a changed one is
@@ -618,8 +618,8 @@ function PropertyPillsFlow(props: Readonly<{
   );
   return (
     <View ref={flowRef} accessibilityLabel={props.accessibilityLabel} testID={props.testID}
-      {...(trailing === null ? {} : { onLayout: (event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number }> }> }>) => {
-        const width = event.nativeEvent.layout.width;
+      {...(trailing === null ? {} : { onLayout: (event: MeasuredLayoutEvent) => {
+        const { width } = readMeasuredLayout(event);
         setRoomPx(current => current === width ? current : width);
       } })}
       style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: props.gap, minWidth: 0, flexShrink: 1,
@@ -632,7 +632,7 @@ function PropertyPillsFlow(props: Readonly<{
       {pills.length === 0 ? room : null}
       {trailing === null ? null : (
         <View ref={trailingRef} style={TRAILING_STYLE} onLayout={(event) => {
-          const { width, height } = event.nativeEvent.layout;
+          const { width, height } = readMeasuredLayout(event);
           setTrailingSize(current => current?.width === width && current.height === height ? current : { width, height });
         }}>{trailing}</View>
       )}
@@ -652,6 +652,12 @@ function readWebBox(node: unknown): Readonly<{ width: number; height: number }> 
   if (!(node instanceof HTMLElement)) return null;
   const { width, height } = node.getBoundingClientRect();
   return { width, height };
+}
+type MeasuredLayoutEvent = Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number; height: number }>; target?: unknown }> }>;
+
+/** The web's layout event rounds to whole pixels: a row its pills just fill then reads as fitting, and still wraps. */
+function readMeasuredLayout(event: MeasuredLayoutEvent): Readonly<{ width: number; height: number }> {
+  return (SEEDS_FIRST_PAINT && typeof HTMLElement !== 'undefined' ? readWebBox(event.nativeEvent.target) : null) ?? event.nativeEvent.layout;
 }
 const UNMEASURED_ROOM_STYLE = Object.freeze({ width: '100%' as const, height: 0 });
 const PILL_CELL_STYLE = Object.freeze({ flexShrink: 0, maxWidth: '100%' as const });

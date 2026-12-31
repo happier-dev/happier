@@ -14,7 +14,7 @@ import {
 import { formatTriageTimestampV1, type TriageLinkedSessionProjectionV1 } from '@happier-dev/triage-protocol/v1';
 
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
-import { describeTriageAgentStatusV1 } from './agentState.js';
+import { describeTriageAgentStatusV1, readTriageTaskWorkerStopWord } from './agentState.js';
 
 const LinkedSessionRow = React.memo(function LinkedSessionRow(props: Readonly<{
   sessionId: TriageLinkedSessionProjectionV1['sessionId'];
@@ -33,7 +33,7 @@ const LinkedSessionRow = React.memo(function LinkedSessionRow(props: Readonly<{
   // The agent's card (lab c7/t1 "Claude's work"): the shared Session card, in Triage's words for its state.
   const status = read.state === null ? null : describeTriageAgentStatusV1(read.state);
   // A worker somebody stopped says so in the page's own word; it is still what the Task waits on.
-  const stoppedWord = read.state?.archivedStopWord;
+  const stoppedWord = read.state === null ? undefined : readTriageTaskWorkerStopWord(read.state);
   // An archived Session is history: it stays one press away, quieter than the work still in hand.
   const archived = read.state !== null && stoppedWord === undefined && (read.state.lifecycle === 'archived' || read.state.lifecycle === 'cancelled');
   const notice = props.failed

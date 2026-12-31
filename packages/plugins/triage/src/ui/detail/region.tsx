@@ -1194,7 +1194,7 @@ export function TriageInlineDetailIdentity({ identity, controls }: Readonly<{
   controls?: React.ReactNode;
 }>): React.ReactElement {
   return <>
-    <Row gap="small" align="center">
+    <Row gap="small" align="center" style={DETAIL_TITLE_ROW_STYLE_V1}>
       {identity.leading}
       <Stack grow><Heading level={2} value={identity.title} /></Stack>
       {identity.breadcrumb === undefined ? controls : null}
@@ -1211,6 +1211,9 @@ export function TriageInlineDetailIdentity({ identity, controls }: Readonly<{
     )}
   </>;
 }
+
+/** The title keeps its line's height where no control stands beside it (a phone's band holds them). */
+const DETAIL_TITLE_ROW_STYLE_V1 = Object.freeze({ minHeight: HAPPIER_PAGE_METRICS.controlHeightPx });
 
 /**
  * A deep-linked entry that the list has not listed yet (F10): the route already names its kind, so the detail draws the
@@ -2386,7 +2389,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
             : job.model !== null ? { model: job.model, isPhase: job.path.length > 0 }
               : taskStart !== 'first' || (isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null) ? null : undefined}
           {...(task.reopen == null || task.relations.subTasks !== null ? {} : { leadAction: <Action.Control
-            action={task.reopen.action} controller={task.reopen.controller} variant="secondary" icon="refresh"
+            action={task.reopen.action} controller={task.reopen.controller} variant="secondary" size="small" icon="refresh"
             title={text('plugins.triage.tasks.reopen', 'Open again')} disabled={task.reopen.disabled} /> })}
           startWithheld={taskStart === 'none'}
           sourceChangesOpen={sourceChangesOpen}

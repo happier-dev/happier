@@ -17,7 +17,8 @@ import {
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { DatabaseEditsApplyInputV1Schema } from '@happier-dev/plugin-sdk/database';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { createCanonicalPluginReactNativeHostApiAdapter } from '@/components/plugins/reactNative/hostApi';
@@ -165,6 +166,7 @@ describe('host Action control placement in a same-realm author tree', () => {
               action="projects.compute.exec"
               controller={controller}
               title="Create task"
+              size="small"
             />
           </View>
         </PluginUiHostPresentationScope>
@@ -195,6 +197,9 @@ describe('host Action control placement in a same-realm author tree', () => {
       expect(band.findAll((node) => node.props.testID === testID)).toHaveLength(
         0,
       );
+      // Beside an author's small Buttons it stands at their height.
+      const pill = dialog.findAll((node) => String(node.type) === 'Animated.View')[0]!;
+      expect(flattenTestStyle(pill.props.style).minHeight).toBe(HAPPIER_PAGE_METRICS.smallControlHeightPx);
       await screen.pressByTestIdAsync(testID);
       await expect.poll(() => prepare.mock.calls.length).toBe(1);
       expect(projectAction).not.toHaveBeenCalled();

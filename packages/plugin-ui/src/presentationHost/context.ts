@@ -354,6 +354,8 @@ export type PluginUiPresentationHost = Readonly<{
     control: PluginUiActionControl | null;
     presentation: PluginUiActionControlPresentation;
     reviewedInput?: JsonValue;
+    /** The height of the Buttons it stands beside; the host's page control height when absent. */
+    size?: 'normal' | 'small' | 'sheet';
   }>): ReactElement | null;
   /** Host-private synchronous press scope; never carried by public Host API requests. */
   runPress?(event: unknown, invoke: () => unknown): unknown;

@@ -138,6 +138,19 @@ describe('common-header linked Sessions', () => {
     expect(document.querySelector('[data-testid="triage-session-card-a"]')?.textContent).toContain('planted-defects');
     await expect(header.getByRole('button', { name: 'Route repair' })).resolves.toBeDefined();
   });
+  it('says that a worker was stopped while its Session is still open, as its page and list row do', async () => {
+    const states = new Map([['held', { status: 'ready' as const, state: {
+      sessionId: 'held', title: 'Pick the header colours', lifecycle: 'cancelled' as const, runtime: 'offline' as const,
+      operational: 'none' as const, pendingPermissions: [],
+      workStatus: { state: 'stopped', bucket: 'idle' as const, tone: 'neutral' as const, attentionType: null, word: 'Stopped' },
+    } }]]);
+    const surface = defineUiSurface(function StoppedWorker() {
+      return <TriageLinkedSessions hasMore={false} states={states} sessions={[{ sessionId: 'held' }]} />;
+    });
+    const header = await mountHeader(undefined, { surface });
+    await expect(header.getByText('Stopped')).resolves.toBeDefined();
+    await expect(header.queryByText('Archived')).resolves.toBeUndefined();
+  });
   it('names linked Session controls from the current public host snapshot', async () => {
     const header = await mountHeader(['Current investigation', 'Current parser cleanup']);
     await expect(header.getByRole('button', { name: 'Current investigation' })).resolves.toBeDefined();

@@ -241,6 +241,20 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         },
     );
 
+    it('publishes a stopped Session that is still open as stopped, without the archived word', async () => {
+        const serverId = await homes.addHome({ name: 'Worker Home', serverUrl: 'https://worker.test', accountId: 'account-a' });
+        const waiting = waitingSession({ id: 'stopped-worker', active: false, agentState: null, latestTurnStatus: 'cancelled' });
+        const session = installSessionActionFixture({ homes, storage, serverId, session: {
+            ...waiting, metadata: { ...waiting.metadata!, lifecycleState: 'stopped' },
+        } });
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        try {
+            const state = await mounted.api.readSession(session.id, { includeActivity: false, includeArchivedStop: true });
+            expect(state).toMatchObject({ lifecycle: 'cancelled', workStatus: { state: 'stopped', word: t('sessionWork.states.stopped') } });
+            expect(state).not.toHaveProperty('archivedStopWord');
+        } finally { mounted.dispose(); }
+    });
+
     it('publishes an archived stop only to readers that ask, and invalidates their existing watch', async () => {
         const serverId = await homes.addHome({ name: 'Worker Home', serverUrl: 'https://worker.test', accountId: 'account-a' });
         const session = installSessionActionFixture({ homes, storage, serverId, session: waitingSession({

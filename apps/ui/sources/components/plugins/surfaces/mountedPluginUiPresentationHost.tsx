@@ -102,8 +102,8 @@ export function createMountedPluginUiPresentationHost(
             },
         } satisfies Pick<PluginUiPresentationHost, 'databaseWorkbench'> : {}),
         ...(actionControls ? {
-            renderActionControl: ({ control, presentation, reviewedInput }: Parameters<NonNullable<PluginUiPresentationHost['renderActionControl']>>[0]) =>
-                <PluginInlineActionControl controls={actionControls} control={control} presentation={presentation} reviewedInput={reviewedInput} />,
+            renderActionControl: ({ control, presentation, reviewedInput, size }: Parameters<NonNullable<PluginUiPresentationHost['renderActionControl']>>[0]) =>
+                <PluginInlineActionControl controls={actionControls} control={control} presentation={presentation} reviewedInput={reviewedInput} size={size} />,
         } : {}),
     });
 }
