@@ -23,10 +23,12 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
+import type { ConnectedEditorChoiceFailure } from './connectedEditorView';
+
 type WorkspaceSource = Extract<OfficeEditorOpenInput['source'], { kind: 'workspaceFile' }>;
 type Binding = PluginSurfaceOpenableContentBinding;
 type Step = 'stat' | 'inspect' | 'read' | 'copy' | 'discard' | 'refresh';
-type RecoveryError = Readonly<{ step: Step; code: string }>;
+type RecoveryError = Readonly<{ step: Step; code: string; choiceFailure?: ConnectedEditorChoiceFailure }>;
 
 type Recovery = Readonly<{
     draft: ConnectedOfficeRecovery;
@@ -190,6 +192,7 @@ export function useWorkspaceOfficeRecovery(input: Readonly<{
         const { signal } = run.controller;
         const { draft } = recovery;
         run.busy = true;
+        if (view.presentation.error?.choiceFailure) publish(run, { ...view.presentation, error: null });
         let step: Step = 'stat';
         try {
             const needsCopy = choice === 'copy' && !run.copySaved;
@@ -232,7 +235,10 @@ export function useWorkspaceOfficeRecovery(input: Readonly<{
             }
             publish(run, { ...empty, resolvedRecoveryId: draft.id });
         } catch (reason) {
-            publish(run, { ...empty, recovery, error: { step, code: readActionErrorCodeV1(reason) ?? 'action_failed' } });
+            publish(run, { ...empty, recovery, error: {
+                step, code: readActionErrorCodeV1(reason) ?? 'action_failed',
+                choiceFailure: choice === 'copy' && !run.copySaved ? 'copyNotWritten' : 'choiceIncomplete',
+            } });
         } finally {
             run.busy = false;
         }

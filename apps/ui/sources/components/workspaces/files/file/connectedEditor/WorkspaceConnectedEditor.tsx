@@ -138,7 +138,9 @@ export function WorkspaceConnectedEditor(props: Readonly<{
             // The line above says it for the file; the viewer doesn't say it again.
             : <PluginSurfaceCompanionContext.Provider value={awayLine !== null}>{render.viewer(undefined, String(viewerEpoch), true)}</PluginSurfaceCompanionContext.Provider>,
     );
-    const recoveryNotice = recover.error && <ConnectedEditorNewsLine news={{ kind: 'notSaved' }}
+    const choiceFailure = recover.error?.choiceFailure;
+    const recoveryNotice = recover.error && <ConnectedEditorNewsLine
+        news={choiceFailure ? { kind: 'choiceFailed', reason: choiceFailure } : { kind: 'notSaved' }}
         onTryAgain={() => {}} onDownload={chrome.download} />;
     const persistedReview = recovery?.draft.review;
     const recovered = recovery && (editor.state.kind === 'idle' || editor.state.kind === 'ended') ? {
@@ -170,12 +172,13 @@ export function WorkspaceConnectedEditor(props: Readonly<{
             const revision = recovery.draft.id;
             const draft: PluginSurfaceOpenableContentBinding = {
                 ref: draftRef,
+                watch: noSubscription, // Retained bytes are immutable for this mount.
                 stat: async () => ({ status: 'ready', ...kind, sizeBytes, revision }),
                 read: async request => request.expectedRevision !== revision ? { status: 'changed' }
                     : sizeBytes > request.maxBytes ? { status: 'tooLarge', sizeBytes }
                         : { status: 'ready', revision, content: { kind: 'base64', base64: bytesBase64 } },
             };
-            return render.frame(<>{chrome.header([])}{recoveryNotice}</>,
+            return render.frame(<>{chrome.header([])}{choiceFailure && recoveryNotice}</>,
                 <ConnectedEditorTwoVersions changed={changed} stopped={stopped}
                     yours={render.viewer({ binding: draft, launchInput: { ref: draftRef, workspaceFile: source, readOnlySnapshot: true } }, draftRef.handle)}
                     newest={render.viewer(undefined, String(viewerEpoch))}

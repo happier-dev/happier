@@ -78,6 +78,12 @@ export function ConnectedEditorNewsLine(props: Readonly<{
         const what = t('files.pane.page.connectedEditorRefused');
         return <SurfaceFreshnessLine testID="connected-editor-refused" tone="warning" emphasis={what} reason={what} />;
     }
+    if (news.kind === 'choiceFailed') {
+        const copyNotWritten = news.reason === 'copyNotWritten';
+        const what = t(copyNotWritten ? 'files.pane.page.connectedEditorCopyFailed' : 'files.pane.page.connectedEditorChoiceFailed');
+        return <SurfaceFreshnessLine testID={copyNotWritten ? 'connected-editor-copy-failed' : 'connected-editor-choice-failed'}
+            tone="warning" emphasis={what} reason={what} />;
+    }
     if (news.kind === 'unconfirmed') {
         const what = t('files.pane.page.connectedEditorUnconfirmed');
         return <SurfaceFreshnessLine testID="connected-editor-unconfirmed" tone="warning" emphasis={what}

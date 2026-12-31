@@ -7752,6 +7752,8 @@ const filesPaneTranslations = { ru: {
             connectedEditorSavedAge: ({ age }) => "Сохранено в вашем редакторе, " + age,
             connectedEditorChanged: "Файл изменился, пока вы его редактировали.",
             connectedEditorRefused: "Не удалось сохранить здесь вашу версию.",
+            connectedEditorCopyFailed: "Не удалось сохранить копию. Ваша версия по-прежнему здесь.",
+            connectedEditorChoiceFailed: "Не удалось завершить. Попробуйте ещё раз.",
             connectedEditorNotSaved: "Ничего не потеряно: вот обе версии.",
             connectedEditorYours: "Ваша версия",
             connectedEditorNewest: "Новейшая версия",

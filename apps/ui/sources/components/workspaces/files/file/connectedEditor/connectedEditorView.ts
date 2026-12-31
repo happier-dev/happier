@@ -20,12 +20,15 @@ export type ConnectedEditorStage =
     | Readonly<{ kind: 'open'; launch: ConnectedEditorLaunch }>
     | Readonly<{ kind: 'closing' }>;
 
+export type ConnectedEditorChoiceFailure = 'copyNotWritten' | 'choiceIncomplete';
+
 /** One quiet line over the ordinary viewer. */
 export type ConnectedEditorNews =
     | Readonly<{ kind: 'elsewhere' }>
     | Readonly<{ kind: 'saved' }>
     | Readonly<{ kind: 'notOpened'; why: ConnectedEditorNotOpened }>
     | Readonly<{ kind: 'notSaved' }>
+    | Readonly<{ kind: 'choiceFailed'; reason: ConnectedEditorChoiceFailure }>
     /** The editor was open and its result never arrived: the last changes may be saved or not. */
     | Readonly<{ kind: 'unconfirmed' }>
     | Readonly<{ kind: 'stopped'; lastSave: 'none' | 'saved' | 'refused' }>;

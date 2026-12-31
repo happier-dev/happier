@@ -225,6 +225,8 @@ export type FilesPaneTranslations = Readonly<{
         connectedEditorSavedAge: (params: Readonly<{ age: string }>) => string;
         connectedEditorChanged: string;
         connectedEditorRefused: string;
+        connectedEditorCopyFailed: string;
+        connectedEditorChoiceFailed: string;
         connectedEditorNotSaved: string;
         connectedEditorYours: string;
         connectedEditorNewest: string;
@@ -524,6 +526,8 @@ export const filesPaneTranslationsEnglish = { en: {
             connectedEditorSavedAge: ({ age }) => "Saved in your editor, " + age,
             connectedEditorChanged: "This file changed while you were editing.",
             connectedEditorRefused: "Your version couldn’t be saved here.",
+            connectedEditorCopyFailed: "The copy couldn’t be saved. Your version is still here.",
+            connectedEditorChoiceFailed: "That didn’t finish. Try it once more.",
             connectedEditorNotSaved: "Nothing is lost: here are both.",
             connectedEditorYours: "Your version",
             connectedEditorNewest: "Newest version",

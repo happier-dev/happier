@@ -7638,6 +7638,8 @@ const filesPaneTranslations = { 'zh-Hant': {
             connectedEditorSavedAge: ({ age }) => "在你的編輯器中儲存，" + age,
             connectedEditorChanged: "你編輯時，此檔案有所變更。",
             connectedEditorRefused: "你的版本無法儲存到這裡。",
+            connectedEditorCopyFailed: "無法儲存副本。你的版本仍在這裡。",
+            connectedEditorChoiceFailed: "未能完成。請再試一次。",
             connectedEditorNotSaved: "沒有遺失任何內容：兩個版本都在這裡。",
             connectedEditorYours: "你的版本",
             connectedEditorNewest: "最新版本",

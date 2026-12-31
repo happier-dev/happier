@@ -7720,6 +7720,8 @@ const filesPaneTranslations = { ca: {
             connectedEditorSavedAge: ({ age }) => "Desat al teu editor, " + age,
             connectedEditorChanged: "Aquest fitxer ha canviat mentre l’editaves.",
             connectedEditorRefused: "La teva versió no s’ha pogut desar aquí.",
+            connectedEditorCopyFailed: "No s’ha pogut desar la còpia. La teva versió encara és aquí.",
+            connectedEditorChoiceFailed: "No s’ha completat. Torna-ho a provar.",
             connectedEditorNotSaved: "No s’ha perdut res: aquí tens les dues versions.",
             connectedEditorYours: "La teva versió",
             connectedEditorNewest: "Versió més recent",

@@ -7714,6 +7714,8 @@ const filesPaneTranslations = { pt: {
             connectedEditorSavedAge: ({ age }) => "Salvo no seu editor, " + age,
             connectedEditorChanged: "Este arquivo mudou enquanto você o editava.",
             connectedEditorRefused: "Sua versão não pôde ser salva aqui.",
+            connectedEditorCopyFailed: "Não foi possível salvar a cópia. Sua versão continua aqui.",
+            connectedEditorChoiceFailed: "Não foi concluído. Tente mais uma vez.",
             connectedEditorNotSaved: "Nada se perdeu: aqui estão as duas versões.",
             connectedEditorYours: "Sua versão",
             connectedEditorNewest: "Versão mais recente",
