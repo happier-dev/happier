@@ -9,7 +9,7 @@ import { z } from 'zod/mini';
 import { ExternalActionMachineBootstrapV1Schema, type ExternalActionMachineBootstrapV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { AccessibleMachineAccessV1Schema, type AccessibleMachineAccessV1, type MachineAccessRoleV1, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { AccessibleMachineAccessV1Schema, MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, type AccessibleMachineAccessV1, type MachineAccessRoleV1, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveMachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/machineSpawnReadinessV1';
 import { DevcontainerChildProjectionV1Schema, type DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { isMachineReachableV1, isMachineReportedOfflineV1, type MachinePresenceV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
@@ -98,7 +98,7 @@ export async function isAnotherPersonsMachine({ credentials, machineId, signal, 
   credentials: StoredCredentials; machineId: string; signal?: AbortSignal; sessionStart?: AccessibleMachineAccessV1['sessionStart'];
 }>): Promise<boolean> {
   const [machine] = await listCurrentAccountMachines({ token: credentials.token, credentials, machineIds: [machineId],
-    projection: 'hostFacts', ...(signal ? { signal } : {}) });
+    projection: 'hostFacts', ...(sessionStart ? { includeAccessClass: true } : {}), ...(signal ? { signal } : {}) });
   return !!machine?.access && machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token)
     && (sessionStart === undefined || machine.access.sessionStart === sessionStart);
 }
@@ -114,6 +114,8 @@ export async function listCurrentAccountMachines(params: Readonly<{
   signal?: AbortSignal;
   /** Full publications include offline daemon state. Host facts omit private content. */
   projection?: 'hostFacts' | 'fullPublication';
+  /** The Home says how this Account's Sessions start there (`access.sessionStart`) only when asked. */
+  includeAccessClass?: true;
   machineIds?: readonly string[];
   sharedWithTeamId?: string;
   requestHeaders?: CurrentAccountReadHeaders;
@@ -148,7 +150,8 @@ export async function listCurrentAccountMachines(params: Readonly<{
         ...(compactOffline ? { daemonStateScope: 'active' } : {}),
       } } : {}),
       headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers,
-        ...(params.projection === 'hostFacts' ? { Accept: batch ? MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 : 'application/json;happier-machine-projection=host-facts' } : {}) },
+        ...(params.includeAccessClass ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : {}),
+        ...(params.projection === 'hostFacts' ? { Accept: batch || params.includeAccessClass ? MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 : 'application/json;happier-machine-projection=host-facts' } : {}) },
       timeout: 20_000,
       ...(exactId === undefined ? {} : { validateStatus: acceptsCurrentAccountMachinePublicationStatus }),
       ...(params.signal ? { signal: params.signal } : {}),

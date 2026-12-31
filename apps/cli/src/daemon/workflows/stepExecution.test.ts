@@ -99,7 +99,7 @@ describe('Workflow Session step execution', () => {
           updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } },
       };
       if (url.endsWith('/v1/machines/machine-1')) return { status: 200, data: {
-        machine: { ...createAvailableSessionSpawnMachineSnapshot('machine-1'), storageMode: 'plain' },
+        machine: { ...createAvailableSessionSpawnMachineSnapshot('machine-1'), kind: 'persistent', active: true, storageMode: 'plain' },
       } };
       if (url.endsWith(`/v2/sessions/${sessionId}`)) return {
         status: 200,

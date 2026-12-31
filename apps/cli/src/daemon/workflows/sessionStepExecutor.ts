@@ -50,6 +50,7 @@ import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sess
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { rethrowWorkflowSessionStartupFailure } from './workflowSessionStartupFailure';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { isAnotherPersonsMachine } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import type {
   WorkflowAuthoredProducerRef,
@@ -1977,6 +1978,10 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
           }
           // Nobody's sign-in starts this Session here: the Home asks this computer to once the message waits in it.
           if (params.step.inputMode !== 'none' && isSessionNamedByHeldWorkflowStart(credentials, requestedSessionId)) return prepared.existing;
+          // Somebody else's computer that starts this Session without the person's sign-in does so for the message itself, asked by the Home.
+          if (params.step.inputMode !== 'none' && prepared.existing.machineId !== deps.machineId
+            && await isAnotherPersonsMachine({ credentials, machineId: prepared.existing.machineId, sessionStart: 'scoped',
+              ...(params.signal ? { signal: params.signal } : {}) })) return prepared.existing;
           const resumed = await requestInactiveSessionResume({ credentials,
             sessionId: prepared.existing.sessionId, requestId: `workflow:${params.runId}:${params.invocationRecordId ?? params.invocation.logicalInvocationRecordId}:session-ready`,
             rawSession: authorized.target.rawSession, sessionEncryptionMode: authorized.target.mode, metadata: authorized.metadata,

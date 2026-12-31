@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -3488,9 +3490,11 @@ describe('workflow actual Session reuse metadata', () => {
     expect(refused).toMatchObject([{ reason: 'machine_mismatch', expected: { ids: ['machine-2'] }, observed: { ids: ['machine-1'] } }]);
   });
 
-  it.each(['remote', 'wrong-machine', 'missing-machine'] as const)
+  it.each(['remote', "a colleague's computer", "a colleague's computer with full access", "a colleague's computer with full access that refuses", 'wrong-machine', 'missing-machine'] as const)
   ('executes a selected Session through production daemon composition using its own verified Machine (%s)', async scenario => {
     const accountId = 'account-1';
+    const reachable = scenario !== 'wrong-machine' && scenario !== 'missing-machine';
+    const refused = scenario === "a colleague's computer with full access that refuses";
     const machineId = 'coordinator-machine';
     const participantMachineId = 'participant-machine';
     const directory = '/participant-only/checkout';
@@ -3502,7 +3506,7 @@ describe('workflow actual Session reuse metadata', () => {
       metadata: JSON.stringify({ path: directory, ...(scenario === 'missing-machine' ? {} : {
         machineId: scenario === 'wrong-machine' ? machineId : participantMachineId,
       }), runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} },
-      ...(scenario === 'remote' ? { sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+      ...(reachable ? { sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
         identity: { callerCreationNamespace: 'workflow-participant-test', creationKey: sessionId },
         recipe: { execution: { machineId: participantMachineId, directory: { kind: 'path', path: directory } },
           organization: { folderId: null, tagIds: [] },
@@ -3517,6 +3521,7 @@ describe('workflow actual Session reuse metadata', () => {
     const exactMachineRpc = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
       expect(request.machineId).toBe(participantMachineId);
       expect(request.requireCurrentMachine).toBe(true);
+      if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION && refused) return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'This computer starts no Sessions now.' };
       if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION) return { type: 'success', sessionId };
       if (request.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE) return { status: 'success', sessionId };
       throw new Error(`Unexpected remote Session process request: ${request.method}`);
@@ -3540,11 +3545,14 @@ describe('workflow actual Session reuse metadata', () => {
       if (!String(url).endsWith('/v3/automations/runs/workflow-storage')) throw new Error(`Unexpected HTTP write: ${new URL(String(url)).pathname}`);
       return { status: 200, data: await storage.execute(body as WorkflowRunStorageTestkitOperation) };
     });
-    vi.spyOn(axios, 'get').mockImplementation(async url => {
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const path = new URL(String(url)).pathname;
       if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
         return { status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1, settingsVersion: 1 }) };
       }
+      if (path === `/v1/machines/${participantMachineId}`) return { status: 200, data: { machine: { id: participantMachineId, kind: 'persistent', storageMode: 'plain', active: true, revokedAt: null, replacedByMachineId: null,
+        ...(scenario === 'remote' ? {} : { access: { custodian: { accountId: 'colleague', displayName: 'Colleague' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+          ...(scenario === "a colleague's computer" && config?.headers?.[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] && config.headers.Accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? { sessionStart: 'scoped' } : {}) } }) } } };
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: remoteSession } };
       if (path === `/v2/sessions/${sessionId}/messages/reply-capability`) return {
         status: 200, data: SessionMessageReplyCapabilityV1Schema.parse({ v: 1, protocolVersions: [1] }),
@@ -3583,9 +3591,16 @@ describe('workflow actual Session reuse metadata', () => {
         binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: row.index.id,
           sequence: row.index.sequence, parentRecordId: row.index.parentRecordId, memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
         envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope) }));
-      if (scenario === 'remote') {
+      if (refused) {
+        // The step ends before anything is sent: no message waits there and starts the Session later.
+        expect(outcome.state).not.toBe('succeeded');
+        expect(progress).toContainEqual(expect.objectContaining({ content: expect.objectContaining({ blockKind: 'step', reason: { code: 'SPAWN_FAILED' } }) }));
+        expect(admissions).toEqual([]);
+      } else if (reachable) {
         expect(outcome, JSON.stringify(progress)).toMatchObject({ state: 'succeeded' });
-        expect(exactMachineRpc).toHaveBeenCalled();
+        // A colleague's computer that starts it without the person's sign-in does so for the message, which the Home admits.
+        if (scenario === "a colleague's computer") expect(exactMachineRpc).not.toHaveBeenCalled();
+        else expect(exactMachineRpc).toHaveBeenCalled();
         expect(replacementAwareRpc).not.toHaveBeenCalled();
         expect(admissions).toMatchObject([{ sessionId, targetMachineId: participantMachineId, reply: { mode: 'wait' } }]);
         expect(progress).toContainEqual(expect.objectContaining({ kind: 'available', content: expect.objectContaining({

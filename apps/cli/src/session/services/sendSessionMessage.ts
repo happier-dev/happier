@@ -2279,8 +2279,15 @@ export async function sendSessionMessage(
   // Only Home knows whether this worker's report is quiet. Pending owns its start.
   const workerReportUsesHomeActivation = follow && 'event' in follow && follow.event.kind === 'update_posted'
     && params.followRelations?.some(relation => relation.relation === 'manager');
-  const shouldResumeInactiveSession = messageStartsInactiveSession && !params.targetRunsHere
+  const mayResumeInactiveSession = messageStartsInactiveSession && !params.targetRunsHere
     && !usesSharedAccountPending && !usesHeldWorkflowPending && !workerReportUsesHomeActivation;
+  // Somebody else's computer that starts this Session without the person's sign-in does so for the message itself.
+  const otherMachineId = mayResumeInactiveSession && requiresMachineAdmission && protectedAdmission?.request.v === 2 && !crossesStopHold
+    ? resolveSessionInputTargetMachineId({ decryptedMetadata, rawSession: sessionTarget.rawSession as Readonly<Record<string, unknown>>,
+        ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}) }) : null;
+  const shouldResumeInactiveSession = mayResumeInactiveSession && !(otherMachineId
+    && await (await import('@/api/machine/resolveCurrentAccountMachineTarget')).isAnotherPersonsMachine({ credentials: params.credentials,
+      machineId: otherMachineId, sessionStart: 'scoped', ...(params.signal ? { signal: params.signal } : {}) }));
   if (protectedAdmission?.request.v === 2 && !executionRunRecipient && decryptedMetadata) {
     // When this send starts the owner's Session, use the same permission selection as resume.
     const launchPermission = shouldResumeInactiveSession && !params.recovery && sessionRole === 'owner'

@@ -133,6 +133,8 @@ beforeEach(() => {
       metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo', claudeSessionId: 'native-1',
         runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, ...receiverMetadata }),
     } } };
+    if (url.endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: { id: 'machine-1', kind: 'persistent',
+      active: true, revokedAt: null, replacedByMachineId: null, storageMode: 'plain' } } };
     throw new Error(`Unexpected HTTP request: ${url}`);
   });
   http.post.mockImplementation(async (url: string) => {
