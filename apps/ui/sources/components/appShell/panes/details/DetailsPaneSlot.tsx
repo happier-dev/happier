@@ -88,7 +88,8 @@ function sameHeaderFacts(left: DetailsPaneSlotFrame['subtitle'], right: DetailsP
     });
 }
 
-function subtitleSegments(subtitle: DetailsPaneSlotFrame['subtitle']): readonly PaneHeaderLineSegment[] {
+/** A plugin detail's facts as the pane header's line: words stay words, a fact that leads somewhere is a link. */
+export function detailsPaneSubtitleSegments(subtitle: DetailsPaneSlotFrame['subtitle']): readonly PaneHeaderLineSegment[] {
     return subtitle === undefined ? [] : typeof subtitle === 'string' ? (subtitle ? [subtitle] : [])
         : subtitle.map(fact => typeof fact === 'string' ? fact : { text: fact.text, link: true, ...(fact.prefix === undefined ? {} : { prefix: fact.prefix }), onPress: fact.onPress });
 }
@@ -233,7 +234,7 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
                         // Each fact is its own segment, so the line wraps between facts rather than inside an id.
                         : { line: { ...(body?.subtitleLeading === undefined ? {} : { leading: body.subtitleLeading }),
                             ...(props.frame.subtitleAttention === undefined ? {} : { attention: props.frame.subtitleAttention }),
-                            segments: subtitleSegments(props.frame.subtitle) } })}
+                            segments: detailsPaneSubtitleSegments(props.frame.subtitle) } })}
                     leading={body?.leading}
                     mainRestoreChip
                     {...(namesPath ? { path: { items: place?.items ?? NO_PLACE, ruled: place?.ruled === true } } : {})}

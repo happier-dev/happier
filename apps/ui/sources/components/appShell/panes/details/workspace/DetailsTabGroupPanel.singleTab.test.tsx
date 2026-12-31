@@ -18,6 +18,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import { replacePersistentUiStateForTest } from '@/dev/testkit/harness/persistentUiState';
 import { renderPluginNavigationActions } from '@/components/plugins/surfaces/pluginPageHeaderActions';
+import { usePluginPaneTabChrome } from '@/components/plugins/surfaces/pluginPaneTabHeader';
 import { DocumentTabStrip } from '@/components/ui/navigation/DocumentTabStrip';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 
@@ -531,6 +532,48 @@ describe('DetailsTabGroupPanel on a phone: every page header that takes the lent
     } finally {
       await screen.unmount();
     }
+  });
+});
+
+describe('a plugin item that fills the one tab of a pane beside other content (a Task beside its Discussion)', () => {
+  function Item(props: Readonly<{ onMenu: (labels: readonly string[], select: (id: string) => void) => void }>) {
+    const chrome = usePluginPaneTabChrome(true);
+    props.onMenu(chrome.paneTabMenu?.items.map((item) => item.label) ?? [], (id) => chrome.paneTabMenu?.onSelect(id));
+    return <View testID="item">{chrome.renderPaneTabHeader?.({ title: 'Compare the shops', testID: 'task', actions: <View testID="task-pin" /> }) ?? null}</View>;
+  }
+  const renderPane = (size: 'pane' | 'phone', tabs: DetailsTabState[], onMenu: React.ComponentProps<typeof Item>['onMenu']) => renderScreen(
+    <SurfaceStateSizeProvider size={size}>
+      <DetailsTabGroupPanel pane={pane} group={group(tabs)} collapseSingleTabStrip testIds={testIds}
+        renderHeaderActions={() => <View testID="pane-close" />} renderTabContent={(entry) => entry.key === 'task' ? <Item onMenu={onMenu} /> : null} />
+    </SurfaceStateSizeProvider>,
+  );
+
+  it('has one title line with the item\'s actions and the pane\'s Close, no strip above it and no second menu', async () => {
+    let labels: readonly string[] = [];
+    let select: (id: string) => void = () => {};
+    const screen = await renderPane('pane', [{ ...tab('task', 'Compare the shops'), isPinned: false, isPreview: true }], (next, press) => { labels = next; select = press; });
+    try {
+      expect(stripTabIds(screen)).toEqual([]);
+      expect(screen.findAllHostsByTestId('pane-close')).toHaveLength(1);
+      expect(screen.findAllHostsByTestId('task-pin')).toHaveLength(1);
+      expect(screen.root.findAll((node) => node.props?.testID === 'lent-header-menu')).toHaveLength(0);
+      // Keeping the previewed tab is a row of the item's own menu.
+      expect(labels).toEqual(['session.detailsPanel.pinTabA11y']);
+      select('details-tab-pin');
+      expect(pane.pinDetailsTab).toHaveBeenCalledWith('task');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('keeps the strip where the pane holds several tabs, and says nothing on a phone, whose cover has its own bar', async () => {
+    const several = await renderPane('pane', [tab('task', 'Compare the shops'), tab('b', 'b.txt')], () => {});
+    expect(stripTabIds(several)).toHaveLength(2);
+    expect(several.findAllHostsByTestId('pane-close')).toHaveLength(1);
+    await several.unmount();
+    const phone = await renderPane('phone', [tab('task', 'Compare the shops')], () => {});
+    expect(phone.findAllHostsByTestId('task-pin')).toHaveLength(0);
+    await phone.unmount();
   });
 });
 

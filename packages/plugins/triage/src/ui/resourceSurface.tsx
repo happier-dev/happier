@@ -10,6 +10,7 @@ import type { TriageListLaneV1 } from '../projection/listWindow.js';
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, TriageResolveResourceActionResultV1Schema } from '../actions/resolveResourceProtocol.js';
 import { useTriagePostMutationRow } from './detail/useTriagePostMutationRow.js';
 import { renderTriageDetailHeaderV1, TriageDetailReadFailure, TriageDetailRegion } from './detail/region.js';
+import { TriagePaneMenuContext } from './header/entryActionControls.js';
 import type { TriageTaskOriginFactV1 } from './detail/taskDiscussionLink.js';
 import { projectTriageDetailHeaderV1 } from './detail/header.js';
 import { readTriageSourceDescriptorV1 } from './detail/sourceSurface.js';
@@ -215,7 +216,7 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
     pushedBelowWidthPx={paneMinimumWidths.minListWidth + paneMinimumWidths.minDetailWidth}
     backLabel={resource ? TRIAGE_DISPLAY_NAME : isInternalTaskReferenceV1(row.entryRef) ? text('plugins.triage.text.task', 'Task') : text('common.back', 'Back')}
     onBack={() => execute({ kind: 'closeDetail' })}>
-    {({ pushed, headerHosted }) => <TriageDetailRegion exactRead={exactRead} taskInventory={taskInventory} sourcePanelActions={sourcePanel.actions} row={row} completePostMutation={completePostMutation}
+    {({ pushed, headerHosted, paneMenu }) => <TriagePaneMenuContext.Provider value={paneMenu}><TriageDetailRegion exactRead={exactRead} taskInventory={taskInventory} sourcePanelActions={sourcePanel.actions} row={row} completePostMutation={completePostMutation}
       pushed={pushed} headerHosted={headerHosted} onOriginChange={setOrigin}
       refreshGeneration={refreshGeneration} onFixPullRequestsRetryChange={reportFixRetry} onRetryFixPullRequests={() => execute({ kind: 'retryFixPullRequests' })}
       tabSelection={{ value: tab, onChange: value => execute({ kind: 'selectDetailTab', tab: value }), onAvailableTabsChange: reportTabs }}
@@ -223,6 +224,6 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
         onAvailableSessionsChange: reportSessions, onLoadMore: () => execute({ kind: 'loadMore', section: 'linkedSessions' }) }}
       lanes={EMPTY_LANES} rows={[row]} connectionLabel={null} target={resolveTriageActionTargetV1({ selection })}
       actions={actions} onEditAction={editAction} originComposer={null} pin={pin}
-      takeCreatedTaskStart={takeCreatedTaskStart} />}
+      takeCreatedTaskStart={takeCreatedTaskStart} /></TriagePaneMenuContext.Provider>}
   </DetailPage>;
 }

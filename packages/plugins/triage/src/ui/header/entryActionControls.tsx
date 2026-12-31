@@ -6,6 +6,7 @@ import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-source
 import {
   AgentActionButton,
   Button,
+  type DetailPage,
   Icon,
   type LayoutChangeEvent,
   Menu,
@@ -103,6 +104,9 @@ export type TriageEntryActionRefusalV1 =
   | Readonly<{ kind: 'unavailable' | 'catalogUnavailable'; failure?: PluginError }>;
 
 export type TriageReviewPreparationV1 = 'ready' | 'pending' | 'unsupported';
+
+/** Rows the pane around the page adds to this one ⋯ (keep the tab), so the title line never has a second. */
+export const TriagePaneMenuContext = React.createContext<Parameters<React.ComponentProps<typeof DetailPage>['children']>[0]['paneMenu']>(undefined);
 
 /** One row of the header's More menu that is not a configured action. */
 export type TriageEntryOverflowItemV1 = Readonly<{
@@ -537,7 +541,10 @@ export function TriageEntryActionControls(
     bandControlsWidth.current = event.nativeEvent.layout.width;
     fitBand(bandRoom ?? 0, bandControlsWidth.current);
   };
-  const extraItems = props.overflowItems ?? [];
+  const paneMenu = React.useContext(TriagePaneMenuContext);
+  const extraItems = [...(props.overflowItems ?? []), ...(paneMenu?.items ?? []).map((item): TriageEntryOverflowItemV1 => ({
+    ...item, icon: 'pin', onPress: () => paneMenu?.onSelect(item.id),
+  }))];
   // The same draft Start opens; where Start isn't offered, the question that changes nothing.
   const investigateAction = props.investigate === undefined ? null
     : props.startWithheld === true || agentRequest === null ? asking : agentRequest.action;

@@ -352,15 +352,17 @@ it('links one Discussion, replaces it in one press and unlinks it, reading the l
   const names: Record<string, string> = { falling: 'Falling sales', prices: 'Prices 2027' };
   const commits: TriageTaskFieldsV1[] = [];
   let lists = 0;
+  let items: ReturnType<typeof projectTriageTaskPropertiesV1> = [];
   function Linked() {
     const [discussion, setDiscussion] = React.useState<TriageTaskFieldsV1['discussion']>({ serverId: 'fixture-home', discussionId: 'falling' });
     const linked = useTaskDiscussion(discussion);
     const discussionDirectory = useTriageTaskDiscussionDirectory(discussion, linked);
-    return <PropertyList presentation="pills" items={projectTriageTaskPropertiesV1({
+    items = projectTriageTaskPropertiesV1({
       fields: ['discussion'], values: { discussion: discussion ?? null }, candidates: new Map(), text,
       ...(discussionDirectory === undefined ? {} : { discussionDirectory }),
       commit: fields => { commits.push(fields); setDiscussion(fields.discussion); },
-    })} />;
+    });
+    return <PropertyList presentation="pills" items={items} />;
   }
   const fixture = await createPluginUiTestkit({
     identity: { instanceId: 'link-discussion', mountNonce: 'link-discussion' },
@@ -375,14 +377,25 @@ it('links one Discussion, replaces it in one press and unlinks it, reading the l
     } },
   });
   mounted.push(fixture);
-  const pill = await fixture.findByRole('button', { name: 'Discussion, Falling sales' });
+  // The title line's "From Falling sales" names it, so no pill says it again: the choice waits in the row's ⋯, whose
+  // submenu the App draws from this item.
+  await expect(fixture.findByRole('button', { name: 'More properties' })).resolves.toBeDefined();
+  await expect(fixture.queryByRole('button', { name: 'Discussion, Falling sales' })).resolves.toBeUndefined();
   expect(lists).toBe(0);
-  await act(async () => { await fixture.press(pill); });
-  await expect(fixture.findByRole('menuitemradio', { name: 'Falling sales', state: { checked: true } })).resolves.toBeDefined();
-  await act(async () => { await fixture.press(await fixture.findByRole('menuitemradio', { name: 'Prices 2027' })); });
+  const picker = () => {
+    const editor = items[0]!.editor;
+    if (editor?.kind !== 'choice') throw new Error('expected one choice');
+    return { value: editor.value, clear: items[0]!.clearLabel, open: editor.directory?.onOpen,
+      labels: ('read' in editor.choices ? editor.choices.read() : editor.choices).map(choice => choice.label),
+      commit: editor.onCommit as (value: string | null) => unknown };
+  };
+  // The linked one is checked before the list is read.
+  expect(picker()).toMatchObject({ value: 'falling', labels: ['Falling sales'], clear: 'Unlink from Falling sales' });
+  await act(async () => { picker().open?.(); });
+  await vi.waitFor(() => expect(picker().labels).toContain('Prices 2027'));
+  await act(async () => { await picker().commit('prices'); });
   expect(commits).toEqual([{ discussion: { serverId: 'fixture-home', discussionId: 'prices' } }]);
-  // The picker stays open after a choice, so the new link can be taken back at once.
-  await expect(fixture.findByRole('button', { name: 'Discussion, Prices 2027' })).resolves.toBeDefined();
-  await act(async () => { await fixture.press(await fixture.findByRole('menuitem', { name: 'Unlink from Prices 2027' })); });
+  await vi.waitFor(() => expect(picker()).toMatchObject({ value: 'prices', clear: 'Unlink from Prices 2027' }));
+  await act(async () => { await picker().commit(null); });
   expect(commits.at(-1)).toEqual({ discussion: null });
 });

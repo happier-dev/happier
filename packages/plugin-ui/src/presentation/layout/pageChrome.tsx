@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, type ReactNode, type RefCallback, type RefObject } from 'react';
 
+import type { PluginUiDetailAttentionFact, PluginUiDetailFact } from '../../presentationHost/context.js';
 import type { HappierPageHeaderBackRender } from './PageHeader.js';
 
 /**
@@ -38,6 +39,22 @@ export type HappierDetailPlace = Readonly<{
   items: readonly HappierDetailPlaceItem[];
   /** The detail is a place itself, such as a job others stand in: a line parts its path from what it says. */
   ruled: boolean;
+}>;
+
+/** The title line of an item that fills a pane's tab, as its author gave it. */
+export type HappierPaneTabHeader = Readonly<{
+  title: string;
+  subtitle?: string | readonly PluginUiDetailFact[];
+  leading?: ReactNode;
+  subtitleLeading?: ReactNode;
+  subtitleAttention?: PluginUiDetailAttentionFact;
+  actions?: ReactNode;
+  testID?: string;
+}>;
+
+export type HappierPaneTabMenu = Readonly<{
+  items: readonly Readonly<{ id: string; label: string; disabled?: boolean }>[];
+  onSelect: (id: string) => void;
 }>;
 
 /** The host's header over a detail, while it says the detail's path beside its title. `null`: the detail says it itself. */
@@ -109,6 +126,13 @@ export type HappierPageChromeInternal = HappierPageChrome & Readonly<{
    * `PageHeader` does; the page header then omits its title. `undefined` withdraws it.
    */
   publishTitle?: (title: string | undefined) => void;
+  /**
+   * The page fills a tab of a pane beside other content, so the pane's Close takes it away. An item that is the page
+   * then has no Back of its own: the host draws its title line with the pane's controls at its end.
+   */
+  renderPaneTabHeader?: (header: HappierPaneTabHeader) => ReactNode;
+  /** What that pane's folded tab strip offered (keep the tab): rows for the page's own `⋯`. */
+  paneTabMenu?: HappierPaneTabMenu;
   /** The presented detail names its containing tab independently of navigation chrome. */
   publishPageTitle?: (title: string | undefined) => void;
   /** The page itself names the tab that holds it (`useHappierPageName`), kept apart from an open detail's title. */

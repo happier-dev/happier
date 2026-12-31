@@ -434,6 +434,35 @@ describe('DetailPage (an item that is its own page)', () => {
     view.unmount();
   });
 
+  it('fills a tab of a pane as the detail beside the page: the pane\'s one title line and no way back, at any width', async () => {
+    const onSelect = vi.fn();
+    const names: (string | undefined)[] = [];
+    const view = mountWithPane(
+      <DetailPage title="Compare the shops" subtitle="Happier tasks" actions={<RNText>Pin</RNText>} onBack={() => undefined}
+        pushedBelowWidthPx={720} testID="entry-page">
+        {(context) => <><Story {...context} /><Button title={context.paneMenu?.items[0]?.label ?? 'none'}
+          onPress={() => { context.paneMenu?.onSelect('keep'); }} /></>}
+      </DetailPage>, null, { host: { pageChrome: {
+        showsTitle: false,
+        publishPageTitle: (title: string | undefined) => { names.push(title); },
+        renderPaneTabHeader: (header: { title: string; subtitle?: unknown; actions?: ReactNode }) => (
+          <div data-testid="pane-title-line">{header.title} {String(header.subtitle)} {header.actions}</div>),
+        paneTabMenu: { items: [{ id: 'keep', label: 'Keep tab' }], onSelect },
+      } as never } });
+    await flush();
+    for (const width of [390, 900]) {
+      measure(view, width);
+      expect(view.container.querySelector('[data-testid="context"]')?.textContent).toBe('false:true');
+      expect(view.container.querySelector('[data-testid="pane-title-line"]')?.textContent).toBe('Compare the shops Happier tasks Pin');
+      expect(view.container.querySelector('[data-testid="entry-page:back"]')).toBeNull();
+      expect(view.container.querySelector('[data-testid="story-lead"]')).toBeNull();
+    }
+    expect(names.at(-1)).toBe('Compare the shops');
+    act(() => { [...view.container.querySelectorAll<HTMLElement>('[role="button"], button')].find((button) => button.textContent === 'Keep tab')!.click(); });
+    expect(onSelect).toHaveBeenCalledWith('keep');
+    view.unmount();
+  });
+
   it('gives the actions at its foot the height of a phone sheet, a menu trigger too, and leaves a foot beside a list alone', async () => {
     const foot = <DetailsPaneFooter testID="foot">
       <Button title="Start 8 Tasks" size="small" onPress={() => undefined} />

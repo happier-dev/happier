@@ -26,7 +26,7 @@ import { HappierPageBarFrameProvider, useHappierScrollOutlet } from '../presenta
 import { HappierScrollArea } from '../presentation/layout/Layout.js';
 import { HappierContentInset, HappierContentInsetPaddingContext } from '../presentation/layout/ContentInset.js';
 import { HappierTextActionEdgeContext } from '../presentation/interaction/textActionEdge.js';
-import { useHappierPageChromeInternal, HappierDetailPlaceContext, type HappierDetailPlaceItem, type HappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
+import { useHappierPageChromeInternal, HappierDetailPlaceContext, type HappierDetailPlaceItem, type HappierPageChromeInternal, type HappierPaneTabMenu } from '../presentation/layout/pageChrome.js';
 import { normalizeHappierPageOperations } from '../presentation/layout/pageOperations.js';
 import { resolveAuthorText } from './resolveAuthorText.js';
 
@@ -322,9 +322,10 @@ export type DetailPageProps = Readonly<Pick<DetailsPaneProps, 'title' | 'subtitl
   /**
    * The detail. `pushed` says the detail is the page (pin its one primary in a `DetailsPaneFooter`); `headerHosted`
    * says this page draws its title band, so the detail leaves out its own and may lead its story with
-   * `useDetailPageLead`. The same facts a `Collection` hands its `renderDetail`.
+   * `useDetailPageLead`. The same facts a `Collection` hands its `renderDetail`. `paneMenu` is what the pane around
+   * the page offers beside its Close; the detail lists it in its own `⋯`.
    */
-  children: (context: Readonly<{ pushed: boolean; headerHosted: boolean }>) => ReactNode;
+  children: (context: Readonly<{ pushed: boolean; headerHosted: boolean; paneMenu?: HappierPaneTabMenu }>) => ReactNode;
 }>;
 
 /**
@@ -332,12 +333,18 @@ export type DetailPageProps = Readonly<Pick<DetailsPaneProps, 'title' | 'subtitl
  * page. Narrower than `pushedBelowWidthPx` it is the detail pushed as the page, exactly as a `Collection`'s pushed
  * detail: the one way back, the title leading the detail's story and the body on the title's edge. Wider it is the
  * plain page and the detail draws its own header and actions. Like the Collection it is the narrow page until it has
- * measured, and the detail stays mounted when the page crosses between the two.
+ * measured, and the detail stays mounted when the page crosses between the two. In a tab of a pane beside other content
+ * it is the detail beside that content at any width: one title line, ending in the pane's own Close, and no way back.
  */
 export function DetailPage(props: DetailPageProps): ReactElement {
   const [widthPx, setWidthPx] = useState<number | null>(null);
-  const pushed = widthPx === null || widthPx < props.pushedBelowWidthPx;
-  const headerHosted = pushed && props.title !== undefined;
+  const chrome = useHappierPageChromeInternal();
+  const renderPaneTabHeader = props.title === undefined ? undefined : chrome?.renderPaneTabHeader;
+  const inPaneTab = renderPaneTabHeader !== undefined;
+  const paneMenu = inPaneTab ? chrome?.paneTabMenu : undefined;
+  useDetailPageTitle(props.title, inPaneTab);
+  const pushed = !inPaneTab && (widthPx === null || widthPx < props.pushedBelowWidthPx);
+  const headerHosted = inPaneTab || (pushed && props.title !== undefined);
   const page = usePushedDetailPageInternal((placement) => (
     <PushedDetailHeader
       {...(props.title === undefined ? {} : { title: props.title })}
@@ -351,16 +358,24 @@ export function DetailPage(props: DetailPageProps): ReactElement {
       placement={placement}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
     />
-  ), headerHosted);
+  ), pushed && headerHosted);
   return (
     <View
       style={{ flex: 1, minHeight: 0 }}
       onLayout={(event) => { setWidthPx(event.nativeEvent.layout.width); }}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
     >
-      {pushed ? page.band : null}
+      {renderPaneTabHeader !== undefined && props.title !== undefined ? renderPaneTabHeader({
+        title: props.title,
+        ...(props.subtitle === undefined ? {} : { subtitle: props.subtitle }),
+        ...(props.leading === undefined ? {} : { leading: props.leading }),
+        ...(props.subtitleLeading === undefined ? {} : { subtitleLeading: props.subtitleLeading }),
+        ...(props.subtitleAttention === undefined ? {} : { subtitleAttention: props.subtitleAttention }),
+        ...(props.actions === undefined ? {} : { actions: props.actions }),
+        ...(props.testID === undefined ? {} : { testID: props.testID }),
+      }) : pushed ? page.band : null}
       <PushedDetailLeadContextInternal.Provider value={pushed ? page.lead : null}>
-        <DetailsPaneBody inset={headerHosted}>{props.children({ pushed, headerHosted })}</DetailsPaneBody>
+        <DetailsPaneBody inset={headerHosted}>{props.children({ pushed, headerHosted, ...(paneMenu === undefined ? {} : { paneMenu }) })}</DetailsPaneBody>
       </PushedDetailLeadContextInternal.Provider>
     </View>
   );

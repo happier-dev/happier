@@ -272,6 +272,7 @@ import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/PageH
 import { usePluginPageBar } from './pluginPageBar';
 import { useNavigationTitleChromePublisher } from '@/components/ui/layout/navigationTitleChrome';
 import { PluginArtifactHostingStatusProvider, renderPluginListScope, renderPluginNavigationActions, renderPluginSearchToggle } from './pluginPageHeaderActions';
+import { usePluginPaneTabChrome } from './pluginPaneTabHeader';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import {
     createPluginSurfaceComposerMountContext,
@@ -1407,6 +1408,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         };
     }, [namesDetailsTab, setDetailTitle, setPageTitle]);
     const { publishBack, publishPlace, publishTitle } = usePluginPageBar();
+    const paneTabChrome = usePluginPaneTabChrome(namesDetailsTab);
     const BackControl = useNavigationBackControl();
     const columnMaxWidthPx = useLayoutMaxWidth();
     // The header's own Back answers a page-internal step before it leaves the page, so a pushed detail draws none of its own.
@@ -1428,9 +1430,10 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         ...(publishBack === undefined ? {} : { publishBack }),
         ...(publishPlace === undefined ? {} : { publishPlace }),
         ...(publishTitle === undefined ? {} : { publishTitle }),
+        ...paneTabChrome,
         // The large title's line keeps the page's search behind the magnifier every main screen draws.
         ...(largeTitle ? { largeTitle, renderSearchToggle: renderPluginSearchToggle } : {}),
-    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, navigationShowsBack, publishBack, publishPlace, publishTitle, titlePublishers]);
+    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, navigationShowsBack, paneTabChrome, publishBack, publishPlace, publishTitle, titlePublishers]);
     // The page's app details pane, when this mount sits in a page that has one: a plugin `DetailsPane` (and a
     // `Collection` opening its items) renders there.
     const detailsPaneBinding = useDetailsPaneSlotBinding();

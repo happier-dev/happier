@@ -504,7 +504,8 @@ export function projectTriageTaskPropertiesV1(
         value: current === null ? null : name,
         ...(current === null ? {} : { clearLabel: text('plugins.triage.tasks.unlinkDiscussion', 'Unlink from {discussion}', { discussion: name }) }),
         icon: 'conversations',
-        behindMore: input.finished ? 'always' : true,
+        // The title line's "From …" already names it: a second pill would say it twice.
+        behindMore: 'always',
         ...busy,
         editor: {
           kind: 'choice',
