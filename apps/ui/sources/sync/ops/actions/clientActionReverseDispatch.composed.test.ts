@@ -1651,7 +1651,17 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       return { status: response.status, body: await response.json() };
     }
     homes.answer(serverId, `GET ${endpoint}`, { select: input => answerSessionMetadata('GET', input) });
-    homes.answer(serverId, `PATCH ${endpoint}`, { select: input => answerSessionMetadata('PATCH', input) });
+    const { createDeferred } = await import('@/dev/testkit');
+    const interruptedRenewal = createDeferred<void>();
+    let renewalStarted = false;
+    homes.answer(serverId, `PATCH ${endpoint}`, { select: async input => {
+      if (rendererId === 'interrupted-window') {
+        renewalStarted = true;
+        await interruptedRenewal.promise;
+        return { status: 503, body: {} };
+      }
+      return answerSessionMetadata('PATCH', input);
+    } });
     homes.answer(serverId, `GET /v1/sessions/${target.sessionId}/messages`, {
       body: { messages: [], hasMore: false },
     });
@@ -1744,14 +1754,25 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       })).resolves.toMatchObject({ ok: true });
       expect(invoked).toEqual(['first-record']);
 
-      await act(async () => {
-        rendererId = 'reconnected-first-window';
-        socket.connected = false;
-        delete socket.id;
-        for (const listener of socket.listeners('disconnect')) listener('transport close');
-        socket.id = rendererId;
-        socket.connect();
+      const reconnect = (nextRenderer: string) => act(async () => {
+        const currentSocket = [...rooms.keys()].reverse().find(candidate => candidate.connected
+          && candidate.id === apiSocket.getSocketId() && candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
+        if (!currentSocket) throw new Error('Account transport did not retain a reverse receiver');
+        rendererId = nextRenderer;
+        currentSocket.connected = false;
+        delete currentSocket.id;
+        for (const listener of currentSocket.listeners('disconnect')) listener('transport close');
+        currentSocket.id = rendererId;
+        currentSocket.connect();
       });
+      try {
+        await reconnect('interrupted-window');
+        await vi.waitFor(() => expect(renewalStarted).toBe(true));
+        expect(await readPersistedRoute()).toEqual(firstRoute);
+      } finally {
+        interruptedRenewal.resolve(undefined);
+      }
+      await reconnect('reconnected-first-window');
       const reconnectedRoute = { rendererId: 'reconnected-first-window', recordPin: firstRecord };
       await vi.waitFor(() => {
         expect(readSessionOwnerMetadataView(storage.getState().sessions[target.sessionId]!)?.sideChatUiRouteV1)

@@ -292,19 +292,25 @@ function useSideChatPresentationHost(enabled: boolean, desktop: boolean) {
     React.useLayoutEffect(() => {
         if (!lifetime || !presentation) return;
         let lastConnectedRendererId = readSideChatRendererId();
+        let claimedPreviousRenderers = new Set<string>();
         return subscribeSideChatRendererId(rendererId => {
             if (!rendererId || rendererId === lastConnectedRendererId) return;
-            const reconnectFromRendererId = lastConnectedRendererId;
+            if (!lifetime.isCurrent()) return;
+            const reconnectFromRenderers = claimedPreviousRenderers;
+            if (lastConnectedRendererId) reconnectFromRenderers.add(lastConnectedRendererId);
             lastConnectedRendererId = rendererId;
-            if (!reconnectFromRendererId || !lifetime.isCurrent()) return;
+            claimedPreviousRenderers = new Set();
 
             const { sessions } = storage.getState();
             for (const { address } of presentation.read()) {
-                if (readClaimedSideChatRenderer(sessions[address.sessionId]) !== reconnectFromRendererId) continue;
+                const incumbent = readClaimedSideChatRenderer(sessions[address.sessionId]);
+                if (!incumbent || !reconnectFromRenderers.has(incumbent)) continue;
+                // The old renderer is still ours until its durable route is replaced.
+                claimedPreviousRenderers.add(incumbent);
                 void claimSideChatCurrentUiRoute({
                     ...lifetime.scope,
                     sessionId: address.sessionId,
-                    reconnectFromRendererId,
+                    reconnectFromRenderers,
                     isCallerCurrent: lifetime.isCurrent,
                 });
             }
