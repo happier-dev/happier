@@ -86,7 +86,21 @@ function ChatWithWork({ scope }: Readonly<{ scope: ServerAccountScope }>) {
     </SessionWorkSourcesProvider></SessionSurfacePresenceProvider>;
 }
 
-async function setupHome({ rejectUsage = false, hasMoreSessions = false, background = false, payerBySession }: Readonly<{
+/** What a Home answers for an Agent that only reports a running total, whose beginning nobody saw: 6 million, then 15. */
+const runningTotal = {
+    v: 1,
+    totals: { eventCount: 2, tokens: { ...createEmptyUsageTokens(), total: 15_000_000 },
+        cost: { reportedUsd: null, estimatedUsd: null, invoiceUsd: null, billingContext: 'unknown', costSource: 'none', currency: 'USD' } },
+    coverage: {
+        status: 'unknown', reasons: ['missing_baseline', 'unknown_token_categories', 'unattributed_model', 'unknown_source', 'incomplete_history', 'unpriced_tokens'],
+        sources: [{ source: 'acp-usage-update', path: 'runtime', status: 'unknown', captureKind: 'measured', asOfMs: 1_797_999_999_000, eventCount: 2 }],
+        missingDimensions: ['model', 'machine'], range: { endMs: 1_798_705_101_873, complete: false }, ranked: [],
+    },
+};
+
+async function setupHome({ rejectUsage = false, hasMoreSessions = false, background = false, payerBySession, usage }: Readonly<{
+    /** The Home's whole answer about usage, in place of a complete one. */
+    usage?: object;
     rejectUsage?: boolean;
     hasMoreSessions?: boolean;
     background?: boolean;
@@ -120,7 +134,7 @@ async function setupHome({ rejectUsage = false, hasMoreSessions = false, backgro
             v: 1,
             results: batch.queries.map(query => ({
                 query,
-                value: {
+                value: usage ?? {
                     v: 1,
                     totals: { eventCount: 1, tokens: { ...createEmptyUsageTokens(), total: 37 },
                         cost: { reportedUsd: 2, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' } },
@@ -510,6 +524,34 @@ describe('What it used', () => {
             expect(second.localId).not.toBe(first.localId);
         } finally {
             await work.close();
+        }
+    });
+
+    it.each(['tell', 'ask', 'pause'] as const)('says that a limit set to %s does not act while what counts against it is not certain', async response => {
+        const home = await setupHome({ usage: runningTotal });
+        try {
+            installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
+            const job: WorkSpendingJob = { address: { ownerAccountId: home.scope.accountId, taskId: 'job' }, title: 'Checkout', mine: true, reached: false, held: false,
+                limit: { amount: '10000000', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response } };
+            const amount = t('stayInCharge.limitUsedTokens', { amount: t('stayInCharge.usedOf', { used: '15 million', limit: '10 million' }) });
+            const says = { tell: t('stayInCharge.limitUndecidedTell', { amount }), ask: t('stayInCharge.limitUndecidedAsk', { amount }), pause: t('stayInCharge.limitUndecidedPause', { amount }) }[response];
+            const promises = { tell: t('stayInCharge.limitTellLine'), ask: t('stayInCharge.limitAskLine'), pause: t('stayInCharge.limitPauseLine') }[response];
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} job={job} />);
+            await screen.pressByTestIdAsync('work-used-action');
+            await expect.poll(() => screen.getTextContent()).toContain(says);
+            expect(screen.getTextContent()).not.toContain(promises);
+            expect(screen.getTextContent()).not.toContain(t('stayInCharge.limitOver'));
+            expect(screen.findByTestId('session-work-limit-used')).toBeNull();
+            // The one who may not change it reads the same.
+            await screen.update(<WorkMenu scope={home.scope} job={{ ...job, mine: false }} />);
+            expect(screen.getTextContent()).toContain(says);
+            // A pause that is on holds the work, whatever is known about the usage now.
+            await screen.update(<WorkMenu scope={home.scope} job={{ ...job, reached: true, held: true }} />);
+            expect(screen.getTextContent()).not.toContain(says);
+            expect(screen.getTextContent()).toContain(t('stayInCharge.limitPaused'));
+            await screen.unmount();
+        } finally {
+            await home.dispose();
         }
     });
 

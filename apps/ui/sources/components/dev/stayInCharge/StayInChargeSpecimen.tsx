@@ -78,12 +78,12 @@ const usedRows = [usedRow('lead', 'claude', 480_000, true), usedRow('lead', 'cla
     usedRow('codes', 'codex', 1_730_000, true), usedRow('tests', 'codex', 12_000, true)];
 
 /** The job's limit as the page draws it; a press changes it here only. */
-function SpendScene({ reached = false, paused = false }: Readonly<{ reached?: boolean; paused?: boolean }>) {
+function SpendScene({ reached = false, paused = false, undecided = false }: Readonly<{ reached?: boolean; paused?: boolean; undecided?: boolean }>) {
     const first = firstWorkSpendingLimit({ rows: usedRows, tokens: 7_062_000, money: null });
-    const [limit, setLimit] = React.useState<typeof first | null>(reached ? { ...first, amount: '7000000', response: 'pause' } : first);
+    const [limit, setLimit] = React.useState<typeof first | null>(reached || undecided ? { ...first, amount: '7000000', response: 'pause' } : first);
     const [allowed, setAllowed] = React.useState(false);
-    return <WorkUsed rows={usedRows} workers={usedWorkers} tokens={{ amount: 7_062_000, bound: 'exact' }} money={{ amount: 2.4, bound: 'exact' }} elsewhere={0} readAtMs={FIXTURE_NOW}
-        limit={<WorkSpendingLimit limit={limit} first={first} used={7_062_000} reached={reached} paused={paused && !allowed} onChange={setLimit} onAllow={() => setAllowed(true)} />} />;
+    return <WorkUsed rows={usedRows} workers={usedWorkers} tokens={{ amount: 7_062_000, bound: undecided ? 'partial' : 'exact' }} money={{ amount: 2.4, bound: 'exact' }} elsewhere={0} readAtMs={FIXTURE_NOW}
+        limit={<WorkSpendingLimit limit={limit} first={first} used={7_062_000} undecided={undecided} reached={reached} paused={paused && !allowed} onChange={setLimit} onAllow={() => setAllowed(true)} />} />;
 }
 
 /** The page as a phone's Session screen shows it: its name and the way back to Work above it. */
@@ -126,7 +126,7 @@ export function StayInChargeSpecimen({ only }: Readonly<{ only: string | null }>
             {shows('used') ? [usedRows, []].map((rows, index) => <View key={index} style={styles.scene}>
                 <WorkUsed rows={rows} workers={usedWorkers} tokens={{ amount: 7_062_000, bound: 'at_least' }} money={{ amount: 2.4, bound: 'exact' }} elsewhere={1} readAtMs={FIXTURE_NOW} />
             </View>) : null}
-            {shows('spend') ? [{}, { reached: true, paused: true }].map((moment, index) => <View key={index} style={styles.scene}><SpendScene {...moment} /></View>) : null}
+            {shows('spend') ? [{}, { reached: true, paused: true }, { undecided: true }].map((moment, index) => <View key={index} style={styles.scene}><SpendScene {...moment} /></View>) : null}
             {shows('phone') ? <View style={styles.phone}><SessionCockpitFullscreenSurface screenTestID="stay-in-charge-phone" safeAreaPadding={false}
                 header={{ slotKey: 'work', title: t('sessionWork.title') }}><UsedOnPhone /></SessionCockpitFullscreenSurface></View> : null}
             {shows('pause') ? <View style={styles.scene}>{pausing.map(item => <WorkItemRow key={item.key} item={item} onOpen={noop} />)}</View> : null}

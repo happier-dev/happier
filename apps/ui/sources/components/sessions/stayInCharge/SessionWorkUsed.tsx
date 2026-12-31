@@ -135,7 +135,7 @@ function SessionWorkUsedReading({ scope, sessionId, workers, omitsJobMembers, jo
     const { busy, error, retry, hold } = useWorkHold(lifetime, sessionId);
     const usage = useSessionJobUsage({ ...scope, jobId: sessionId, members, omitsJobMembers, includeContributions: true, limit: limit ?? undefined });
     const row = job ? <><WorkSpendingLimit limit={limit} first={firstWorkSpendingLimit({ rows: usage.contributions ?? NO_ROWS, tokens: usage.tokens.amount, money: usage.money.amount })}
-        used={usage.decision?.amount ?? null} reached={job.reached} paused={job.held} busy={busy} problem={terms.problem ?? error}
+        used={usage.decision?.amount ?? null} undecided={usage.decision?.status === 'unresolved'} reached={job.reached} paused={job.held} busy={busy} problem={terms.problem ?? error}
         onChange={job.mine ? next => terms.set?.(next && JSON.stringify(next)) : null} onAllow={() => hold([{ address: job.address, named: { name: job.title } }], null)} />
         {retry ? <WorkNoticeRetry id={job.address.taskId} busy={busy} retry={retry} /> : null}</>
         : job === null && saveAsTasks ? <WorkSpendingLimitNeedsTasks onSave={saveAsTasks} /> : null;

@@ -6,7 +6,7 @@ import { WorkSpendingLimitV1Schema, type WorkSpendingLimitV1 } from '@happier-de
 
 import { t } from '@/text';
 
-import { describeMonthlySpendingLimit, describeMonthlySpendingUsed, describeUsedOfLimit, describeWorkSpendingLimit, firstMonthlySpendingLimit, firstWorkSpendingLimit, moveWorkSpendingLimit } from './spendingLimitTerms';
+import { describeMonthlySpendingLimit, describeMonthlySpendingUsed, describeUndecidedWorkLimit, describeUsedOfLimit, describeWorkSpendingLimit, firstMonthlySpendingLimit, firstWorkSpendingLimit, moveWorkSpendingLimit } from './spendingLimitTerms';
 
 const row = (billingContext: UsageAnalyticsContribution['cost']['billingContext']): UsageAnalyticsContribution => ({
     id: 'row', observedAtMs: 1, sessionId: 'lead', turnId: null, agentId: 'claude', modelId: null, providerSource: 'native', providerAttribution: 'known',
@@ -60,6 +60,16 @@ describe('the terms of a spending limit', () => {
         const million = firstMonthlySpendingLimit('tokens', 0);
         expect(describeMonthlySpendingUsed(4_999_999, 'exact', million)).toBe(t('stayInCharge.limitUsed', {
             amount: t('stayInCharge.limitUsedTokens', { amount: t('stayInCharge.usedOf', { used: '4.99 million', limit: '5 million' }) }) }));
+    });
+
+    it('says what is recorded and what the limit then does not do, and never a zero for what is not known', () => {
+        const amount = t('stayInCharge.limitUsedTokens', { amount: t('stayInCharge.usedOf', { used: '14.9 million', limit: '10 million' }) });
+        const said = { tell: t('stayInCharge.limitUndecidedTell', { amount }), ask: t('stayInCharge.limitUndecidedAsk', { amount }), pause: t('stayInCharge.limitUndecidedPause', { amount }) };
+        for (const response of ['tell', 'ask', 'pause'] as const) {
+            const limit: WorkSpendingLimitV1 = { ...tokens('10000000'), response };
+            expect(describeUndecidedWorkLimit(14_995_277, limit)).toBe(said[response]);
+            for (const used of [null, 0]) expect(describeUndecidedWorkLimit(used, limit)).toBe(t('stayInCharge.limitUndecidedUnknown'));
+        }
     });
 
     it('never says that a job under its limit has reached it', () => {

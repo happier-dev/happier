@@ -74,20 +74,35 @@ function roundUsedDown(used: number): number {
     return Number((Math.floor(used / step) * step).toPrecision(3));
 }
 
+/** Both amounts are written out, so "2.1 million of 5 million" compares in every language's own large units. */
+function describeUsedAgainstLimit(used: number, limit: WorkSpendingLimitV1): string {
+    const of = t('stayInCharge.usedOf', { used: formatLimitAmount(limit, roundUsedDown(used)), limit: formatLimitAmount(limit) });
+    return limit.unit === 'cost_usd' ? of : t('stayInCharge.limitUsedTokens', { amount: of });
+}
+
 /**
  * What a schedule used this month, against its limit: "Used this month: $3.20 of $5.00". It says when more may have been
  * used, and never shows an amount, or a zero, for what isn't known.
  */
 export function describeMonthlySpendingUsed(used: number | null, bound: UsageCoverageTotalBound, limit: WorkSpendingLimitV1): string {
     if (used === null || used <= 0 && bound !== 'exact') return t('stayInCharge.limitUsedUnknown');
-    // Both amounts are written out, so "2.1 million of 5 million" compares in every language's own large units.
-    const of = t('stayInCharge.usedOf', { used: formatLimitAmount(limit, roundUsedDown(used)), limit: formatLimitAmount(limit) });
-    const words = limit.unit === 'cost_usd' ? of : t('stayInCharge.limitUsedTokens', { amount: of });
+    const words = describeUsedAgainstLimit(used, limit);
     switch (bound) {
         case 'exact': return t('stayInCharge.limitUsed', { amount: words });
         case 'at_least': return t('stayInCharge.limitUsedAtLeast', { amount: words });
         case 'partial':
         case 'unknown': return t('stayInCharge.limitUsedPartial', { amount: words });
+    }
+}
+
+/** A job's limit that can't be decided: what is recorded, and what the limit therefore doesn't do. */
+export function describeUndecidedWorkLimit(used: number | null, limit: WorkSpendingLimitV1): string {
+    if (!used) return t('stayInCharge.limitUndecidedUnknown');
+    const amount = describeUsedAgainstLimit(used, limit);
+    switch (limit.response) {
+        case 'tell': return t('stayInCharge.limitUndecidedTell', { amount });
+        case 'ask': return t('stayInCharge.limitUndecidedAsk', { amount });
+        case 'pause': return t('stayInCharge.limitUndecidedPause', { amount });
     }
 }
 
