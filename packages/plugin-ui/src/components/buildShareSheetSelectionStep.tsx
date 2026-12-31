@@ -126,8 +126,13 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     const accessiblePrincipal = (principal: SharePrincipalPresentation, row?: TRow) =>
         [principal.accessibilityLabel, ...(adapter.principalTags?.(principal, row) ?? []),
             row?.operation.kind === 'error' ? row.operation.error.message : undefined].filter(Boolean).join(', ');
-    const visual = (principal: SharePrincipalPresentation) => () => <SharePrincipalVisual host={host} principal={principal}
-        {...(rosterOnly ? { size: ROSTER_FACE_SIZE_PX } : {})} testID={`${idPrefix}${ns}-principal-visual:${principal.key}`} />;
+    const person = rosterOnly ? { person: true as const } : {};
+    const visual = (principal: SharePrincipalPresentation) => () => {
+        const face = <SharePrincipalVisual host={host} principal={principal}
+            {...(rosterOnly ? { size: ROSTER_FACE_SIZE_PX } : {})} testID={`${idPrefix}${ns}-principal-visual:${principal.key}`} />;
+        // A row scales an icon that names a size in pixels to its own; composed, the face keeps the roster's.
+        return rosterOnly ? <>{face}</> : face;
+    };
     const excluded = new Set(model.grants.map(({ principal }) => principal.directoryKey ?? principal.key));
     if (model.owner) excluded.add(model.owner.principal.key);
 
@@ -138,7 +143,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     const upcoming: SelectionListOption[] = [];
     if (model.owner) current.push({ id: model.owner.principal.key, label: rosterName(model.owner.principal),
         ...viewerMark(model.owner.principal), subtitle: rosterOnly ? rosterPart(model.owner.principal, host.text('shareSheet.owner')) : subtitle(model.owner.principal),
-        accessibilityLabel: accessiblePrincipal(model.owner.principal), icon: visual(model.owner.principal),
+        accessibilityLabel: accessiblePrincipal(model.owner.principal), icon: visual(model.owner.principal), ...person,
         ...(rosterOnly ? {} : { rightAccessory: () => <host.SecondaryText>{host.text('shareSheet.owner')}</host.SecondaryText> }) });
     for (const row of model.grants) {
     const removeOnRow = singleLevel && model.editable && row.removal.kind === 'allowed' && !adapter.renderGrantDetails;
@@ -158,7 +163,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         // A domain tag or failure on a grant is the reason it behaves differently; it wraps rather than truncates on a phone.
         subtitleLines: 2,
         accessibilityLabel: accessiblePrincipal(row.principal, row),
-        icon: visual(row.principal),
+        icon: visual(row.principal), ...person,
         loading: row.operation.kind === 'saving' || row.operation.kind === 'removing',
         onSelect: () => input.onExpand(row.principal.key),
         rightAccessoryOutsidePressable: true,

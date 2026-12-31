@@ -126,6 +126,8 @@ type SelectionListOptionBase = Readonly<{
     labelEllipsizeMode?: SelectionListTextEllipsizeMode;
     subtitleEllipsizeMode?: SelectionListTextEllipsizeMode;
     icon?: SelectionListLazyVisual;
+    /** Somebody who is in, not something to pick: the row makes room for a face of `icon` and their name stands out. */
+    person?: true;
     /** Right-side accessory (status pill, relative time, key chip, etc.) */
     rightAccessory?: SelectionListAccessory;
     /**

@@ -87,6 +87,12 @@ import { selectionListTestId } from './_shared';
 import { sectionReservesLeadingSlot, type SectionRenderPlan } from './SelectionListRenderPlan';
 import type { SelectionListOption, SelectionListStep } from './_types';
 
+/** A person's face stands larger than an option's mark, and the row keeps that room before the name. */
+const PERSON_FACE_BOX_PX = 32;
+const personStyles = StyleSheet.create(() => ({
+  name: { ...Typography.default('medium') },
+}));
+
 const leadingSlotStyles = StyleSheet.create(() => ({
   slot: { width: ICON_SIZE.sm, height: ICON_SIZE.sm },
 }));
@@ -759,7 +765,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
           rowRole={rowRole}
           dataSet={rowSurfaceDataSet}
           titleDataSet={labelSurfaceDataSet}
-          titleStyle={[isCard && isSelected ? cardStyles.selectedTitle : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? labelSurface : undefined)]}
+          titleStyle={[isCard && isSelected ? cardStyles.selectedTitle : null, props.option.person ? personStyles.name : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? labelSurface : undefined)]}
           pressableStyle={[isCard && isSelected ? cardStyles.selectedRowFill : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? rowSurface : undefined)]}
           title={labelContent ?? optionLabel}
           titleAccessory={titleAccessory}
@@ -771,6 +777,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
           titleEllipsizeMode={props.option.labelEllipsizeMode}
           subtitleEllipsizeMode={props.option.subtitleEllipsizeMode}
           icon={icon}
+          {...(props.option.person ? { iconBoxSize: PERSON_FACE_BOX_PX } : {})}
           rightElement={itemRightElement}
           accessoryMaxWidth="row"
           accessoryLayout={accessoryLayout}
@@ -900,7 +907,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
         testID={optionTestId}
         dataSet={rowSurfaceDataSet}
         titleDataSet={labelSurfaceDataSet}
-        titleStyle={[isCard && isSelected ? cardStyles.selectedTitle : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? labelSurface : undefined)]}
+        titleStyle={[isCard && isSelected ? cardStyles.selectedTitle : null, props.option.person ? personStyles.name : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? labelSurface : undefined)]}
         title={labelContent ?? optionLabel}
         titleAccessory={titleAccessory}
         titleQualifier={props.option.titleQualifier}
@@ -911,6 +918,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
         titleEllipsizeMode={props.option.labelEllipsizeMode}
         subtitleEllipsizeMode={props.option.subtitleEllipsizeMode}
         icon={icon}
+        {...(props.option.person ? { iconBoxSize: PERSON_FACE_BOX_PX } : {})}
         rightElement={itemRightElement}
         accessoryMaxWidth="row"
         accessoryLayout={accessoryLayout}
