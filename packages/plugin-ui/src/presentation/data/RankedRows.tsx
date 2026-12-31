@@ -1,7 +1,7 @@
 import { View } from 'react-native';
 import type { ReactNode } from 'react';
 import type { HappierUiTheme } from '../../environment/types.js';
-import { HappierDataRows, type HappierDataRowsProps } from './DataRows.js';
+import { HappierDataRows, type HappierDataRowTitle, type HappierDataRowsProps } from './DataRows.js';
 import { useHappierDataTextStyles } from './dataText.js';
 import { HappierText } from '../text/Text.js';
 
@@ -23,6 +23,10 @@ export type RankedRowsProps = Readonly<{
   leads?: Readonly<Record<string, ReactNode>>;
   /** Draw places, facts beside the name and the bar under them (see `HappierDataRows.ranked`). */
   ranked?: boolean;
+  /** The amount at the row's end over its own short bar, the marks leading the quiet line (see `HappierDataRows.amountAside`). */
+  amountAside?: boolean;
+  /** How a row's label is drawn by row id: its strong part among quiet words (see `HappierDataRows.rowTitles`). */
+  titles?: Readonly<Record<string, HappierDataRowTitle>>;
   /** Further identity marks by row id, drawn straight after the row's title. */
   trails?: Readonly<Record<string, ReactNode>>;
 }>;
@@ -40,7 +44,8 @@ export function RankedRows(props: RankedRowsProps) {
       rowShares={props.total !== undefined && props.total !== null && Number.isFinite(props.total) && props.total > 0
         ? props.rows.map(row => row.value !== null && Number.isFinite(row.value) && row.value >= 0 ? row.value / props.total! : null) : undefined}
       density={props.size === 'inline' || props.size === 'tile' ? 'compact' : 'comfortable'}
-      ranked={props.ranked}
+      ranked={props.ranked} amountAside={props.amountAside}
+      rowTitles={props.titles ? props.rows.map(row => props.titles![row.id]) : undefined}
       renderRow={props.renderRow ? (_row, visual, index) => props.renderRow!(props.rows[index]!, visual) : undefined}
       renderIdentity={props.renderIdentity ? (_row, visual, index) => props.renderIdentity!(props.rows[index]!, visual) : undefined}
       rowDatums={props.rowDatums}

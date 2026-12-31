@@ -2023,7 +2023,8 @@ describe('Work and Coach widget bodies', () => {
     const screen = await renderScreen(<UsageProjectLedgerWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: branchWork })} id="usage_project_ledger" testID="ledger" />);
     expect(screen.findByTestId('ledger.branches')).toBeTruthy();
     expect(screen.getTextContent()).toContain('standalone');
-    expect(screen.getTextContent()).toContain(branch.headSha.slice(0, 7));
+    // The commit is the opened row's (lab d2work: one line per branch).
+    expect(screen.getTextContent()).not.toContain(branch.headSha.slice(0, 7));
     expect(screen.findByTestId('ledger.provider.provider.openrouter')).toBeTruthy();
     expect(screen.findAllByTestId('ledger.provider.claude')).toHaveLength(0);
     // The Session without a binding never borrows the Agent's name, and an unknown provider is not
@@ -2535,7 +2536,7 @@ describe('Work and Coach widget bodies', () => {
       const head = branch.headSha.slice(0, 7);
       expect(screen.findByTestId(`${branchRow}.session.open.s2`)).toBeFalsy();
       const headLabel = `${t('usage.board.work.commit')} ${head}`;
-      expect(screen.getTextContent().includes(headLabel)).toBe(width === 700);
+      expect(screen.getTextContent()).not.toContain(headLabel);
       expect(screen.findByTestId(`${branchRow}.commits`)).toBeNull();
       await screen.pressByTestIdAsync(`${branchRow}.toggle`);
       const commits = screen.findHostByTestId(`${branchRow}.commits`)!;
@@ -3599,7 +3600,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const columns = table!.props.columns as readonly { label: string; proportion?: boolean; marks?: boolean }[];
     // 77B V8: who worked on each project is its own "Agents used" column, so the marks line up.
     expect(columns.map(column => column.label)).toEqual([t('usage.board.work.projectColumn'), t('usage.board.work.agentsUsedColumn'),
-      t('usage.board.work.funnelSessions'), t('usage.board.page.mergedPrs'), t('usage.board.page.perMergedPr'), t('usage.tokens')]);
+      t('usage.board.work.sessionsColumn'), t('usage.board.page.mergedPrs'), t('usage.board.page.perMergedPr'), t('usage.tokens')]);
     expect(columns[1]?.marks).toBe(true);
     expect(columns.at(-1)?.proportion).toBe(true);
     // Each fact is its own cell; one merged PR took the Project's whole amount, which ends the row.
@@ -3640,9 +3641,41 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     expect(table.props.columns[at].label).toBe(t('usage.board.work.prColumn'));
     expect(table.props.rows[0][at]).toBe('#2493');
     expect(table.props.rowTags[0].label.toLowerCase()).toBe(t('usage.board.work.state_merged').toLowerCase());
+    // One line: the branch, then what its pull request calls the work; the row carries no caret and no commit.
+    expect(table.props.rowTitles[0]).toEqual({ strong: 'relay-retry', after: evidence('s1', 't1', 2493).pullRequest.title });
+    expect(table.props.columns.map((column: { label: string }) => column.label)).toEqual([t('usage.board.work.branchColumn'), t('usage.board.work.projectColumn'),
+      t('usage.board.work.agentsColumn'), t('usage.board.work.sessionsColumn'), t('usage.board.work.perSessionColumn'), t('usage.board.work.prColumn'),
+      t('usage.board.work.linesKept'), t('usage.tokens')]);
     // Costs keeps the usage linked to each PR and leaves the Session funnel to Work (lab d2views COST).
     const perPr = await renderScreen(<UsageOutcomesWidget {...props} query={tokensQuery} slice={shipped} id="usage_outcomes" testID="costs" presentation={{ style: 'perPr' }} />);
     expect(perPr.findByType(UsageOutcomesBody).props.model).toMatchObject({ kind: 'work', funnel: undefined, groups: [{ rows: [{ value: 14 }] }] });
+  });
+
+  it('names the computer beside a branch only where two rows would read the same', async () => {
+    const previous = storage.getState();
+    const machines = ['buildbox', 'devbox'].map(name => {
+      const row = createMachineFixture({ id: `twin-${name}` });
+      return { ...row, metadata: row.metadata && { ...row.metadata, host: name, displayName: name } };
+    });
+    const rows = [['s1', 'twin-buildbox'], ['s2', 'twin-devbox'], ['s3', 'twin-devbox']].map(([id, machineId]) => ({ ...contribution(`on-${id}`, id!, 't'), machineId: machineId! }));
+    const at = (sessionId: string, repositoryKey: string, ref: string) => ({ sessionId, turnId: 't', repositoryKey, checkpointRef: `checkpoint/${sessionId}/t`,
+      checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed' as const,
+      branch: { ref: `refs/heads/${ref}`, headSha: 'c'.repeat(40) } });
+    const work = allocateFixtureWork({ contributions: rows, evidence: [], branchEvidence: [at('s1', 'repo-a', 'glass'), at('s2', 'repo-b', 'glass'), at('s3', 'repo-b', 'lone')] });
+    storage.getState().applyMachines(machines);
+    try {
+      const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'large',
+        footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width: 1000, height: 800 } }}>
+        <UsageProjectLedgerWidget {...props} query={tokensQuery} slice={withFixtureWorkAccounting({ ...slice, work })} id="usage_project_ledger" testID="ledger" />
+      </WidgetPresentationProvider>);
+      const table = screen.findAllByType(HappierDataTable).find(node => node.props.testID === 'ledger.branches')!;
+      const project = (name: string) => table.props.rows.filter((row: readonly unknown[]) => row[0] === name).map((row: readonly unknown[]) => String(row[1]));
+      const lone = project('lone');
+      expect(lone).toHaveLength(1);
+      expect(lone[0]).not.toContain('devbox');
+      expect(project('glass').sort()).toEqual([`${lone[0]} · buildbox`, `${lone[0]} · devbox`]);
+      await screen.unmount();
+    } finally { storage.setState(previous, true); }
   });
 
   it('names each typed cause the owner gives and the plain partial without a count', async () => {
@@ -3767,17 +3800,12 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
       geometry: { width, height: 500 } }}>
       <UsageProjectLedgerWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: branchWork })} id="usage_project_ledger" testID="ledger" />
     </WidgetPresentationProvider>);
-    const text = screen.getTextContent();
-    expect(text).toContain('+1 / −0');
-    if (width === 390) {
-      expect(text).not.toContain('027cb70');
-      const branchRow = `ledger.branch.${branchWork.branches[0]!.key}`;
-      await screen.pressByTestIdAsync(`${branchRow}.toggle`);
-      expect(screen.findHostByTestId(`${branchRow}.meta`)?.props.children).toContain(`${t('usage.board.work.commit')} 027cb70`);
-    } else {
-      expect(text).toContain(`${t('usage.board.work.commit')} 027cb70`);
-      expect(text.split('027cb70')).toHaveLength(2);
-    }
+    expect(screen.getTextContent()).not.toContain('027cb70');
+    const branchRow = `ledger.branch.${branchWork.branches[0]!.key}`;
+    await screen.pressByTestIdAsync(`${branchRow}.toggle`);
+    const meta = String(screen.findHostByTestId(`${branchRow}.meta`)?.props.children);
+    expect(meta).toContain(`${t('usage.board.work.commit')} 027cb70 · +1 / −0`);
+    expect(meta.split('027cb70')).toHaveLength(2);
   });
 
   it('on the Tokens lens the Session cost basis is said once; the Cost over time caption names the currency and elapsed axis (acceptance 1122 #58)', async () => {
@@ -3841,7 +3869,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     expect(readings?.findAll(node => node.props.children === '$0.03')).not.toHaveLength(0);
   });
 
-  it('leaves Work money bare where the page basis selector already names its basis; off the page it keeps the basis (309 Cost-lens observation)', async () => {
+  it('leaves Work money bare where the page basis selector already names its basis; off the page its caption says the basis once (309 Cost-lens observation)', async () => {
     const workQuery = normalizeUsageQuery({ ...query, metric: 'cost', costBasis: 'api_equivalent' });
     const row = contribution('a', 's1', 't1');
     const measured = { ...row, cost: { ...row.cost, apiEquivalentUsd: 7 } };
@@ -3853,7 +3881,15 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const ledger = <UsageProjectLedgerWidget {...props} query={workQuery} slice={costSlice} id="usage_project_ledger" testID="ledger" />;
     const phrase = t('usage.board.page.kindApiEquivalent');
     const offPage = await renderScreen(ledger);
-    try { expect(offPage.getTextContent()).toContain(`$7.00 ${phrase}`); } finally { await offPage.unmount(); }
+    // Off the page the card's own caption says it once; no amount repeats it.
+    try {
+      expect(offPage.getTextContent()).toContain('$7.00');
+      expect(offPage.getTextContent()).not.toContain(phrase);
+    } finally { await offPage.unmount(); }
+    const { WidgetFrameBodyCaptionContext } = await import('@/components/widgets/frame/widgetFrameBodyCaption');
+    let caption: string | null = null;
+    const framed = await renderScreen(<WidgetFrameBodyCaptionContext.Provider value={next => { caption = next ?? caption; }}>{ledger}</WidgetFrameBodyCaptionContext.Provider>);
+    try { expect(String(caption).split(phrase)).toHaveLength(2); } finally { await framed.unmount(); }
     const onPage = await renderScreen(<UsagePageCaptionHost metric="cost" basisSaid={false} costBasisKind="api_equivalent">
       {ledger}
     </UsagePageCaptionHost>);

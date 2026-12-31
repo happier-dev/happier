@@ -50,6 +50,8 @@ export const HAPPIER_DATA_METRICS = Object.freeze({
   shareBarWidthPx: 112,
   /** A table's proportion column: the bar drawn before each row's figure, long enough to compare down the column. */
   tableProportionBarWidthPx: 56,
+  /** A table's marks column: four identity marks, or three and the count of the rest. */
+  tableMarksWidthPx: 80,
   intervalRowValueWidthPx: 64,
   /** Opacity of the text colour for resting bars, a proportion's track and its fill. */
   barRestOpacity: 0.16,

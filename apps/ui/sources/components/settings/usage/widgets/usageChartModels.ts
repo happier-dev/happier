@@ -7,7 +7,7 @@ import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveU
 import { resolveUsageAccountingDayStreaks, resolveUsageDayStreaks, readUsageStreak, projectUsageOrdinalLevels } from '@happier-dev/protocol/usage/usageActivitySummary';
 import { compareUsageMeasurementsDescending } from '@happier-dev/protocol/usage/usageAggregation';
 import { resolveUsageCalendarInstant, resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
-import { isUsageNightHour, summarizeUsageConcurrency } from '@happier-dev/protocol/usage/usageWorkIntervals';
+import { isUsageNightHour, mergeUsageWorkIntervalSegments, summarizeUsageConcurrency } from '@happier-dev/protocol/usage/usageWorkIntervals';
 import { UsagePresentationMetricSchema, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageChartMetric } from './usageChartHost';
 import type { UsageCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
@@ -367,8 +367,12 @@ export function projectUsageDayModel(slice: UsageQueryResultSlice, bucket: Calen
 }
 
 /** A short period keeps its dates; a longer one shows its busiest calendar week (lab `u3ens-A` Score), the later of equals. */
-export function projectUsageScoreModel(calendar: UsageAgentCalendar, day: string | undefined): (UsageScoreModel & {
+export function projectUsageScoreModel(calendar: UsageAgentCalendar, day: string | undefined, intervals?: UsageHowYouWork['intervals']): (UsageScoreModel & {
   dayCount: number; busiestWeek: boolean; endDate: string;
+  /** All Agents' time over the shown days: Sessions side by side add up. */
+  agentMinutes: number;
+  /** Each hour is the time its Agent was busy in it (at most 60 minutes), not its parallel Sessions added up. */
+  busyInHour: boolean;
 }) | null {
   const offset = calendar.timeZoneOffsetMinutes;
   const selected = day === undefined ? null : calendar.days.find(bucket => bucket.date === day);
@@ -393,6 +397,20 @@ export function projectUsageScoreModel(calendar: UsageAgentCalendar, day: string
       emptyHours[Math.floor(slot / 24)]![slot % 24] = 0;
     }
   }
+  // The witnessed spans the calendar's hours were added up from: side by side Sessions keep an Agent busy once.
+  const busyHours = (admits: (agentId: string | null) => boolean) => {
+    const hours = emptyHours.map(row => row.slice());
+    for (const span of mergeUsageWorkIntervalSegments((intervals?.lanes ?? []).flatMap(lane => admits(lane.agentId) ? lane.busy : []))) {
+      for (let cursor = Math.max(span.startMs, startMs); cursor < Math.min(span.endMs, endMs);) {
+        const slot = Math.floor((cursor - firstDayMs) / HOUR_MS);
+        const until = Math.min(span.endMs, endMs, firstDayMs + (slot + 1) * HOUR_MS);
+        const row = hours[Math.floor(slot / 24)]!;
+        row[slot % 24] = (row[slot % 24] ?? 0) + (until - cursor) / 60_000;
+        cursor = until;
+      }
+    }
+    return hours;
+  };
   const rows = new Map<string | null, (number | null)[][]>();
   const put = (dayIndex: number, hour: number, agents: UsageAgentCalendar['hours'][number]['agents']) => {
     for (const entry of agents) {
@@ -408,9 +426,15 @@ export function projectUsageScoreModel(calendar: UsageAgentCalendar, day: string
   }
   if (rows.size === 0) return null;
   const total = (hours: (number | null)[][]) => hours.flat().reduce<number>((sum, value) => sum + (value ?? 0), 0);
+  const ranked = [...rows.entries()].sort((a, b) => total(b[1]) - total(a[1])).map(([agentId, agentTime]) => ({ agentId, agentTime,
+    busy: busyHours(id => id === agentId) }));
+  // Hours without their spans can only be added up; then every hour is, so one key describes them all.
+  const busyInHour = ranked.every(row => row.agentTime.every((hours, index) => hours.every((value, hour) => !value || !!row.busy[index]![hour])));
   return { weekStart: resolveUsageCalendarInstant(firstDayMs, offset).date, dayCount, busiestWeek,
     endDate: resolveUsageCalendarInstant(endMs - 1, offset).date, encoding: 'minutes',
-    rows: [...rows.entries()].sort((a, b) => total(b[1]) - total(a[1])).map(([agentId, hours]) => ({ agentId, hours })) };
+    agentMinutes: ranked.reduce((sum, row) => sum + total(row.agentTime), 0), busyInHour,
+    rows: ranked.map(row => ({ agentId: row.agentId, hours: busyInHour ? row.busy : row.agentTime })),
+    ...(busyInHour ? { combineHours: (agentIds: readonly (string | null)[]) => busyHours(id => agentIds.includes(id)) } : {}) };
 }
 
 /** Every member consumes the owner's full-period shares, retaining canonical Unknown attribution. */

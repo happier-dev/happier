@@ -287,6 +287,40 @@ describe('public data nodes through React Native Web', () => {
       expect(query(mount.container, 'ledger-row-1')!.textContent).toBe('relay12');
     } finally { mount.unmount(); }
   });
+  // Lab d2work-P: a branch reads "**relay-retry** Retry on 503", its facts, then its state; the reading says all of it.
+  it('draws what a name is about quietly beside it and ends the quiet line on the row\u2019s state', () => {
+    const theme = createSurfaceContext().theme;
+    const mount = mountThroughReactNativeWeb(<HappierDataRows testID="branches" theme={theme}
+      columns={[{ label: 'Branch' }, { label: 'Cost', proportion: true }, { label: 'Project' }]} rows={[['relay-retry', 38, 'happier'], ['local', 12, 'happier']]}
+      showProportionShares={false} rowTitles={[{ strong: 'relay-retry', after: 'Retry on 503' }, undefined]}
+      rowTags={[{ label: 'Open', badge: <span data-testid="pill">Open</span> }, undefined]} />);
+    try {
+      const row = query(mount.container, 'branches-row-0')!;
+      const part = (text: string) => [...row.querySelectorAll<HTMLElement>('*')].filter(node => node.childElementCount === 0 && node.textContent?.trim() === text)[0]!;
+      expect(getComputedStyle(part('Retry on 503')).color).not.toBe(getComputedStyle(part('relay-retry')).color);
+      expect(row.textContent?.replace(/\s+/gu, ' ')).toBe('relay-retry Retry on 50338happierOpen');
+      expect(row.getAttribute('aria-label')).toBe('relay-retry, Retry on 503, Cost: 38, Project: happier, Open');
+      expect(query(mount.container, 'branches-row-1')!.getAttribute('aria-label')).toBe('local, Cost: 12, Project: happier');
+    } finally { mount.unmount(); }
+  });
+  // Lab d2work "Cost per PR": the names lead and the amount stands at the row's end over a short bar of its own.
+  it('stands the amount over its own short bar at the row\u2019s end, with who worked on it leading the facts', () => {
+    const theme = createSurfaceContext().theme;
+    const render = (amountAside: boolean) => <RankedRows theme={theme} testID="prs" amountAside={amountAside} valueFormatter={value => `$${value}`}
+      titles={{ glass: { before: '#2471', strong: 'Refactor glass' } }} trails={{ glass: <span data-testid="marks">CX</span> }}
+      rows={[{ id: 'glass', label: '#2471 Refactor glass', value: 40, color: '#2a78d6', annotation: '14 sessions' }, { id: 'relay', label: '#2493 Retry', value: 10, color: '#2a78d6' }]} />;
+    const mount = mountThroughReactNativeWeb(render(true));
+    try {
+      const row = query(mount.container, 'prs-row-0')!;
+      expect(row.textContent?.replace(/\s+/gu, ' ')).toBe('#2471 Refactor glassCX14 sessions$40');
+      expect(query(mount.container, 'prs-bar-0')!.style.width).toBe('112px');
+      expect(query(mount.container, 'prs-fill-0')!.style.width).toBe('100%');
+      expect(query(mount.container, 'prs-fill-1')!.style.width).toBe('25%');
+      expect(row.getAttribute('aria-label')).toContain('$40');
+    } finally { mount.unmount(); }
+    const wide = mountThroughReactNativeWeb(render(false));
+    try { expect(query(wide.container, 'prs-bar-0')!.style.width).not.toBe('112px'); } finally { wide.unmount(); }
+  });
   it('ends a row on its compared value and keeps the other facts in the quiet line, still read in full', () => {
     const context = createSurfaceContext();
     const mount = mountThroughReactNativeWeb(<HappierDataRows testID="routes" theme={context.theme}

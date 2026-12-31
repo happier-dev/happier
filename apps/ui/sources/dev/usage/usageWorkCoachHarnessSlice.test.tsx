@@ -4,6 +4,7 @@ import { UsageCoachWidget } from '@/components/settings/usage/widgets/UsageCoach
 import { UsageOutcomesWidget } from '@/components/settings/usage/widgets/UsageOutcomesWidget';
 import { StorageSpecimen } from '@/components/dev/storage/StorageSpecimen';
 import { renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 import { UsageStatesHarness } from './UsageStatesHarness';
 import { createUsageCoachHarnessSlice, createUsageWorkHarnessSlice } from './usageWorkCoachHarnessSlice';
 
@@ -35,4 +36,7 @@ it('arranges the Work, Costs, Coach and Plans views on the states page', async (
   for (const view of ['work.What it bought', 'work.Projects', 'costs.Cost per PR', 'coach.Coach', 'plans.Limits']) {
     expect(screen.findByTestId(`h.${view}`)).not.toBeNull();
   }
+  // Every made-up plan has a price and two ended windows, so Plan fit draws its rows; no row blames a computer.
+  expect(screen.findByTestId('h.body.plans.Plan fit.plan.lab@example.com')).not.toBeNull();
+  expect(screen.getTextContent()).not.toContain(t('machine.unlistedMachine'));
 });

@@ -29,7 +29,7 @@ export function createUsageWorkHarnessSlice(): Readonly<{ slice: UsageQueryResul
   const sha = (branch: number, session: number) => `${(branch + 1).toString(16)}${session.toString(16)}`.padEnd(40, 'c');
   const contributions = turns.map(({ row: [project, , , , , agents, sessions, usd], branch, session }): UsageWorkContribution => ({
     id: `work-${branch}-${session}`, sessionId: `session-${branch}-${session}`, turnId: `turn-${branch}-${session}`, observedAtMs: nowMs - (branch * 2 + 1) * DAY - session * HOUR,
-    agentId: agents[session % agents.length]!, modelId: 'model', machineId: 'machine', projectKey: `project-${project}`, workspaceId: null, source: 'runtime',
+    agentId: agents[session % agents.length]!, modelId: 'model', machineId: null, projectKey: `project-${project}`, workspaceId: null, source: 'runtime',
     tokens: { input: 1000, output: 400, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1400 },
     cost: { reportedUsd: null, estimatedUsd: Math.round(usd * 100 * (session + 1) / (sessions * (sessions + 1) / 2)) / 100, currency: 'USD' } }));
   const checkpoint = (branch: number, session: number) => ({ sessionId: `session-${branch}-${session}`, turnId: `turn-${branch}-${session}`,

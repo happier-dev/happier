@@ -5,6 +5,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierDataRows, HappierPressable, type HappierChartDatum } from '@happier-dev/plugin-ui/presentation';
 import type { ScmPullRequestSummary } from '@happier-dev/protocol/scm';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { StatusPill } from '@/components/ui/status/StatusPill';
+import { fadeThemeColor } from '@/theme/parseThemeColor';
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -119,6 +121,34 @@ export function usageWorkPullRequestTitle(pullRequest: ScmPullRequestSummary): s
   return pullRequest.number
     ? t('usage.board.work.prTitle', { number: pullRequest.number, title: pullRequest.title })
     : pullRequest.title;
+}
+
+/** The same title with its number quiet before it (lab d2work "#2471 **Refactor glass**"). */
+export const usageWorkPullRequestTitleParts = (pullRequest: ScmPullRequestSummary) =>
+  ({ ...(pullRequest.number ? { before: `#${pullRequest.number}` } : {}), strong: pullRequest.title });
+
+type UsageWorkColors = Readonly<{ accent: Readonly<{ purple: string }>; state: Readonly<{ success: Readonly<{ foreground: string }> }> }>;
+/** A pull request's mark: purple once merged, green while open (lab d2work); any other state is quiet. */
+export function usageWorkPullRequestColor(colors: UsageWorkColors, pullRequest: ScmPullRequestSummary): string | undefined {
+  const state = readUsageWorkPullRequestState(pullRequest);
+  return state === 'merged' ? colors.accent.purple : state === 'open' ? colors.state.success.foreground : undefined;
+}
+
+/** Its state in a pill of the same colour: "Merged", "Open", "Closed". */
+export function usageWorkPullRequestTag(pullRequest: ScmPullRequestSummary): Readonly<{ label: string; badge: React.ReactNode }> {
+  const words = usageWorkPullRequestState(pullRequest);
+  const label = `${words.charAt(0).toLocaleUpperCase()}${words.slice(1)}`;
+  return { label, badge: <UsageWorkPullRequestPill pullRequest={pullRequest} label={label} /> };
+}
+
+/** How strongly the merged purple tints its pill: the share the state tints take of their own ink. */
+const MERGED_TINT_SHARE = 0.12;
+function UsageWorkPullRequestPill(props: Readonly<{ pullRequest: ScmPullRequestSummary; label: string }>) {
+  const { theme } = useUnistyles();
+  const state = readUsageWorkPullRequestState(props.pullRequest);
+  const purple = theme.colors.accent.purple;
+  return <StatusPill variant={state === 'open' ? 'success' : 'neutral'} label={props.label} size="compact" hideDot
+    {...(state === 'merged' ? { foregroundColor: purple, style: { backgroundColor: fadeThemeColor(purple, MERGED_TINT_SHARE) } } : {})} />;
 }
 
 /** What a Session is exactly linked to, in words. No link is "no linked outcome yet", never zero. */

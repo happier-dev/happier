@@ -13980,6 +13980,9 @@ const machineDetailPageTranslations = { ru: translated({
                 check: "Сначала проверьте",
                 alwaysKept: "Всегда сохраняется",
             },
+            reasonsNumbered: {
+                open_pr: ({ number }: { number: number }) => `открытый PR #${number}`,
+            },
             reasonsCounted: {
                 changed_files: ({ count }) => `изменённые файлы: ${count}`,
                 unpushed_commits: ({ count }) => `неотправленные коммиты: ${count}`,

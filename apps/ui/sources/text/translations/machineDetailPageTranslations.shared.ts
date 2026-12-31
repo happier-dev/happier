@@ -1552,6 +1552,9 @@ export const english = {
             alwaysKept: 'Always kept',
         },
         /** A reason with the number the machine counted ("Keep · 3 changed files"). */
+        reasonsNumbered: {
+            open_pr: ({ number }: { number: number }) => `open PR #${number}`,
+        },
         reasonsCounted: {
             changed_files: ({ count }: { count: number }) => `${count} changed ${count === 1 ? 'file' : 'files'}`,
             unpushed_commits: ({ count }: { count: number }) => `${count} unpushed ${count === 1 ? 'commit' : 'commits'}`,

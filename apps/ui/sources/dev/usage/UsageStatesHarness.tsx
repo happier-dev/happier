@@ -38,15 +38,21 @@ const unreadLimits = { ...empty, sources: [...empty.sources, ...Array.from({ len
 const HOUR = 3_600_000;
 const nowMs = Date.now();
 type Window = Readonly<{ meterId: string; label: string; usedPct: number; hoursLeft: number; hours: number }>;
-/** A made-up connected plan reading with its pace, as a Home returns it. No windows is a plan that reports nothing. */
-const plan = (accountId: string, planLabel: string, windows: readonly Window[]) => {
+/**
+ * A made-up connected plan reading with its pace, as a Home returns it. No windows is a plan that reports nothing. `past`
+ * gives it a monthly price and how full its earlier windows were when they started over, latest first.
+ */
+const plan = (accountId: string, planLabel: string, windows: readonly Window[], past?: Readonly<{ monthlyUsd: number; endedPct: readonly number[] }>) => {
   const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
   const recordId = buildProviderAccountUsageRecordId(recordKey);
   return ConnectedServiceQuotaGetResultV1Schema.parse({
     source: { ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId }, bindingKind: 'account' },
     current: { v: 1, recordId, recordKey, providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
       observedAtMs: nowMs, fetchedAtMs: nowMs, staleAfterMs: 24 * HOUR, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
-      planLabel, accountLabel: accountId, meters: windows.map(window => ({ meterId: window.meterId, label: window.label, used: null, limit: null,
+      planLabel, accountLabel: accountId,
+      ...(past ? { subscription: { status: 'subscribed', renewal: 'on', observedAtMs: nowMs, staleAfterMs: 24 * HOUR,
+        currentPeriodStartAtMs: nowMs - 12 * 24 * HOUR, currentPeriodEndAtMs: nowMs + 18 * 24 * HOUR,
+        enteredMonthlyPrice: { amount: past.monthlyUsd, currency: 'USD', enteredAtMs: nowMs - 12 * 24 * HOUR } } } : {}), meters: windows.map(window => ({ meterId: window.meterId, label: window.label, used: null, limit: null,
         usedPct: window.usedPct, utilizationPct: window.usedPct, unit: 'count', status: 'ok', resetsAt: nowMs + window.hoursLeft * HOUR,
         resetAtMs: nowMs + window.hoursLeft * HOUR, windowDurationMs: window.hours * HOUR })) },
     pace: windows.map(window => {
@@ -61,6 +67,12 @@ const plan = (accountId: string, planLabel: string, windows: readonly Window[]) 
         empiricalRange: { min: window.usedPct / 110 / elapsed, max: window.usedPct / 90 / elapsed },
         observedCurve: [0.25, 0.5, 0.75, 1].map(part => ({ observedAtMs: Math.round(start + part * (nowMs - start)), usedFraction: part * window.usedPct / 100 })) } };
     }),
+    ...(past ? { unusedCapacity: { historyStatus: 'returned_page', windows: windows.flatMap(window => past.endedPct.map((endedPct, index) => {
+      const resetAtMs = nowMs + (window.hoursLeft - window.hours * (index + 1)) * HOUR;
+      return { window: { recordId, meterId: window.meterId, resetAtMs, windowStartAtMs: resetAtMs - window.hours * HOUR, windowDurationMs: window.hours * HOUR },
+        value: { status: 'available', unusedAmount: 100 - endedPct, unusedFraction: 1 - endedPct / 100, unit: 'percent', observedAtMs: resetAtMs - 60_000,
+          sampleCount: 7, qualification: 'confirmed', method: 'terminal_observation' } };
+    })) } } : {}),
     targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
   });
 };
@@ -78,10 +90,13 @@ const PLAN_WIDGETS = [['usage_capacity', 'Limits', UsageCapacityWidget], ['usage
 /** Home cards as the Home widgets lab draws them: plans that run out before they start over, their resets, and a day with runs. */
 const week = (usedPct: number, hoursLeft: number): readonly Window[] => [{ meterId: 'weekly', label: 'Weekly', usedPct, hoursLeft, hours: 168 }];
 const plansAtRisk = plans([
-  plan('lab@example.com', 'Max', [{ meterId: 'five_hour', label: '5-hour', usedPct: 96, hoursLeft: 3, hours: 5 }]),
-  plan('work@example.com', 'Max', [{ meterId: 'five_hour', label: '5-hour', usedPct: 62, hoursLeft: 2.2, hours: 5 }]),
-  plan('team@example.com', 'Pro', week(88, 18)), plan('studio@example.com', 'Pro', week(45, 90)),
-  plan('ada@example.com', 'Pro', week(36, 70)), plan('home@example.com', 'Pro', week(20, 120)), plan('spare@example.com', 'Pro', week(8, 150)),
+  plan('lab@example.com', 'Max', [{ meterId: 'five_hour', label: '5-hour', usedPct: 96, hoursLeft: 3, hours: 5 }], { monthlyUsd: 200, endedPct: [100, 92] }),
+  plan('work@example.com', 'Max', [{ meterId: 'five_hour', label: '5-hour', usedPct: 62, hoursLeft: 2.2, hours: 5 }], { monthlyUsd: 100, endedPct: [71, 100] }),
+  plan('team@example.com', 'Pro', week(88, 18), { monthlyUsd: 20, endedPct: [100, 100] }),
+  plan('studio@example.com', 'Pro', week(45, 90), { monthlyUsd: 20, endedPct: [54, 61] }),
+  plan('ada@example.com', 'Pro', week(36, 70), { monthlyUsd: 20, endedPct: [48, 39] }),
+  plan('home@example.com', 'Pro', week(20, 120), { monthlyUsd: 20, endedPct: [22, 31] }),
+  plan('spare@example.com', 'Pro', week(8, 150), { monthlyUsd: 20, endedPct: [6, 9] }),
 ]);
 const runs = createUsageChartHarnessSlice(1);
 const HOME_CARDS = [['small', 1, 1, 520, 144], ['medium', 1, 2, 520, 300], ['wide', 2, 1, 1040, 144], ['full', 2, 2, 1040, 300]] as const;

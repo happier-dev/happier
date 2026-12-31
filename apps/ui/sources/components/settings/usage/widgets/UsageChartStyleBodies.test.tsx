@@ -242,7 +242,8 @@ it.each([720, 390])('distinguishes known idle and unrecorded hours in Score exac
 
     if (width === 390) {
       const plot = screen.findByTestId(`${chartId}.plot`)!;
-      const idleTick = screen.findByTestId(chartId)!.findAll(node => String(node.type) === 'Circle')[0]!;
+      // Every hour keeps its dot (lab u3ens-P): the first is the unrecorded one, the second the idle one.
+      const idleTick = screen.findByTestId(chartId)!.findAll(node => String(node.type) === 'Circle')[1]!;
       const { cx, cy } = idleTick.props;
       const onPress = plot.findByType(Pressable).props.onPress;
       if (!onPress) throw new Error('Score plot has no press handler');

@@ -20,7 +20,7 @@ import {
 import { useUsageWork, useUsageWorkSessionCommands, useUsageWorkSessionNavigation } from './useUsageWork';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { formatUsageOpenTime } from './usageHowYouWorkPresentation';
-import { partitionUsageWorkMoneyRows, readUsageWorkOutcomesPresentation, readUsageWorkPullRequestState, summarizeUsageWorkBought, usageWorkMergeDurationMs, type UsageWorkOutcomeRow } from './usageWorkPresentation';
+import { partitionUsageWorkMoneyRows, readUsageWorkOutcomesPresentation, summarizeUsageWorkBought, usageWorkMergeDurationMs, type UsageWorkOutcomeRow } from './usageWorkPresentation';
 import {
   UsageWorkDisclosure,
   UsageWorkMarks,
@@ -32,7 +32,9 @@ import {
   usageWorkPullRequestState,
   usageWorkLinksNotice,
   usageWorkPageEmptyLine,
+  usageWorkPullRequestColor,
   usageWorkPullRequestTitle,
+  usageWorkPullRequestTitleParts,
   useUsageWorkDisclosures,
 } from './UsageWorkParts';
 import { UsageShippedStyleBody } from './UsageChartStyleBodies';
@@ -171,8 +173,8 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const theme = useUsagePluginTheme();
   const { theme: appTheme } = useUnistyles();
-  const { summary: projected, format, cell, datum, basisLabel, captioned, sessionLabel, navigateSession } = useUsageWork(
-    props.slice, props.query, props.serverId,
+  const { summary: projected, format, cell, datum, basisToSay, captioned, sessionLabel, navigateSession } = useUsageWork(
+    props.slice, props.query, props.serverId, { captionsBasis: true },
   );
   // The presentation owner mounted facts only after admitting this Work population.
   const summary = projected!;
@@ -226,18 +228,17 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
             id: group.key,
             label: t('usage.board.work.prLabel'),
             valueFormatter: value => captioned(value, group.moneyBasis),
-            basis: basisLabel(group.moneyBasis),
+            basis: basisToSay(group.moneyBasis),
+            // Lab d2work "Cost per PR": the number quiet before its title, who worked on it leading the facts, and the
+            // amount at the row's end over its short bar. The row itself opens its Sessions, so it carries no caret.
+            amountAside: true,
+            titles: Object.fromEntries(group.rows.map(row => [row.key, usageWorkPullRequestTitleParts(row.outcome.pullRequest)])),
             unknownLabel: format(null),
             testID: `${props.testID}.prs`,
             leads: Object.fromEntries(
               group.rows.map((row): [string, React.ReactNode] => [
                 row.key,
-                <UsageWorkRowLead
-                  expanded={disclosures.isOpen(row.key)}
-                  icon="git-pull-request"
-                  color={row.outcome.pullRequest.state === 'merged' ? accent
-                    : readUsageWorkPullRequestState(row.outcome.pullRequest) === 'open' ? appTheme.colors.state.success.foreground : undefined}
-                />,
+                <UsageWorkRowLead icon="git-pull-request" color={usageWorkPullRequestColor(appTheme.colors, row.outcome.pullRequest)} />,
               ]),
             ),
             trails: Object.fromEntries(
@@ -258,7 +259,7 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
               return {
                 id: row.key,
                 value: row.amount,
-                color: pullRequest.state === 'merged' ? accent : usageSeriesColor(appTheme, 4),
+                color: accent,
                 label: usageWorkPullRequestTitle(pullRequest),
                 annotation: merged
                   ? `${t('usage.board.page.sessionsCount', { count: row.sessions.length })} · ${merged}`

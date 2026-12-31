@@ -22,10 +22,10 @@ const LINKED_OUTCOME_STEP: Readonly<Record<Exclude<UsageWorkPullRequestState, 'm
 export function UsageWorkFlowBody(props: UsageBodyProps) {
   const { theme } = useUnistyles();
   const host = useUsageChartHost(props.serverId);
-  const { summary, format, captioned, basisLabel, projectLabel } = useUsageWork(props.slice, props.query, props.serverId);
+  const { summary, format, captioned, basisCaption, projectLabel } = useUsageWork(props.slice, props.query, props.serverId);
   const cost = props.query.metric === 'cost';
-  const { period, basisSaid } = useUsageCardCaptionFacts(props.query);
-  useWidgetFrameBodyCaption(joinUsageCaption(period, cost && !basisSaid && summary ? basisLabel(summary.moneyBasis) : null));
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period, basisCaption));
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const linksNotice = usageWorkLinksNotice(props.slice, pageHasDetail);
   // Only a whole read can say that usage has no pull request; until then the last column says what the read says.

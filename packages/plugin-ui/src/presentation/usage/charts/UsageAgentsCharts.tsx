@@ -48,6 +48,8 @@ export type UsageScoreModel = Readonly<{
   /** `minutes`: tick height = busy minutes in that hour (private). `presence`: busy in the hour only. */
   encoding: 'minutes' | 'presence';
   rows: readonly Readonly<{ agentId: string | null; hours: readonly (readonly (number | null)[])[] }>[];
+  /** The hours in which at least one of these Agents was busy, from a host that has their spans; without it a folded row adds its members up. */
+  combineHours?: (agentIds: readonly (string | null)[]) => readonly (readonly (number | null)[])[];
 }>;
 export type UsageScoreLabels = Readonly<{
   /** "Mon 7". */
@@ -70,6 +72,7 @@ const busyTotal = (hours: readonly (readonly (number | null)[])[]) => hours.redu
 // Every busy hour is one equal round dot on its Agent's line; its strength is the tier (lab u3 Score).
 const SCORE_TIERS = [{ id: 'light', opacity: 0.36 }, { id: 'medium', opacity: 0.66 }, { id: 'strong', opacity: 1 }] as const;
 const SCORE_PRESENCE_OPACITY = 0.9;
+const SCORE_UNREAD_OPACITY = 0.6;
 const scoreOpacity = (encoding: UsageScoreModel['encoding'], minutes: number) => encoding === 'presence' ? SCORE_PRESENCE_OPACITY
   : SCORE_TIERS[minutes > 40 ? 2 : minutes > 15 ? 1 : 0].opacity;
 const scoreDotRadius = (step: number, most: number) => r1(Math.min(most, step * 0.4));
@@ -85,8 +88,8 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
   const own = props.model.rows.map((row): ScoreRow => ({ key: agentKey(row.agentId), name: shortNameFromMap(agentsById, row.agentId, props.labels.unknownAgent),
     full: fullNameFromMap(agentsById, row.agentId, props.labels.unknownAgent), color: colour(row.agentId),
     mark: agentOfMap(agentsById, row.agentId)?.mark, hours: row.hours }));
-  // A large cast keeps its busiest Agents in owner order; the rest share one Other row whose hour is their combined agent
-  // time (20 + 30 min reads as 50 min, as the key's "agent time in the hour" says), never the busiest member alone.
+  // A large cast keeps its busiest Agents in owner order; the rest share one Other row whose hour is their combined time,
+  // never the busiest member alone: the time any of them was busy where the host has it, else their agent time added up.
   const rows = (() => {
     if (!props.labels.other || own.length <= SCORE_LEADERS + 1) return own;
     const lead = new Set(own.map((row, index) => ({ index, total: busyTotal(row.hours) })).sort((a, b) => b.total - a.total || a.index - b.index)
@@ -96,7 +99,8 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
     for (let i = 0; i < rest.length; i += 1) {
       if (rest[i]!.hours.length > days) days = rest[i]!.hours.length;
     }
-    const hours = Array.from({ length: days }, (_, day) => Array.from({ length: 24 }, (_, hour) => {
+    const hours = props.model.combineHours?.(props.model.rows.filter((_, index) => !lead.has(index)).map((row) => row.agentId))
+      ?? Array.from({ length: days }, (_, day) => Array.from({ length: 24 }, (_, hour) => {
       let sum = 0;
       let hasValue = false;
       for (let i = 0; i < rest.length; i += 1) {
@@ -131,7 +135,7 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
   };
   const plotTestID = props.testID ? `${props.testID}.plot` : undefined;
   const keyDot = (opacity: number): UsageChartKeyItem['swatch'] => ({ kind: 'mark',
-    node: <Svg width={8} height={8}><Circle cx={4} cy={4} r={3} fill={ink.secondary} fillOpacity={opacity} /></Svg>,
+    node: <Svg width={8} height={8}><Circle cx={4} cy={4} r={3} fill={ink.text} fillOpacity={opacity} /></Svg>,
   });
   const keyItems: UsageChartKeyItem[] = props.model.encoding === 'presence'
     ? [{ id: 'p', label: props.labels.key.presence, swatch: keyDot(SCORE_PRESENCE_OPACITY) }]
@@ -181,9 +185,10 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
       <Svg width={width} height={axisStart + 14}>
       {days.map((day, dayIndex) => <G key={day} y={dayIndex * bandStride}>
           {svgText.draw({ x: 0, y: size - 2, text: props.labels.day(day), tone: 'secondary', size: 'body' })}
-          {rows.map((row, index) => (row.hours[day] ?? []).map((minutes, hour) => minutes === null ? null
-            : <Circle key={`${index}-${hour}`} cx={r1(gutter + (hour + 0.5) * step)} cy={3 + index * pitch} r={scoreDotRadius(step, 2.1)}
-              fill={minutes ? row.color : ink.track} fillOpacity={minutes ? scoreOpacity(props.model.encoding, minutes) : 1} />))}
+          {/* Every hour keeps its dot, so a day reads as a full row of 24 (lab u3ens-P): pale when idle, fainter when nothing recorded it. */}
+          {rows.map((row, index) => (row.hours[day] ?? []).map((minutes, hour) => <Circle key={`${index}-${hour}`}
+            cx={r1(gutter + (hour + 0.5) * step)} cy={3 + index * pitch} r={scoreDotRadius(step, 2.1)} fill={minutes ? row.color : ink.track}
+            fillOpacity={minutes ? scoreOpacity(props.model.encoding, minutes) : minutes === 0 ? 1 : SCORE_UNREAD_OPACITY} />))}
       </G>)}
       {[0, 6, 12, 18].map((hour) => svgText.draw({ x: gutter + hour * step, y: axisStart + 11, text: props.labels.clock(hour) }, `h${hour}`))}
       </Svg>

@@ -22,6 +22,7 @@ import type {
   UsageQuery,
   UsagePresentationMetric,
 } from '@happier-dev/protocol/inputs/usageQuery';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { useUsageAgentColor, useUsageChartPaint } from '../usageAccent';
 import {
   UsageAgentMark,
@@ -146,7 +147,7 @@ export const usageChartValuesLabels = (): UsageChartValuesLabels => ({
   hide: t('usage.board.charts.hideValues'),
 });
 
-/** "Jul", "Tue 18 Aug", "13 Jul" on the query's own calendar. */
+/** "Jul", "Tue 18 Aug", "13 Jul", "Mon 7" on the query's own calendar. */
 export function usageChartDateLabels(
   query: Pick<UsageQuery, 'timeZoneOffsetMinutes'>,
 ) {
@@ -167,12 +168,12 @@ export function usageChartDateLabels(
         offset,
         { day: 'numeric', month: 'short' },
       ),
-    weekday: (date: string) =>
-      formatUsageCalendarDate(
-        at(date),
-        offset,
-        { weekday: 'short', day: 'numeric' },
-      ),
+    weekday: (date: string) => {
+      const text = (options: Intl.DateTimeFormatOptions) => formatUsageCalendarDate(at(date), offset, options);
+      // US English alone turns the pair round ("7 Mon"); every other language keeps its own order.
+      return getAppFormattingLocale().startsWith('en') ? `${text({ weekday: 'short' })} ${text({ day: 'numeric' })}`
+        : text({ weekday: 'short', day: 'numeric' });
+    },
   };
 }
 

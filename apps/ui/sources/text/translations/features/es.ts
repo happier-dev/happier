@@ -13831,6 +13831,9 @@ const machineDetailPageTranslations = { es: translated({
                 check: "Revisar antes",
                 alwaysKept: "Se conserva siempre",
             },
+            reasonsNumbered: {
+                open_pr: ({ number }: { number: number }) => `PR #${number} abierto`,
+            },
             reasonsCounted: {
                 changed_files: ({ count }) => `${count} ${count === 1 ? 'archivo modificado' : 'archivos modificados'}`,
                 unpushed_commits: ({ count }) => `${count} ${count === 1 ? 'commit' : 'commits'} sin subir`,

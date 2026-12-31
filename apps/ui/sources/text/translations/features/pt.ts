@@ -13930,6 +13930,9 @@ const machineDetailPageTranslations = { pt: translated({
                 check: "Verificar antes",
                 alwaysKept: "Sempre mantido",
             },
+            reasonsNumbered: {
+                open_pr: ({ number }: { number: number }) => `PR #${number} aberto`,
+            },
             reasonsCounted: {
                 changed_files: ({ count }) => `${count} ${count === 1 ? 'ficheiro alterado' : 'ficheiros alterados'}`,
                 unpushed_commits: ({ count }) => `${count} ${count === 1 ? 'commit' : 'commits'} por enviar`,

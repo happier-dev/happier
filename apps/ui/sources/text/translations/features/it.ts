@@ -13944,6 +13944,9 @@ const machineDetailPageTranslations = { it: translated({
                 check: "Da controllare",
                 alwaysKept: "Sempre conservato",
             },
+            reasonsNumbered: {
+                open_pr: ({ number }: { number: number }) => `PR #${number} aperta`,
+            },
             reasonsCounted: {
                 changed_files: ({ count }) => `${count} file ${count === 1 ? 'modificato' : 'modificati'}`,
                 unpushed_commits: ({ count }) => `${count} commit ${count === 1 ? 'non inviato' : 'non inviati'}`,

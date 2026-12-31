@@ -13831,6 +13831,9 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 check: "请先检查",
                 alwaysKept: "始终保留",
             },
+            reasonsNumbered: {
+                open_pr: ({ number }: { number: number }) => `未关闭的 PR #${number}`,
+            },
             reasonsCounted: {
                 changed_files: ({ count }) => `${count} 个已更改的文件`,
                 unpushed_commits: ({ count }) => `${count} 个未推送的提交`,

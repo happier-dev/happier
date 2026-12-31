@@ -20,7 +20,7 @@ import { useMachineStorageItems, type MachineStorageItemsHookResult } from '@/sy
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
 
 import { StorageSayLine } from '@/components/storage/StorageSayLine';
 import { StoragePageHead } from './StoragePageHead';
@@ -353,7 +353,7 @@ function WorktreeRow({ row, machineName, onCheckNow, ...layout }: Pick<
   const used = row.lastUsedAt ?? row.lastChangedAt;
   const evidence = [
     ...worktreeEvidence(row),
-    ...(used === undefined ? [] : [t('machineStorage.page.used', { when: formatRelativeTime(used) })]),
+    ...(used === undefined ? [] : [t('machineStorage.page.used', { when: formatShortRelativeTimeAt(used, Date.now(), 'long') })]),
   ].join(' · ');
   const needsCheck = row.verdict === 'check';
   return (

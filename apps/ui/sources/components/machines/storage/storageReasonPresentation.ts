@@ -76,6 +76,8 @@ export function storageReasonLabel(reason: StorageReasonV1): string {
             return t('machineStorage.ownerLimitations.wholeItem', { category: storageCategoryTitle(categoryId) });
         }
     }
+    const number = reason.detail?.number;
+    if (reason.code === 'open_pr' && typeof number === 'number' && number > 0) return t('machineStorage.reasonsNumbered.open_pr', { number });
     const count = reason.detail?.count;
     if ((reason.code === 'changed_files' || reason.code === 'unpushed_commits') && typeof count === 'number' && count > 0) {
         return t(`machineStorage.reasonsCounted.${reason.code}`, { count });

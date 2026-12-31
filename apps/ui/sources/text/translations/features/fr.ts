@@ -13969,6 +13969,9 @@ const machineDetailPageTranslations = { fr: translated({
                 check: "À vérifier",
                 alwaysKept: "Toujours conservé",
             },
+            reasonsNumbered: {
+                open_pr: ({ number }: { number: number }) => `PR #${number} ouverte`,
+            },
             reasonsCounted: {
                 changed_files: ({ count }) => `${count} ${count < 2 ? 'fichier modifié' : 'fichiers modifiés'}`,
                 unpushed_commits: ({ count }) => `${count} ${count < 2 ? 'commit non poussé' : 'commits non poussés'}`,

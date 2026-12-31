@@ -42,6 +42,13 @@ describe('storage reasons', () => {
         expect(storageReasonLabel({ code, detail: { count: 3 } })).toContain('3');
         expect(storageReasonLabel({ code })).toBe(t(`machineStorage.reasons.${code}`));
     });
+
+    it('names the open pull request that keeps a worktree by its number, and says only that one is open without it', () => {
+        const numbered = storageReasonLabel({ code: 'open_pr', detail: { number: 331 } });
+        expect(numbered).toBe(t('machineStorage.reasonsNumbered.open_pr', { number: 331 }));
+        expect(numbered).toContain('#331');
+        expect(storageReasonLabel({ code: 'open_pr' })).toBe(t('machineStorage.reasons.open_pr'));
+    });
 });
 
 describe('storage losses', () => {

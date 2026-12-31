@@ -71,4 +71,23 @@ describe('Score tiers', () => {
       }
     });
   }
+
+  it('folds the smaller Agents into one row by the time any of them was busy, where the host can say it', () => {
+    const cast = Array.from({ length: 9 }, (_, index) => ({ id: `agent-${index}`, name: `Agent ${index}`, color: '#2a78d6' }));
+    const folded: (readonly (string | null)[])[] = [];
+    const mount = (combineHours?: (agentIds: readonly (string | null)[]) => (number | null)[][]) => mountThroughReactNativeWeb(
+      <UsageScore theme={theme} paint={{ accent: '#007aff', paper: '#fff', dark: false }} agents={cast} width={900} label="Score" testID="chart"
+        model={{ weekStart: '2026-11-09', dayCount: 1, encoding: 'minutes', combineHours,
+          rows: cast.map((agent, index) => ({ agentId: agent.id, hours: [[index < 6 ? 50 : 30, ...idle.slice(1)]] })) }} labels={{ ...labels, other: 'Other' }} />);
+    // The folded row's marks: drawn in the plot, in no Agent's colour.
+    const strengths = (chart: ReturnType<typeof mount>) => [...chart.container.querySelectorAll('svg:not([width="8"]) circle')]
+      .filter((circle) => circle.getAttribute('fill') !== '#2a78d6').map((circle) => circle.getAttribute('fill-opacity'));
+    const busy = mount((agentIds) => { folded.push(agentIds); return [[30, ...idle.slice(1)]]; });
+    try {
+      expect(folded[0]).toEqual(['agent-6', 'agent-7', 'agent-8']);
+      expect(strengths(busy)).toContain('0.66');
+    } finally { busy.unmount(); }
+    const added = mount();
+    try { expect(strengths(added)).not.toContain('0.66'); } finally { added.unmount(); }
+  });
 });

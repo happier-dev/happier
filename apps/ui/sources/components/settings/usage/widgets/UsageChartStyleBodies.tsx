@@ -11,6 +11,7 @@ import { readUsageCostTotalBound } from '@happier-dev/protocol/usage/usageCostFa
 import { readUsageAgentAccountingCalendar } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { projectProviderAccountUsageBestUsedWeek } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
 import { getAppFormattingLocale, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -209,16 +210,18 @@ export function UsageDayStyleBody(props: UsageChartStyleBodyProps & Readonly<{ s
 export function UsageScoreBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const calendar = useCalendar(props);
-  const model = React.useMemo(() => calendar ? projectUsageScoreModel(calendar, props.presentation?.day) : null, [calendar, props.presentation?.day]);
+  const intervals = props.slice.howYouWork?.intervals;
+  const model = React.useMemo(() => calendar ? projectUsageScoreModel(calendar, props.presentation?.day, intervals) : null,
+    [calendar, intervals, props.presentation?.day]);
   const agents = React.useMemo(() => (model?.rows ?? []).flatMap((row) => row.agentId === null ? [] : [host.agent(row.agentId)]), [model, host.agent]);
   const dates = usageChartDateLabels(props.query);
   const shown = useUsageCardCaptionFacts(props.query);
+  const phone = useDeviceType() === 'phone';
   const period = model && (props.presentation?.day || model.busiestWeek)
-    ? (model.weekStart === model.endDate ? dates.short(model.weekStart) : `${dates.short(model.weekStart)} – ${dates.short(model.endDate)}`)
+    ? model.busiestWeek && !phone ? `${dates.weekday(model.weekStart)} – ${dates.day(model.endDate)}` : (model.weekStart === model.endDate ? dates.short(model.weekStart) : `${dates.short(model.weekStart)} – ${dates.short(model.endDate)}`)
     : shown.period;
   // A longer period shows its busiest week: the caption names that week and its agent time, never the period over it.
-  const busiestHours = model?.busiestWeek
-    ? Math.round(model.rows.flatMap(row => row.hours.flat()).reduce<number>((sum, minutes) => sum + (minutes ?? 0), 0) / 60) : 0;
+  const busiestHours = model?.busiestWeek ? Math.round(model.agentMinutes / 60) : 0;
   const caption = joinUsageCaption(model?.busiestWeek ? t('usage.board.charts.scoreBusiestWeek') : null, period,
     busiestHours > 0 ? t('usage.board.charts.scoreAgentHours', { count: busiestHours, shown: formatHappierDataValue(busiestHours, getAppFormattingLocale()) }) : null);
   useWidgetFrameBodyCaption(caption);
@@ -231,7 +234,7 @@ export function UsageScoreBody(props: UsageChartStyleBodyProps) {
     <UsageScore theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.scoreChart`}
       label={`${t('usage.widgets.usage_score')} · ${caption}`}
       labels={{ day: (index) => dates.weekday(dayDate(index)), clock: usageChartClock,
-        key: { light: t('usage.board.charts.scoreLight'), medium: t('usage.board.charts.scoreMedium'), strong: t('usage.board.charts.scoreStrong'),
+        key: { light: t('usage.board.charts.scoreLight'), medium: t('usage.board.charts.scoreMedium'), strong: t(model.busyInHour ? 'usage.board.charts.scoreStrongInHour' : 'usage.board.charts.scoreStrong'),
           presence: t('usage.board.charts.scorePresence'), presenceNote: t('usage.board.charts.scorePresenceNote') },
         unknownAgent: usageAgentTitle(''), other: t('usage.modelMix.other'),
         values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'), dayColumn: t('usage.board.charts.dateColumn'), hoursColumn: t('usage.board.charts.busyHoursColumn'),

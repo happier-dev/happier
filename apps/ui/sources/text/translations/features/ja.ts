@@ -13891,6 +13891,9 @@ const machineDetailPageTranslations = { ja: translated({
                 check: "要確認",
                 alwaysKept: "常に保持",
             },
+            reasonsNumbered: {
+                open_pr: ({ number }: { number: number }) => `オープンな PR #${number}`,
+            },
             reasonsCounted: {
                 changed_files: ({ count }) => `変更されたファイル ${count} 件`,
                 unpushed_commits: ({ count }) => `未プッシュのコミット ${count} 件`,
