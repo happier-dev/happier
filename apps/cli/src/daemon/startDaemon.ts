@@ -298,6 +298,7 @@ import type {
   ManagedServiceSessionBaseUrlResolver,
   ManagedServiceSessionClientAccessResolver,
 } from '@/plugins/runtime/invocation/services/managedServiceEndpointProjection';
+import { createDaemonBoundHomeIdentityReader } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { createBoundMachineTargetResolver, createCurrentMachineExecutionOriginContextResolver, readMachineHomeId } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createServerUrlServerFeaturesSnapshotStore, readServerFeaturesSnapshot } from '@/features/serverFeaturesSnapshotStore';
 import { observePluginUiFeatureDecisions } from '@/features/featureDecisionService';
@@ -1313,8 +1314,7 @@ export async function startDaemon(
         logger.debug('[DAEMON RUN] Server-features snapshot refresh failed (non-fatal)', error);
       },
     });
-    const resolveBoundHomeServerIdentityId = () => {
-      if (homeTransportCancellation.signal.aborted) return null;
+    const resolveBoundHomeServerIdentityId = createDaemonBoundHomeIdentityReader(homeTransportCancellation.signal, () => {
       // Home transport authenticates the binding at startup/reconnect.
       // Origin stamps carry that identity; each real use still admits it.
       const boundIdentity = homeIrohTransport?.authenticatedHomeServerIdentityId ?? homeTarget.homeServerIdentityId;
@@ -1323,7 +1323,7 @@ export async function startDaemon(
       return snapshot?.status === 'ready'
         ? snapshot.features.capabilities.serverIdentity.serverIdentityId ?? null
         : null;
-    };
+    });
     const resolvePeerMediationTrustRoots = () => {
       return resolvePeerMediationTrustRootsFromSnapshot(
         serverFeaturesSnapshotStore.getSnapshot(),

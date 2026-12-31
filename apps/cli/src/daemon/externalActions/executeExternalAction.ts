@@ -109,7 +109,7 @@ import { setApprovalTraceArtifactId, timeApprovalPhase, timeApprovalPhaseSync, t
 import { AccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, projectUnexpectedActionFailureV1,
   type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { captureRequesterCurrentnessRefusal, readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { captureRequesterCurrentnessRefusal, readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, rethrowRequesterHomeReadFailure, type RequesterCurrentnessRefusalBranch } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { ownerShareRefusal } from '@/api/machine/machineOwnerShareMaterial';
 import { ManagedAcquireInputV1Schema, isManagedPresetAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -397,6 +397,13 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   trace(stage: string): void;
 }>, acknowledge?: RetainedApprovalProgress<ExecuteExternalActionResult>): Promise<ExecuteExternalActionResult> {
   const { actionId, envelope, apiTokenPrincipal, trace } = admitted;
+  const captureSendCurrentness = async <T>(read: () => Promise<T>) =>
+    actionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1
+      ? await captureRequesterCurrentnessRefusal(read)
+      : { value: await read(), branch: undefined };
+  const sendShutdownRefusal = (branch: RequesterCurrentnessRefusalBranch | undefined) =>
+    branch === 'daemon_shutting_down' && !input.signal?.aborted
+      ? externalActionShutdownRefusal(envelope.data.requestId) : undefined;
   const accountPrincipal = 'authentication' in input.principal ? input.principal : null;
   const sessionActionOrigin = accountPrincipal && 'sessionActionOrigin' in accountPrincipal
     ? accountPrincipal.sessionActionOrigin : null;
@@ -699,10 +706,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (!input.prepareRequesterAccountContext) return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
     trace('requester_prepare.begin');
     // A busy or unreachable Home means "not now": the request waits for it as long as its caller does.
-    const preparedRequester = await runExternalActionPhase('requester_prepare', input.currentMachineId, () =>
-      readRequesterHomeWithinActionLifetime(async () => await input.prepareRequesterAccountContext!({ authorization,
-        ...(externalSessionCloudPat ? { ownExternalSessionCloudRead: true as const } : {}),
-        ...(requesterSignal ? { signal: requesterSignal } : {}) }), input.signal), input.signal);
+    const { value: preparedRequester, branch } = await captureSendCurrentness(() =>
+      runExternalActionPhase('requester_prepare', input.currentMachineId, () =>
+        readRequesterHomeWithinActionLifetime(async () => await input.prepareRequesterAccountContext!({ authorization,
+          ...(externalSessionCloudPat ? { ownExternalSessionCloudRead: true as const } : {}),
+          ...(requesterSignal ? { signal: requesterSignal } : {}) }), input.signal), input.signal));
     trace('requester_prepare.end');
     requesterContext = preparedRequester.ok ? preparedRequester.value : null;
     if (requesterContext?.guestWorkProof) scopedWorkProof = requesterContext.guestWorkProof;
@@ -713,6 +721,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     // codec-only, and a member's own opaque copy refuses typed at its opener.
     if (!requesterContext && !(workflowSetupRequester && !preparedRequester.ok && !preparedRequester.executionFailure)) {
       const requesterFailure = !preparedRequester.ok ? preparedRequester.executionFailure : undefined;
+      const shutdown = !requesterFailure ? sendShutdownRefusal(branch) : undefined;
+      if (shutdown) return shutdown;
       const requesterHomeUnavailable = requesterFailure?.errorCode === 'project_requester_home_unavailable';
       diagnoseSessionInput('requester_prepare', requesterHomeUnavailable ? 'home_unavailable' : 'refused');
       if (requesterHomeUnavailable) refuseExternalActionPhase('requester_prepare', input.currentMachineId, undefined, {
@@ -786,14 +796,18 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       resolveEncryption = async () => ({ serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material });
     } else if (executionAuthorization?.success && (recipientTransport || executionAuthorization.data.invocationTransportKey)) {
       const reviewed: { refusal?: DeploymentChildDerivationRefusal } = {};
-      const openedTransport = recipientTransport ? await readReviewedExternalActionInput({ authorization: executionAuthorization.data,
-        envelope: request, onRefused: reason => { reviewed.refusal = reason; },
-        ...(input.signal ? { signal: input.signal } : {}) }, recipientTransport) : null;
+      const transport = recipientTransport ? await captureSendCurrentness(() => readReviewedExternalActionInput({
+        authorization: executionAuthorization.data, envelope: request, onRefused: reason => { reviewed.refusal = reason; },
+        ...(input.signal ? { signal: input.signal } : {}) }, recipientTransport)) : null;
+      const openedTransport = transport?.value;
       if (openedTransport?.material.type === 'contentRoot') invocationSecret = openedTransport.material.contentRoot;
       invocationSessionKey = openedTransport?.sessionDataKey;
       if (input.signal?.aborted) return cancelledBeforeOpen();
-      if (!openedTransport) return refuseExternalActionEnvelope(request,
-        reviewed.refusal ? `reviewed_input_${reviewed.refusal}` : 'reviewed_input_unavailable');
+      if (!openedTransport) {
+        const shutdown = reviewed.refusal === 'root_custody_unavailable' ? sendShutdownRefusal(transport?.branch) : undefined;
+        return shutdown ?? refuseExternalActionEnvelope(request,
+          reviewed.refusal ? `reviewed_input_${reviewed.refusal}` : 'reviewed_input_unavailable');
+      }
       resolveEncryption = async () => ({
         serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material: openedTransport.material,
       });
@@ -808,10 +822,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       kind: 'invalid_request', errorCode: 'encrypted_action_unsupported', requestId: request.requestId,
     };
     trace('encryption_resolution.begin');
-    const encryptionPhase = await runExternalActionPhase('encryption_resolution', input.currentMachineId, () => resolveEncryption(
-      input.signal,
-      executionAuthorization?.success ? executionAuthorization.data : undefined,
-    ), input.signal);
+    const resolve = resolveEncryption;
+    const { value: encryptionPhase, branch: encryptionRefusal } = await captureSendCurrentness(() =>
+      runExternalActionPhase('encryption_resolution', input.currentMachineId, () => resolve(
+        input.signal, executionAuthorization?.success ? executionAuthorization.data : undefined,
+      ), input.signal));
     trace('encryption_resolution.end');
     if (encryptionPhase.ok ? input.signal?.aborted : encryptionPhase.executionFailure?.errorCode === 'cancelled') {
       return cancelledBeforeOpen();
@@ -819,6 +834,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     diagnoseSessionInput('encryption_resolution', encryptionPhase.ok ? 'resolved' : 'unavailable');
     if (!encryptionPhase.ok) {
       const failure = encryptionPhase.executionFailure;
+      const shutdown = !failure ? sendShutdownRefusal(encryptionRefusal) : undefined;
+      if (shutdown) return shutdown;
       return { kind: 'invalid_request', requestId: request.requestId,
         errorCode: failure?.errorCode ?? 'encrypted_action_unsupported',
         ...(failure?.failureCause ? { failureCause: failure.failureCause } : {}) };
@@ -1330,6 +1347,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let expectedSessionMachineId: string | undefined;
   let sharedSession = false;
   let keptReviewSession: Extract<ExternalActionTargetV1, { kind: 'session' }> | undefined;
+  let targetCurrentnessRefusal: RequesterCurrentnessRefusalBranch | undefined;
   trace('target_resolution.begin');
   try {
     // The Home hides another person's Session from this computer's Account. The start kept here for that person names it.
@@ -1341,18 +1359,23 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     // A verified, reconciled keyless Status reads existence and state through the signed Home effect.
     // Do not reopen this exact Session under the daemon's installed login to check that it exists.
     target = limitedToken?.keylessSessionStatusTarget ?? retainedTranscript ?? admittedControllerSession
-      ?? keptReviewSession ?? signedRestartTarget ?? signedResumeTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
-      actionId: actionId.data,
-      actionInput: decodedInput,
-      target: reconciliation.target,
-      currentMachineId: input.currentMachineId,
-      context: placementContext,
-      ...(actionId.data === 'session.handoff' && !root?.handoffContinuation && !root?.handoffPreflight
-        && root?.handoffAdmission?.controllerMachineId ? { admittedHandoff: root.handoffAdmission } : {}),
-      onAdmittedSessionMachine: machineId => { expectedSessionMachineId = machineId; },
-      onSharedSession: () => { sharedSession = true; },
-      ...(input.signal ? { signal: input.signal } : {}),
-    }));
+      ?? keptReviewSession ?? signedRestartTarget ?? signedResumeTarget ?? null;
+    if (!target) {
+      const resolved = await captureSendCurrentness(() => timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
+        actionId: actionId.data,
+        actionInput: decodedInput,
+        target: reconciliation.target,
+        currentMachineId: input.currentMachineId,
+        context: placementContext,
+        ...(actionId.data === 'session.handoff' && !root?.handoffContinuation && !root?.handoffPreflight
+          && root?.handoffAdmission?.controllerMachineId ? { admittedHandoff: root.handoffAdmission } : {}),
+        onAdmittedSessionMachine: machineId => { expectedSessionMachineId = machineId; },
+        onSharedSession: () => { sharedSession = true; },
+        ...(input.signal ? { signal: input.signal } : {}),
+      })));
+      target = resolved.value;
+      targetCurrentnessRefusal = resolved.branch;
+    }
   } catch (error) {
     trace('target_resolution.threw');
     const refusal = refuseExternalActionPhase('target_resolution', input.currentMachineId, error, {
@@ -1378,6 +1401,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ? reconciliation.target : undefined;
   if (sharedHomeTarget) target = sharedHomeTarget;
   if (!target) {
+    const shutdown = sendShutdownRefusal(targetCurrentnessRefusal);
+    if (shutdown) return shutdown;
     return prepare({
       v: 1,
       actionId: actionId.data,
@@ -1418,17 +1443,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       () => requesterProjection.isCurrent());
     const checked = requesterProjection.accountId === admittedAuthorization.binding.accountId
       && requesterProjection.serverId === input.currentServerId && !input.signal?.aborted
-      ? actionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1
-        ? await captureRequesterCurrentnessRefusal(check)
-        : { value: await check(), branch: undefined }
-      : null;
+      ? await captureSendCurrentness(check) : null;
     const current = checked?.value;
     if (!current?.ok) {
-      // The exact Session custody check can end when the receiving daemon stops.
-      // No executor has been handed this Send yet.
-      if (checked?.branch === 'daemon_shutting_down' && !input.signal?.aborted && !current?.executionFailure) {
-        return externalActionShutdownRefusal(envelope.data.requestId);
-      }
+      const shutdown = !current?.executionFailure ? sendShutdownRefusal(checked?.branch) : undefined;
+      if (shutdown) return shutdown;
       return prepare({ v: 1, actionId: actionId.data,
         ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
         execution: current?.executionFailure ?? { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } });
@@ -1442,19 +1461,22 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ?? input.executionAuthorization?.requesterHttpProjection;
   if (requesterHttpProjection && admittedAuthorization) {
     trace('requester_http_currentness.begin');
-    const current = requesterHttpProjection.accountId === admittedAuthorization.binding.accountId
+    const checked = requesterHttpProjection.accountId === admittedAuthorization.binding.accountId
       && requesterHttpProjection.serverId === input.currentServerId
       && requesterHttpProjection.serverIdentityId === admittedAuthorization.binding.serverIdentityId
       && (admittedAuthorization.binding.accountEncryptionMode === undefined
         || requesterHttpProjection.accountEncryptionMode === admittedAuthorization.binding.accountEncryptionMode)
       && !input.signal?.aborted
-      ? await runExternalActionPhase('requester_http_currentness', input.currentMachineId,
-          () => requesterHttpProjection.isCurrent()) : null;
+      ? await captureSendCurrentness(() => runExternalActionPhase('requester_http_currentness',
+          input.currentMachineId, () => requesterHttpProjection.isCurrent())) : null;
+    const current = checked?.value;
     if (!current?.ok || Boolean(input.signal?.aborted)) {
+      const typedRefusal = current && !current.ok ? current.executionFailure : undefined;
+      const shutdown = !typedRefusal ? sendShutdownRefusal(checked?.branch) : undefined;
+      if (shutdown) return shutdown;
       return prepare({ v: 1, actionId: actionId.data,
         ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
-        execution: current && !current.ok && current.executionFailure
-          ? current.executionFailure : { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } });
+        execution: typedRefusal ?? { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } });
     }
     Object.defineProperty(admittedAuthorization, 'requesterHttpProjection', { value: requesterHttpProjection, enumerable: false });
     trace('requester_http_currentness.end');
@@ -1466,28 +1488,32 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     const cancelAddress = projectionAuthorization.binding.requesterOperationRead && actionId.data === ACTION_OPERATION_CANCEL_ACTION_ID_V1
       ? ActionOperationAddressV1Schema.safeParse(decodedInput) : undefined;
     trace('requester_http_projection.begin');
-    const projection = await runExternalActionPhase('requester_http_projection', input.currentMachineId, () => projectExternalActionRequesterHttpAuthorization({
-      authorization: projectionAuthorization,
-      serverId: input.currentServerId!,
-      serverIdentityId: projectionAuthorization.binding.serverIdentityId,
-      serverHttpBaseUrl,
-      target,
-      installationId: input.currentInstallationId!,
-      privateKey: input.externalActionMachineRequestPrivateKey!,
-      rootAdmitted: true,
-      resolvedTargetAdmitted: true,
-      ...(cancelAddress?.success ? { requesterOperationCancelAddress: cancelAddress.data } : {}),
-      isCurrent: input.isInstallationCurrent
-        ? async () => input.isInstallationCurrent!()
-        : readRequesterAccountActionContext(projectionAuthorization)?.isCustodyCurrent ?? (() => input.verifyExecutionAuthorization!({
-          authorization: admittedAuthorization!, effectActionId: actionId.data, target,
-          ...(input.signal ? { signal: input.signal } : {}),
-        })),
-      // An admitted Review writes its round and its Run's result after its caller left. Each request still brings its own signal.
-      ...(input.signal && actionId.data !== REVIEW_START_ACTION_ID_V1 ? { signal: input.signal } : {}),
-    }));
+    const { value: projection, branch } = await captureSendCurrentness(() =>
+      runExternalActionPhase('requester_http_projection', input.currentMachineId, () =>
+        projectExternalActionRequesterHttpAuthorization({
+          authorization: projectionAuthorization,
+          serverId: input.currentServerId!,
+          serverIdentityId: projectionAuthorization.binding.serverIdentityId,
+          serverHttpBaseUrl,
+          target,
+          installationId: input.currentInstallationId!,
+          privateKey: input.externalActionMachineRequestPrivateKey!,
+          rootAdmitted: true,
+          resolvedTargetAdmitted: true,
+          ...(cancelAddress?.success ? { requesterOperationCancelAddress: cancelAddress.data } : {}),
+          isCurrent: input.isInstallationCurrent
+            ? async () => input.isInstallationCurrent!()
+            : readRequesterAccountActionContext(projectionAuthorization)?.isCustodyCurrent ?? (() => input.verifyExecutionAuthorization!({
+              authorization: admittedAuthorization!, effectActionId: actionId.data, target,
+              ...(input.signal ? { signal: input.signal } : {}),
+            })),
+          // An admitted Review writes its round and its Run's result after its caller left. Each request still brings its own signal.
+          ...(input.signal && actionId.data !== REVIEW_START_ACTION_ID_V1 ? { signal: input.signal } : {}),
+        })));
     trace('requester_http_projection.end');
     if (!projection.ok) {
+      const shutdown = !projection.executionFailure ? sendShutdownRefusal(branch) : undefined;
+      if (shutdown) return shutdown;
       return prepare({ v: 1, actionId: actionId.data,
         ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
         execution: projection.executionFailure ?? { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } });
@@ -2061,6 +2087,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     return { ...projectUnexpectedActionFailureV1(false, requestId), effectAttempted: false };
   };
   let internalExecution: ActionExecuteResult;
+  let executionCurrentnessRefusal: RequesterCurrentnessRefusalBranch | undefined;
   try {
     trace('action_execution.begin');
     internalExecution = await withWebLatencyTrace(envelope.data.requestId, () => timeWebLatencyPhase('daemon.action.execute', async () => {
@@ -2085,7 +2112,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         // original signed input so the ordinary creation and send owners coalesce it.
       }
       if (!logsOperands.resourceContinuation) {
-        const execute = (value: unknown, executionContext: ActionExecutorContext) => {
+        const execute = async (value: unknown, executionContext: ActionExecutorContext) => {
           effectMayHaveStarted = true;
           if (actionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1 && !pluginCaller
             && originalAuthorization?.requesterAccountContext
@@ -2099,10 +2126,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
               executionContext = handoffContext;
             }
           }
-          return executor.execute(actionId.data, value, {
+          const { value: execution, branch } = await captureSendCurrentness(() => executor.execute(actionId.data, value, {
             ...executionContext,
             reportActionEffectDispatch: dispatched => { effectMayHaveStarted = dispatched; },
-          });
+          }));
+          executionCurrentnessRefusal = branch;
+          return execution;
         };
         const reviewed = await invokeAdmittedReviewedChild({ parent: managedReviewedParent ?? requesterContext?.invocation?.reviewedParent,
           requesterOwnedReview: !managedReviewedParent && Boolean(requesterContext?.invocation?.reviewedParent),
@@ -2219,6 +2248,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
               ? projectActionFailureCauseV1(error, actionId.data) : undefined) });
     }
     return prepare({ v: 1, actionId: actionId.data, requestId, execution });
+  }
+  if (!internalExecution.ok && internalExecution.errorCode === 'not_authenticated' && !effectMayHaveStarted) {
+    const shutdown = sendShutdownRefusal(executionCurrentnessRefusal);
+    if (shutdown) return shutdown;
   }
   const reviewedCandidate = context.externalActionExecutionAuthorization?.binding.deploymentCandidatePublication?.reviewed;
   if (!internalExecution.ok && reviewedCandidate

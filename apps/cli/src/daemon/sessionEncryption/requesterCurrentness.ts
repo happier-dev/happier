@@ -54,6 +54,20 @@ export function recordRequesterCurrentnessRefusal(branch: RequesterCurrentnessRe
   return false;
 }
 
+/** The daemon's authenticated Home binding retires with its transport. */
+export function createDaemonBoundHomeIdentityReader(
+  transportSignal: AbortSignal,
+  readAuthenticatedIdentity: () => string | null,
+): () => string | null {
+  return () => {
+    if (transportSignal.aborted) {
+      recordRequesterCurrentnessRefusal('daemon_shutting_down');
+      return null;
+    }
+    return readAuthenticatedIdentity();
+  };
+}
+
 /** Scope diagnostics to one request while the underlying owner keeps its existing result contract. */
 export async function captureRequesterCurrentnessRefusal<T>(read: () => Promise<T>): Promise<Readonly<{
   value: T; branch?: RequesterCurrentnessRefusalBranch;

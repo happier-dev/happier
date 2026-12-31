@@ -5,7 +5,7 @@ import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { logger } from '@/ui/logger';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, isMachineAgentInventoryReadActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, isMachineAgentInventoryReadActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { readSessionOperationGetRpcMethodV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
@@ -323,16 +323,21 @@ resolveServerFeaturesSnapshot?: () =>
       context?.recordActionStartDiagnostic?.({ phase: 'credentialed_factory', requesterRuntimeBound: Boolean(requesterRuntime) });
       const trace = <T>(stage: string, operation: () => T | Promise<T>) => runTracedExternalActionStage(
         actionId, context?.actionRequestId, stage, operation);
+      const reportSendNotDispatched = () => {
+        if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) context?.reportActionEffectDispatch?.(false);
+      };
       if (requesterAccountContext) {
         // The private opener already admitted this exact invocation at Home.
         // Keep its local custody live; Home admits the next invocation.
         if (!await trace('daemon.requester_currentness', () => (requesterAccountContext.isCustodyCurrent ?? requesterAccountContext.isCurrent)())
           || requesterAccountContext.accountSettingsContext !== null
           && !await trace('daemon.requester_settings', () => requesterAccountContext.refreshAccountSettings(context?.signal ?? replay?.signal))) {
+          reportSendNotDispatched();
           const code = (context?.signal ?? replay?.signal)?.aborted ? 'cancelled' : 'not_authenticated';
           return { ok: false, errorCode: code, error: code };
         }
       } else if (requesterRuntime && !await trace('daemon.requester_settings', () => requesterRuntime.bootstrap.ensureAccountSettingsCurrent(context?.signal ?? replay?.signal))) {
+        reportSendNotDispatched();
         const code = (context?.signal ?? replay?.signal)?.aborted ? 'cancelled' : 'not_authenticated';
         return { ok: false, errorCode: code, error: code };
       }
@@ -371,6 +376,7 @@ resolveServerFeaturesSnapshot?: () =>
             context.externalActionExecutionAuthorization.binding
               .serverIdentityId
         ) {
+          reportSendNotDispatched();
           const cancelled = context.signal?.aborted === true;
           return recordFailureCause(originError, 'external_action.machine_origin', {
             ok: false as const,
