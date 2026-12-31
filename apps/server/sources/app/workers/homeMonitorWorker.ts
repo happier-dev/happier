@@ -19,13 +19,13 @@ import type { ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPres
 import { readManagedRepairWindow } from '@/app/machines/machineMaintenancePolicy';
 import { isMachinePresenceFresh, machinePresenceStartupGraceEndsAt } from '@/app/presence/timeout';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
-import { admitServerMonitorProbeInTx } from '@/app/plans/accountPlanEntitlement';
+import { admitServerMonitorProbeInTx, readManagedRepairCapacityFailureInTx } from '@/app/plans/accountPlanEntitlement';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { queuedScopedWorkflowRunsPublicationWhere } from '@/app/workflows/workflowPublicationAudience';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { db } from '@/storage/db';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from '@/utils/logging/log';
 
@@ -218,6 +218,11 @@ export function startHomeMonitorWorker(options: Readonly<{
             if (machine && status === 'down' && change.settled) {
                 const credential = await observations.repair(machineId);
                 if (credential?.installationId === machine.installationId && credential?.accountId === accountId) {
+                    if (!selfHostedUnlimited) {
+                        const failure = await inReadSnapshot(tx =>
+                            readManagedRepairCapacityFailureInTx(tx, accountId, new Date(now()), waveEnv));
+                        if (failure) return { parked: false };
+                    }
                     const abort = new AbortController();
                     repairing.set(machineId, abort);
                     const signal = AbortSignal.any([controller.signal, abort.signal]);

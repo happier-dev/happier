@@ -466,14 +466,14 @@ it.each(['restart', 'reboot'] as const)('keeps an explicit %s in flight when aut
 it('runs the private repair worker without spending the hosted monitor probe allowance', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: startAt });
     const accountId = await newAccount();
-    const source = await installRepair(accountId, 'automatic', true, '9.9.9.9');
     const plan = 'repair-monitor-budget';
     await db.account.update({ where: { id: accountId }, data: { plan } });
     vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({ v: 1, graceDays: 0, supporter: null, teams: null,
         plans: [{ id: plan, name: 'Repair plan', prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
             limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null,
-                artifactStorageBytes: null, includedServerMonitors: 1, serverMonitorProbesPerMonth: 1 } }],
+                artifactStorageBytes: null, includedManagedServers: 1, includedServerMonitors: 1, serverMonitorProbesPerMonth: 1 } }],
     }));
+    const source = await installRepair(accountId, 'automatic', true, '9.9.9.9');
     ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
     await observe(startAt);
     await observe(startAt + 60_000);

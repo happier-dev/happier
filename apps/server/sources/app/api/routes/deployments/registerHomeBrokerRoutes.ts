@@ -5,6 +5,7 @@ import {
     BrokerMachineRepairRestartV1Schema, BrokerMachineRepairRestartSuccessV1Schema,
     type BrokerMachineRepairScopeV1,
 } from '@happier-dev/protocol/broker/brokerMachineRepairV1';
+import { readManagedRepairCapacityFailureInTx } from '@/app/plans/accountPlanEntitlement';
 import { projectPersonalBrokerRepairRestart, readPersonalBrokerRepairEnrolmentInTx } from '@/app/machines/managed/managedRepairCustody';
 import { Readable } from 'node:stream';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/action-ids';
@@ -157,6 +158,8 @@ async function admitPersonalBrokerRepair(
         if (!installationId || (body.installationId !== undefined && body.installationId !== installationId)) {
             return { status: 403 as const, body: brokerFailure('setup_stale') };
         }
+        const capacityFailure = await readManagedRepairCapacityFailureInTx(tx, body.accountId, new Date());
+        if (capacityFailure) return { status: 403 as const, body: brokerFailure(capacityFailure) };
     });
 }
 

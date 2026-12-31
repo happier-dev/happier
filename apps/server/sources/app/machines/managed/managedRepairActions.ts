@@ -5,6 +5,7 @@ import { admitManagedRepairReboot, beginManagedServiceRestart, eraseManagedRepai
     recordManagedRepairRebootOutcome, recordManagedServiceRestartOutcome } from '@/app/machines/machineAutomaticRestart';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { lockMachinePublicationInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
+import { readManagedRepairCapacityFailureInTx } from '@/app/plans/accountPlanEntitlement';
 import { refreshManagedRepairHomeMonitorInTx } from '@/app/workers/homeMonitorPlacement';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 
@@ -55,12 +56,20 @@ export async function executeManagedRepairAction(actionId: MachineRepairActionId
         const target = await readTargetInTx(tx, input);
         if (!target.ok) return target;
         const { source, repair, managed } = target.value;
-        if (!managedRepairHasPrivateBroker(repair)) return succeed({ ...target.value, broker: undefined });
+        if (!managedRepairHasPrivateBroker(repair)) {
+            if (actionId === ids.get) {
+                const failure = await readManagedRepairCapacityFailureInTx(tx, source.accountId, new Date());
+                if (failure) return refuse(failure);
+            }
+            return succeed({ ...target.value, broker: undefined });
+        }
         if (managed?.controllerMachineId === null && isHomeProvidedMachine(managed)) return refuse(BROKER_SSH_CUSTODY_UNVERIFIED);
         if (input.actorAccountId !== source.accountId) return refuse('machine_access_denied');
         if (actionId !== ids.get) return refuse('broker_unavailable');
         const installationId = await readPersonalBrokerRepairEnrolmentInTx(tx, source);
         if (!installationId) return refuse('management_off');
+        const failure = await readManagedRepairCapacityFailureInTx(tx, source.accountId, new Date());
+        if (failure) return refuse(failure);
         const brokerTarget = repair?.sealedKey === BROKER_REPAIR_CUSTODY && repair.hostKey
             ? { address: repair.address, port: repair.port, hostKey: repair.hostKey, publicKey: repair.repairPublicKey } : undefined;
         return succeed({ ...target.value, broker: { installationId, ...(brokerTarget ? { target: brokerTarget } : {}) } });

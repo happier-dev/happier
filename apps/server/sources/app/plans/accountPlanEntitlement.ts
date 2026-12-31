@@ -581,6 +581,18 @@ export async function readAccountAlwaysOnCapacityInTx(
     return capacity;
 }
 
+/** Paid capacity funds the Account's enrollments as a whole. A lapse leaves those enrollments in place. */
+export async function readManagedRepairCapacityFailureInTx(
+    tx: Tx, accountId: string, now: Date, env?: NodeJS.ProcessEnv,
+): Promise<'management_off' | 'repair_unavailable' | null> {
+    const table = resolveLimitTable(env ?? await readHomeEffectiveEnv({ tx }), now);
+    const capacity = await readAccountAlwaysOnCapacityInTx(tx, accountId, table, now);
+    if (!capacity) return 'repair_unavailable';
+    const { effective } = capacity.managedServers;
+    if (effective === null) return null;
+    return effective === 0 || await countAccountManagedServersInTx(tx, accountId) > effective ? 'management_off' : null;
+}
+
 export function alwaysOnUnitsPerPack(addOn: AlwaysOnAddOnV1): number {
     return addOn === 'managedServers' ? 1 : SERVER_MONITOR_ADD_ON_PACK_SIZE;
 }

@@ -20,7 +20,7 @@ import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveSe
 import { lockMachinePublicationInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import { eraseManagedRepairReturnInTx } from '@/app/machines/machineAutomaticRestart';
 import { lockAlwaysOnCapacityInTx } from '@/app/plans/accountPlanAddOns';
-import { managedServerEnrollmentKey } from '@/app/plans/accountPlanEntitlement';
+import { managedServerEnrollmentKey, readManagedRepairCapacityFailureInTx } from '@/app/plans/accountPlanEntitlement';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { inTx, type Tx } from '@/storage/inTx';
@@ -33,7 +33,7 @@ export type SetupBinding = Omit<MachineRepairSetupBodyV1, 'hostKey'>;
 export type RepairOwner = Readonly<{ machineId: string; actorAccountId: string }>;
 export type RepairFailure = Readonly<{ ok: false; error:
     | 'broker_unavailable' | 'ssh_unavailable' | 'target_invalid' | 'machine_unavailable' | 'machine_access_denied'
-    | 'repair_off' | 'host_key_changed' | 'management_off' | 'foreign_home' | 'setup_stale' | 'setup_proof_invalid' | 'custody_unavailable' }>;
+    | 'repair_off' | 'repair_unavailable' | 'host_key_changed' | 'management_off' | 'foreign_home' | 'setup_stale' | 'setup_proof_invalid' | 'custody_unavailable' }>;
 
 const refusal = (error: RepairFailure['error']): RepairFailure => ({ ok: false, error });
 
@@ -151,6 +151,8 @@ export async function finishManagedRepairSetup(input: RepairOwner & Readonly<{ r
     const activated = await inTx(async tx => {
         await acquireAccountChangePublicationLocksInTx(tx, [body.accountId], { intent: 'exclusive' });
         await lockMachinePublicationInTx(tx, body.machineId);
+        const failure = await readManagedRepairCapacityFailureInTx(tx, body.accountId, new Date());
+        if (failure) return refusal(failure);
         const result = await tx.machineRepairCredential.updateMany({
             where: { ...identity, hostKey: null }, data: { hostKey: body.hostKey, trustFailure: null, sealedKey },
         });
@@ -160,10 +162,10 @@ export async function finishManagedRepairSetup(input: RepairOwner & Readonly<{ r
                 enabled: true, machineId: body.machineId, accountId: body.accountId, now: new Date(),
             });
         }
-        return result;
+        return result.count === 1 ? { ok: true as const } : refusal('setup_stale');
     }, { signal: input.signal });
-    return activated.count === 1 ? { ok: true as const, result }
-        : { ...refusal('setup_stale'), ...(result.cleanupWarning ? { cleanupWarning: true as const } : {}) };
+    return activated.ok ? { ok: true as const, result }
+        : { ...activated, ...(result.cleanupWarning ? { cleanupWarning: true as const } : {}) };
 }
 
 function sealKey(binding: SetupBinding, privateKey: string, hostKey?: string) {
