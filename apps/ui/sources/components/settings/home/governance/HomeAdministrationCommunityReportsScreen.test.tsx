@@ -705,6 +705,17 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     expect(harness.requestsFor(REPORT_LISTING_PATH)).toHaveLength(listingReads + 1);
   });
 
+  it('shows who published the reported listing and its short summary', async () => {
+    const home = await addHome();
+    const { listing } = reportedListingFixture();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing: { ...listing, preview: { ...listing.preview,
+      summary: { ...listing.preview.summary, description: 'Calm pricing icons.', publisher: { name: 'Northwind Studio' } } } } } });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-summary')).not.toBeNull());
+    expect(textUnder(screen.root)).toContain('Calm pricing icons.');
+    expect(textUnder(screen.findByTestId('store.listing.byline'))).toContain('Northwind Studio');
+  });
+
   it('shows the pictures and the long description of a restricted listing as they are now', async () => {
     const home = await addHome();
     const { listing } = reportedListingFixture();
