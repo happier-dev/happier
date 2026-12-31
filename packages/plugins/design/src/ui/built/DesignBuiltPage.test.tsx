@@ -20,7 +20,7 @@ const pairs = [pair('desk', 'desktop', 'Desktop', 1440, 900), pair('phone', 'mob
 const price: DesignBuiltObservation = { id: 'price', viewId: 'desk', text: 'The price is $20', place: { x: 0.6, y: 0.4, width: 0.1, height: 0.05 }, state: 'open' };
 const version = (number: number, designVersion = 5) => ({ number, designVersion, createdAt: Date.now(), by: { name: 'Claude' }, bytes: 1_840_000 });
 
-async function open(over: Partial<DesignBuiltControls>, options: { initialBuilt?: number; initialBuiltView?: string; chrome?: 'touch'; onDuplicate?: () => Promise<void>; share?: DesignCanvasEditorProps['share']; pageMachine?: DesignCanvasEditorProps['pageMachine']; onNotice?: DesignCanvasEditorProps['onNotice'] } = {}) {
+async function open(over: Partial<DesignBuiltControls>, options: { initialBuilt?: number; initialBuiltView?: string; chrome?: 'touch'; onDuplicate?: () => Promise<void>; share?: DesignCanvasEditorProps['share']; pageMachine?: DesignCanvasEditorProps['pageMachine']; place?: DesignCanvasEditorProps['place']; history?: DesignCanvasEditorProps['history']; elsewhere?: DesignCanvasEditorProps['elsewhere']; onNotice?: DesignCanvasEditorProps['onNotice'] } = {}) {
     const picture = vi.fn(async (number: number, viewId: string, side: string) => `blob:${number}-${viewId}-${side}`);
     const controls: DesignBuiltControls = { versions: [version(3), version(2, 4)], lastNumber: 3, open: async () => ({ pairs, observations: [price] }), picture, ...over };
     const container = document.body.appendChild(document.createElement('div'));
@@ -191,6 +191,18 @@ it('keeps what somebody who may only look can do under More, and no empty menu',
     await page.press('Copy to');
     expect(onDuplicate).toHaveBeenCalledOnce();
     expect((await open({ onlyLook: true }, { initialBuilt: 3 })).button('More')).toBeUndefined();
+});
+
+it.each(['More', 'Pricing: rename or link to a Project'])('shows the design with its versions when Version history is chosen under %s', async (menu) => {
+    const history = { list: async () => ({ current: { headerVersion: 1, bodyVersion: 1 }, versions: [] }), read: vi.fn(), restore: vi.fn() };
+    const place = { listProjects: async () => ({ projects: [], complete: true }), onRename: vi.fn(), onPlace: vi.fn() };
+    const page = await open({}, { initialBuilt: 3, history, place });
+    await page.press(menu);
+    await page.press('Version history');
+    expect(page.container.querySelector('[role=dialog][aria-label=History]')).not.toBeNull();
+    expect(page.container.querySelector('section[aria-label="Built 3"]')).toBeNull();
+    // A page of its own for what was built has no design canvas to show them beside.
+    expect((await open({}, { initialBuilt: 3, history, elsewhere: { design: vi.fn() } })).button('More')).toBeUndefined();
 });
 
 it('keeps More in its place on a phone while its sheet is open, and closes the sheet with it', async () => {

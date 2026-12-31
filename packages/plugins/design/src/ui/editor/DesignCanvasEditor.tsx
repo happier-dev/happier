@@ -1924,9 +1924,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const shareNow: ((anchor?: PluginUiOpenResourceAnchorV1) => void) | undefined = share?.length === 1 ? share[0]!.onSelect
     : share ? () => setSheet('share') : undefined;
   const { checkoutRefresh } = props;
-  // Copy to stands in the band itself, only Built has no room for it there.
+  // Copy to and Version history stand in the band itself, only Built has no room for them there.
   const copyInMenu = builtOpen && Boolean(props.onDuplicate);
-  const studioMenuAvailable = Boolean(copyInMenu || props.onImportFigma || (props.onCommitCheckout && !props.checkout) || checkoutRefresh);
+  // The versions are the design's own and open beside its canvas. A page that shows only what was built has neither.
+  const openHistory = props.history && !(builtOpen && !mainPageOpen && props.elsewhere?.design) ? () => {
+    if (builtOpen && !mainPageOpen) pickSurface('design');
+    setHistoryOpen(true);
+  } : undefined;
+  const historyInMenu = builtOpen ? openHistory : undefined;
+  const studioMenuAvailable = Boolean(copyInMenu || historyInMenu || props.onImportFigma || (props.onCommitCheckout && !props.checkout) || checkoutRefresh);
   const checkoutRefreshButton = (close?: () => void, className = 'dce-btn ghost') => checkoutRefresh ? (
     <button type="button" className={className} disabled={checkoutRefresh.pending} onClick={() => {
       close?.();
@@ -2282,7 +2288,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             <DesignIcon name="sidebar" />
           </button>}
           <DesignWorkTitle title={props.title} {...(!mainPageOpen && props.place ? { place: props.place } : {})}
-            {...(props.history ? { onHistory: () => setHistoryOpen(true) } : {})} />
+            {...(openHistory ? { onHistory: openHistory } : {})} />
           {!mainPageOpen && props.checkout ? <DesignCheckoutIdentity checkout={props.checkout} /> : null}
           {mainPageOpen ? null : surfaceSwitch}
           <span className="sp" />
@@ -2352,6 +2358,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             <DesignMenu label={say('plugins.design.ui.more', 'More')} align="end" triggerClassName="dce-ib dce-band-more" trigger={<DesignIcon name="more" />}>
               {(close) => <>
                 {copyInMenu ? duplicateButton('dce-mi2', close, 'menuitem') : null}
+                {historyInMenu ? <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); historyInMenu(); }}><DesignIcon name="history" />{say('plugins.design.ui.versionHistory', 'Version history')}</button> : null}
                 {checkoutRefreshButton(close, 'dce-mi2')}
                 {props.onCommitCheckout && !props.checkout ? <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); props.onCommitCheckout?.(); }}><DesignIcon name="repo" />{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
                 {figmaInput ? <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); importInput.current?.click(); }}><DesignIcon name="upload" />{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}

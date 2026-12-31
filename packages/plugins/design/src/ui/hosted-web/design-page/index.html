@@ -36,6 +36,9 @@
     main:has(> div, > %23work:not(:empty)) > %23status:not(:empty):has(+ %23retry:not([hidden])) { width: min(520px, calc(100vw - 24px)); padding-right: 84px; }
     main:has(> div, > %23work:not(:empty)) > %23status[aria-busy=true]::before { display: none; }
     main:has(> div, > %23work:not(:empty)) > %23retry:not([hidden]) { left: auto; right: calc(50vw - min(260px, 50vw - 12px) + 8px); top: auto; bottom: 92px; z-index: 32; margin: 0; height: 26px; }
+    /* Built keeps its decisions above its bar, so there a notice stands in the empty middle of that bar. */
+    main:has(%23work):has(.dce-builtview) > %23status:not(:empty) { bottom: 20px; }
+    main:has(%23work):has(.dce-builtview) > %23retry:not([hidden]) { bottom: 24px; }
     /* A notice stands above the bar for a drawing. On a phone, tools and sheets fill the bottom, so it stands under the top bar. */
     main:has(%23work):has(.dce-markbar) > %23status:not(:empty) { bottom: 132px; }
     main:has(%23work):has(.dce-markbar) > %23retry:not([hidden]) { bottom: 136px; }
