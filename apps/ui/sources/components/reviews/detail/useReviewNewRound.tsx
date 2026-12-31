@@ -219,7 +219,7 @@ export function useReviewNewRound(input: Readonly<{
     }, [execution.binding, execution.execute, input.record, previous, retryAvailable, workflow]);
     // A Review whose rounds never got a Run has nothing to repeat: it starts again in the start form, which captures
     // the same comparison anew and says itself when that is no longer possible.
-    const neverRan = previous?.state === 'failed' && !personOnly && !runs ? previous.comparisonCapture : undefined;
+    const neverRan = (previous?.state === 'failed' || previous?.state === 'cancelled') && !personOnly && !runs ? previous.comparisonCapture : undefined;
     const comparisonAgain = neverRan ? scmReviewComparisonOfSource(neverRan.input.source) : null;
     const startAgain = async () => {
         const lifetime = execution.binding;

@@ -293,6 +293,10 @@ function resolveSessionStartupFailureCause(
         case 'execution_run_budget_exceeded': return t('runs.runDetails.budgetExceeded');
         case 'execution_run_output_limit_exceeded': return t('runs.runDetails.outputLimitExceeded');
         case 'execution_run_provider_state_missing': return t('runs.runDetails.savedConversationMissing');
+        case 'execution_run_child_default_unavailable': return t('runs.runDetails.defaultModelUnavailable');
+        case 'review_work_unavailable': return t('runs.runDetails.savedReviewUnavailable');
+        case 'review_import_unsupported': return t('runs.runDetails.reviewImportUnsupported');
+        case 'review_import_invalid': return t('runs.runDetails.reviewImportInvalid');
     }
     if (code === 'project_setup_step_failed') return t('projects.scripts.setup.failed');
     // The Agent answered, but the Run couldn't read a result from it; the code stays for Details.

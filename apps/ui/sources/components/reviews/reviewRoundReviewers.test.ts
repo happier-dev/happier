@@ -62,6 +62,27 @@ it('shows the settled reviewer owner refusal rather than a generic launch failur
       errorCode: 'review_engine_not_available', httpStatus: 409 } })).toBe('Enable this reviewer on the selected Machine before starting a new round.');
 });
 
+it.each([['SOCKET_RPC_ABORTED', 'Socket RPC was aborted by the caller'], ['ECONNRESET', 'read ECONNRESET'], ['action_failed', 'Cannot read properties of undefined']])(
+  'keeps the text beside %s, a code without a cause of its own, for Details', async (errorCode, error) => {
+    const { t } = await import('@/text');
+    const reason = { run: 'failed', errorCode, error } as const;
+    expect(reviewRoundReviewerReasonWords(reason)).toBe(t('runs.runDetails.failedWithoutCause'));
+    expect(reviewRoundReviewerReasonWords({ ...reason, run: 'launch_failed' })).toBe(t('reviewWalkthrough.detail.reasonLaunchFailed'));
+    const round = { ...ReviewArtifactBodyV1Schema.parse(historicalRound).rounds[0]!, state: 'failed' as const };
+    const [reviewer] = projectReviewRoundReviewers({ ...round, reviewerOutcomes: [{ reviewerId: round.reviewerIds[0]!, outcome: 'failed', reason }] }, undefined);
+    expect(reviewer?.failure).toMatchObject({ errorCode, error });
+  });
+
+it.each([
+  ['execution_run_child_default_unavailable', 'defaultModelUnavailable'], ['review_work_unavailable', 'savedReviewUnavailable'],
+  ['review_import_unsupported', 'reviewImportUnsupported'], ['review_import_invalid', 'reviewImportInvalid'],
+] as const)('says %s in words of the App, not the English sentence the computer recorded', async (errorCode, key) => {
+  const { t } = await import('@/text');
+  const words = t(`runs.runDetails.${key}`);
+  expect(words).not.toBe(`runs.runDetails.${key}`);
+  expect(reviewRoundReviewerReasonWords({ run: 'failed', errorCode, error: 'Recorded on the computer.' })).toBe(words);
+});
+
 it('shows why a reviewer could not recover its Session after startup was interrupted', async () => {
   const { t } = await import('@/text');
   expect(reviewRoundReviewerReasonWords({ run: 'failed', errorCode: 'workflow_startup_owner_absent' }))

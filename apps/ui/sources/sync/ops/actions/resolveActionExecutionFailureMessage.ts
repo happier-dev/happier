@@ -211,6 +211,15 @@ export function isMachineUnreachableFailureCode(code: unknown): boolean {
         || code === MACHINE_RPC_UNREACHABLE_ERROR_CODE;
 }
 
+/**
+ * A code that names no cause: only that the call, its transport or the program ended. The text beside it is an
+ * exception's, never a sentence written for a person, so it belongs in Technical details.
+ */
+export function isUncausedFailureCode(code: string): boolean {
+    return code === 'action_failed' || code === 'execution_run_failed' || code === 'agent_execution_run_failed'
+        || /^(?:(?:SOCKET_|MACHINE_)?RPC_[A-Z_]+|E[A-Z0-9]+|EAI_[A-Z]+|(?:UND_)?ERR_[A-Z0-9_]+|-?\d+)$/u.test(code);
+}
+
 /** A sleeping Machine that this command can't start: the Home has no way to, or its owner turned that off. */
 export function isMachineStartRequiredFailureCause(cause: unknown): boolean {
     const reason = asRecord(cause)?.nativeErrorReason;

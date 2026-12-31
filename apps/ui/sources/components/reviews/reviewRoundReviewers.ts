@@ -17,7 +17,7 @@ import { isWorkflowQuestionHold } from '@/components/workflows/presentation/work
 import { resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { createSessionAgentSignInRoute, presentSessionAgentAuthRequired } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
 import { isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProviderRuntimeRefusal, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { isUncausedFailureCode, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
 import { reviewStateLabel } from './list/reviewStateLabel';
@@ -204,7 +204,8 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
   // A runtime issue the run-failure owner names is the reviewer's own cause ("This model isn't available."). Without
   // one, the action owner's words for the code lead ("Choose another model…"), unless they are only the producer's
   // composed text, which carries the code inline and its CLI recovery (J5 N2): then a code the run-failure owner names
-  // takes its words ("Provider is rate limited"). The code stays in Details.
+  // takes its words ("Provider is rate limited"). A code nobody has words for keeps the sentence it came with, unless it
+  // names no cause: then that text is an exception's, and the general sentence speaks. Code and text stay in Details.
   const named = (code: string | undefined) => code
     && (isUsageLimitedRuntimeIssue(issue) || presentSessionStartupFailureCause(code, issue) !== null)
     ? presentExecutionRunFailureSummary({ code, ...(issue ? { runtimeIssueV1: issue } : {}) }).summary : null;
@@ -215,8 +216,10 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
   if (message && message !== reason.error?.trim()) return message;
   const codeWords = named(reason.errorCode) ?? presentProviderRuntimeRefusal(issue);
   if (codeWords) return codeWords;
-  if (message) return message;
-  const failure = issue || reason.errorCode ? presentExecutionRunFailureSummary({ code: reason.errorCode ?? issue!.code,
+  const uncaused = reason.errorCode ? isUncausedFailureCode(reason.errorCode) : false;
+  if (message && !uncaused) return message;
+  if (uncaused && !issue && reason.run === 'launch_failed') return t('reviewWalkthrough.detail.reasonLaunchFailed');
+  const failure = issue || reason.errorCode ? presentExecutionRunFailureSummary({ code: uncaused ? 'execution_run_failed' : reason.errorCode ?? issue!.code,
     ...(issue ? { runtimeIssueV1: issue } : {}) }) : null;
   if (failure?.summary) return failure.summary;
   if (reason.run === 'launch_failed') return t('reviewWalkthrough.detail.reasonLaunchFailed');

@@ -308,7 +308,7 @@ export function projectRound(
             ? 'running'
             : round.state === 'failed'
               ? 'failed'
-              : round.state === 'partial'
+              : round.state === 'partial' || round.state === 'cancelled'
                 ? endedAs(reviewers) === 'failed' ? 'failed' : 'partial'
                 : 'done',
         participants: !saysMore ? [] : reviewers.map(reviewer => participantOf(reviewer)),
@@ -1692,7 +1692,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // A settled round without findings leads with what its reviewers wrote; under findings each overview waits folded.
   const overviewLeads = findings.rows.length === 0 && comments.status !== 'idle' && comments.status !== 'loading';
   const findingsEmptyLine = <SurfaceStateCard testID="review-detail:findings-empty" kind="empty" size="line"
-    title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet' : 'reviewWalkthrough.detail.findingsEmpty')} />;
+    title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet'
+      // A round that never finished can't say its code has no findings.
+      : round?.state === 'failed' || round?.state === 'cancelled' ? 'reviewWalkthrough.detail.findingsNoneSaved'
+        : 'reviewWalkthrough.detail.findingsEmpty')} />;
   const commentReadControls = <ReviewCommentReadControls comments={comments} retryTestID="review-detail:comments-retry"
     moreTestID="review-findings-load-more-comments" />;
   // The walk opens as its own page and reads every finding there, so another page's section offers it while more wait
@@ -1907,7 +1910,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         {giveAway && handedOver ? <ReviewHandedOver {...handedOver}><TextLinkButton size="meta" testID="review-detail:improve-hand-over" disabled={improveRunRead.unknown}
           label={t('reviewImprove.handOver')} onPress={() => { void giveAway(); }} /></ReviewHandedOver> : null}
         </View>
-      </> : round?.state === 'failed' ? <View style={styles.failedActions}>
+      </> : round?.state === 'failed' || round?.state === 'cancelled' ? <View style={styles.failedActions}>
         {failedSignInRoute ? <ReviewerSignInLink testID="review-detail:failed-sign-in" route={failedSignInRoute} /> : null}
         {changeStoppedEngine ? <TextLinkButton size="meta" testID="review-detail:failed-change-model"
           label={t('reviewWalkthrough.detail.chooseAnotherModel')} onPress={changeStoppedEngine} /> : null}
@@ -2162,7 +2165,9 @@ export function ReviewRoundRuns(props: Readonly<{
           {...(failure || signInRoute ? { bottomElement: <ItemGroupRowPositionBoundary><View style={styles.runActions}>
             {signInRoute ? <ReviewerSignInLink testID={`review-detail:run-sign-in:${reviewer.reviewerId}`} route={signInRoute} /> : null}
             {failure ? <TechnicalDetailsDisclosure title={t('approvals.technicalDetails')}
-              testID={`review-detail:run-details:${reviewer.reviewerId}`} lines={failure.technicalDetails} /> : null}</View></ItemGroupRowPositionBoundary>,
+              testID={`review-detail:run-details:${reviewer.reviewerId}`} lines={reviewer.failure!.error === reviewer.failure!.errorCode
+                || reviewer.failure!.error === reviewer.reason ? failure.technicalDetails
+                : [{ key: 'message', label: t('approvals.failureTechnicalLabels.reason'), value: reviewer.failure!.error }, ...failure.technicalDetails]} /> : null}</View></ItemGroupRowPositionBoundary>,
             bottomElementInset: 'text' as const, bottomElementOutsidePressable: true } : {})}
           // Its findings and how long it took sit in the row's right-aligned meta column (lab `detail-runs`).
           detail={joinHappierFacts(reviewer.findingsCount === null ? null

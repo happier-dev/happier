@@ -363,6 +363,7 @@ export type ReviewWalkthroughTranslations = {
         /** How far a running reviewer's own tool is; `name` when several run at once. */
         reviewerProgress: (params: Readonly<{ index: number; total: number; name?: string }>) => string;
         glanceFailed: string;
+        glanceStopped: string;
         glanceToDecide: (params: Count) => string;
         /** The Review page can't count the opened round's findings yet; true of the whole Review. */
         glanceSomeToDecide: string;
@@ -392,6 +393,7 @@ export type ReviewWalkthroughTranslations = {
         glancePartialNoFindings: string;
         glanceChecksBlocked: (params: Readonly<{ count: number }>) => string;
         findingsEmpty: string;
+        findingsNoneSaved: string;
         findingNoDetails: string;
         findingNoDetailsAt: (params: Readonly<{ location: string }>) => string;
         findingUnreadable: string;
@@ -933,6 +935,7 @@ export const en: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `Reviewing · ${done} of ${total} reviewers done`,
         reviewerProgress: ({ index, total, name }) => (name ? `${name}: part ${index} of ${total}` : `Part ${index} of ${total}`),
         glanceFailed: 'The review couldn’t finish',
+        glanceStopped: 'Stopped before it finished',
         glanceToDecide: ({ count }) => count === 1 ? '1 finding to decide' : `${count} findings to decide`,
         glanceSomeToDecide: 'This Review has findings to decide',
         glanceNotPosted: ({ count }) => `${count} not posted`,
@@ -959,6 +962,7 @@ export const en: ReviewWalkthroughTranslations = {
         glancePartialNoFindings: 'Didn’t finish · no findings yet',
         glanceChecksBlocked: ({ count }) => count === 1 ? 'One check couldn’t be done' : `${count} checks couldn’t be done`,
         findingsEmpty: 'No findings in this round',
+        findingsNoneSaved: 'No findings were saved',
         findingNoDetails: 'A finding has no details',
         findingNoDetailsAt: ({ location }) => `The finding at ${location} has no details`,
         findingUnreadable: 'Couldn’t read a finding',

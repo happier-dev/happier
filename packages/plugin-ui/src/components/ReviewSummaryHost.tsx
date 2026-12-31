@@ -109,6 +109,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
     waitingForRequiredPerson: text('happier.plugin-ui.review.glance.waitingForRequiredPerson', 'Waiting for a required reviewer'),
     running: text('happier.plugin-ui.review.glance.running', 'Reviewing…'),
     failed: text('happier.plugin-ui.review.glance.failed', 'The review couldn’t finish'),
+    stopped: text('happier.plugin-ui.review.glance.stopped', 'Stopped before it finished'),
     noFindings: text('happier.plugin-ui.review.glance.noFindings', 'Nothing to fix'),
     partialNoFindings: text('happier.plugin-ui.review.glance.partialNoFindings', 'Didn’t finish · no findings yet'),
     allDecided: text('happier.plugin-ui.review.glance.allDecided', 'Every finding is decided'),

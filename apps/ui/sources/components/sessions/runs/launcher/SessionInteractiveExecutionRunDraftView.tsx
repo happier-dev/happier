@@ -87,6 +87,7 @@ import {
     readSessionDraftLaunchCapture,
     writeExistingSessionDraft,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import { sync } from '@/sync/sync';
 import { describePermissionChoice, getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
@@ -249,6 +250,13 @@ function StartForm(props: Readonly<{ sheetHosted: boolean; dock: React.ReactNode
                 keyboardShouldPersistTaps="handled">{props.children}</ScrollView>
             <KeyboardStickyFooter testID="execution-run-start-dock" style={styles.dock}>{props.dock}</KeyboardStickyFooter>
         </View>;
+}
+
+/** What stopped a start: its typed refusal, or the Home that never answered. The failure owner words both. */
+function readStartFailure(cause: unknown): ActionExecuteFailure | null {
+    const refusal = readActionFailureEnvelope(cause);
+    const unreachable = refusal ? null : readServerUnreachableFetchCode(cause);
+    return unreachable ? { ok: false, errorCode: unreachable, error: unreachable } : refusal;
 }
 
 /** A quote and the question under it, as the Agent reads them. */
@@ -882,14 +890,14 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             setPhase('idle');
             if (reviewCancel && !reviewCancel.signal.aborted && !mounted.current && !someStarted && readServerAccountScopeOwnerLifetime(accountLifetime).isCurrent()) {
                 // The page that would show this is gone, so the App says it.
-                const failure = readActionFailureEnvelope(cause);
+                const failure = readStartFailure(cause);
                 alertActionFailure({ title: t('reviewWalkthrough.start.notStartedTitle'), code: failure?.errorCode ?? null, requestId: failure?.requestId,
                     reason: failure ? presentActionExecutionFailure(failure).reason : t('common.requestFailed') });
                 throw new ParticipantComposerSubmissionHeld();
             }
             if (cause instanceof ParticipantComposerSubmissionHeld) throw cause;
             const failureLabelKey = getSessionInputFailureLabelKey(cause);
-            setError(readActionFailureEnvelope(cause) ?? (failureLabelKey
+            setError(readStartFailure(cause) ?? (failureLabelKey
                 ? t(failureLabelKey)
                 : cause instanceof Error ? cause.message : t('common.requestFailed')));
             throw new ParticipantComposerSubmissionHeld();
@@ -1078,7 +1086,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             setPhase('idle');
         } catch (cause) {
             const failureLabelKey = getSessionInputFailureLabelKey(cause);
-            const actionFailure = readActionFailureEnvelope(cause);
+            const actionFailure = readStartFailure(cause);
             const message = failureLabelKey ? t(failureLabelKey)
                 : cause instanceof Error ? cause.message : t('errors.failedToSendMessage');
             if (runIdRef.current) {

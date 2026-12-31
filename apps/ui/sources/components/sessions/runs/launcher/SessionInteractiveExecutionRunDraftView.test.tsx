@@ -284,6 +284,7 @@ let reviewOriginRunSupported: boolean;
 let answerReviewStart: (input: ReviewStartInput, requestId: string | undefined) => unknown;
 /** The Home lost the daemon's acknowledgement after it dispatched the Review start. */
 let loseReviewStartAcknowledgement = false;
+let homeUnreachable = false;
 let reviewReply: Promise<void> | undefined;
 /** Every crew row start the app relayed to the Session's Machine, which alone reads the row's Setup. */
 let relayedCrewStarts: Array<Record<string, unknown>>;
@@ -618,6 +619,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         reviewOriginRunSupported = false;
         answerReviewStart = acceptedReviewStart;
         loseReviewStartAcknowledgement = false;
+        homeUnreachable = false;
         reviewReply = undefined;
         relayedCrewStarts = [];
         crewStartRefusal = null;
@@ -799,6 +801,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             homes: [{ key: 'home', serverUrl, serverIdentityId,
                 accountId: 'account_1', currentAccount: true }],
             route: createSessionReadBatchHttpBoundary(async (request) => {
+                if (homeUnreachable) throw new TypeError('Failed to fetch');
                 const followedRun = runFollowHttp?.(request);
                 if (followedRun) return followedRun;
                 if (teamModelsEnabled && request.path === '/v1/teams/list') return Response.json({ items: [teamSummaryFixture({ id: teamModel.teamId, name: 'Engineering' })], nextCursor: null });
@@ -2238,6 +2241,20 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         // Compared with the named commit, not the ordinary working-tree comparison the pane opened with.
         expect(relayedReviewStarts[0]).toMatchObject({ changeType: 'committed', base: { kind: 'commit', baseCommit: 'a1b2c3d' } });
         expect(relayedReviewStarts[0]?.source).toBeUndefined();
+    });
+
+    it('names the Home that does not answer when Start is pressed, and keeps the draft', async () => {
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            initialActionInput: { changeType: 'uncommitted', reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await type('Keep this review request');
+        await waitFor(() => expect(composer().canSendMessages && !composer().isSendDisabled).toBe(true));
+        homeUnreachable = true;
+        await act(async () => { await sendButton().props.onPress(); });
+        await settle();
+        await waitFor(() => expect(screen.getTextContent()).toContain(t('settingsPlugins.targetSelection.unreachableThisHome')));
+        expect(screen.getTextContent()).not.toContain('Failed to fetch');
+        expect(input().props.value).toBe('Keep this review request');
+        expect(relayedReviewStarts).toEqual([]);
     });
 
     it('refuses a commit comparison whose commit is left empty, saying which field, and starts nothing', async () => {

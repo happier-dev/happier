@@ -31,7 +31,7 @@ export function reviewHeadFacts(known: Readonly<{ doubleCheck: Readonly<{ verifi
 export type ReviewRoundCounts = Readonly<{ total: number; needsDecision: number; blockersToDecide: number }>;
 
 /**
- * The verdict sentence from the Review owner's counts; running and failed rounds say so instead. On the Review page
+ * The verdict sentence from the Review owner's counts; running, failed and stopped rounds say so instead. On the Review page
  * (`countsOnChips`) the finding counts live on the filter chips, so the facts line carries only the round's own summary.
  * Fixed findings close the sentence ("2 findings to decide · 1 fixed", lab `detail-fixed`).
  */
@@ -86,6 +86,7 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
         : t('reviewWalkthrough.detail.glanceFailed')
     ),
     failedCause: options?.failureReason ?? null,
+    stopped: t('reviewWalkthrough.detail.glanceStopped'),
     requestedFromYou: standing ?? t('reviewWalkthrough.detail.requestedFromYou'),
     waitingForRequiredPerson: standing ?? waitingLabel,
     noFindings, partialNoFindings, allDecided, toDecide,

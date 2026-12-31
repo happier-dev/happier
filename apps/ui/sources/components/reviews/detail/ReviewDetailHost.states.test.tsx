@@ -33,7 +33,7 @@ afterEach(async () => {
 async function renderReview(
   params: Readonly<{
     reviewId: string;
-    state: 'completed' | 'partial' | 'failed';
+    state: 'completed' | 'partial' | 'failed' | 'cancelled';
     comments: readonly ReviewCommentV1[];
     requestedBy?: ActionActorV1;
     onPrincipalResolve?: (body: unknown) => void;
@@ -231,10 +231,51 @@ it('says in one line that a failed round has no findings, under the verdict that
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceFailed')));
     // An empty Findings tab says so; it never stands blank under the verdict.
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:findings-empty')).not.toBeNull());
-    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.findingsEmpty'));
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.findingsNoneSaved'));
+    // The reviewers never finished, so the round can't say the code has none.
+    expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.findingsEmpty'));
   } finally {
     await screen.unmount();
   }
+});
+
+it('says a stopped round was stopped, not that it found nothing, and keeps New round', async () => {
+  const reviewId = 'stopped-with-run';
+  const screen = await renderReview({ reviewId, state: 'cancelled', comments: [], metadataResponse: () => Response.json({
+    review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+      state: 'cancelled', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } },
+    human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou: { reviewId, roundOrdinal: 1,
+      reason: 'review_needs_you', needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } } }), round: {
+    runs: [{ kind: 'workflow', runId: 'review-workflow-run' }],
+    reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'cancelled', reason: { run: 'cancelled' } }] } });
+  try {
+    expect(t('reviewWalkthrough.detail.glanceStopped')).not.toBe('reviewWalkthrough.detail.glanceStopped');
+    expect(t('reviewWalkthrough.detail.findingsNoneSaved')).not.toBe('reviewWalkthrough.detail.findingsNoneSaved');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceStopped')));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.findingsNoneSaved')));
+    expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.findingsEmpty'));
+    const { ReviewDetailView } = await import('./ReviewDetailView');
+    await vi.waitFor(() => expect(screen.findByType(ReviewDetailView).props.primaryAction?.title).toBe(t('reviewWalkthrough.detail.newRound')));
+    expect(screen.findHostByTestId('review-detail:failed-start-again')).toBeNull();
+    // A stopped reviewer didn't finish: the row has the unfinished mark, never the tick.
+    expect(screen.findAll(node => node.props.testID === 'review-detail:group:reviewers' && node.props.icon)[0]?.props.icon.props.name).toBe('warning-circle');
+  } finally { await screen.unmount(); }
+});
+
+it('keeps the text of a cause nobody has words for in Technical details', async () => {
+  const raw = 'Socket RPC was aborted by the caller';
+  const screen = await renderReview({ reviewId: 'raw-reason', state: 'failed', comments: [], round: {
+    reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'failed',
+      reason: { run: 'failed', errorCode: 'SOCKET_RPC_ABORTED', error: raw } }] } });
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('runs.runDetails.failedWithoutCause')));
+    expect(screen.getTextContent()).not.toContain(raw);
+    await screen.pressByTestIdAsync('review-detail:tab:runs');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:run-details:step-1-reviewer-1')).not.toBeNull());
+    expect(screen.getTextContent()).not.toContain(raw);
+    await screen.pressByTestIdAsync('review-detail:run-details:step-1-reviewer-1');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(raw));
+  } finally { await screen.unmount(); }
 });
 
 it('shows the saved finding alongside the failed Review verdict', async () => {
@@ -339,12 +380,12 @@ it.each([
   } finally { await screen.unmount(); }
 });
 
-it.each([true, false])('offers Start again on a first round that never got a Run, when its comparison was kept: %s', async kept => {
-  const screen = await renderReview({ reviewId: `never-ran-${kept}`, state: 'failed', comments: [], round: { runs: [],
+it.each([['failed', true], ['failed', false], ['cancelled', true]] as const)('offers Start again on a first %s round that never got a Run, when its comparison was kept: %s', async (state, kept) => {
+  const screen = await renderReview({ reviewId: `never-ran-${state}-${kept}`, state, comments: [], round: { runs: [],
     ...(kept ? { comparisonCapture: { target: { kind: 'machine', machineId: 'review-machine' },
       input: { cwd: '/repo', comparisonId: 'a'.repeat(64), source: { kind: 'workingTree' } } } } : {}) } });
   try {
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceFailed')));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(`reviewWalkthrough.detail.${state === 'failed' ? 'glanceFailed' : 'glanceStopped'}`)));
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:failed-start-again') !== null).toBe(kept));
     if (!kept) return;
     const { Modal } = await import('@/modal');
