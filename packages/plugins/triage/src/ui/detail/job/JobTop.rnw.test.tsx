@@ -30,20 +30,26 @@ const list: TaskList = {
   undoneOrder: [], completedOrder: [],
 };
 
+type Address = NonNullable<SessionQuestionProps['candidates'][number]['task']>;
+
 /** Stands in for the App, which knows which of these Sessions waits for an answer. */
-function QuestionHost(props: React.PropsWithChildren<{ answerable: string; onCandidates?: (sessionIds: string[]) => void }>) {
+function QuestionHost(props: React.PropsWithChildren<{ answerable: string; about?: Address; onCandidates?: (sessionIds: string[]) => void }>) {
   const host = useOptionalPluginUiPresentationHost()!;
   return <PluginUiPresentationHostProviderInternal host={{ ...host, renderSessionQuestion: ({ candidates }: SessionQuestionProps) => {
-    props.onCandidates?.(candidates.map(candidate => candidate.sessionId));
-    return candidates.find(candidate => candidate.sessionId === props.answerable)?.detail ?? null;
+    props.onCandidates?.(candidates.filter(candidate => candidate.task === undefined).map(candidate => candidate.sessionId));
+    const drawn = candidates.find(({ sessionId, task }) => sessionId === props.answerable
+      && (task === undefined || (task.taskId === props.about?.taskId && task.ownerAccountId === props.about.ownerAccountId)));
+    return drawn === undefined ? null : <>{drawn.detail}<button type="button" role="button">The question</button></>;
   } }}>
     {props.children}
   </PluginUiPresentationHostProviderInternal>;
 }
 
 async function show(sessions: Readonly<Record<string, string>>, answerable: string,
-  options: Readonly<{ tasks?: TaskList; phase?: boolean; onCandidates?: (sessionIds: string[]) => void }> = {}) {
-  const built = buildTriageJob(options.tasks ?? list, internalTaskRef('job', 'owner', 'owner'))!;
+  options: Readonly<{ tasks?: TaskList; phase?: boolean; open?: string; about?: Address; onCandidates?: (sessionIds: string[]) => void }> = {}) {
+  const tasks = options.tasks ?? list;
+  const job = buildTriageJob(tasks, internalTaskRef('job', 'owner', 'owner'))!;
+  const built = options.open === undefined ? job : buildTriageJob(tasks, internalTaskRef(options.open, 'owner', 'owner'))!;
   const pieces = built.pieces.map(piece => piece.title in sessions
     ? { ...piece, group: 'needs_you' as const } : piece);
   const model = { ...built, pieces };
@@ -53,12 +59,12 @@ async function show(sessions: Readonly<Record<string, string>>, answerable: stri
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface: defineUiSurface(function Surface() {
       const words = useTriageJobWords(model);
-      return <QuestionHost answerable={answerable} onCandidates={options.onCandidates}>
-        <TriageJobTop model={model} words={words} start={null} questionSessionId={session} around={options.phase === true ? model : null}
+      return <QuestionHost answerable={answerable} about={options.about} onCandidates={options.onCandidates}>
+        <TriageJobTop model={model} words={words} start={null} questionSessionId={session} around={options.open !== undefined ? job : options.phase === true ? model : null}
           onOpen={() => undefined} onSeeCanStart={() => undefined} renderWho={() => null} />
       </QuestionHost>;
     }),
-    surfaceContext: createSurfaceContextFixture(),
+    surfaceContext: createSurfaceContextFixture({ accountScope: list.scope }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }), handlers: {},
   }); });
   // The picture names its squares for a screen reader; only the words beside the question count here.
@@ -92,4 +98,35 @@ it('asks what the Session that planned the job wants to know, after the agents a
 it('leaves that question to the job when only a phase is open', async () => {
   const planned: TaskList = { ...list, todos: list.todos.map(row => row.id === 'job' ? { ...row, savedLeadSessionId: 'session-lead' } : row) };
   expect(await candidates({ 'Agree on the texts': 'session-texts' }, planned, true)).toEqual(['session-texts']);
+});
+
+const phased: TaskList = { ...list, todos: [
+  { ...list.todos[0]!, savedLeadSessionId: 'session-lead' },
+  { ...task, id: 'pay', title: 'Payment', group: true }, { ...task, id: 'card', title: 'Pay by card', parentId: 'pay' },
+  { ...task, id: 'send', title: 'Delivery', group: true }, { ...task, id: 'prices', title: 'Delivery prices', parentId: 'send' },
+] };
+const about = (taskId: string, ownerAccountId = 'owner') => ({ tasks: phased, about: { taskId, ownerAccountId } });
+
+it('names on the job the phase or Task the planner asks about', async () => {
+  const phase = await show({}, 'session-lead', about('send'));
+  expect(phase).toContain('DeliveryWaits for your answer');
+  expect(phase).toContain('The question');
+  await act(async () => { await fixture.dispose(); });
+  expect(await show({}, 'session-lead', about('card'))).toContain('Pay by cardPayment · Waits for your answer');
+});
+
+it('names that Task too when the planner itself works on another one', async () => {
+  const shown = await show({ 'Delivery prices': 'session-lead' }, 'session-lead', about('card'));
+  expect(shown).toContain('Pay by cardPayment · Waits for your answer');
+  expect(shown).not.toContain('Delivery pricesDelivery · Waits for your answer');
+});
+
+it('shows on a phase only what the planner asks about it or a Task in it', async () => {
+  expect(await show({}, 'session-lead', { ...about('pay'), open: 'pay' })).toContain('The question');
+  for (const [taskId, owner] of [['send', 'owner'], ['prices', 'owner'], ['card', 'somebody-else']] as const) {
+    await act(async () => { await fixture.dispose(); });
+    expect(await show({}, 'session-lead', { ...about(taskId, owner), open: 'pay' }), taskId).not.toContain('The question');
+  }
+  await act(async () => { await fixture.dispose(); });
+  expect(await show({}, 'session-lead', { ...about('card'), open: 'pay' })).toContain('Waits for your answer');
 });

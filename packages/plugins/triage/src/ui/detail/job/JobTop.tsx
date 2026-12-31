@@ -1,7 +1,8 @@
 import * as React from 'react';
 import type { ReturnedTaskMergeFailure } from '../useReturnedTaskMerge.js';
-import { Button, ProgressRing, Row, Stack, Text } from '@happier-dev/plugin-ui';
-import { SessionQuestion } from '@happier-dev/plugin-ui/components';
+import { Button, ProgressRing, Row, Stack, Text, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { SessionQuestion, type SessionQuestionProps } from '@happier-dev/plugin-ui/components';
+import { internalTaskOwnerAccountIdV1 } from '../../../internalTasks/identity.js';
 import { taskMergedSentence } from '../taskMergeFailure.js';
 import { TriageReturnedCard } from '../taskReturned.js';
 import { TriageReturnedStep } from '../returnedStep.js';
@@ -54,6 +55,15 @@ function Shown({ onShown, children }: Readonly<{ onShown: (shown: boolean) => vo
   return <>{children}</>;
 }
 
+const NOTHING_AROUND = Object.freeze({ group: 'needs_you', column: 0, heldCount: 0, childCount: null, linkedSessionIds: [], after: [], before: [], waitsFor: [] } as const);
+
+/** The Task or phase a question is about, as one row above it. */
+function Asked(props: TriageJobTopProps & Readonly<{ about: TriageJobTask; phaseKey: string; onShown: (shown: boolean) => void }>): React.ReactElement {
+  const { about, phaseKey, words } = props;
+  return <Shown onShown={props.onShown}><TriageJobRows title={words.group.needs_you} total={1} pieces={[{ ...about, ...NOTHING_AROUND, phaseKey }]}
+    model={props.model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} doerOf={props.doerOf} /></Shown>;
+}
+
 /** The Task of an opened phase that waits for a yes (lab 13-8): accepted here, or looked at on its own page first. */
 function Returned(props: TriageJobTopProps & Readonly<{ piece: TriageJobPiece; last: boolean }>): React.ReactElement {
   const { piece, accept, model, words, onOpen } = props;
@@ -91,18 +101,32 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
   const byHeld = (group: TriageJobPiece['group']) => model.pieces.filter(piece => piece.group === group)
     .sort((left, right) => right.heldCount - left.heldCount);
   const [asked, setAsked] = React.useState(false);
+  const viewer = useSurfaceContext().accountScope?.accountId;
+  // The Session that planned the job asks for what no Task's agent asks for; an agent at work comes first.
+  const lead = props.readingEntry ? undefined : (around ?? model).root.leadSessionId;
+  const plannerAsks = (about: TriageJobTask, detail: React.ReactElement) => {
+    const ownerAccountId = viewer === undefined ? null : internalTaskOwnerAccountIdV1(about.ref, viewer);
+    return lead === undefined || ownerAccountId === null ? [] : [{ sessionId: lead, task: { taskId: about.ref.entryId, ownerAccountId }, detail }];
+  };
+  const named = [
+    // The page of a phase already says which one it is.
+    ...(around == null ? model.phases.flatMap(({ task }) => task === null ? [] : plannerAsks(task, <Asked {...props} about={task} phaseKey="" onShown={setAsked} />))
+      : plannerAsks(model.root, <Shown onShown={setAsked}>{null}</Shown>)),
+    ...model.pieces.flatMap(piece => plannerAsks(piece, <Asked {...props} about={piece} phaseKey={piece.phaseKey} onShown={setAsked} />)),
+  ];
   const seenSessions = new Set<string>();
-  // One Session may work on several Tasks; its question stands with the one that holds the most up.
-  const asks = byHeld('needs_you').flatMap(piece => {
+  // One Session may work on several Tasks; its question stands with the one that holds the most up, unless it names another.
+  const asks: SessionQuestionProps['candidates'][number][] = byHeld('needs_you').flatMap(piece => {
     const sessionId = props.questionSessionId?.(piece);
     if (sessionId === undefined || seenSessions.has(sessionId)) return [];
     seenSessions.add(sessionId);
-    return [{ sessionId, detail: <Shown onShown={setAsked}><TriageJobRows title={words.group.needs_you} total={1} pieces={[piece]}
-      model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} doerOf={props.doerOf} /></Shown> }];
+    return [...(sessionId === lead ? named : []), { sessionId, detail: <Asked {...props} about={piece} phaseKey={piece.phaseKey} onShown={setAsked} /> }];
   });
-  // The Session that planned the job asks for what no Task's agent asks for; an agent at work comes first.
-  const lead = around == null && !props.readingEntry ? model.root.leadSessionId : undefined;
-  if (lead !== undefined && !seenSessions.has(lead)) asks.push({ sessionId: lead, detail: <Shown onShown={setAsked}>{null}</Shown> });
+  if (lead !== undefined && !seenSessions.has(lead)) {
+    asks.push(...named);
+    // What names no Task of this job belongs to the job, not to one of its phases.
+    if (around == null) asks.push({ sessionId: lead, detail: <Shown onShown={setAsked}>{null}</Shown> });
+  }
   const free = byHeld('can_start');
   const phase = around != null;
   const returned = phase ? [] : byHeld('ready_for_review');
