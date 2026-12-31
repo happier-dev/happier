@@ -20,6 +20,7 @@ export type TaskShareSheetProps = Readonly<{
   scope?: ServerAccountScope;
   presentation?: ShareSheetPresentation;
   onRequestClose?: () => void;
+  onAccessChanged?: () => void;
   testID?: string;
 }>;
 
@@ -32,6 +33,7 @@ function ScopedTaskShareSheet(
     taskId: props.taskId,
     ownerAccountId: props.ownerAccountId,
     scope: props.scope,
+    onAccessChanged: props.onAccessChanged,
   });
   const adapter = createTaskShareAdapter({
     disclosure: controller.disclosure,

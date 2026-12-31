@@ -20931,6 +20931,8 @@ const shareSheetTranslations = { 'zh-Hant': {
                 sendKeys: "立即傳送金鑰",
             },
             errors: {
+                piecesStillShared: ({ count }) => `還有 ${count} 個子任務處於共享狀態。`,
+                piecesUnchecked: ({ count }) => `無法檢查 ${count} 個子任務。`,
                 unavailable: "此任務無法共用。",
                 updateRequired: "此 Home 需要更新 Happier 才能共用任務。",
                 ownerOnly: "只有擁有者和可以管理此內容的人可以變更存取權限。",

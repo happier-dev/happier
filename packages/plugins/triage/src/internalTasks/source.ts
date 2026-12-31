@@ -45,7 +45,7 @@ export function readInternalTaskStatusFacts(task: Task | undefined): Readonly<{
     savedJobLeadSessionId: task?.group === true ? readSavedLeadSessionId(task) : undefined,
   };
 }
-type TaskFields = Exclude<PluginActionInputById['tasks.internal.edit'], { expectedLeadSessionId: string }>['fields'];
+type TaskFields = Exclude<PluginActionInputById['tasks.internal.edit'], { expectedLeadSessionId: string | null }>['fields'];
 type TaskReadContext = Pick<TriageDataActionContext, 'signal'> & Readonly<{ services: Pick<TriageDataActionContext['services'], 'actions'> }>;
 type TaskListReadContext = Readonly<{
   signal: AbortSignal;
@@ -584,6 +584,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
     ...(task.completedBy === undefined ? {} : { completedBy: task.completedBy }),
     ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
     ...(savedJobLeadSessionId === undefined ? {} : { savedJobLeadSessionId }),
+    ...(task.group === true ? { group: true as const } : {}),
     ...(task.readiness?.ready !== false || task.readiness.reason !== 'on_hold' ? {} : { pause: { taskId: task.readiness.taskId, ...task.readiness.hold,
       ...(holderTask === undefined ? {} : { title: projectTriageDisplayTextV1(holderTask.title).value }) },
       ...(holderTask?.access === undefined ? {} : { pauseAccess: holderTask.access }) }),
@@ -593,6 +594,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
     ...(task.links === undefined ? {} : { links: task.links }),
     ...(task.runLink === undefined ? {} : { runLink: task.runLink }),
     ...(ask === undefined ? {} : { ask }),
+    ...(!("canChooseSavedLead" in task) || task.canChooseSavedLead !== true ? {} : { canChooseSavedLead: true }),
     ...(task.lastReturned === undefined ? {} : { earlierResult: {
       ...task.lastReturned,
       ...(task.report === undefined ? {} : { report: task.report }),
@@ -852,11 +854,13 @@ export function projectInternalTaskSessionWorkRefs(list: TaskList, sessionIds: R
   const pending: Task[] = [];
   for (const task of list.todos) {
     const { assignedSessionId } = internalTaskSessionLinks(task, list.scope);
-    if (assignedSessionId !== undefined && sessionIds.has(assignedSessionId)) selected.add(task);
+    const assignedHere = assignedSessionId !== undefined && sessionIds.has(assignedSessionId);
     const savedLeadSessionId = workLinks === undefined ? undefined : readSavedLeadSessionId(task);
-    if (savedLeadSessionId === undefined || !sessionIds.has(savedLeadSessionId)) continue;
-    selected.add(task);
-    if (task.group) pending.push(task);
+    const savedLeadHere = savedLeadSessionId !== undefined && sessionIds.has(savedLeadSessionId);
+    if (assignedHere || savedLeadHere) selected.add(task);
+    if (workLinks !== undefined && task.group && (savedLeadHere || (assignedHere && "canChooseSavedLead" in task && task.canChooseSavedLead === true))) {
+      pending.push(task);
+    }
   }
   if (pending.length > 0) {
     const children = indexChildren(list, list.todos);

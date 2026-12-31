@@ -23,6 +23,7 @@ export type InternalTaskActionId = z.infer<typeof InternalTaskActionIdSchema>;
 export const InternalTaskScopeSchema = lazyZodSchema(() => z.strictObject({ serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)) }));
 export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true, planOrigin: true, formerWorkers: true, workSaveEndedAttempt: true, workSpendingAllowedAmount: true }), { state: TodoStateV1Schema,
   version: z.optional(TaskResourceV1Schema.shape.version),
+  canChooseSavedLead: z.optional(z.literal(true)),
   savedLeadSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   lastReturned: z.optional(z.strictObject({ by: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema),
     version: TaskResourceV1Schema.shape.version, addedAtSave: z.optional(z.literal(true)) })),
@@ -37,7 +38,7 @@ const expectedVersion = z.optional(TaskResourceV1Schema.shape.version);
 export const InternalTaskListInputSchema = lazyZodSchema(() => z.strictObject({
   selection: z.optional(TaskResourceSelectionV1Schema),
   parent: z.optional(TaskResourceAddressV1Schema),
-  descendantsOf: z.optional(TaskResourceAddressV1Schema),
+  descendantsOf: z.optional(z.extend(TaskResourceAddressV1Schema, { includeGroups: z.optional(z.literal(true)) })),
   state: z.optional(TodoStateV1Schema),
   owner: z.optional(z.string().check(z.minLength(1))),
   label: z.optional(z.string().check(z.minLength(1))),
@@ -97,7 +98,7 @@ export const InternalTaskEditInputSchema = lazyZodSchema(() => z.union([z.strict
     hold: z.optional(z.nullable(z.strictObject({ reason: z.optional(z.string()) }))),
   })) }).check(z.refine(({ fields, ask }) => fields !== undefined || ask !== undefined)), z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion: TaskResourceV1Schema.shape.version,
-  expectedLeadSessionId: asProtocolZod(SessionIdSchema),
+  expectedLeadSessionId: z.nullable(asProtocolZod(SessionIdSchema)),
   fields: z.strictObject({ assignee: z.strictObject({ kind: z.literal('session'), sessionId: asProtocolZod(SessionIdSchema) }) }),
 })]));
 export const InternalTaskTransitionInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
@@ -212,7 +213,11 @@ export const InternalTaskReadOutputSchema = lazyZodSchema(() => z.union([z.discr
 ]), InternalTaskPlanCreateAppliedSchema, InternalTaskPlanChangedSchema]));
 export const InternalTaskAccessOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('access'), ownerAccountId: z.string(), taskId: z.string(), access: z.nullable(ResourceCallerAccessV1Schema),
-    grants: z.array(TaskAccessGrantRowV1Schema), ownerDisplayName: TaskResourceV1Schema.shape.ownerDisplayName }),
+    grants: z.array(TaskAccessGrantRowV1Schema), ownerDisplayName: TaskResourceV1Schema.shape.ownerDisplayName,
+    pieceRemoval: z.optional(z.strictObject({
+      remaining: z.int().check(z.nonnegative()), unchecked: z.int().check(z.nonnegative()),
+      inventoryUnavailable: z.optional(z.literal(true)),
+    })) }),
   unavailable, failed, refused, z.strictObject({ status: z.literal('uncertain'), reason: z.string() }),
 ]));
 export const InternalTaskPrepareOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [

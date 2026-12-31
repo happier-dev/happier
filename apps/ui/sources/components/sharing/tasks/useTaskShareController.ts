@@ -1,11 +1,11 @@
 import * as React from 'react';
 import {
   buildTaskAddressKeyV1,
-  InternalTaskAccessOutputSchema,
   InternalTaskMutationOutputSchema,
   InternalTaskPrepareOutputSchema,
   InternalTaskReadOutputSchema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { TaskAccessGrantRowV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type {
   ResourceCallerAccessV1,
@@ -31,6 +31,7 @@ import type {
   ShareUiError,
   ShareUiReason,
 } from '../shareSheetTypes';
+import { parseTaskAccessRoster } from './taskJobAccess';
 import {
   readTaskShareDisclosure,
   type createTaskShareAdapter,
@@ -58,6 +59,7 @@ type State = Readonly<{
   roster: Roster | null;
   issue?: ShareUiError;
   operations: Readonly<Record<string, ShareOperationModel>>;
+  pendingRemovals: Readonly<Record<string, Readonly<{ row: TaskAccessGrantRowV1; error: ShareUiError }>>>;
   confirmingRemoval: string | null;
 }>;
 
@@ -75,6 +77,7 @@ export function presentTaskShareFailure(code: string): ShareUiError {
         retryable: false,
       };
     case 'unavailable':
+    case 'task_unavailable':
     case 'unsupported_action':
     case 'not_authenticated':
       return {
@@ -141,6 +144,7 @@ export function useTaskShareController(
     taskId: string;
     ownerAccountId: string;
     scope: ServerAccountScope;
+    onAccessChanged?: () => void;
   }>,
 ): Readonly<{
   model: ShareSheetModel<TaskShareRow>;
@@ -155,7 +159,7 @@ export function useTaskShareController(
   loading: boolean;
   retryContent(): void;
 }> {
-  const { taskId, ownerAccountId, scope } = input;
+  const { taskId, ownerAccountId, scope, onAccessChanged } = input;
   const viewerProfile = useShareViewerProfile(scope);
   const encryptionMode = useAccountEncryptionMode();
   const identity = `${scope.serverId}:${scope.accountId}:${ownerAccountId}:${taskId}`;
@@ -164,6 +168,7 @@ export function useTaskShareController(
     phase: 'initial',
     roster: null,
     operations: {},
+    pendingRemovals: {},
     confirmingRemoval: null,
   });
   const [disclosure, setDisclosure] =
@@ -198,48 +203,64 @@ export function useTaskShareController(
     [scope.serverId, scope.accountId],
   );
 
-  const applyAccess = React.useCallback((result: unknown, key?: string) => {
-    const parsed = (result as { ok?: boolean })?.ok
-      ? InternalTaskAccessOutputSchema.safeParse(
-          (result as { result: unknown }).result,
-        )
-      : null;
+  const applyAccess = React.useCallback((result: ActionExecuteResult | null, key?: string) => {
+    const access = parseTaskAccessRoster(result);
     setState((previous) => {
       const operations = key
         ? (({ [key]: _settled, ...rest }) => rest)(previous.operations)
         : previous.operations;
-      if (parsed?.success && parsed.data.status === 'access') {
-        if (parsed.data.access === null) {
+      if (access.kind === 'ready') {
+        if (access.roster.access === null) {
           lastMutation.current.clear();
           return {
             phase: 'ready',
             roster: null,
             operations: {},
+            pendingRemovals: {},
             confirmingRemoval: null,
             issue: presentTaskShareFailure('task_access_revoked'),
           };
         }
-        if (key) lastMutation.current.delete(key);
+        const pendingRemovals = { ...previous.pendingRemovals };
+        if (key) {
+          const partial = access.roster.pieceRemoval;
+          const row = pendingRemovals[key]?.row ?? previous.roster?.grants.find(
+            grant => sessionAccessSubjectKey(grant.principal) === key,
+          );
+          if (partial && row) {
+            const message = [
+              partial.remaining ? t('shareSheet.tasks.errors.piecesStillShared', { count: partial.remaining }) : '',
+              partial.unchecked ? t('shareSheet.tasks.errors.piecesUnchecked', { count: partial.unchecked }) : '',
+              partial.inventoryUnavailable ? t('shareSheet.tasks.errors.failed') : '',
+            ].filter(Boolean).join(' ');
+            const error = { code: 'task_access_failed', message, retryable: true };
+            pendingRemovals[key] = { row, error };
+            return {
+              ...previous,
+              phase: 'ready',
+              issue: undefined,
+              roster: access.roster,
+              pendingRemovals,
+              operations: { ...operations, [key]: { kind: 'error', error } },
+            };
+          }
+          delete pendingRemovals[key];
+          lastMutation.current.delete(key);
+        }
         return {
           ...previous,
           phase: 'ready',
           operations,
+          pendingRemovals,
           issue: undefined,
           roster: {
-            ownerAccountId: parsed.data.ownerAccountId,
-            access: parsed.data.access,
-            grants: parsed.data.grants,
+            ownerAccountId: access.roster.ownerAccountId,
+            access: access.roster.access,
+            grants: access.roster.grants,
           },
         };
       }
-      const error = presentTaskShareFailure(
-        failureCode(
-          result,
-          parsed?.success
-            ? (parsed.data as { status: string; reason?: string })
-            : null,
-        ),
-      );
+      const error = presentTaskShareFailure(access.reason);
       return key
         ? {
             ...previous,
@@ -279,11 +300,9 @@ export function useTaskShareController(
         },
       }));
       if (mutation.kind === 'remove') {
-        const result = await execute(
-          'tasks.internal.unshare',
-          { scope: actionScope, ...address, principal: mutation.principal },
-          context,
-        ).catch(() => null);
+        const result = await execute('tasks.internal.unshare', {
+          scope: actionScope, ...address, principal: mutation.principal,
+        }, context).catch(() => null);
         if (current.current !== identity) return;
         applyAccess(result, key);
       } else {
@@ -328,9 +347,10 @@ export function useTaskShareController(
           }));
         }
       }
+      onAccessChanged?.();
       setRevision((value) => value + 1);
     },
-    [actionScope, address, applyAccess, context, execute, identity],
+    [actionScope, address, applyAccess, context, execute, identity, onAccessChanged],
   );
 
   const roster = state.roster;
@@ -344,8 +364,12 @@ export function useTaskShareController(
     [grants],
   );
   const rows = React.useMemo<readonly TaskShareRow[]>(
-    () =>
-      grants.map((row) => {
+    () => {
+      const shown = new Map(grants.map(row => [sessionAccessSubjectKey(row.principal), row]));
+      for (const [key, pending] of Object.entries(state.pendingRemovals)) {
+        if (!shown.has(key)) shown.set(key, pending.row);
+      }
+      return [...shown.values()].map((row) => {
         const principal = presentSharePrincipal({
           ref: row.principal,
           name: row.principal.kind === 'group' ? groupDisplayNames.get(row.principal.groupId) ?? null : row.display.name,
@@ -357,14 +381,20 @@ export function useTaskShareController(
               ? viewerProfile
               : null,
         });
+        const pending = state.pendingRemovals[principal.key];
+        const value = row.accessLevel === 'admin' ? 'edit' : row.accessLevel;
+        const operation = state.operations[principal.key] ?? IDLE;
+        if (pending) return {
+          grant: row.principal,
+          principal,
+          level: { kind: 'locked', value, reason: pending.error },
+          removal: { kind: 'blocked', reason: pending.error },
+          operation,
+        };
         return {
           grant: row.principal,
           principal,
-          level: {
-            kind: 'editable',
-            value: row.accessLevel === 'admin' ? 'edit' : row.accessLevel,
-            options: ['view', 'edit'],
-          },
+          level: { kind: 'editable', value, options: ['view', 'edit'] },
           removal:
             state.confirmingRemoval === principal.key
               ? {
@@ -380,13 +410,15 @@ export function useTaskShareController(
                   ],
                 }
               : { kind: 'allowed' },
-          operation: state.operations[principal.key] ?? IDLE,
+          operation,
         };
-      }),
+      });
+    },
     [
       grants,
       groupDisplayNames,
       state.operations,
+      state.pendingRemovals,
       state.confirmingRemoval,
       scope.accountId,
       viewerProfile,

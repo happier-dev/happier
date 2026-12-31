@@ -175,7 +175,7 @@ describe('selected Task return acceptance', () => {
     });
 });
 
-async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask' = 'pause', formerWorker?: string) {
+async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask' = 'pause', formerWorker?: string, leadHistory?: Record<string, unknown>, pieceHistory: Record<string, unknown> = {}) {
     const serverUrl = 'https://task-spending.test';
     const serverId = await homes.addHome({ name: 'Task Spending Home', serverUrl, accountId: 'owner', serverIdentityId: 'srv_task_spending', currentAccount: true });
     const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
@@ -192,13 +192,13 @@ async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask'
     let job = task('job', { group: true, ...(withLead ? {
         createdBy: 'owner',
         planOrigin: { sessionId: 'original-lead', source: { kind: 'message', id: 'plan' }, digest: 'saved-plan' },
-    } : {}), workSpendingLimit: {
+    } : {}), ...leadHistory, workSpendingLimit: {
         amount: '10', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response,
     } });
     const piece = task('piece', { parentId: 'job',
         ...(formerWorker ? { formerWorkers: [digestTodoWorkerSessionIdV1(formerWorker)] } : {}),
         linkedSessions: { report: { title: 'Report', linkedAt: 1,
-        session: { ...scope, sessionId: 'report' } } } });
+        session: { ...scope, sessionId: 'report' } } }, ...pieceHistory });
     homes.answer(serverId, 'GET /v1/tasks', { select: (_input, { url }) => {
         const rawSelection = new URL(url).searchParams.get('selection');
         if (rawSelection === null) return { body: TaskResourcesListResponseV1Schema.parse({ tasks: [job, piece] }) };
@@ -216,6 +216,8 @@ async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask'
         return { body: job };
     } });
     homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    let rankedSessions = formerWorker ? [formerWorker, 'report'] : [];
+    let incompleteRanking = false;
     let tokensFor = (_ids: readonly string[]) => 5;
     const totals = (tokens: number) => ({ eventCount: 1,
         tokens: { input: tokens, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: tokens },
@@ -223,17 +225,24 @@ async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask'
     homes.answer(serverId, 'POST /v2/usage/query', { select: input => {
         const query = UsageAnalyticsQueryRequestSchema.parse(input);
         const tokens = tokensFor(query.filters?.sessionIds ?? []);
-        const ranked = formerWorker && query.breakdowns?.includes('session')
-            ? [formerWorker, 'report'].map(key => ({ key, ...totals(tokensFor([key])) })) : undefined;
+        const ranked = query.breakdowns?.includes('session')
+            ? rankedSessions.map(key => ({ key, ...totals(tokensFor([key])) })) : undefined;
         return { body: UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: totals(tokens),
             ...(ranked ? { breakdowns: { session: ranked } } : {}),
-            coverage: { status: 'complete', reasons: [], missingDimensions: [],
+            coverage: { status: ranked && incompleteRanking ? 'partial' : 'complete',
+                reasons: ranked && incompleteRanking ? ['missing_baseline'] : [], missingDimensions: [],
                 ranked: ranked ? [{ dimension: 'session', complete: true, totalEntries: ranked.length, returnedEntries: ranked.length }] : [],
                 range: { ...query.dateRange, complete: true }, sources: [] },
         }) };
     } });
     return { serverId, setTokens: (next: number) => { tokensFor = () => next; },
-        setSessionTokens: (usage: Record<string, number>) => { tokensFor = ids => ids.reduce((total, id) => total + (usage[id] ?? 0), 0); } };
+        setSessionTokens: (usage: Record<string, number>, { incomplete = false, foreign = [] }: {
+            incomplete?: boolean; foreign?: string[];
+        } = {}) => {
+            tokensFor = ids => ids.reduce((total, id) => total + (usage[id] ?? 0), 0);
+            rankedSessions = Object.keys(usage).filter(id => !foreign.includes(id));
+            incompleteRanking = incomplete;
+        } };
 }
 
 const usageBatches = () => homes.requests.filter(({ path }) => path.split('?')[0] === '/v2/usage/query-batch');
@@ -365,16 +374,16 @@ it('pauses using Account Usage for a former worker outside the linked Sessions',
         expect.objectContaining({ ...heldPiece, readiness: expect.objectContaining(heldPiece.readiness) }),
     ] } });
     const batches = usageBatches().slice(before).map(batch => UsageAnalyticsQueryBatchRequestSchema.parse(batch.input).queries[0]);
-    expect(batches).toHaveLength(2);
+    expect(batches).toHaveLength(1);
     expect(batches[0]).toMatchObject({ breakdowns: ['session'] });
     expect(batches[0]?.filters?.sessionIds).toBeUndefined();
-    expect(batches[1]?.filters?.sessionIds).toEqual(['former', 'report']);
 });
 
-function reportRow(id: string, level: 'owner' | 'view', archived = false) {
+function reportRow(id: string, level: 'owner' | 'view', archived = false, manager?: string) {
     return V2SessionListRowSchema.parse({
         id, seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
         ...(archived ? { archivedAt: 1 } : {}),
+        ...(manager ? { manager: { sessionId: manager } } : {}),
         encryptionMode: 'plain', metadataVersion: 1, metadataLayoutVersion: 1, agentStateVersion: 1, dataEncryptionKey: null,
         documents: 'omitted', metadataAudience: level === 'owner' ? 'owner' : 'shared',
         agentStateDocument: level === 'owner' ? 'omitted' : 'redacted',
@@ -384,17 +393,19 @@ function reportRow(id: string, level: 'owner' | 'view', archived = false) {
     });
 }
 
-it('counts the plan origin, the new lead and its owned paged reports after a handover', async () => {
-    const { serverId, setSessionTokens } = await spendingHome(true);
-    setSessionTokens({ lead: 2, 'original-lead': 1, report: 1, archived: 2, 'second-page': 4, 'different-account': 100 });
+it.each([false, true])('counts both leads and their piece workers after a handover (returned to the original: %s)', async returned => {
+    const { serverId, setSessionTokens } = await spendingHome(true, 'pause', 'second-page');
+    setSessionTokens({ lead: 2, 'original-lead': 1, report: 1, archived: 2, 'second-page': 4, 'different-account': 100 }, { foreign: ['different-account'] });
     const cursor = encodeV2SessionListCursorV1('report');
     homes.answer(serverId, 'POST /v2/sessions/query', { select: input => {
         const query = SessionListQueryV1Schema.parse(input);
-        expect(query.underSessionId).toBe('lead');
         const nextCursor = query.storage === 'active' && !query.cursor ? cursor : null;
-        const sessions = query.storage === 'archived' ? [reportRow('archived', 'owner', true)]
-            : query.cursor ? [reportRow('second-page', 'owner')]
-                : [reportRow('lead', 'owner'), reportRow('report', 'owner'), reportRow('different-account', 'view')];
+        const all = query.storage === 'archived' ? [reportRow('archived', 'owner', true, 'original-lead')]
+            : query.cursor ? [reportRow('second-page', 'owner', false, 'report')]
+                : [reportRow('lead', 'owner'), reportRow('original-lead', 'owner'), reportRow('report', 'owner', false, 'lead'),
+                    reportRow('different-account', 'view', false, 'lead')];
+        const sessions = query.underSessionId === 'lead' ? all.filter(row => row.id !== 'original-lead' && row.id !== 'archived')
+            : query.underSessionId === 'original-lead' ? all.filter(row => ['original-lead', 'archived'].includes(row.id)) : all;
         return { body: SessionListQueryResponseV1Schema.parse({ sessions, hasNext: nextCursor !== null, nextCursor,
             attentionNextCursor: null, attentionHasNext: false }) };
     } });
@@ -407,10 +418,75 @@ it('counts the plan origin, the new lead and its owned paged reports after a han
         fields: { assignee: { kind: 'session', sessionId: 'lead' } },
     }, context);
     expect(handover, JSON.stringify(handover)).toMatchObject({ ok: true, result: { status: 'applied', todo: { savedLeadSessionId: 'lead' } } });
+    if (returned) {
+        const original = createSessionFixture({ id: 'original-lead', encryptionMode: 'plain', access: createSessionAccessFixture('owner') });
+        homes.answer(serverId, '/v2/sessions/original-lead', { body: createPlainSessionByIdResponseFixture(original) });
+        const handback = await executor.execute('tasks.internal.edit', {
+            taskId: 'job', expectedVersion: 2, expectedLeadSessionId: 'lead',
+            fields: { assignee: { kind: 'session', sessionId: 'original-lead' } },
+        }, context);
+        expect(handback).toMatchObject({ ok: true, result: { status: 'applied', todo: { savedLeadSessionId: 'original-lead' } } });
+    }
     const result = await executor.execute('tasks.internal.list', readySelection, context);
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
-        result: { status: 'ok', todos: expect.arrayContaining([expect.objectContaining({ ...heldPiece,
-            readiness: expect.objectContaining(heldPiece.readiness) })]) } });
-    const batch = UsageAnalyticsQueryBatchRequestSchema.parse(usageBatches().at(-1)?.input);
-    expect(batch.queries[0]?.filters?.sessionIds?.slice().sort()).toEqual(['archived', 'lead', 'original-lead', 'report', 'second-page']);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'ok', todos: [heldPiece] } });
+    expect(usageBatches()).toHaveLength(1);
+    const reads = homes.requestsFor('/v2/sessions/query').map(({ input }) => {
+        const { underSessionId, storage, cursor } = SessionListQueryV1Schema.parse(input);
+        expect(cursor).toBeUndefined();
+        return `${underSessionId}:${storage}`;
+    });
+    expect(reads.sort()).toEqual(returned ? ['original-lead:active', 'original-lead:archived']
+        : ['lead:active', 'lead:archived', 'original-lead:active', 'original-lead:archived']);
+});
+
+
+it.each([
+    { history: 'A → Sam', second: false, deleted: false },
+    { history: 'A → B → Sam', second: true, deleted: false },
+    { history: 'A → deleted B → Sam', second: true, deleted: true },
+])('counts owner usage after $history through the origin subtree and Usage', async ({ second, deleted }) => {
+    const { serverId, setSessionTokens } = await spendingHome(true, 'pause', undefined, {
+        assignee: { kind: 'session', sessionId: 'sam-lead' },
+        owner: 'sam',
+        formerWorkers: ['original-lead', ...(second ? ['second-lead'] : [])].map(digestTodoWorkerSessionIdV1),
+    }, {
+        formerWorkers: ['sam-helper', ...(second ? ['second-helper'] : [])].map(digestTodoWorkerSessionIdV1),
+    });
+    homes.answer(serverId, 'POST /v2/sessions/query', { select: input => {
+        const query = SessionListQueryV1Schema.parse(input);
+        const sessions = query.storage === 'archived' ? []
+            : query.underSessionId === 'original-lead'
+                ? [reportRow('original-lead', 'owner'), reportRow('first-helper', 'owner', false, 'original-lead')]
+                : query.underSessionId === 'sam-lead' ? [] : [
+                    reportRow('original-lead', 'owner'), reportRow('first-helper', 'owner', false, 'original-lead'),
+                    ...(second && !deleted ? [reportRow('second-lead', 'owner')] : []),
+                    reportRow('second-helper', 'owner', false, 'second-lead'), reportRow('outside-piece', 'owner', false, 'second-lead'),
+                    reportRow('sam-lead', 'view'), reportRow('sam-helper', 'view', false, 'sam-lead'),
+                ];
+        return { body: SessionListQueryResponseV1Schema.parse({ sessions, hasNext: false, nextCursor: null,
+            attentionNextCursor: null, attentionHasNext: false }) };
+    } });
+    const usage = { 'original-lead': 2, 'first-helper': second && !deleted ? 3 : second ? 5 : 7,
+        'sam-lead': 50, 'sam-helper': 50,
+        ...(second ? { 'second-helper': 2, 'outside-piece': 50 } : {}),
+        ...(second && !deleted ? { 'second-lead': 2 } : {}) };
+    const executor = createDefaultActionExecutor();
+    const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const selection = () => executor.execute('tasks.internal.list', readySelection, context);
+    const usageOptions = { foreign: ['sam-lead', 'sam-helper'], incomplete: deleted };
+    setSessionTokens(usage, usageOptions);
+    const ready = await selection();
+    expect.soft(ready).toMatchObject({ ok: true, result: { status: 'ok', todos: [readyPiece] } });
+    setSessionTokens({ ...usage, 'original-lead': 3 }, usageOptions);
+    const held = await selection();
+    expect.soft(held).toMatchObject({ ok: true, result: { status: 'ok', todos: [heldPiece] } });
+    const sessionReads = homes.requestsFor('/v2/sessions/query').map(({ input }) => {
+        const query = SessionListQueryV1Schema.parse(input);
+        return [query.underSessionId, query.storage].join(':');
+    });
+    expect.soft(sessionReads.sort()).toEqual(['original-lead:active', 'original-lead:active', 'original-lead:archived', 'original-lead:archived']);
+    const usageReads = usageBatches().map(({ input }) => UsageAnalyticsQueryBatchRequestSchema.parse(input).queries[0]);
+    expect(usageReads.map(query => query?.filters?.sessionIds)).toEqual(deleted
+        ? [undefined, ['first-helper', 'original-lead', 'second-helper'], undefined, ['first-helper', 'original-lead', 'second-helper']]
+        : [undefined, undefined]);
 });

@@ -21062,6 +21062,8 @@ const shareSheetTranslations = { pl: {
                 sendKeys: "Wyślij klucze teraz",
             },
             errors: {
+                piecesStillShared: ({ count }) => `Nadal udostępnione podzadania: ${count}.`,
+                piecesUnchecked: ({ count }) => `Nie udało się sprawdzić podzadań: ${count}.`,
                 unavailable: "Udostępnianie nie jest dostępne dla tego zadania.",
                 updateRequired: "Ten Home wymaga aktualizacji Happier, aby udostępniać zadania.",
                 ownerOnly: "Tylko właściciel i osoby, które mogą tym zarządzać, mogą zmienić, kto ma dostęp.",

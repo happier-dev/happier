@@ -7197,11 +7197,23 @@ alone can edit the terms. Task edits accept a job period. Existing Tasks open
 without terms. A predecessor reader can omit the field from its projection
 while the retained Task writer preserves it on unrelated edits. The Task's
 existing plaintext or encrypted content envelope carries the field.
-The same envelope retains optional outgoing worker Session digests, with the
-latest remembered Session last. Task Action snapshots expose earlier work
-through the optional `hadEarlierWorker` flag.
-Spending admission matches these digests against the owner's Usage. Existing
-Tasks without this history still open.
+The same envelope retains optional worker Session digests, with the latest
+remembered Session last. Task Action snapshots expose earlier work on pieces
+through the optional `hadEarlierWorker` flag. Saved jobs take their status from
+their current lead. Spending admission matches the job's lead digests and its
+pieces' worker digests against the owner's Usage, counting each matched Session
+once. The host checks owned reports under the plan origin and under the current
+lead when the job's history identifies it as the owner's. Identical lead IDs
+share a single active and archived lookup. If the returned subtree page is
+incomplete, its known Usage is a lower bound. A helper of another former lead
+counts only if it took a piece or appears under one of the checked leads.
+Existing Tasks without this history still open.
+
+Removing a person's access with `tasks.internal.unshare` revokes the requested
+Task grant before checking for pieces. The optional `pieceRemoval` result
+reports how many pieces remain shared and how many could not be checked. The
+App Share sheet keeps the person visible with Retry when a removal is partial.
+Retry works after the requested Task grant is gone.
 
 Task resource reads project legacy raw Account ciphertext and wrapped Account
 ciphertext through the same wire envelope. A pre-switch edit of a raw private

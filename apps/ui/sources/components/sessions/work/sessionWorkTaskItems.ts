@@ -2,7 +2,7 @@ import * as React from 'react';
 import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 import type { TodoReadinessV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
-import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { buildTaskAddressKeyV1, type TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { WorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -18,7 +18,7 @@ import { readWorkSessionKey } from './workProjection';
 
 const EMPTY_REFS: readonly BoardItemRefV1[] = Object.freeze([]);
 /** A saved job this chat leads, at the version the reader saw: what `tasks.internal.edit` needs to give it to another chat. */
-export type SavedTaskHandoverSelection = TaskResourceAddressV1 & Readonly<{ expectedVersion: number }>;
+export type SavedTaskHandoverSelection = TaskResourceAddressV1 & Readonly<{ expectedVersion: number; title: string }>;
 const EMPTY_HANDOVER_SELECTIONS: readonly SavedTaskHandoverSelection[] = Object.freeze([]);
 const NO_PRESENCE_SUBSCRIPTION = () => () => {};
 
@@ -194,7 +194,27 @@ export function readSavedTaskHandoverSelections(
     taskItems: PresentedSessionTaskItems | null | undefined,
 ): readonly SavedTaskHandoverSelection[] {
     if (!taskItems || taskItems.items.linkedRefs.length === 0) return EMPTY_HANDOVER_SELECTIONS;
-    return readLedJobs(taskItems).map(({ task, expectedVersion }) => ({ ...task.address, expectedVersion }));
+    return readLedJobs(taskItems).map(({ task, title, expectedVersion }) => ({ ...task.address, expectedVersion, title }));
+}
+
+/** The Tasks of one saved job: itself and everything saved under it, by address. */
+export function readSavedJobTaskKeys(taskItems: PresentedSessionTaskItems, job: TaskResourceAddressV1): ReadonlySet<string> {
+    const { items, linkedRefs } = taskItems.items;
+    const tasks = new Map(linkedRefs.flatMap(ref => {
+        const task = items.get(buildWorkBoardItemKeyV1(ref))?.task;
+        return task ? [[ref.qualifiedId.id, task] as const] : [];
+    }));
+    const root = buildTaskAddressKeyV1(job);
+    return new Set([...tasks.values()].flatMap(task => {
+        const seen = new Set<string>();
+        for (let above: typeof task | undefined = task; above; above = above.parent ? tasks.get(above.parent.itemId) : undefined) {
+            const key = buildTaskAddressKeyV1(above.address);
+            if (key === root) return [buildTaskAddressKeyV1(task.address)];
+            if (seen.has(key)) break;
+            seen.add(key);
+        }
+        return [];
+    }));
 }
 
 /** The saved job this chat leads, as its Task says it now. */

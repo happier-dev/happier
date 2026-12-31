@@ -21034,6 +21034,8 @@ const shareSheetTranslations = { it: {
                 sendKeys: "Invia le chiavi ora",
             },
             errors: {
+                piecesStillShared: ({ count }) => count === 1 ? "1 attività secondaria è ancora condivisa." : `${count} attività secondarie sono ancora condivise.`,
+                piecesUnchecked: ({ count }) => count === 1 ? "Impossibile verificare 1 attività secondaria." : `Impossibile verificare ${count} attività secondarie.`,
                 unavailable: "La condivisione non è disponibile per questa attività.",
                 updateRequired: "Questo Home richiede un aggiornamento di Happier per condividere attività.",
                 ownerOnly: "Solo il proprietario e chi può gestire questo elemento possono cambiare chi ha accesso.",

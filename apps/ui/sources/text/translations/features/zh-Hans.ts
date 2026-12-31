@@ -20910,6 +20910,8 @@ const shareSheetTranslations = { 'zh-Hans': {
                 sendKeys: "立即发送密钥",
             },
             errors: {
+                piecesStillShared: ({ count }) => `还有 ${count} 个子任务处于共享状态。`,
+                piecesUnchecked: ({ count }) => `无法检查 ${count} 个子任务。`,
                 unavailable: "此任务无法共享。",
                 updateRequired: "此 Home 需要更新 Happier 才能共享任务。",
                 ownerOnly: "只有所有者和可以管理此内容的人可以更改访问权限。",

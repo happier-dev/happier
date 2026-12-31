@@ -200,14 +200,14 @@ export async function readTodoReadinessGraphV1(
       readState = undefined;
     },
     state: (row: TaskGraphRow) => stateReader().display(row.ownerAccountId, row.todo.id),
-    descendantsOf: (root: TaskResourceAddressV1) => {
+    descendantsOf: (root: TaskResourceAddressV1 & Readonly<{ includeGroups?: true }>) => {
       if (!rows.get(buildTaskAddressKeyV1(root))?.todo.group) return undefined;
       const ownerRows = [...rows.values()].filter(row => row.ownerAccountId === root.ownerAccountId);
       const descendants = readTodoDescendantIdsV1(root.taskId, indexTodoChildrenV1(ownerRows));
       return {
         complete: hasCompleteTodoMembershipV1(root.ownerAccountId, viewerWithInventory, incompleteOwners()),
         includes: (row: TaskGraphRow) => row.ownerAccountId === root.ownerAccountId
-          && !row.todo.group && descendants.has(row.todo.id),
+          && (root.includeGroups || !row.todo.group) && descendants.has(row.todo.id),
       };
     },
     unfinishedBlockers: (row: TaskGraphRow) => (row.todo.blockedBy ?? [])

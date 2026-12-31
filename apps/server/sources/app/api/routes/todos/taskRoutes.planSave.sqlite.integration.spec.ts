@@ -1,11 +1,12 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol';
-import { InternalTaskCreateOutputSchema, InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { getUsageQueryKey, usageQueryToAnalyticsRequest, type UsageQueryBatchInput } from '@happier-dev/protocol/inputs/usageQuery';
+import { InternalTaskCreateOutputSchema, InternalTaskListOutputSchema, InternalTaskReadOutputSchema, type InternalTaskActionId } from '@happier-dev/protocol/actions/internalTaskActions';
 import { UsageAnalyticsQueryBatchResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { checkWorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { createAccountKvCipher, type AccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
@@ -14,8 +15,10 @@ import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { PlanOutputV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import { encodeSessionOwnerMetadataEnvelopeV1, SessionSharedMetadataV1Schema } from '@happier-dev/protocol';
+import type { TodoWorkSpendingPortV1 } from '@happier-dev/protocol/todos/todoWorkSpendingV1';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
-import { applyTodoSessionLinkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { applyTodoSessionLinkV1, digestTodoWorkerSessionIdV1, hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
@@ -29,6 +32,10 @@ import { seedCountedUsageFacts } from '@/testkit/countedUsageFacts';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
 import { registerAccountUsageRoutes } from '../account/registerAccountUsageRoutes';
+import { sessionRoutes } from '../session/sessionRoutes';
+import { changePersonTaskOffer, endPersonTaskOfferAccess, readPersonOfferAccess, type PersonTaskActions } from '../../../../../../ui/sources/components/sessions/stayInCharge/personTaskOffer';
+import { readTaskJobPersonAccess, readTaskJobPieces } from '../../../../../../ui/sources/components/sharing/tasks/taskJobAccess';
+import { machinesRoutes } from '../machines/machinesRoutes';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../../../../../packages/plugins/triage/src/internalTasks/configuration.js';
 import type { getInternalTask, scanInternalTasks } from '../../../../../../../packages/plugins/triage/src/internalTasks/source.js';
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN } from '../../../../../../../packages/plugins/triage/src/manifest.js';
@@ -60,7 +67,7 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
     spending?: Parameters<typeof executeInternalTaskAction>[0]['spending'];
 }) {
     const scope = { serverId: 'home', accountId: account.id };
-    const state = { dropReply: false, longestUrl: 0, conflicts: [] as StoredRow[][], beforeBatch: undefined as (() => Promise<void>) | undefined };
+    const state = { dropReply: false, longestUrl: 0, conflicts: [] as StoredRow[][], beforeBatch: undefined as (() => Promise<void>) | undefined, failUnshareFor: undefined as string | undefined };
     const flip = (bytes: Uint8Array) => bytes.map(byte => byte ^ 0xff);
     const seal = (value: unknown) => privacyKit.encodeBase64(flip(new TextEncoder().encode(JSON.stringify(value))));
     const openSealed = (value: string) => JSON.parse(new TextDecoder().decode(flip(privacyKit.decodeBase64(value)))) as unknown;
@@ -107,6 +114,9 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
     };
     const resources: TaskResourceClientOptionsV1 = { accountId: account.id, requireCurrent() {},
         request: async ({ method, path, body }) => {
+            if (method === 'DELETE' && state.failUnshareFor && path.endsWith(`/${state.failUnshareFor}/grants`)) {
+                return { status: 503, body: { error: 'task_storage_unavailable' } };
+            }
             if (path === '/v1/tasks/batch') await state.beforeBatch?.();
             const result = await send(method, path, body);
             if (path === '/v1/tasks/batch' && state.dropReply) { state.dropReply = false; throw new Error('connection lost'); }
@@ -115,10 +125,10 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
         crypto: { randomBytes: length => new Uint8Array(randomBytes(length)), openAccount: async value => options?.accountCipher?.open(value) ?? { value: openSealed(value) },
             sealAccount: async value => options?.accountCipher?.sealEncrypted(value) ?? seal(value), openKey: async () => null,
             open: async value => openSealed(value), seal: async value => seal(value), ...options?.taskCrypto } };
-    const run = (actionId: 'tasks.internal.create' | 'tasks.internal.read' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.transition' | 'tasks.internal.list', input: unknown, claimant?: { sessionId: string }) =>
-        executeInternalTaskAction({ actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused', claimant, spending: options?.spending,
-            ...(claimant && { acceptanceAuthor: { kind: 'session' as const, ...claimant } }) });
-    return { state, port, run,
+    const run = (actionId: InternalTaskActionId, input: unknown, claimant?: { sessionId: string }, spending?: TodoWorkSpendingPortV1) =>
+        executeInternalTaskAction({ actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused', claimant, spending: spending ?? options?.spending,
+            ...(claimant ? { acceptanceAuthor: { kind: 'session' as const, sessionId: claimant.sessionId } } : {}) });
+    return { state, port, run, send,
         save: async (plan: object) => InternalTaskCreateOutputSchema.parse(await run('tasks.internal.create', { plan })),
         lookUp: async (plan: object) => InternalTaskReadOutputSchema.parse(await run('tasks.internal.read', { plan })),
         remove: (taskId: string) => run('tasks.internal.delete', { taskId }) };
@@ -139,6 +149,336 @@ describe('Saved plan through the Home', () => {
         });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    async function withPersonOffer(run: (fixture: {
+        address: { ownerAccountId: string; taskId: string };
+        nora: Awaited<ReturnType<typeof signedInAccount>>;
+        sam: Awaited<ReturnType<typeof signedInAccount>>;
+        eve: Awaited<ReturnType<typeof signedInAccount>>;
+        author: ReturnType<typeof device>;
+        recipient: ReturnType<typeof device>;
+        read: (viewer: ReturnType<typeof device>) => Promise<Extract<ReturnType<typeof InternalTaskReadOutputSchema.parse>, { status: 'applied' }>['todo']>;
+        offer: (change: { ask: string } | 'take_back') => ReturnType<typeof changePersonTaskOffer>;
+    }) => Promise<void>) {
+        const [nora, sam, eve] = await Promise.all([signedInAccount('plain'), signedInAccount('plain'), signedInAccount('plain')]);
+        await makeShareEligibleForTest(nora.id, [sam.id, eve.id]);
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const author = device(baseUrl, nora);
+            const recipient = device(baseUrl, sam);
+            const saved = await author.save(proposal('person-offer'));
+            if (saved.status !== 'plan_applied' || !saved.jobTaskId) throw new Error(JSON.stringify(saved));
+            const address = { ownerAccountId: nora.id, taskId: saved.jobTaskId };
+            const scope = { serverId: 'home', accountId: nora.id };
+            const read = async (viewer: typeof author) => {
+                const result = InternalTaskReadOutputSchema.parse(await viewer.run('tasks.internal.read', address));
+                if (result.status !== 'applied') throw new Error(JSON.stringify(result));
+                return result.todo;
+            };
+            const execute: PersonTaskActions = async (action, input) => ({ ok: true, result: await author.run(action, input) });
+            const offer = async (change: { ask: string } | 'take_back') =>
+                changePersonTaskOffer({ execute, address, shown: await read(author), lead: 'lead', scope, change });
+            expect(await offer({ ask: sam.id })).toMatchObject({
+                kind: 'applied', task: { ask: { by: nora.id, to: sam.id, accessBefore: 'none' } },
+            });
+            await run({ address, nora, sam, eve, author, recipient, read, offer });
+        }, { authentication: 'real' });
+    }
+
+    it('offers the job to Eve after Nora accepts it from Sam', async () => {
+        await withPersonOffer(async ({ address, nora, sam, eve, author, recipient, read, offer }) => {
+            expect(await recipient.run('tasks.internal.edit', { ...address, expectedVersion: (await read(recipient)).version, ask: 'take' }))
+                .toMatchObject({ status: 'applied', todo: { owner: sam.id } });
+            expect(await recipient.run('tasks.internal.edit', { ...address, expectedVersion: (await read(recipient)).version, fields: { owner: nora.id } }))
+                .toMatchObject({ status: 'applied', todo: { ask: { by: sam.id, to: nora.id } } });
+            expect(await offer({ ask: eve.id })).toMatchObject({ kind: 'changed' });
+            expect(await author.run('tasks.internal.edit', { ...address, expectedVersion: (await read(author)).version, ask: 'take' }))
+                .toMatchObject({ status: 'applied', todo: { owner: nora.id, ask: { by: sam.id, to: nora.id, answer: 'taken' } } });
+
+            expect(await offer({ ask: eve.id })).toMatchObject({ kind: 'applied', task: { ask: { by: nora.id, to: eve.id } } });
+        });
+    });
+
+    it.each(['offer to Eve', 'take back'] as const)('preserves the view grant Nora gave Sam after Not now when she chooses to %s', async choice => {
+        await withPersonOffer(async ({ address, sam, eve, author, recipient, read, offer }) => {
+            expect(await recipient.run('tasks.internal.edit', { ...address, expectedVersion: (await read(recipient)).version, ask: 'not_now' }))
+                .toMatchObject({ status: 'applied', todo: { ask: { answer: 'not_now' } } });
+            expect(await author.run('tasks.internal.share', { ...address, scope: { serverId: 'home', accountId: address.ownerAccountId },
+                principal: { kind: 'account', accountId: sam.id }, accessLevel: 'view' })).toMatchObject({ status: 'applied' });
+            expect(await read(recipient)).toMatchObject({ access: 'view' });
+
+            expect(await offer(choice === 'offer to Eve' ? { ask: eve.id } : 'take_back')).toMatchObject({ kind: 'applied' });
+            expect(await recipient.run('tasks.internal.read', address)).toMatchObject({ status: 'applied', todo: { access: 'view' } });
+        });
+    });
+
+    it('reopens a three-piece job after a person accepts and chooses their own lead', async () => {
+        const [owner, sam, editor] = await Promise.all([signedInAccount('plain'), signedInAccount('plain'), signedInAccount('plain')]);
+        await makeShareEligibleForTest(owner.id, [sam.id, editor.id]);
+        const chat = (accountId: string) => db.session.create({ data: {
+            accountId, tag: randomBytes(8).toString('hex'), encryptionMode: 'plain', metadataLayoutVersion: 1,
+            metadata: JSON.stringify(SessionSharedMetadataV1Schema.parse({ v: 1 })),
+            ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1({ t: 'plain', v: { v: 1 } }),
+        } });
+        const [origin, oldLead, newLead, editorChat, helper] = await Promise.all([chat(owner.id), chat(owner.id), chat(sam.id), chat(editor.id), chat(owner.id)]);
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); sessionRoutes(app); machinesRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const author = device(baseUrl, owner);
+            const recipient = device(baseUrl, sam);
+            const machineAccess = () => recipient.send('GET', `/v1/machines/${machine.id}`);
+            const helperAccess = () => recipient.send('GET', `/v2/sessions/${helper.id}?projection=status`);
+            const attach = await author.send('POST', `/v1/sessions/${helper.id}/manager`,
+                { managerSessionId: oldLead.id, expectedManagerSessionId: null });
+            expect(attach.status, JSON.stringify(attach.body)).toBe(200);
+            const initialMachineAccess = (await machineAccess()).status;
+            const initialHelperAccess = (await helperAccess()).status;
+            expect([403, 404]).toContain(initialMachineAccess);
+            expect([403, 404]).toContain(initialHelperAccess);
+            const saved = await author.save({ ...proposal('person'), sessionId: origin.id, tasks: [
+                ...proposal('person').tasks, { id: 'person-docs', title: 'Document' },
+            ] });
+            if (saved.status !== 'plan_applied' || !saved.jobTaskId) throw new Error(JSON.stringify(saved));
+            const address = { ownerAccountId: owner.id, taskId: saved.jobTaskId };
+            const read = async (viewer: typeof author, target = address) => {
+                const task = InternalTaskReadOutputSchema.parse(await viewer.run('tasks.internal.read', target));
+                if (task.status !== 'applied') throw new Error(JSON.stringify(task));
+                return task.todo;
+            };
+            expect(await author.run('tasks.internal.edit', { ...address, expectedVersion: (await read(author)).version,
+                expectedLeadSessionId: origin.id, fields: { assignee: { kind: 'session', sessionId: oldLead.id } } })).toMatchObject({ status: 'applied' });
+            const exact = await read(author);
+            const list = await author.run('tasks.internal.list', {});
+            const jobInList = list.status === 'ok' ? list.todos.find(task => task.id === address.taskId) : undefined;
+            expect.soft(jobInList).toBeDefined();
+            for (const task of [exact, jobInList]) {
+                if (!task) continue;
+                expect.soft(task.hadEarlierWorker).toBeUndefined();
+                expect.soft(selectTodoStatusSessionsV1(undefined, () => [origin.id], hasTodoEarlierWorkV1(task), task.savedLeadSessionId))
+                    .toEqual([oldLead.id]);
+            }
+            const scope = { serverId: 'home', accountId: owner.id };
+            expect(await author.run('tasks.internal.share', { ...address, scope,
+                principal: { kind: 'account', accountId: editor.id }, accessLevel: 'edit' })).toMatchObject({ status: 'applied' });
+            let loseEdit = false;
+            let shareFailure: string | undefined;
+            let failRead = false;
+            let failReadAfterSharing = false;
+            const execute: PersonTaskActions = async (action, input) => {
+                if (action === 'tasks.internal.read' && failRead) throw new Error('read connection lost');
+                if (action === 'tasks.internal.share' && (input as { taskId: string }).taskId === shareFailure) {
+                    return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
+                }
+                const result = await author.run(action, input);
+                if (action === 'tasks.internal.share' && failReadAfterSharing) failRead = true;
+                if (action === 'tasks.internal.edit' && loseEdit) {
+                    loseEdit = false;
+                    expect(result.status).toBe('applied');
+                    failRead = true;
+                    throw new Error('acknowledgement lost after the Home saved it');
+                }
+                return { ok: true, result };
+            };
+            const offer = (shown: Awaited<ReturnType<typeof read>>, change: { ask: string } | 'take_back') =>
+                changePersonTaskOffer({ execute, address, shown, lead: oldLead.id, scope, change });
+            const shown = await read(author);
+            failRead = true;
+            expect(await offer(shown, { ask: sam.id })).toEqual({ kind: 'readFailed' });
+            failRead = false;
+            shareFailure = address.taskId;
+            expect.soft(await offer(shown, { ask: sam.id })).toMatchObject({ kind: 'shareFailed', pieces: 0, job: true });
+            for (const { taskId } of saved.tasks) {
+                expect.soft(await recipient.run('tasks.internal.read', { ...address, taskId })).toMatchObject({ status: 'refused' });
+            }
+            shareFailure = saved.tasks[0]!.taskId;
+            expect(await offer(shown, { ask: sam.id })).toMatchObject({ kind: 'shareFailed', pieces: 1, job: false,
+                shared: { accountId: sam.id, access: { addresses: [], canStillOpen: false } } });
+            expect((await read(author)).ask).toBeUndefined();
+            shareFailure = undefined;
+            failReadAfterSharing = true;
+            const sharedAddresses = [address, ...saved.tasks.map(({ taskId }) => ({ ...address, taskId }))];
+            expect(await offer(shown, { ask: sam.id })).toMatchObject({ kind: 'readFailed',
+                shared: { accountId: sam.id, access: { addresses: [address], canStillOpen: true } } });
+            failReadAfterSharing = false;
+            failRead = false;
+            expect(await endPersonTaskOfferAccess({ execute, address, scope, accountId: sam.id, accessBefore: 'none' }))
+                .toMatchObject({ kind: 'ended' });
+            expect(await author.run('tasks.internal.share', { ...address, scope,
+                principal: { kind: 'account', accountId: sam.id }, accessLevel: 'view' })).toMatchObject({ status: 'applied' });
+            loseEdit = true;
+            expect(await offer(shown, { ask: sam.id })).toMatchObject({ kind: 'refused', reason: 'outcome_unknown',
+                task: null,
+                shared: { accountId: sam.id, access: { addresses: [address] } } });
+            failRead = false;
+            expect((await read(author)).ask).toMatchObject({ to: sam.id, by: owner.id });
+            expect(await offer(await read(author), { ask: sam.id })).toMatchObject({ kind: 'applied',
+                shared: { accountId: sam.id, access: { addresses: expect.arrayContaining(sharedAddresses) } } });
+            expect((await read(author)).ask).toHaveProperty('accessBefore', 'view');
+            expect((await read(recipient)).ask).toMatchObject({ by: owner.id, to: sam.id });
+            expect((await read(recipient)).ask).not.toHaveProperty('accessBefore');
+            expect((await read(device(baseUrl, editor))).ask).not.toHaveProperty('accessBefore');
+            expect(await offer(shown, { ask: editor.id })).toMatchObject({ kind: 'changed', task: { ask: { to: sam.id } } });
+            const change = async (viewer: typeof author, ask: unknown) =>
+                viewer.run('tasks.internal.edit', { ...address, expectedVersion: (await read(viewer)).version, ask });
+            const choose = async (account: typeof sam, sessionId: string) => {
+                const caller = device(baseUrl, account);
+                const executor = createActionExecutor({
+                    internalTaskAction: request => caller.run(request.actionId, request.input),
+                    sessionStatusGet: async ({ sessionId }) => {
+                        const reply = await caller.send('GET', `/v2/sessions/${sessionId}?accessProjectionVersion=1`);
+                        return reply.status === 200 ? reply.body : { ok: false, code: 'session_access_denied' };
+                    },
+                });
+                return executor.execute('tasks.internal.edit', { ...address, expectedVersion: (await read(caller)).version,
+                    expectedLeadSessionId: null, fields: { assignee: { kind: 'session', sessionId } } },
+                { surface: 'ui', authority: 'present_user', serverId: 'home', expectedAccountId: account.id, actionCaller: { kind: 'host' } });
+            };
+            const trySelfAssignedLead = async (after: string) => {
+                expect(await change(recipient, { ask: sam.id })).toMatchObject({ status: 'applied' });
+                expect(await change(recipient, 'take')).toMatchObject({ status: 'applied' });
+                expect.soft((await read(recipient)).canChooseSavedLead, after).toBeUndefined();
+                expect.soft(await choose(sam, newLead.id), after).toMatchObject(refused);
+                // Restore the legitimate lead and responsibility before the next offer, even on RED.
+                const current = await read(author);
+                if (current.savedLeadSessionId !== oldLead.id) {
+                    expect(await author.run('tasks.internal.edit', { ...address, expectedVersion: current.version,
+                        expectedLeadSessionId: current.savedLeadSessionId, fields: { assignee: { kind: 'session', sessionId: oldLead.id } } }))
+                        .toMatchObject({ status: 'applied' });
+                }
+                expect(await author.run('tasks.internal.edit', { ...address, expectedVersion: (await read(author)).version,
+                    fields: { owner: owner.id } })).toMatchObject({ status: 'applied' });
+            };
+            const refused = { ok: true, result: { status: 'refused', reason: 'task_not_found' } };
+            expect(await choose(editor, editorChat.id), 'somebody who only can edit the Task').toMatchObject(refused);
+            expect(await choose(sam, newLead.id), 'asked but has not accepted').toMatchObject(refused);
+            expect(await offer(await read(author), 'take_back')).toMatchObject({ kind: 'applied' });
+            expect(await readPersonOfferAccess(execute, address, sam.id)).toMatchObject({ canOpen: true });
+            expect(await readPersonOfferAccess(execute, address, editor.id)).toMatchObject({ canOpen: true });
+            expect(await recipient.run('tasks.internal.read', address)).toMatchObject({ status: 'applied' });
+            expect(await offer(await read(author), { ask: sam.id })).toMatchObject({ kind: 'applied' });
+            expect(await change(recipient, 'not_now')).toMatchObject({ status: 'applied' });
+            expect(await readPersonOfferAccess(execute, address, sam.id)).toMatchObject({ canOpen: true });
+            expect(await choose(sam, newLead.id), 'said Not Now').toMatchObject(refused);
+            expect(await read(device(baseUrl, owner))).toMatchObject({ ask: { answer: 'not_now' }, savedLeadSessionId: oldLead.id });
+            await trySelfAssignedLead('self-asked after Not now');
+            expect(await offer(await read(author), { ask: sam.id })).toMatchObject({ kind: 'applied' });
+            expect(await change(recipient, 'take')).toMatchObject({ status: 'applied', todo: { owner: sam.id } });
+            expect(await read(recipient)).toMatchObject({ canChooseSavedLead: true });
+            expect(await author.run('tasks.internal.edit', { ...address, expectedVersion: (await read(author)).version,
+                fields: { owner: null } })).toMatchObject({ status: 'applied' });
+            expect(await choose(sam, newLead.id), 'the accepted person after being taken off').toMatchObject(refused);
+            await trySelfAssignedLead('self-asked after being taken off');
+            expect(await offer(await read(author), { ask: sam.id })).toMatchObject({ kind: 'applied' });
+            expect(await change(recipient, 'take')).toMatchObject({ status: 'applied', todo: { owner: sam.id } });
+            expect(await choose(sam, oldLead.id), 'chooses a Session that belongs to someone else')
+                .toMatchObject({ ok: false, errorCode: 'session_access_denied' });
+            expect(await choose(sam, newLead.id)).toMatchObject({ ok: true, result: { status: 'applied' } });
+            expect(await read(device(baseUrl, owner))).toMatchObject({ owner: sam.id, savedLeadSessionId: newLead.id });
+            expect(await read(device(baseUrl, sam))).toMatchObject({ owner: sam.id, ask: { answer: 'taken' }, assignee: { sessionId: newLead.id } });
+            for (const { taskId } of saved.tasks) {
+                const piece = await read(device(baseUrl, sam), { ...address, taskId });
+                expect(piece).toMatchObject({ access: 'edit', parentId: address.taskId });
+                expect(piece.ask).toBeUndefined();
+            }
+            expect(await author.run('tasks.internal.edit', { ...address, fields: { workSpendingLimit: {
+                amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause',
+            } } })).toMatchObject({ status: 'applied' });
+            const checks: Parameters<TodoWorkSpendingPortV1['check']>[0][] = [];
+            await author.run('tasks.internal.list', { ready: true }, { sessionId: oldLead.id }, {
+                async check(check) {
+                    checks.push(check);
+                    return { status: 'reached', response: 'pause', amount: 12, bound: 'exact' };
+                },
+                async notice() {},
+            });
+            expect(checks).toMatchObject([{
+                leadSessionIds: [origin.id],
+                workerSessionDigests: expect.arrayContaining([digestTodoWorkerSessionIdV1(oldLead.id)]),
+            }]);
+            expect(checks[0]?.members.map(member => member.sessionId)).not.toContain(newLead.id);
+            expect(checks[0]?.members.map(member => member.sessionId)).not.toContain(helper.id);
+            const allow = (viewer: typeof author) => viewer.run('tasks.internal.edit', { ...address, fields: { hold: null } });
+            const held = await read(author);
+            expect(held.hold?.at).toBe(held.workSpendingLimitReachedAt);
+            expect(held.workSpendingLimitReachedAt).toEqual(expect.any(Number));
+            expect.soft(await allow(recipient), 'recipient cannot release the owner’s spending hold')
+                .toMatchObject({ status: 'refused', reason: 'task_not_found' });
+            expect(await allow(author)).toMatchObject({ status: 'applied' });
+            expect(await author.run('tasks.internal.edit', { ...address, fields: { hold: {} } })).toMatchObject({ status: 'applied' });
+            expect(await allow(recipient)).toMatchObject({ status: 'applied' });
+
+            const stuckPiece = saved.tasks[0]!.taskId;
+            const principal = { kind: 'account', accountId: sam.id } as const;
+            const remove = () => author.run('tasks.internal.unshare', { ...address, scope, principal });
+            author.state.failUnshareFor = stuckPiece;
+            expect.soft(await remove(), 'one piece still open after a failed removal')
+                .toMatchObject({ status: 'access', pieceRemoval: { remaining: 1, unchecked: 0 } });
+            expect.soft(await recipient.run('tasks.internal.read', address), 'job access is already gone').toMatchObject({ status: 'refused' });
+            expect.soft(await read(recipient, { ...address, taskId: stuckPiece })).toMatchObject({ access: 'edit' });
+            expect.soft(await recipient.run('tasks.internal.read', { ...address, taskId: saved.tasks[1]!.taskId }))
+                .toMatchObject({ status: 'refused' });
+            const pieces = await readTaskJobPieces(execute, address, true);
+            expect.soft(await readTaskJobPersonAccess(execute, address, sam.id, pieces)).toMatchObject({
+                addresses: [{ ...address, taskId: stuckPiece }], canStillOpen: true,
+            });
+            author.state.failUnshareFor = undefined;
+            expect(await remove()).toMatchObject({ status: 'access' });
+            for (const target of [address, ...saved.tasks.map(({ taskId }) => ({ ...address, taskId }))]) {
+                expect.soft(await recipient.run('tasks.internal.read', target), target.taskId).toMatchObject({ status: 'refused' });
+            }
+            expect((await helperAccess()).status).toBe(initialHelperAccess);
+            expect((await machineAccess()).status).toBe(initialMachineAccess);
+        }, { authentication: 'real' });
+    });
+
+    it('removes job access despite damaged Tasks and reports pieces an admin cannot remove', async () => {
+        const [owner, sam, admin] = await Promise.all([signedInAccount('plain'), signedInAccount('plain'), signedInAccount('plain')]);
+        await makeShareEligibleForTest(owner.id, [sam.id, admin.id]);
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const author = device(baseUrl, owner);
+            const recipient = device(baseUrl, sam);
+            const administrator = device(baseUrl, admin);
+            const saved = await author.save(proposal('remove-person'));
+            if (saved.status !== 'plan_applied' || !saved.jobTaskId) throw new Error(JSON.stringify(saved));
+            const address = { ownerAccountId: owner.id, taskId: saved.jobTaskId };
+            const piece = { ...address, taskId: saved.tasks[0]!.taskId };
+            const principal = { kind: 'account', accountId: sam.id } as const;
+            const adminPrincipal = { kind: 'account', accountId: admin.id } as const;
+            const share = (target: typeof address, who: typeof principal, accessLevel: 'edit' | 'admin') =>
+                author.run('tasks.internal.share', { ...target, scope: { serverId: 'home', accountId: owner.id }, principal: who, accessLevel });
+            for (const target of [address, piece]) {
+                expect(await share(target, principal, 'edit')).toMatchObject({ status: 'applied' });
+                expect(await share(target, adminPrincipal, target === address ? 'admin' : 'edit')).toMatchObject({ status: 'applied' });
+                expect(await recipient.run('tasks.internal.read', target)).toMatchObject({ status: 'applied' });
+            }
+            expect.soft(await administrator.run('tasks.internal.unshare', { ...address, principal,
+                scope: { serverId: 'home', accountId: admin.id } })).toMatchObject({ status: 'access', pieceRemoval: { remaining: 1, unchecked: 0 } });
+            expect(await recipient.run('tasks.internal.read', address)).toMatchObject({ status: 'refused' });
+            expect(await recipient.run('tasks.internal.read', piece)).toMatchObject({ status: 'applied' });
+
+            expect(await share(address, principal, 'edit')).toMatchObject({ status: 'applied' });
+            const damaged = await author.run('tasks.internal.create', { fields: { title: 'Unrelated damaged Task' } });
+            if (damaged.status !== 'applied' || !('todo' in damaged)) throw new Error(JSON.stringify(damaged));
+            const damage = (taskId: string) => db.userKVStore.update({
+                where: { accountId_key: { accountId: owner.id, key: `todo.${taskId}` } },
+                data: { value: Buffer.from(JSON.stringify({ t: 'plain', v: { malformed: true } })) },
+            });
+            await damage(damaged.todo.id);
+            const remove = () => author.run('tasks.internal.unshare', { ...address, principal,
+                scope: { serverId: 'home', accountId: owner.id } });
+            expect.soft(await remove()).toMatchObject({ status: 'access', pieceRemoval: { unchecked: 1 } });
+            expect.soft(await recipient.run('tasks.internal.grants', address)).toMatchObject({ status: 'refused' });
+            expect.soft(await recipient.run('tasks.internal.read', piece)).toMatchObject({ status: 'refused' });
+
+            expect(await share(address, principal, 'edit')).toMatchObject({ status: 'applied' });
+            expect(await share(piece, principal, 'edit')).toMatchObject({ status: 'applied' });
+            await damage(address.taskId);
+            expect.soft(await remove()).toMatchObject({ status: 'access' });
+            expect.soft(await recipient.run('tasks.internal.grants', address)).toMatchObject({ status: 'refused' });
+            expect.soft(await recipient.run('tasks.internal.read', piece)).toMatchObject({ status: 'refused' });
+        }, { authentication: 'real' });
+    });
 
     it('leaves two deleted helpers deleted when their stale offer includes a new helper', async () => {
         const owner = await signedInAccount('plain');

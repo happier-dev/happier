@@ -12,7 +12,13 @@ import { SessionUsageLimitRecoveryCard } from '@/components/sessions/usageLimitR
 import { WorkSpendingLimit } from '@/components/sessions/stayInCharge/WorkSpendingLimit';
 import { firstWorkSpendingLimit } from '@/components/sessions/stayInCharge/spendingLimitTerms';
 import { WorkUsed } from '@/components/sessions/stayInCharge/SessionWorkUsed';
-import { HandOverBoard, type HandOverGood } from '@/components/sessions/stayInCharge/HandOverBoard';
+import { HandOverBoard, HandOverWay, type HandOverGood } from '@/components/sessions/stayInCharge/HandOverBoard';
+import { describeRefusedJobs } from '@/components/sessions/stayInCharge/handOverSavedJobs';
+import { HandOverForm } from '@/components/sessions/stayInCharge/HandOverPage';
+import { readHandOverFacts } from '@/components/sessions/stayInCharge/handOverFacts';
+import { Avatar } from '@/components/ui/avatar/Avatar';
+import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { WorkPieceMarks } from '@/components/sessions/work/WorkPieceRow';
 import { WorkItemRow } from '@/components/sessions/work/WorkItemRow';
 import type { WorkItem } from '@/components/sessions/work/workProjection';
 import type { WorkWentOnRow } from '@/components/sessions/stayInCharge/WorkWentOn';
@@ -23,6 +29,7 @@ import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeaderSlot';
 import { SessionCockpitFullscreenSurface } from '@/components/workspaceCockpit/session/SessionCockpitFullscreenSurface';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { FIXTURE_NOW, FIXTURE_RESET_AT, stayInChargeWorkSources } from './stayInChargeFixture';
 
@@ -39,9 +46,10 @@ const wentOn: readonly WorkWentOnRow[] = [
 ];
 
 const helpers = ['Page', 'Checkout', 'Email', 'Codes', 'Tests'].map(title => ({ key: title, title, stays: title === 'Tests' }));
+const backPieces = Array.from({ length: 22 }, (_, index) => ({ key: String(index), group: 'done' })) as unknown as React.ComponentProps<typeof WorkPieceMarks>['pieces'];
 const goods = (state: HandOverGood['state']): readonly HandOverGood[] => [
     { key: 'goal', icon: 'target', title: t('stayInCharge.goalGood'), line: 'Gift cards are live on Friday at 9:00', state },
-    { key: 'back', icon: 'tray', title: t('stayInCharge.cameBack', { count: 18 }), state },
+    { key: 'back', icon: 'tray', title: t('stayInCharge.cameBack', { count: 22 }), picture: <WorkPieceMarks workerKey="back" pieces={backPieces} size={12} />, state },
     { key: 'todo', icon: 'circle', title: t('stayInCharge.stillToDo', { count: 4 }), line: 'New work in Email stays paused', state },
     { key: 'question', icon: 'circle', attention: true, title: t('stayInCharge.openQuestions', { count: 1 }), line: 'What happens with the rest on a card?', state },
     { key: 'helpers', icon: 'users', title: t('stayInCharge.helpersGood', { count: 5 }), helpers, state },
@@ -86,6 +94,36 @@ function SpendScene({ reached = false, paused = false, undecided = false }: Read
         limit={<WorkSpendingLimit limit={limit} first={first} used={7_062_000} undecided={undecided} reached={reached} paused={paused && !allowed} onChange={setLimit} onAllow={() => setAllowed(true)} />} />;
 }
 
+type AskedPerson = React.ComponentProps<typeof HandOverForm>['person'];
+const nobodyAsked: AskedPerson = { answer: null, busy: false, refusal: null, refusalOf: 'question', note: null, person: null, gaveBack: null, ready: true,
+    newLead: null, askedBefore: false, otherAsk: null, current: null, jobTitle: 'Gift cards', readFailed: false, retryRead: noop, shareFailures: null, canStillOpen: undefined, canRetry: false, accessKept: [], othersWhoEdit: [], endAccess: noop, openSharing: noop,
+    choose: async () => false, clear: noop, ask: async () => undefined, postAgain: noop, takeBack: async () => undefined };
+const askedMoments: Readonly<Record<string, Partial<AskedPerson>>> = {
+    chosen: { canStillOpen: false, current: { workSpendingLimit: {} } as unknown as AskedPerson['current'] }, asked: { answer: 'asked', note: { state: 'over', text: 'Gift cards are almost done.', localId: 'specimen' } }, resumed: { answer: 'asked', canRetry: true, canStillOpen: true }, taken: { answer: 'taken' },
+    led: { answer: 'taken', newLead: { name: 'Sam', sessionId: 'sams', key: 'specimen' } },
+    back: { answer: 'gaveBack', askedBefore: true, canStillOpen: true, gaveBack: { name: 'Sam', line: 'Not this week, sorry.', endsAccess: true } },
+    kept: { askedBefore: true, canStillOpen: true, accessKept: [{ accountId: 'sam', name: 'Sam', accessBefore: 'none' }] },
+    twokept: { askedBefore: true, canStillOpen: true, accessKept: [{ accountId: 'sam', name: 'Sam', accessBefore: 'none' }, { accountId: 'eve', name: 'Eve', accessBefore: 'view' }] },
+    passedon: { canStillOpen: false, othersWhoEdit: ['Eve'] }, passedons: { canStillOpen: false, othersWhoEdit: ['Eve', 'Bob', 'Ann', 'Tom'] },
+    refused: { refusal: t('shareSheet.tasks.errors.ownerOnly') },
+    unshared: { refusal: '-', shareFailures: { pieces: 3, job: false }, canStillOpen: true },
+    unread: { person: null, refusal: '-', readFailed: true },
+};
+
+const specimenJob = (title: string) => ({ ownerAccountId: 'me', taskId: title, title, expectedVersion: 1 });
+
+/** One moment of asking a person, on the page itself. */
+function PersonScene({ moment }: Readonly<{ moment: string }>) {
+    const lifetime = useActiveServerAccountScopeLifetime();
+    const phone = useDeviceType() === 'phone';
+    if (!lifetime) return null;
+    const saved = moment !== 'unsaved';
+    const person: AskedPerson = { ...nobodyAsked, ...(saved ? { person: { accountId: 'sam', name: 'Sam', chosen: ['chosen', 'passedon', 'passedons', 'refused', 'unshared', 'jobs'].includes(moment), mark: <Avatar id="sam" size={24} /> } } : {}), ...askedMoments[moment] };
+    return <View style={[styles.pageScene, phone ? styles.pageScenePhone : null]}><HandOverForm sessionId="lead" title="Gift cards" agentId="claude" agent="Claude" lifetime={lifetime} accountId="me" below={null} phone={phone}
+        facts={{ ...readHandOverFacts({ projection: limitedWork.projection, metadata: null, question: null }), goal: 'Gift cards are live on Friday at 9:00', back: backPieces }}
+        savedJobs={saved ? [specimenJob('Gift cards')] : []} jobChoices={moment === 'jobs' ? <View>{['Gift cards', 'Memberships'].map(name => <HandOverWay key={name} testID="specimen-job" icon="list-checks" title={name} selected={name === 'Gift cards'} onPress={noop} />)}</View> : null} moveJobs={async () => []} onNothingMoved={noop} person={person} saveAsTasks={noop} saved={null} onBegin={noop} /></View>;
+}
+
 /** The page as a phone's Session screen shows it: its name and the way back to Work above it. */
 function UsedOnPhone() {
     usePaneHeaderSlotContent(React.useMemo(() => ({ subpage: { title: t('stayInCharge.usedTitle'), onBack: noop, closes: true } }), []));
@@ -110,7 +148,7 @@ export function StayInChargeSpecimen({ only }: Readonly<{ only: string | null }>
             </View>)}</SessionWorkSourcesProvider> : null}
             {shows('agents') ? <View style={styles.scene}>
                 <AgentInputChipPickerSurface testID="specimen-agents" title="" showCloseButton={false} options={agentOptions} selectedOptionId="Claude"
-                    onSelect={noop} onRequestClose={noop} detailContentOwnsScroll maxHeight={440} footer={<AgentPickerHelpersNote count={5} />} />
+                    onSelect={noop} onRequestClose={noop} detailContentOwnsScroll maxHeight={440} footer={<AgentPickerHelpersNote count={5} onHandOver={noop} />} />
             </View> : null}
             {shows('ways') ? [FIXTURE_RESET_AT, null].map(resetAtMs => <View key={String(resetAtMs)} style={styles.scene}>
                 <UsageLimitWays projection={limitedWork.projection} leadAgentId="claude" nowMs={FIXTURE_NOW} resetAtMs={resetAtMs}
@@ -130,6 +168,14 @@ export function StayInChargeSpecimen({ only }: Readonly<{ only: string | null }>
             {shows('phone') ? <View style={styles.phone}><SessionCockpitFullscreenSurface screenTestID="stay-in-charge-phone" safeAreaPadding={false}
                 header={{ slotKey: 'work', title: t('sessionWork.title') }}><UsedOnPhone /></SessionCockpitFullscreenSurface></View> : null}
             {shows('pause') ? <View style={styles.scene}>{pausing.map(item => <WorkItemRow key={item.key} item={item} onOpen={noop} />)}</View> : null}
+            {only?.startsWith('person-') ? <PersonScene key={only} moment={only.slice('person-'.length)} /> : null}
+            {shows('jobs-refused') ? <View style={styles.scene}>
+                <HandOverBoard from={{ title: 'Claude', line: t('stayInCharge.leadsUntilNow'), mark: <AgentIcon agentId="claude" size={24} /> }}
+                    to={{ title: 'The new checkout', line: 'Codex', mark: <AgentIcon agentId="codex" size={24} /> }}
+                    goods={[...goods('here').filter(good => good.key !== 'question'), ...describeRefusedJobs({ moving: false, onTryAgain: noop, outcomes: [
+                        { job: specimenJob('Gift cards'), error: null }, { job: specimenJob('Postage'), error: t('session.planOutput.saveConflict') }] })]}
+                    notes={[{ key: 'stays', text: t('stayInCharge.oldChatStays', { agent: 'Claude', summary: t('stayInCharge.summaryWord') }) }]} />
+            </View> : null}
             {shows('hand') ? ['here', 'over'].map(state => <View key={state} style={styles.scene}>
                 <HandOverBoard goods={state === 'here' ? goods('here') : partly} onToggleHelper={noop}
                     from={{ title: 'Claude', line: state === 'here' ? t('stayInCharge.leadsUntilNow') : t('stayInCharge.ledUntil', { time: '15:34' }), mark: <AgentIcon agentId="claude" size={26} />, past: state === 'over' }}
@@ -149,5 +195,7 @@ const styles = StyleSheet.create(theme => ({
     content: { paddingVertical: theme.space.s20, alignItems: 'center', gap: theme.space.s32 },
     phone: { width: 390, height: 760 },
     phonePage: { paddingHorizontal: 20 },
+    pageScene: { width: '100%', height: 780 },
+    pageScenePhone: { height: 740 },
     scene: { width: '100%', maxWidth: 740, paddingHorizontal: theme.space.s8 },
 }));

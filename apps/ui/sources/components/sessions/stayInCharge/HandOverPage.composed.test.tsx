@@ -9,14 +9,20 @@ import type { SessionSelectionPageReader } from '@/components/sessions/selection
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createAnsweredMachineFixture, createOwnMachineReadResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createCompactSessionListRowFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { WorkPiece } from '@/components/sessions/work/workPieces';
 import { stayInChargeWorkSources } from '@/components/dev/stayInCharge/stayInChargeFixture';
+import { changeTodoAskV1, TodoAskChangeV1Schema, type TodoItemV1, updateTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { InternalTaskListOutputSchema, TaskResourceMutateRequestV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { Modal } from '@/modal';
 import { RawRecordSchema } from '@happier-dev/session-core/raw';
 import { TranscriptEventRow } from '@/components/sessions/transcript/events/TranscriptEventRow';
@@ -26,20 +32,45 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
 
 installDisconnectedServerSocketBoundary();
+// The person picker is the App's own; here it answers with whom somebody picked.
+const pickPerson = vi.hoisted(() => vi.fn());
+// The Discussion request boundary captures the exact Task, text and id delivered by the page.
+const postedNote = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ kind: 'succeeded' as const })));
+vi.mock('@/sync/api/discussions/discussionActions', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/sync/api/discussions/discussionActions')>();
+    return { ...actual, createDiscussionClient: (options: Parameters<typeof actual.createDiscussionClient>[0]) => ({
+        ...actual.createDiscussionClient(options), post: postedNote,
+    }) };
+});
+vi.mock('@/components/sessions/authoring/presentTaskParticipantSelection', () => ({ presentTaskParticipantSelection: pickPerson }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 import { SessionWorkSourcesProvider, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 
 // The saved job's own call, which leaves for the Home; everything else keeps its real way.
 const editJob = vi.hoisted(() => vi.fn());
+let homeTask: ((action: string, input: unknown) => Promise<unknown>) | null = null;
+const editOutcomes: unknown[] = [];
+let useRealTaskEdits = false;
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
     const actual = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
     return { ...actual, createFrontDoorActionExecute: (): ReturnType<typeof actual.createFrontDoorActionExecute> => {
         const execute = actual.createFrontDoorActionExecute();
-        return Object.assign(((action, ...rest) => action === 'tasks.internal.edit' ? editJob(...rest) : execute(action, ...rest)) as typeof execute, { confirmed: execute.confirmed });
+        return Object.assign((async (action, ...rest) => {
+            if (action === 'tasks.internal.edit') {
+                if (!useRealTaskEdits) return editJob(...rest);
+                const outcome = await execute(action, ...rest);
+                editOutcomes.push(outcome);
+                return outcome;
+            }
+            return homeTask && action.startsWith('tasks.internal.') ? homeTask(action, rest[0]) : execute(action, ...rest);
+        }) as typeof execute, { confirmed: execute.confirmed });
     } };
 });
 
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+
+import type { HandOverGood } from './HandOverBoard';
 import { HandOverPage } from './HandOverPage';
 
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
@@ -52,6 +83,8 @@ let lostAnswers = 0;
 /** What the old chat keeps, by the row's own id. */
 const written: { url: string; localId: string; content: { v: unknown } }[] = [];
 let refusals = 0;
+const taskRows = new Map<string, ReturnType<typeof TaskResourceV1Schema.parse>>();
+const taskDetailReads: string[] = [];
 const base = stayInChargeWorkSources({ limited: false });
 let work: SessionWorkSources = base;
 /** What the page is given after `work` changed. */
@@ -61,14 +94,21 @@ function Work({ children }: { children: React.ReactNode }) {
     showWork = again;
     return <SessionWorkSourcesProvider value={work}>{children}</SessionWorkSourcesProvider>;
 }
+/** The computers of this Home. */
+let computers: ReturnType<typeof createPlainMachineRowFixture>[] = [];
 /** A step of a Workflow among the person's own chats. */
 let step = false;
 const workOf = (facts: Partial<SessionWorkSources['projection']>): SessionWorkSources => ({ ...base, projection: { ...base.projection,
     sessions: base.projection.sessions.filter(({ open }) => open.kind === 'session' && ['page', 'tests'].includes(open.sessionId)), ...facts } });
-const jobRef = { kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId: 'home', id: 'job' } } as const;
-const withSavedJob = (sources: SessionWorkSources): SessionWorkSources => ({ ...sources, taskItems: { sessionId: 'lead', scope: { serverId: 'home', accountId: 'account_a' },
-    items: { linkedRefs: [jobRef], items: new Map([[buildWorkBoardItemKeyV1(jobRef), { title: 'Gift cards', task: { address: { ownerAccountId: 'account_a', taskId: 'job' },
-        savedTaskHandover: { leadSessionId: 'lead', expectedVersion: 4 } } }]]) } } as unknown as SessionWorkSources['taskItems'] });
+const withSavedJob = (sources: SessionWorkSources, jobs = [{ id: 'job', title: 'Gift cards' }]): SessionWorkSources => {
+    const linkedRefs = jobs.map(({ id }) => ({ kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId: 'home', id } }) as const);
+    const items = new Map(linkedRefs.map((ref, index) => [buildWorkBoardItemKeyV1(ref), {
+        title: jobs[index]!.title, task: { address: { ownerAccountId: 'account_a', taskId: ref.qualifiedId.id },
+            savedTaskHandover: { leadSessionId: 'lead', expectedVersion: 4 } },
+    }]));
+    return { ...sources, taskItems: { sessionId: 'lead', scope: { serverId: 'home', accountId: 'account_a' },
+        items: { linkedRefs, items } } as unknown as SessionWorkSources['taskItems'] };
+};
 const piece = (key: string, title: string, group: WorkPiece['group']): WorkPiece => ({ kind: 'piece', key, title, group,
     ref: { taskId: key } as unknown as WorkPiece['ref'], workerKeys: [], phase: null, picture: null });
 
@@ -81,12 +121,35 @@ beforeEach(async () => {
     lostAnswers = 0;
     written.length = 0;
     refusals = 0;
+    useRealTaskEdits = false;
+    taskRows.clear();
+    taskDetailReads.length = 0;
+    editOutcomes.length = 0;
     step = false;
+    computers = [];
     work = workOf({});
+    homeTask = null;
+    pickPerson.mockReset();
+    postedNote.mockClear();
     editJob.mockReset().mockResolvedValue({ ok: true, result: { status: 'applied' } });
     vi.mocked(Modal.show).mockClear();
     const request = createSessionReadBatchFetchBoundary(async (url, init) => {
         const { pathname: path, searchParams } = new URL(String(url));
+        if (path === '/v1/tasks') return Response.json({ tasks: [...taskRows.values()] });
+        if (path === '/v1/kv/bulk') return Response.json({ values: [] });
+        const taskId = /^\/v1\/tasks\/account_a\/([^/]+)$/.exec(path)?.[1];
+        const task = taskId && taskRows.get(taskId);
+        if (task) {
+            if (init?.method !== 'PUT') {
+                taskDetailReads.push(task.taskId);
+                return Response.json(task);
+            }
+            const edit = TaskResourceMutateRequestV1Schema.parse(JSON.parse(String(init.body)));
+            if (edit.expectedVersion !== task.version) return Response.json({ error: 'task_version_conflict' }, { status: 409 });
+            const updated = TaskResourceV1Schema.parse({ ...task, content: edit.content, version: task.version + 1 });
+            taskRows.set(task.taskId, updated);
+            return Response.json(updated);
+        }
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
         if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path === '/v1/features' || path === '/v1/features/authenticated') {
@@ -95,6 +158,9 @@ beforeEach(async () => {
             return Response.json(features);
         }
         if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+        if (path === '/v1/user/profiles') return Response.json({ nextCursor: null, users: ['Sam', 'Bob', 'Ann'].map(firstName => ({ id: firstName.toLowerCase(), firstName, lastName: null, username: firstName.toLowerCase(), avatar: null, bio: null, status: 'friend', publicKey: null })) });
+        const machines = computers.length > 0 ? createOwnMachineReadResponseFixture(computers, String(url), init) : null;
+        if (machines) return machines;
         if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: 'account_a' });
         const helper = /^\/v1\/sessions\/(page|tests)\/manager$/.exec(path)?.[1];
         if (helper) {
@@ -123,8 +189,9 @@ beforeEach(async () => {
             const second = searchParams.get('cursor') === 'page-2';
             return Response.json({ nextCursor: second ? null : 'page-2', hasNext: !second,
                 sessions: (second ? [...(step ? ['step'] : []), 'next-lead'] : ['lead', 'page', 'tests']).map(id => ({
-                    ...createCompactSessionListRowFixture(createPlainSessionByIdResponseFixture(createSessionFixture({ id })).session), ...(id === 'step' ? { origin: { kind: 'run_step', runId: 'run' } } : {}) })) });
+                    ...createCompactSessionListRowFixture(createPlainSessionByIdResponseFixture(getStorage().getState().sessions[id] ?? createSessionFixture({ id })).session), ...(id === 'step' ? { origin: { kind: 'run_step', runId: 'run' } } : {}) })) });
         }
+        if (path === '/v1/sessions/next-lead/turns') return Response.json({ v: 1, sessionId: 'next-lead', updatedAt: 1, turns: [] });
         const stored = path.startsWith('/v2/sessions/') ? getStorage().getState().sessions[path.split('/').at(-1)!] : undefined;
         return Response.json(stored ? createPlainSessionByIdResponseFixture(stored) : {});
     });
@@ -138,13 +205,14 @@ beforeEach(async () => {
 });
 afterEach(async () => { standardCleanup(); await account?.dispose(); retireActiveServerAccountScopeLifetime(); getStorage().setState(previous, true); });
 
-async function handOver(before?: (screen: Awaited<ReturnType<typeof renderScreen>>) => Promise<void>, offered = ['next-lead']) {
+async function handOver(before?: (screen: Awaited<ReturnType<typeof renderScreen>>) => Promise<void>, offered = ['next-lead'], earlier?: (screen: Awaited<ReturnType<typeof renderScreen>>) => Promise<void>) {
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Expected the Account of this chat');
     const screen = await renderScreen(<HandOverPage sessionId="lead" lifetime={lifetime} scopeId={null} />, {
         wrapper: ({ children }) => <InjectedAuthProvider credentials={null}>
             <Work>{children}</Work></InjectedAuthProvider>,
     });
+    await earlier?.(screen);
     // The cards are placed once the page knows its width.
     await act(async () => { screen.findByTestId('hand-over')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 704, height: 600 } } }); });
     await screen.pressByTestIdAsync('hand-over-choose');
@@ -191,6 +259,14 @@ it('keeps the name of the note when the person tries again', async () => {
     expect(new Set(told.map(note => note.localId)).size).toBe(1);
 });
 
+it('calls the chat that hands over by the name a person writes to', async () => {
+    const { sessions } = getStorage().getState();
+    getStorage().setState({ sessions: { ...sessions, lead: { ...sessions.lead!, metadata: { ...sessions.lead!.metadata!, acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'muse', title: 'Muse Spark' } } } } });
+    const screen = await handOver();
+    expect(screen.getTextContent()).toContain('Muse Spark');
+    await vi.waitFor(() => expect(told).toHaveLength(1), SLOW);
+});
+
 it('tells the new lead the summary as the person left it, and draws only what there is', async () => {
     work = workOf({ pieces: [piece('front', 'Front page', 'done'), piece('mail', 'The mail', 'working')] });
     const screen = await handOver(async shown => {
@@ -222,12 +298,155 @@ it('keeps everybody here and sends no note when the saved job is refused, and ca
     work = withSavedJob(work);
     editJob.mockResolvedValueOnce({ ok: true, result: { status: 'refused', reason: 'task_lead_changed' } });
     const screen = await handOver();
-    await vi.waitFor(() => expect(screen.findByTestId('hand-over:job')).not.toBeNull(), SLOW);
+    const card = `hand-over:job:${buildTaskAddressKeyV1({ ownerAccountId: 'account_a', taskId: 'job' })}`;
+    await vi.waitFor(() => expect(screen.findByTestId(card)).not.toBeNull(), SLOW);
     expect(moved.size).toBe(0);
     expect(told).toHaveLength(0);
-    await screen.pressByTestIdAsync('hand-over:job:again');
+    await screen.pressByTestIdAsync(`${card}:again`);
     await vi.waitFor(() => expect(told).toHaveLength(1), SLOW);
     expect(moved.size).toBe(2);
+});
+
+it('says that an open question waits for its computer until the helper has seen the new lead', async () => {
+    const { sessions } = work.projection;
+    work = workOf({ sessions: sessions.map(item => item.open.kind === 'session' && item.open.sessionId === 'tests' ? { ...item, status: { ...item.status, attentionType: 'decision' as const } } : item) });
+    const asks = (handler: string) => act(async () => {
+        const kept = getStorage().getState().sessions;
+        getStorage().setState({ sessions: { ...kept, tests: createSessionFixture({ id: 'tests', serverId: account.home.id, active: false, manager: { sessionId: 'lead' },
+            metadata: { ...kept.tests!.metadata!, machineId: 'studio' }, agentState: { controlledByUser: false, completedRequests: {}, requests: { ask: { tool: 'AskUserQuestion', kind: 'user_action', createdAt: 1,
+                arguments: { questions: [{ question: 'Which paper?' }] }, currentHandler: { kind: 'session', sessionId: handler } } } } }) } });
+    });
+    const studio = createAnsweredMachineFixture({ id: 'studio', active: false, activeAt: 1 });
+    computers = [createPlainMachineRowFixture({ id: 'studio', accountId: 'account_a', machine: studio })];
+    getStorage().getState().applyMachines([studio], true, { sourceServerId: account.home.id });
+    await asks('lead');
+    const screen = await handOver(async shown => { expect(shown.getTextContent()).toContain('Which paper?'); });
+    await vi.waitFor(() => expect(told).toHaveLength(1), SLOW);
+    // The helper isn't this chat's any more; the page still says how its question goes.
+    await act(async () => { changeWork(workOf({ sessions: [] })); });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Waiting for the computer'), SLOW);
+    await asks('next-lead');
+    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Waiting for the computer'), SLOW);
+    expect(screen.getTextContent()).toContain('Which paper?');
+});
+
+it('shows an applied saved job and retries only the saved job changed on another device', async () => {
+    useRealTaskEdits = true;
+    const ownerAccountId = 'account_a';
+    const scope = { serverId: account.home.id, accountId: ownerAccountId };
+    // These are the person's own chats. The next lead's offline Machine leaves the note at Home.
+    const nextLead = createSessionFixture({ id: 'next-lead', serverId: scope.serverId });
+    getStorage().setState(state => ({ sessions: { ...state.sessions, [nextLead.id]: nextLead } }));
+    await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({ id: 'machine-1', accountId: ownerAccountId,
+        machine: { active: false, activeAt: Date.now(), presenceProtocolVersion: 1 } })]);
+    const actionContext = { serverId: scope.serverId, expectedAccountId: ownerAccountId,
+        surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    for (const [taskId, title] of [['first', 'Gift cards'], ['second', 'Postage']] as const) {
+        taskRows.set(taskId, TaskResourceV1Schema.parse({ ownerAccountId, taskId, access: 'owner', encryptionMode: 'plain',
+            encryptedDataKey: null, version: 4, content: { t: 'plain', v: {
+                id: taskId, title, createdBy: ownerAccountId, done: false, createdAt: 1, updatedAt: 1,
+                planOrigin: { sessionId: 'lead', source: { kind: 'message', id: taskId }, digest: 'saved' },
+            } } }));
+    }
+    const execute = createFrontDoorActionExecute();
+    const refresh = async () => {
+        const response = await execute('tasks.internal.list', {}, actionContext);
+        if (!response.ok) throw new Error(JSON.stringify(response));
+        const result = InternalTaskListOutputSchema.parse(response.result);
+        if (result.status !== 'ok') throw new Error(JSON.stringify(result));
+        const linkedRefs = result.todos.map(todo => ({ kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId: scope.serverId, id: todo.id } }) as const);
+        const items = new Map(linkedRefs.map((ref, index) => {
+            const todo = result.todos[index]!;
+            if (todo.savedLeadSessionId === undefined || todo.version === undefined) throw new Error('Expected the saved Task and its lead');
+            return [buildWorkBoardItemKeyV1(ref), { title: todo.title, category: null, linkedSessions: [],
+                task: { address: { ownerAccountId, taskId: todo.id },
+                    savedTaskHandover: { leadSessionId: todo.savedLeadSessionId, expectedVersion: todo.version } } }] as const;
+        }));
+        work = { ...work, taskItems: { sessionId: 'lead', scope, links: [],
+            items: { refs: linkedRefs, linkedRefs, items, complete: true, settled: true } } };
+        showWork();
+    };
+    await refresh();
+    const otherDevice = createFrontDoorActionExecute();
+    const screen = await handOver(async () => {
+        const edit = await otherDevice('tasks.internal.edit', { ownerAccountId, taskId: 'second', expectedVersion: 4,
+            fields: { title: 'Revised postage' } }, actionContext);
+        expect(edit).toMatchObject({ ok: true, result: { status: 'applied' } });
+    });
+    await vi.waitFor(() => {
+        expect(editOutcomes.at(1)).toMatchObject({ ok: true, result: { status: 'applied' } });
+        expect(editOutcomes.at(2)).toMatchObject({ ok: false, errorCode: 'task_version_conflict' });
+        expect(taskRows.get('first')).toMatchObject({ version: 5, content: { v: { assignee: { sessionId: 'next-lead' } } } });
+        expect(taskRows.get('second')).toMatchObject({ version: 5, content: { v: { title: 'Revised postage' } } });
+        expect(taskRows.get('second')?.content).not.toMatchObject({ v: { assignee: { sessionId: 'next-lead' } } });
+        const goods: readonly HandOverGood[] = screen.findAll(node => Array.isArray(node.props.goods))[0]!.props.goods;
+        expect(goods).toContainEqual(expect.objectContaining({ title: 'Gift cards', state: 'over' }));
+        expect(goods).toContainEqual(expect.objectContaining({ title: 'Postage', state: 'failed' }));
+    }, SLOW);
+    expect(moved.size).toBe(0);
+    expect(told).toHaveLength(0);
+
+    await act(refresh);
+    taskDetailReads.length = 0;
+    const failed = `hand-over:job:${buildTaskAddressKeyV1({ ownerAccountId, taskId: 'second' })}:again`;
+    const again = screen.findAll(node => typeof node.type === 'string' && /^hand-over:.*:again$/.test(String(node.props.testID)));
+    expect(again.map(node => node.props.testID)).toEqual([failed]);
+    expect(screen.findByTestId('hand-over-go')).toBeNull();
+    await screen.pressByTestIdAsync(failed);
+    await vi.waitFor(() => expect(told).toHaveLength(1), SLOW);
+    expect(taskDetailReads).not.toContain('first');
+    expect(taskRows.get('first')?.version).toBe(5);
+    expect(screen.findByTestId(`hand-over:job:${buildTaskAddressKeyV1({ ownerAccountId, taskId: 'first' })}`)).toBeNull();
+    expect(taskRows.get('second')).toMatchObject({ version: 6, content: { v: {
+        title: 'Revised postage', assignee: { sessionId: 'next-lead' },
+    } } });
+    expect([...moved.keys()].sort()).toEqual(['page', 'tests']);
+});
+
+/** Two saved jobs of this chat, as the page reads them; `led` are those it still leads. */
+const twoJobs = [{ id: 'first', title: 'Gift cards' }, { id: 'second', title: 'Postage' }];
+const jobCard = (taskId: string) => `hand-over:job:${buildTaskAddressKeyV1({ ownerAccountId: 'account_a', taskId })}`;
+const refusesSecond = () => editJob.mockImplementation(async (input: { taskId: string }) => ({ ok: true,
+    result: input.taskId === 'second' ? { status: 'refused', reason: 'task_lead_changed' } : { status: 'applied' } }));
+
+it('names no job one by one when all of them go over', async () => {
+    work = withSavedJob(work, twoJobs);
+    const screen = await handOver();
+    await vi.waitFor(() => expect(told).toHaveLength(1), SLOW);
+    expect(editJob).toHaveBeenCalledTimes(2);
+    expect(screen.findByTestId(jobCard('first'))).toBeNull();
+    expect(screen.findByTestId(jobCard('second'))).toBeNull();
+});
+
+it('goes on without a refused job that another chat leads by now', async () => {
+    work = withSavedJob(work, twoJobs);
+    refusesSecond();
+    const screen = await handOver();
+    await vi.waitFor(() => expect(screen.findByTestId(`${jobCard('second')}:again`)).not.toBeNull(), SLOW);
+    expect(told).toHaveLength(0);
+    await act(async () => { changeWork(withSavedJob(work, [])); });
+    await screen.pressByTestIdAsync(`${jobCard('second')}:again`);
+    await vi.waitFor(() => expect(told).toHaveLength(1), SLOW);
+    expect(editJob).toHaveBeenCalledTimes(2);
+    expect([...moved.keys()].sort()).toEqual(['page', 'tests']);
+    expect(screen.findByTestId(jobCard('second'))).toBeNull();
+});
+
+it('keeps the page when a job once picked for a person went to a chat and another one was refused', async () => {
+    homeWithJob({ shared: true, jobId: 'first' });
+    work = withSavedJob(work, twoJobs);
+    refusesSecond();
+    const screen = await handOver(undefined, ['next-lead'], async shown => {
+        await shown.pressByTestIdAsync('hand-over-person');
+        const first = shown.findAllByTestId('hand-over-job-choice').find(node => node.props.title === 'Gift cards');
+        await act(async () => { first!.props.onPress(); });
+        await vi.waitFor(() => expect(shown.findByTestId('hand-over-ask')?.props.disabled).toBe(false), SLOW);
+    });
+    await vi.waitFor(() => expect(screen.findByTestId(`${jobCard('second')}:again`)).not.toBeNull(), SLOW);
+    await act(async () => { changeWork(withSavedJob(work, twoJobs.slice(1))); });
+    expect(screen.findByTestId(jobCard('first'))).not.toBeNull();
+    expect(screen.findByTestId(`${jobCard('second')}:again`)).not.toBeNull();
+    expect(screen.findByTestId('hand-over-go')).toBeNull();
 });
 
 it('doesn’t offer a step of a Workflow: its Work leads nobody', async () => {
@@ -280,4 +499,358 @@ it.each([['a helper alone', false], ['a saved job', true]])('keeps one line in t
         wrapper: ({ children }) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider>,
     });
     expect(reopened.getTextContent()).toMatch(/leads since .*2:32/);
+});
+
+/** The Home's side of the saved job: who may open it, who was asked and what they said. */
+function homeWithJob({ shared = false, jobId = 'job' }: { shared?: boolean; jobId?: string } = {}) {
+    work = withSavedJob(work);
+    let todo: TodoItemV1 = { id: jobId, title: 'Gift cards', done: false, state: 'unstarted', createdAt: 1, updatedAt: 1, linkedSessions: {}, owner: 'account_a' };
+    let version = 4;
+    let loseEdit = false;
+    let failRead = false;
+    let loseNext = false;
+    let refuseUnshare = false;
+    const change = (input: unknown, by: string) => {
+        const updated = changeTodoAskV1(todo, TodoAskChangeV1Schema.parse(input), by, ++version);
+        if (updated.ok) todo = updated.todo;
+        return updated;
+    };
+    const calls: unknown[] = [];
+    let lead = 'lead';
+    const applied = () => ({ ok: true, result: { status: 'applied', scope: { serverId: account.home.id, accountId: 'account_a' }, todo: { ...todo, savedLeadSessionId: lead, version } } });
+    /** Who the job is shared with. */
+    const open = new Set(shared ? ['sam'] : []);
+    const viewers = new Set<string>();
+    homeTask = async (action, input) => {
+        if (action === 'tasks.internal.read') {
+            if (failRead) throw new Error('Home is temporarily unavailable');
+            return applied();
+        }
+        if (action === 'tasks.internal.grants') return { ok: true, result: { status: 'access', ownerAccountId: 'account_a', taskId: jobId, access: 'owner', grants: [...open].map(accountId => ({ principal: { kind: 'account', accountId }, accessLevel: viewers.has(accountId) ? 'view' : 'edit', createdByAccountId: 'account_a', createdAt: 1, display: { name: null } })) } };
+        if (action === 'tasks.internal.unshare') {
+            const { accountId } = (input as { principal: { accountId: string } }).principal;
+            calls.push(['unshare', accountId]);
+            if (refuseUnshare) return { ok: true, result: { status: 'failed', reason: 'task_access_failed' } };
+            open.delete(accountId);
+            return { ok: true, result: { status: 'access', ownerAccountId: 'account_a', taskId: jobId, access: 'owner', grants: [] } };
+        }
+        if (action !== 'tasks.internal.share') throw new Error(`Unexpected ${action}`);
+        const { principal } = input as { principal: { accountId: string } };
+        calls.push(['share', principal]);
+        open.add(principal.accountId);
+        version++;
+        return applied();
+    };
+    editJob.mockImplementation(async (input: { taskId: string; expectedVersion?: number; ask?: unknown; fields?: unknown }) => {
+        expect(input.taskId).toBe(jobId);
+        calls.push(['edit', input.ask ?? input.fields]);
+        if (loseNext) { failRead = true; throw new Error('The answer got lost, and the Home with it'); }
+        if (!open.size) return { ok: true, result: { status: 'refused', reason: 'task_share_required' } };
+        if (input.expectedVersion !== version) return { ok: true, result: { status: 'refused', reason: 'task_version_conflict' } };
+        const changed = change(input.ask, 'account_a');
+        if (!changed.ok) return { ok: true, result: { status: 'refused', reason: changed.reason } };
+        if (loseEdit) {
+            loseEdit = false;
+            throw new Error('Home saved the ask before losing the response');
+        }
+        return applied();
+    });
+    pickPerson.mockReset().mockReturnValue({ close: () => {}, result: Promise.resolve({ kind: 'taskParticipant', choice: { kind: 'person', id: 'sam', label: 'Sam' } }) });
+    return {
+        calls,
+        change,
+        share: (accountId: string, level: 'edit' | 'view' = 'edit') => { open.add(accountId); if (level === 'view') viewers.add(accountId); },
+        failRead: (fail: boolean) => { failRead = fail; },
+        refuseUnshare: (refuse: boolean) => { refuseUnshare = refuse; },
+        /** The answer to the next edit is lost, and the read after it fails. */
+        loseHome: () => { loseNext = true; },
+        returns: () => { loseNext = false; failRead = false; },
+        loseEdit: () => { loseEdit = true; },
+        /** Sam says yes; later Sam lets a chat of their own lead, and this chat's Work no longer has the job. */
+        accept: () => { change({ ask: 'sam' }, 'account_a'); change('take', 'sam'); },
+        lead: (sessionId: string) => { lead = sessionId; version++; },
+        /** On the Task page `by` makes somebody else responsible, or nobody. */
+        passOn: (owner: string | null, by: string) => { todo = updateTodoItemV1(todo, { owner }, ++version, by); },
+        notNow: (accessBefore?: 'none') => {
+            change({ ask: 'sam', ...(accessBefore ? { accessBefore } : {}) }, 'account_a');
+            change('not_now', 'sam');
+        },
+    };
+}
+const changeWork = (next: SessionWorkSources) => { work = next; showWork(); };
+async function openPage() {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the Account of this chat');
+    const screen = await renderScreen(<HandOverPage sessionId="lead" lifetime={lifetime} scopeId={null} />, {
+        wrapper: ({ children }) => <InjectedAuthProvider credentials={null}><Work>{children}</Work></InjectedAuthProvider>,
+    });
+    await act(async () => { screen.findByTestId('hand-over')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 704, height: 600 } } }); });
+    return screen;
+}
+
+it('asks the person without moving anything, shows it again when reopened, and takes it back', async () => {
+    const home = homeWithJob({ shared: true });
+    const screen = await openPage();
+    await screen.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-ask')?.props.disabled).toBeFalsy(), SLOW);
+    await screen.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-take-back')).not.toBeNull(), SLOW);
+    expect(home.calls).toEqual([['edit', { ask: 'sam' }]]);
+    expect(moved.size).toBe(0);
+    expect(told).toHaveLength(0);
+    await screen.unmount();
+
+    const again = await openPage();
+    await vi.waitFor(() => expect(again.findByTestId('hand-over-take-back')).not.toBeNull(), SLOW);
+    expect(again.findByTestId('hand-over-choose')).toBeNull();
+    await again.pressByTestIdAsync('hand-over-take-back');
+    await vi.waitFor(() => expect(again.findByTestId('hand-over-choose')).not.toBeNull(), SLOW);
+    expect(home.calls.at(-1)).toEqual(['edit', 'take_back']);
+});
+
+it('says what the person gets before the press, gives it, and only then asks', async () => {
+    const home = homeWithJob();
+    const screen = await openPage();
+    await screen.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Helpers, chats and computers stay yours.'), SLOW);
+    expect(home.calls).toEqual([]);
+    await screen.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-take-back')).not.toBeNull(), SLOW);
+    expect(home.calls).toEqual([['share', { kind: 'account', accountId: 'sam' }], ['edit', { ask: 'sam', accessBefore: 'none' }]]);
+});
+
+it('says that an asked person may not have everything yet, and gives the rest with one press', async () => {
+    const home = homeWithJob();
+    home.change({ ask: 'sam', accessBefore: 'none' }, 'account_a');
+    const screen = await openPage();
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-retry-share')?.props.disabled).toBeFalsy(), SLOW);
+    expect(screen.findByTestId('hand-over-retry-share')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Sam may not be able to open and edit all of it yet.');
+    expect(screen.getTextContent()).not.toContain('Sam can open and edit the job');
+    expect(screen.findByTestId('hand-over-take-back')).not.toBeNull();
+    await screen.pressByTestIdAsync('hand-over-retry-share');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-retry-share')).toBeNull(), SLOW);
+    expect(home.calls[0]).toEqual(['share', { kind: 'account', accountId: 'sam' }]);
+    expect(screen.getTextContent()).toContain('Sam can open and edit the job');
+    expect(screen.findByTestId('hand-over-take-back')).not.toBeNull();
+});
+
+it('says "Not now" to whoever asked, and lets them choose again', async () => {
+    homeWithJob({ shared: true }).notNow();
+    const screen = await openPage();
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('can’t take it now'), SLOW);
+    // Saying no takes nothing away.
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-sharing')).not.toBeNull(), SLOW);
+    expect(screen.getTextContent()).toContain('can still open the job');
+    expect(screen.findByTestId('hand-over-person')).not.toBeNull();
+    expect(screen.findByTestId('hand-over-take-back')).toBeNull();
+});
+
+it('takes the access back with the question, and says who still has it until a second press ends it', async () => {
+    const home = homeWithJob();
+    home.refuseUnshare(true);
+    const screen = await openPage();
+    await screen.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-ask')?.props.disabled).toBe(false), SLOW);
+    await screen.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-take-back')).not.toBeNull(), SLOW);
+    await screen.pressByTestIdAsync('hand-over-take-back');
+    // The question is gone although the access couldn't be ended.
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-end-access')).not.toBeNull(), SLOW);
+    expect(screen.findByTestId('hand-over-choose')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Sam can still open the job.');
+    home.refuseUnshare(false);
+    await screen.pressByTestIdAsync('hand-over-end-access');
+    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('can still open the job'), SLOW);
+    expect(home.calls.slice(2)).toEqual([['edit', 'take_back'], ['unshare', 'sam'], ['unshare', 'sam']]);
+});
+
+it('claims nothing after a lost answer, and shows what is true once the job can be read again', async () => {
+    const home = homeWithJob({ shared: true });
+    const screen = await openPage();
+    await screen.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-ask')?.props.disabled).toBe(false), SLOW);
+    home.loseHome();
+    await screen.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over:job:again')).not.toBeNull(), SLOW);
+    expect(screen.getTextContent()).not.toContain('wasn’t asked');
+    home.returns();
+    home.change({ ask: 'sam' }, 'account_a');
+    await screen.pressByTestIdAsync('hand-over:job:again');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-take-back')).not.toBeNull(), SLOW);
+    expect(screen.findByTestId('hand-over:job')).toBeNull();
+});
+
+it('ends what a declined question gave with one press', async () => {
+    const home = homeWithJob({ shared: true });
+    home.notNow('none');
+    const screen = await openPage();
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('can still open the job'), SLOW);
+    await screen.pressByTestIdAsync('hand-over-take-back');
+    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('can still open the job'), SLOW);
+    expect(home.calls).toEqual([['edit', 'take_back'], ['unshare', 'sam']]);
+    expect(screen.findByTestId('hand-over-choose')).not.toBeNull();
+});
+
+it('asks Eve after Sam’s "Not now", and names Sam until Sam’s access is ended', async () => {
+    const home = homeWithJob({ shared: true });
+    home.notNow('none');
+    home.refuseUnshare(true);
+    pickPerson.mockReturnValue({ close: () => {}, result: Promise.resolve({ kind: 'taskParticipant', choice: { kind: 'person', id: 'eve', label: 'Eve' } }) });
+    const screen = await openPage();
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-person')).not.toBeNull(), SLOW);
+    await screen.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-ask')?.props.disabled).toBe(false), SLOW);
+    await screen.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-end-access')).not.toBeNull(), SLOW);
+    // Eve has the question; the access that stayed is Sam's.
+    expect(screen.findByTestId('hand-over-take-back')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Sam can still open the job.');
+    expect(screen.getTextContent()).not.toContain('Eve can still open the job.');
+    home.refuseUnshare(false);
+    await screen.pressByTestIdAsync('hand-over-end-access');
+    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Sam can still open the job.'), SLOW);
+    expect(home.calls).toEqual([['share', { kind: 'account', accountId: 'eve' }], ['edit', { ask: 'eve', accessBefore: 'none' }], ['unshare', 'sam'], ['unshare', 'sam']]);
+    expect(screen.findByTestId('hand-over-take-back')).not.toBeNull();
+});
+
+async function openAfterSamPassedItOn(owner: string | null) {
+    const home = homeWithJob();
+    pickPerson.mockReturnValue({ close: () => {}, result: Promise.resolve({ kind: 'taskParticipant', choice: { kind: 'person', id: 'eve', label: 'Eve' } }) });
+    home.share('sam');
+    home.change({ ask: 'sam', accessBefore: 'none' }, 'account_a');
+    home.change('take', 'sam');
+    home.passOn(owner, 'sam');
+    if (owner) home.change('take', owner);
+    const screen = await openPage();
+    await screen.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Sam can still open the job. Change sharing'), SLOW);
+    expect(screen.getTextContent()).not.toContain('Eve can still');
+    return { home, screen };
+}
+
+it('still names Sam, who took the job and gave it to nobody, before and after Eve is asked', async () => {
+    const { home, screen } = await openAfterSamPassedItOn(null);
+    await screen.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-take-back')).not.toBeNull(), SLOW);
+    // It says so and ends nothing; Eve has her own words on the page.
+    expect(screen.getTextContent()).toContain('Sam can still open the job.');
+    expect(screen.getTextContent()).not.toContain('Eve can still open the job.');
+    expect(home.calls).not.toContainEqual(['unshare', 'sam']);
+});
+
+it('still names Sam, who took the job and gave it back to the one who asked', async () => {
+    await openAfterSamPassedItOn('account_a');
+});
+
+it('names several people who may still edit the job in one line, and nobody who only sees it', async () => {
+    const home = homeWithJob();
+    pickPerson.mockReturnValue({ close: () => {}, result: Promise.resolve({ kind: 'taskParticipant', choice: { kind: 'person', id: 'eve', label: 'Eve' } }) });
+    home.share('sam');
+    home.share('bob');
+    home.share('ann', 'view');
+    const screen = await openPage();
+    await screen.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Sam and Bob can still open the job. Change sharing'), SLOW);
+    expect(screen.getTextContent()).not.toContain('Ann');
+});
+
+it('names both people when replacement loses the reply and the Task cannot be read', async () => {
+    const home = homeWithJob({ shared: true });
+    home.notNow('none');
+    home.loseHome();
+    pickPerson.mockReturnValue({ close: () => {}, result: Promise.resolve({ kind: 'taskParticipant', choice: { kind: 'person', id: 'eve', label: 'Eve' } }) });
+    const screen = await openPage();
+    await screen.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-ask')?.props.disabled).toBe(false), SLOW);
+    await screen.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => {
+        expect(screen.getTextContent()).toContain('Sam can still open the job.');
+        expect(screen.getTextContent()).toContain('Eve can still open the job.');
+    }, SLOW);
+    expect(home.calls).toEqual([['share', { kind: 'account', accountId: 'eve' }], ['edit', { ask: 'eve', accessBefore: 'none' }]]);
+    expect(postedNote).not.toHaveBeenCalled();
+});
+
+it('asks for saved Tasks before a person is chosen', async () => {
+    const screen = await openPage();
+    await screen.pressByTestIdAsync('hand-over-person');
+    expect(screen.findByTestId('hand-over-needs-tasks')).not.toBeNull();
+    expect(pickPerson).not.toHaveBeenCalled();
+});
+
+it('recovers the chosen Account by id after the Home loses the edit response', async () => {
+    const home = homeWithJob({ shared: true });
+    home.loseEdit();
+    pickPerson.mockReturnValue({ close: () => {}, result: Promise.resolve({ kind: 'taskParticipant', choice: { kind: 'person', id: 'sam', label: '' } }) });
+    const screen = await openPage();
+    await screen.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-ask')?.props.disabled).toBe(false), SLOW);
+    await screen.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-take-back')).not.toBeNull(), SLOW);
+    expect(home.calls).toEqual([['edit', { ask: 'sam' }]]);
+    await vi.waitFor(() => expect(postedNote).toHaveBeenCalledTimes(1), SLOW);
+    expect(postedNote).toHaveBeenCalledWith(expect.objectContaining({ localId: expect.any(String),
+        content: { v: 1, parts: [{ t: 'text', text: expect.stringContaining('Gift cards') }] } }));
+});
+
+it('does not replace a question that arrived from another editor', async () => {
+    const home = homeWithJob({ shared: true });
+    const screen = await openPage();
+    await screen.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-ask')?.props.disabled).toBe(false), SLOW);
+    home.change({ ask: 'other-recipient' }, 'another-editor');
+    await screen.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over:job')).not.toBeNull(), SLOW);
+    expect(home.calls).toEqual([]);
+});
+
+it('retries a failed first read before letting the selected person be asked', async () => {
+    const home = homeWithJob({ shared: true });
+    home.failRead(true);
+    const screen = await openPage();
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over:job:again')).not.toBeNull(), SLOW);
+    expect(home.calls).toEqual([]);
+    home.failRead(false);
+    await screen.pressByTestIdAsync('hand-over:job:again');
+    await screen.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-ask')?.props.disabled).toBe(false), SLOW);
+    await screen.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-take-back')).not.toBeNull(), SLOW);
+});
+
+it('writes who leads into the old chat only once the person chose a chat, and says so on the page', async () => {
+    const home = homeWithJob({ shared: true });
+    home.accept();
+    const screen = await openPage();
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('and chooses who leads.'), SLOW);
+    expect(written).toHaveLength(0);
+    home.lead('sams-chat');
+    await act(async () => { changeWork(workOf({})); });
+    await vi.waitFor(() => expect(written).toHaveLength(1), SLOW);
+    expect(JSON.stringify(written[0]!.content)).toContain('sams-chat');
+    expect(screen.getTextContent()).toContain('chose who leads');
+});
+
+it('asks for the chosen job by address when the chat leads two titled jobs', async () => {
+    const home = homeWithJob({ shared: true, jobId: 'second' });
+    work = withSavedJob(work, [{ id: 'first', title: 'Gift cards' }, { id: 'second', title: 'Memberships' }]);
+    work = { ...work, projection: { ...work.projection, pieces: ['first', 'second'].map(id => ({ ...piece(id, `Piece of ${id}`, 'working'), ref: { kind: 'task', ownerAccountId: 'account_a', taskId: id } })) } };
+    const screen = await openPage();
+    await screen.pressByTestIdAsync('hand-over-person');
+    expect(screen.getTextContent()).toContain('Gift cards');
+    expect(screen.getTextContent()).toContain('Memberships');
+    expect(pickPerson).not.toHaveBeenCalled();
+    const second = screen.findAllByTestId('hand-over-job-choice').find(node => node.props.title === 'Memberships');
+    expect(second).toBeDefined();
+    // Choosing the job goes on to who it is, without a second press.
+    await act(async () => { second!.props.onPress(); });
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-ask')?.props.disabled).toBe(false), SLOW);
+    await screen.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-take-back')).not.toBeNull(), SLOW);
+    expect(home.calls).toEqual([['edit', { ask: 'sam' }]]);
+    // The message is read by everybody on that job, so the other one isn't in it.
+    const note = JSON.stringify(postedNote.mock.calls.at(-1));
+    expect(note).toContain('Piece of second');
+    expect(note).not.toContain('Piece of first');
 });

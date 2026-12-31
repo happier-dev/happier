@@ -78,7 +78,7 @@ export type ShareSheetTranslations = Readonly<{
             membersKeysPending: (params: Readonly<{ count: number }>) => string;
             sendKeys: string;
         }>;
-        errors: Readonly<{ unavailable: string; updateRequired: string; ownerOnly: string; notFound: string; noAccess: string; subjectUnavailable: string; failed: string }>;
+        errors: Readonly<{ unavailable: string; updateRequired: string; ownerOnly: string; notFound: string; noAccess: string; subjectUnavailable: string; failed: string; piecesStillShared: (params: Readonly<{ count: number }>) => string; piecesUnchecked: (params: Readonly<{ count: number }>) => string }>;
     }>;
     folders: Readonly<{
         title: string;
@@ -240,6 +240,8 @@ export const shareSheetTranslationsEnglish = { en: {
                 sendKeys: "Send keys now",
             },
             errors: {
+                piecesStillShared: ({ count }) => count === 1 ? "1 piece is still shared." : `${count} pieces are still shared.`,
+                piecesUnchecked: ({ count }) => count === 1 ? "1 piece could not be checked." : `${count} pieces could not be checked.`,
                 unavailable: "Sharing isn’t available for this task.",
                 updateRequired: "This Home needs a Happier update before tasks can be shared.",
                 ownerOnly: "Only the owner and people who can manage this can change who has access.",

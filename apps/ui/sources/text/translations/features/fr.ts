@@ -21107,6 +21107,8 @@ const shareSheetTranslations = { fr: {
                 sendKeys: "Envoyer les clés",
             },
             errors: {
+                piecesStillShared: ({ count }) => count === 1 ? "Une sous-tâche reste partagée." : `${count} sous-tâches restent partagées.`,
+                piecesUnchecked: ({ count }) => count === 1 ? "Une sous-tâche n’a pas pu être vérifiée." : `${count} sous-tâches n’ont pas pu être vérifiées.`,
                 unavailable: "Le partage n’est pas disponible pour cette tâche.",
                 updateRequired: "Ce Home doit être mis à jour pour partager des tâches.",
                 ownerOnly: "Seuls le propriétaire et les personnes qui peuvent gérer cet élément peuvent modifier les accès.",

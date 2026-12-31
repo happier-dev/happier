@@ -21,7 +21,7 @@ afterEach(async () => {
 
 const taskId = 'review-task';
 
-async function openPage(ownerAccountId: string) {
+async function openPage(ownerAccountId: string, group = false) {
     const accountId = 'sam';
     const serverUrl = 'https://former-task-session.test';
     const serverId = await homes.addHome({ name: 'Task Home', serverUrl, accountId, currentAccount: true });
@@ -29,7 +29,8 @@ async function openPage(ownerAccountId: string) {
     homes.answer(serverId, path, { body: TaskResourceV1Schema.parse({
         ownerAccountId, taskId, version: 7, access: ownerAccountId === accountId ? 'owner' : 'edit', encryptionMode: 'plain', encryptedDataKey: null,
         content: { t: 'plain', v: { id: taskId, title: 'Review', done: false, createdAt: 1, updatedAt: 2, state: 'started',
-            formerWorkers: ['left', 'working', 'somebody-elses'].map(digestTodoWorkerSessionIdV1), attemptBinding: { sessionId: 'working' } } },
+            formerWorkers: ['left', 'working', 'somebody-elses'].map(digestTodoWorkerSessionIdV1),
+            ...(group ? { group: true, assignee: { kind: 'session', sessionId: 'working' } } : { attemptBinding: { sessionId: 'working' } }) } },
     }) });
     const { useFormerTaskSessions } = await import('./useFormerTaskSessions');
     const taskRef = { scope: { serverId, accountId }, ownerAccountId, taskId };
@@ -55,4 +56,10 @@ it('makes no read of its own for a Task without another linked Session', async (
     await opened.rerender(props(['working'], 'working'));
     expect(opened.getCurrent()).toEqual([]);
     expect(reads()).toBe(0);
+});
+
+it('keeps the active saved job lead out of former Sessions', async () => {
+    const { props, page } = await openPage('sam', true);
+    const opened = await page(props(['left', 'working']));
+    await vi.waitFor(() => expect(opened.getCurrent()).toEqual(['left']));
 });

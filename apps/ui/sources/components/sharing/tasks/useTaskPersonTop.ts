@@ -147,7 +147,7 @@ export function useTaskPersonTop(props: TaskPersonTopProps) {
             });
         };
     }, [askIdentity, takeAndDeliver]);
-    const offeredBy = asked && canEdit && lifetime && takeAndDeliver ? observed.accountId : null;
+    const offeredBy = asked && props.group !== true && canEdit && lifetime && takeAndDeliver ? observed.accountId : null;
     const { choices, agentId } = useAskedAgents(asked && lifetime ? lifetime.scope : null);
     const { openWork, leftOut, pendingAsker, leaveClaim } = useTaskOpenWork({
         taskRef: stableTask, askIdentity, offeredBy, version, availability, takeAndDeliver: completeTake,

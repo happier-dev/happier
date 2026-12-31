@@ -1233,7 +1233,7 @@ export function TriageEditTaskScope(props: Readonly<{
   startedTaskReadyForReview?: boolean;
   stoppedWord?: string;
   taskVersion?: number;
-  reportDetail?: Pick<InternalTaskDetailDataV1, 'notes' | 'state' | 'claim' | 'earlierResult' | 'acceptance' | 'assignedAgent'>;
+  reportDetail?: Pick<InternalTaskDetailDataV1, 'notes' | 'state' | 'claim' | 'earlierResult' | 'acceptance' | 'ask' | 'assignedAgent'>;
   changeRequest?: Readonly<{ entry: TriageTaskChangeRequestEntryV1; anchorTask: TriageTaskChangeRequestEntryV1['entryRef']; task: Readonly<{ taskId: string; ownerAccountId?: string; completedAt?: number }> }>;
   /**
    * The detail's read is still out. A tabbed story's first step will carry the properties, so until it can claim them
@@ -1412,6 +1412,10 @@ export function TriageEditTaskScope(props: Readonly<{
       const personId = changed.assigneeIds?.[0];
       const person = personId !== undefined && personId !== taskShareRef.scope.accountId
         ? personId : undefined;
+      const ask = props.reportDetail?.ask;
+      const earlier = changed.assigneeIds !== undefined && personId !== ask?.to
+        && ask?.by === taskShareRef.scope.accountId && ask.accessBefore !== undefined
+        ? { accountId: ask.to, accessBefore: ask.accessBefore } : undefined;
       setAccessWarning(null);
       setSaidAtBlockers(false);
       const result = await write.commitAssignee({ ...address, fields: changed }, person === undefined ? undefined : {
@@ -1421,6 +1425,10 @@ export function TriageEditTaskScope(props: Readonly<{
         readAccessNote: async () => assigneeDirectory?.readTaskAccessNote?.(person),
         expectedVersion: write.rebase === null ? props.taskVersion : write.rebase.version,
       });
+      if (result?.kind === 'applied' && earlier !== undefined) {
+        const message = await assigneeDirectory?.endTaskOfferAccess?.(earlier) ?? null;
+        if (message !== null) setAccessWarning({ result, message });
+      }
       return result && { ...result, explained: true };
     };
   /** One deliberate change carries only the changed fields. */

@@ -20970,6 +20970,8 @@ const shareSheetTranslations = { ja: {
                 sendKeys: "今すぐ鍵を送る",
             },
             errors: {
+                piecesStillShared: ({ count }) => `${count} 件のサブタスクが引き続き共有されています。`,
+                piecesUnchecked: ({ count }) => `${count} 件のサブタスクを確認できませんでした。`,
                 unavailable: "このタスクは共有できません。",
                 updateRequired: "タスクを共有するには、この Home の Happier を更新する必要があります。",
                 ownerOnly: "アクセス権を変更できるのは、オーナーと、管理できるユーザーだけです。",

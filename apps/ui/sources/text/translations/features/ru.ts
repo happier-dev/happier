@@ -21073,6 +21073,8 @@ const shareSheetTranslations = { ru: {
                 sendKeys: "Отправить ключи",
             },
             errors: {
+                piecesStillShared: ({ count }) => `По-прежнему доступны подзадачи: ${count}.`,
+                piecesUnchecked: ({ count }) => `Не удалось проверить подзадачи: ${count}.`,
                 unavailable: "Для этой задачи общий доступ недоступен.",
                 updateRequired: "Этому Home нужно обновление Happier, чтобы делиться задачами.",
                 ownerOnly: "Только владелец и те, кто может этим управлять, могут менять доступ.",

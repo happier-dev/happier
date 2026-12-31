@@ -1416,6 +1416,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   refuse?: boolean | string; viewerAccountId?: string; assigneeLabel?: string | null;
   peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
   internal?: true;
+  recordedAsk?: Readonly<{ by: string; to: string; at: number; accessBefore: 'none' | 'view' }>;
   entryRef?: TriageEntryRefV1;
   dataClient?: PluginUiDataClient;
   jobStory?: true;
@@ -1519,6 +1520,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
             if (options.rereadFails) throw new Error('Refresh unavailable');
             await detail.completePostMutation(refreshOptions);
           }}
+          {...(options.recordedAsk === undefined ? {} : { reportDetail: { ask: options.recordedAsk } })}
           taskInventory={options.readRelations === undefined ? undefined : detail.taskInventory}
           relationRows={relationWindow.rows}
           {...(relationWindow.loading ? { relationRowsLoading: true } : {})}>
@@ -1646,6 +1648,51 @@ it('keeps a tabbed story\'s properties on its action row while the detail still 
   // On the row with the verbs (they end the pills' first line), not above the story.
   const verbs = document.querySelector('[data-testid="triage-action-row-verbs"]');
   expect(verbs !== null && properties()[0]!.contains(verbs)).toBe(true);
+});
+
+it.each([
+  { chosen: 'someone else', row: 'Grace', applied: true },
+  { chosen: 'nobody', row: 'Unassigned', applied: true },
+  { chosen: 'someone else, which the Home refuses', row: 'Grace', applied: false },
+])('ends the earlier recorded offer after choosing $chosen, and names access kept', async ({ row, applied }) => {
+  const calls: unknown[] = [];
+  const kept = 'Sam can still open it.';
+  const scope = { serverId: 'fixture-home', accountId: 'viewer-account' };
+  const recordedAsk = { by: scope.accountId, to: 'sam-account', at: 1, accessBefore: 'view' as const };
+  const { fixture } = await mountEditor({ internal: true, viewerAccountId: scope.accountId,
+    fields: ['assigneeIds'], values: { assigneeIds: ['sam-account'] }, version: 1, recordedAsk,
+    writeTask: async edit => {
+      calls.push('edit');
+      return { values: edit.fields, version: 2 };
+    },
+    personAction: async action => {
+      calls.push(action);
+      if (!applied) return { value: { status: 'refused', reason: 'task_share_required' } };
+      return { value: { status: 'applied', scope, todo: { id: '17', title: 'The Task', state: 'unstarted', done: false,
+        createdAt: 1, updatedAt: 2, version: 2, owner: 'grace-account', ask: { to: 'grace-account', by: scope.accountId, at: 2 } } },
+      values: { assigneeIds: ['grace-account'] }, version: 2 };
+    },
+    peopleDirectory: () => ({ status: 'ready' as const, retry: () => undefined, people: [
+      { accountId: 'sam-account', name: 'Sam' }, { accountId: 'grace-account', name: 'Grace' },
+    ], async endTaskOfferAccess(record: { accountId: string; accessBefore: 'none' | 'view' }) {
+      calls.push(record);
+      return kept;
+    } }),
+  });
+  const press = async (role: 'button' | 'menuitemradio' | 'menuitem', name: string) =>
+    act(async () => { await fixture.press(await fixture.getByRole(role, { name })); });
+  await press('button', 'Assignees, Sam');
+  await press(row === 'Unassigned' ? 'menuitem' : 'menuitemradio', row);
+  const change = row === 'Unassigned' ? 'edit' : 'tasks.internal.edit';
+  const warning = () => document.querySelector('[data-testid="triage-task-access-refused"]')?.textContent;
+  if (applied) {
+    await vi.waitFor(() => expect(warning()).toBe(kept));
+    expect(calls).toEqual([change, { accountId: 'sam-account', accessBefore: 'view' }]);
+  } else {
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Grace wasn't put on this task."));
+    expect(calls).toEqual([change]);
+    expect(warning()).toBeUndefined();
+  }
 });
 
 it.each([

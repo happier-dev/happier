@@ -333,6 +333,53 @@ describe('internal Task Action captured Account authority', () => {
             expect(homes.requests.filter(request => request.path === '/v1/tasks/other/shared/grants')).toHaveLength(1);
         } finally { await hook.unmount(); }
     });
+    it('keeps a removed person visible for retry while a piece is still shared', async () => {
+        const url = 'https://task-share-retry.test';
+        const serverId = await homes.addHome({ name: 'Task Share Home', serverUrl: url, accountId: 'owner', currentAccount: true });
+        await restoreHome(serverId, url);
+        const { TaskAccessGrantsListResponseV1Schema, TaskAccessGrantMutationResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
+        const principal = { kind: 'account', accountId: 'sam' } as const;
+        const resource = (taskId: string, fields: { group: true } | { parentId: string }) => TaskResourceV1Schema.parse({
+            ownerAccountId: 'owner', taskId, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version: 1,
+            content: { t: 'plain', v: { id: taskId, title: taskId, done: false, createdAt: 1, updatedAt: 1, ...fields } },
+        });
+        const job = resource('job', { group: true });
+        const piece = resource('piece', { parentId: 'job' });
+        homes.answer(serverId, 'GET /v1/tasks/owner/job', { body: job });
+        homes.answer(serverId, 'GET /v1/tasks', { body: TaskResourcesListResponseV1Schema.parse({ tasks: [job, piece] }) });
+        const shared = new Set(['job', 'piece']);
+        let failPiece = true;
+        for (const taskId of shared) {
+            homes.answer(serverId, `GET /v1/tasks/owner/${taskId}/grants`, { select: () => ({ body: TaskAccessGrantsListResponseV1Schema.parse({
+                ownerAccountId: 'owner', taskId, access: 'owner', grants: shared.has(taskId)
+                    ? [{ principal, accessLevel: 'edit', display: { name: 'Sam' }, createdByAccountId: 'owner', createdAt: 1 }] : [],
+            }) }) });
+            homes.answer(serverId, `DELETE /v1/tasks/owner/${taskId}/grants`, { select: () => {
+                if (taskId === 'piece' && failPiece) return { status: 503, body: { error: 'task_storage_unavailable' } };
+                return { body: TaskAccessGrantMutationResponseV1Schema.parse({ changed: shared.delete(taskId) }) };
+            } });
+        }
+        const { useTaskShareController } = await import('@/components/sharing/tasks/useTaskShareController');
+        const hook = await renderHook(() => useTaskShareController({ ownerAccountId: 'owner', taskId: 'job', scope }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().model.grants).toHaveLength(1));
+            await act(async () => { hook.getCurrent().actions.requestRemove(principal); });
+            await act(async () => { hook.getCurrent().actions.confirmRemove(principal); });
+            const { t } = await import('@/text');
+            await vi.waitFor(() => expect(hook.getCurrent().model.grants[0]).toMatchObject({
+                grant: principal, operation: { kind: 'error', error: {
+                    message: t('shareSheet.tasks.errors.piecesStillShared', { count: 1 }), retryable: true,
+                } },
+            }));
+            expect([...shared]).toEqual(['piece']);
+            failPiece = false;
+            await act(async () => { hook.getCurrent().actions.retryMutation(principal); });
+            await vi.waitFor(() => expect(hook.getCurrent().model.grants).toHaveLength(0));
+            expect([...shared]).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
     it.each([false, true])('publishes acknowledged Task readiness after Send keys (commit succeeds: %s)', async succeeds => {
         const { default: nacl } = await import('tweetnacl');
         const { encodeBase64 } = await import('@/encryption/base64');

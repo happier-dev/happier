@@ -2059,6 +2059,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     taskRef: personTaskRef, title: snapshot.title, state: INTERNAL_TASK_STATES_V1.find(state => state === taskReview.state),
     done: taskReview.state === 'completed', version: props.exactRead.taskVersion,
     responsible: props.exactRead.taskFields?.assigneeIds?.[0],
+    ...(taskReview.group === true ? { group: true as const } : {}),
+    canChooseSavedLead: taskReview.canChooseSavedLead, onLeadChanged: completePostMutation,
     hasAgentClaim: activeClaim !== undefined, canEdit: canWriteTask, onFoot: setPersonFoot,
     ...(activeClaim === undefined ? {} : { claim: activeClaim }),
     ...(taskReview.claim === undefined || activeClaim !== undefined ? {} : { releasedClaim: taskReview.claim.attemptBinding }),

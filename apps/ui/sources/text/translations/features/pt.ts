@@ -21019,6 +21019,8 @@ const shareSheetTranslations = { pt: {
                 sendKeys: "Enviar chaves agora",
             },
             errors: {
+                piecesStillShared: ({ count }) => count === 1 ? "1 subtarefa ainda está compartilhada." : `${count} subtarefas ainda estão compartilhadas.`,
+                piecesUnchecked: ({ count }) => count === 1 ? "Não foi possível verificar 1 subtarefa." : `Não foi possível verificar ${count} subtarefas.`,
                 unavailable: "O compartilhamento não está disponível para esta tarefa.",
                 updateRequired: "Este Home precisa de uma atualização do Happier para compartilhar tarefas.",
                 ownerOnly: "Só o proprietário e as pessoas que podem gerenciar isto podem mudar quem tem acesso.",

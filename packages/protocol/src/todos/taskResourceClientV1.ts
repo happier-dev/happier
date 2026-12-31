@@ -285,11 +285,6 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
   };
   const unshare = async (address: TaskResourceAddressV1, principal: PrincipalRefV1) => {
     TaskAccessGrantMutationResponseV1Schema.parse(await request('DELETE', `${bindTaskResourcePathV1(address)}/grants`, { principal }));
-    try { return await grants(address); }
-    catch (error) {
-      if (error instanceof TaskResourceClientErrorV1 && error.code === 'task_not_found') return { ...address, access: null, grants: [] };
-      throw new TaskResourceClientErrorV1(error instanceof TaskResourceClientErrorV1 ? error.code : 'task_storage_unavailable', 'uncertain');
-    }
   };
   /**
    * The owner's later-member repair, run on the membership-change wake: the server's owed census pages only

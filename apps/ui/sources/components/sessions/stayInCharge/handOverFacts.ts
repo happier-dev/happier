@@ -1,3 +1,5 @@
+import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+
 import { formatAgentNameListFolded } from '@/components/capabilities/identity/agentNameList';
 import type { WorkPiece } from '@/components/sessions/work/workPieces';
 import type { WorkProjection } from '@/components/sessions/work/workProjection';
@@ -18,12 +20,19 @@ export type HandOverFacts = Readonly<{
     /** Who waits for an answer, and what the first of them asks where that is known. */
     asking: readonly string[];
     question: string | null;
+    /** The chat of the first who waits. */
+    asker: string | null;
 }>;
 
 /** The helpers that answer to this chat itself; who works under one of them goes along with it. A step of a Workflow answers to its run and stays. */
 export function readHandOverHelpers(projection: WorkProjection | null | undefined): readonly HandOverHelper[] {
     return projection?.sessions.flatMap(({ title, open, parentKey, runStep }) =>
         parentKey === null && !runStep && open.kind === 'session' ? [{ key: open.sessionId, title }] : []) ?? [];
+}
+
+export function readAsker(projection: WorkProjection | null): string | null {
+    const asker = projection?.sessions.find(({ status, open }) => status.attentionType === 'decision' && open.kind === 'session');
+    return asker?.open.kind === 'session' ? asker.open.sessionId : null;
 }
 
 export function readHandOverFacts({ projection, metadata, question }: Readonly<{
@@ -38,15 +47,23 @@ export function readHandOverFacts({ projection, metadata, question }: Readonly<{
         paused: projection?.workflows.flatMap(({ title, workflowPause }) => workflowPause?.action === 'resume' ? [title] : []) ?? [],
         asking: projection?.sessions.flatMap(({ title, status }) => status.attentionType === 'decision' ? [title] : []) ?? [],
         question,
+        asker: readAsker(projection),
     };
 }
 
-/** What the new lead is told before the person changes a word of it. */
-export function describeHandOverSummary({ facts, title, names }: Readonly<{ facts: HandOverFacts; title: string; names: string }>): string {
+/** What belongs to one of several saved jobs. The chat's own goal and who asks here can't be told apart by job, so they stay out. */
+export function readJobFacts(facts: HandOverFacts, tasks: ReadonlySet<string>): HandOverFacts {
+    const inJob = ({ ref }: WorkPiece) => ref.kind === 'task' && tasks.has(buildTaskAddressKeyV1(ref));
+    return { helpers: facts.helpers, goal: null, back: facts.back.filter(inJob), todo: facts.todo.filter(inJob), paused: [], asking: [], question: null, asker: null };
+}
+
+/** What the new lead, or the person asked, is told before the person changes a word of it. */
+export function describeHandOverSummary({ facts, title, names, forPerson = false }: Readonly<{ facts: HandOverFacts; title: string; names: string; forPerson?: boolean }>): string {
     const { asking, back, goal, paused, question, todo } = facts;
     const total = back.length + todo.length;
     return [
-        names ? t('stayInCharge.handMessage', { title, names }) : t('stayInCharge.handMessageJob', { title }),
+        // A person can't open this chat, so they aren't sent to read it.
+        forPerson ? t('stayInCharge.handMessagePerson', { title }) : names ? t('stayInCharge.handMessage', { title, names }) : t('stayInCharge.handMessageJob', { title }),
         goal ? t('stayInCharge.sumGoal', { goal }) : null,
         back.length ? t('stayInCharge.sumDone', { done: back.length, total }) : null,
         todo.length ? t('stayInCharge.sumToDo', { names: formatAgentNameListFolded(todo.map(piece => piece.title), 12) }) : null,

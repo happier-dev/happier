@@ -1,4 +1,3 @@
-import { InternalTaskAccessOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
@@ -9,6 +8,7 @@ import { createPrivateLabelClient } from '@/sync/ops/privateLabels/privateLabelC
 import { openTeamGroupNameProjection } from '@/sync/ops/teams/teamGroupLabels';
 
 import { sharePrincipalKey } from '../sharePrincipalPresentation';
+import { parseTaskAccessRoster } from './taskJobAccess';
 import { buildVisibleTaskInitialAccess } from './visibleTaskJoin';
 
 type TaskRef = TaskResourceAddressV1 & { scope: ServerAccountScope };
@@ -25,13 +25,9 @@ export async function readVisibleTaskRoster(
     const response = await execute('tasks.internal.grants', { taskId, ownerAccountId }, {
         surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
     });
-    if (!response.ok) return { kind: 'failed' as const, reason: response.errorCode };
-    const parsed = InternalTaskAccessOutputSchema.safeParse(response.result);
-    if (!parsed.success) return { kind: 'failed' as const, reason: 'invalid_action_output' };
-    const roster = parsed.data;
-    if (roster.status !== 'access') {
-        return { kind: 'failed' as const, reason: roster.status === 'unavailable' ? 'task_unavailable' : roster.reason };
-    }
+    const access = parseTaskAccessRoster(response);
+    if (access.kind === 'failed') return access;
+    const { roster } = access;
     const initials = buildVisibleTaskInitialAccess(roster.ownerAccountId, roster.grants.map(({ principal }) => principal), scope.accountId);
     return { kind: 'ready' as const, roster, initials };
 }

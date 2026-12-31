@@ -218,7 +218,11 @@ describe('Work spending admission Usage read', () => {
       } };
       if (query.breakdowns?.includes('session')) {
         const keys = [leadSessionId, report.id, workerSessionId, formerSessionId];
-        return { ...response, breakdowns: { session: keys.map(key => ({ key, ...response.totals })) },
+        return { ...response, breakdowns: { session: keys.map(key => ({
+          key, ...response.totals,
+          tokens: { ...response.totals.tokens, input: key === formerSessionId ? totalTokens : 0,
+            output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: key === formerSessionId ? totalTokens : 0 },
+        })) },
           coverage: { status: 'complete', reasons: [], missingDimensions: [], sources: [],
             range: { ...query.dateRange, complete: true },
             ranked: [{ dimension: 'session', totalEntries: keys.length, returnedEntries: keys.length, complete: true }] } };
@@ -288,7 +292,7 @@ describe('Work spending admission Usage read', () => {
         ]) } });
       }
       expect(reportReads.sort()).toEqual(['active', 'archived']);
-      expect(queries).toEqual([[], [leadSessionId, report.id, workerSessionId, formerSessionId]]);
+      expect(queries).toEqual([[]]);
       expect(installedJob).toMatchObject({ version: 2, content: { v: { hold: { by: { accountId: scope.accountId } } } } });
       if (callerKind === 'workflowRun') {
         const allow = await executor.execute('tasks.internal.edit', { taskId: 'job', expectedVersion: 2,
@@ -307,7 +311,7 @@ describe('Work spending admission Usage read', () => {
     } finally { cleanup?.(); cleanup = undefined; await app.close(); }
   });
 
-  it('adds owned active and archived reports through the requester’s compact Session pages', async () => {
+  it('counts owned rows from one compact page per lead and storage, marking a continuation incomplete', async () => {
     const app = fastify();
     const origin = resolveActiveHomeHttpBaseUrl();
     const serverId = configuration.activeServerId;
@@ -347,14 +351,14 @@ describe('Work spending admission Usage read', () => {
     const input = {
       limit: { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' },
       members: [{ kind: 'session', sessionId: leadSessionId }, { kind: 'session', sessionId: child.id }],
-      leadSessionId, omitsOtherAccounts: false, requester: { serverId, accountId: 'installed' },
+      leadSessionIds: [leadSessionId], omitsOtherAccounts: false, requester: { serverId, accountId: 'installed' },
     } as const;
     const usage = createAccountServerActionDeps({ token, serverId, serverHttpBaseUrl: origin }).usageActions;
     try {
       expect(await usage.checkWorkSpendingLimitV1(input, { surface: 'agent', runtimeAccountId: 'installed' }))
         .toEqual({ status: 'reached', response: 'pause', amount: 12, bound: 'at_least' });
-      expect(reads.sort()).toEqual(['active:', `active:${cursor}`, 'archived:']);
-      expect(accountingFilters).toEqual([[leadSessionId, child.id, grandchild.id, archived.id]]);
+      expect(reads.sort()).toEqual(['active:', 'archived:']);
+      expect(accountingFilters).toEqual([[leadSessionId, child.id, archived.id]]);
     } finally { cleanup?.(); cleanup = undefined; await app.close(); }
   });
 

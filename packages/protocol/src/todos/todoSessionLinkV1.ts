@@ -27,7 +27,7 @@ export type TodoStateV1 = z.infer<typeof TodoStateV1Schema>;
 const taskIdentity = defineProtocolString({ minLength: 1 });
 const askAccount = z.string().check(z.minLength(1));
 export const TodoAskChangeV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ask: askAccount }), z.enum(['take', 'not_now', 'take_back']),
+  z.strictObject({ ask: askAccount, accessBefore: z.optional(z.enum(['none', 'view'])) }), z.enum(['take', 'not_now', 'take_back']),
 ]));
 export type TodoAskChangeV1 = z.infer<typeof TodoAskChangeV1Schema>;
 export const TodoClaimAttemptBindingV1ProtocolSchema = defineProtocolObject({
@@ -186,6 +186,7 @@ const taskFields = {
 /** The existing todo.<id> record, including released bare Session-key links. */
 const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   ask: z.optional(z.strictObject({ to: askAccount, by: askAccount, at: z.number(),
+    accessBefore: z.optional(z.enum(['none', 'view'])),
     answer: z.optional(z.enum(['taken', 'not_now'])), answeredAt: z.optional(z.number()) })),
   id: z.string().check(z.minLength(1)), title: z.string(), done: z.boolean(), createdAt: z.number(), updatedAt: z.number(),
   completedAt: z.optional(z.number()), completedBy: z.optional(asProtocolZod(taskCompletionActor)),
@@ -468,13 +469,14 @@ export function readTodoClaimedSessionIdV1(claim: Readonly<{
 
 /** A worker had this Task and left it: returned, handed over, released, or stopped by a cancelled or finished Task. */
 export function hasTodoEarlierWorkV1(todo: Readonly<{
+  group?: boolean;
   settledClaim?: unknown;
   lastReturned?: unknown;
   formerWorkers?: readonly string[];
   hadEarlierWorker?: true;
 }>): boolean {
-  return todo.settledClaim !== undefined || todo.lastReturned !== undefined || todo.hadEarlierWorker === true
-    || (todo.formerWorkers?.length ?? 0) > 0;
+  return !todo.group && (todo.settledClaim !== undefined || todo.lastReturned !== undefined || todo.hadEarlierWorker === true
+    || (todo.formerWorkers?.length ?? 0) > 0);
 }
 
 /** Status comes from the current worker, or from the Task itself once a worker had it and left it.
@@ -535,7 +537,7 @@ export function bindTodoClaimV1(todo: TodoItemV1, attemptBinding: TodoClaimAttem
 
 /** Match only the caller's known Sessions, oldest remembered first. */
 export function matchTodoFormerWorkerSessionsV1(
-  { formerWorkers }: Readonly<Pick<TodoItemV1, 'formerWorkers'>>,
+  { formerWorkers }: Readonly<{ formerWorkers?: readonly string[] }>,
   ownSessionIds: Iterable<string>,
 ): string[] {
   if (!formerWorkers?.length) return [];
@@ -553,6 +555,21 @@ export function rememberTodoWorker(todo: TodoItemV1, attempt: TodoClaimAttemptBi
   const remembered = todo.formerWorkers ?? [];
   if (remembered.at(-1) === digest) return;
   todo.formerWorkers = [...remembered.filter(worker => worker !== digest), digest];
+}
+
+export function handoverTodoSavedLeadV1(todo: TodoItemV1, assignee: Extract<TodoItemV1['assignee'], { kind: 'session' }>,
+  choosingForOwner: boolean, now: number): TodoItemV1 {
+  const updated = { ...updateTodoItemV1(todo, {}, now), assignee };
+  if (!todo.group) return updated;
+  // A group cannot be claimed. Its worker history keeps the owning Account's leads, latest at the end.
+  if (!updated.formerWorkers?.length) {
+    const previousLead = readTodoLeadSessionIdV1(todo);
+    if (previousLead !== null) rememberTodoWorker(updated, { sessionId: previousLead });
+  }
+  if (choosingForOwner) {
+    rememberTodoWorker(updated, assignee);
+  }
+  return updated;
 }
 
 /** Takes the Task from the Session that had it. A job keeps its lead, and whoever was only assigned stays. */
@@ -711,10 +728,10 @@ function responsibleFromInput(assignee: TodoItemPatchV1['assignee'], owner: Todo
 export function changeTodoAskV1(todo: TodoItemV1, change: TodoAskChangeV1, accountId: string, now: number):
   { ok: true; todo: TodoItemV1 } | { ok: false; reason: 'task_ask_not_open' | 'task_ask_not_recipient' | 'task_ask_not_asker' } {
   if (typeof change === 'object') {
-    return { ok: true, todo: openTodoAsk(todo, change.ask, accountId, now) };
+    return { ok: true, todo: openTodoAsk(todo, change.ask, accountId, now, change.accessBefore) };
   }
   const ask = todo.ask;
-  if (!ask || ask.answer !== undefined) return { ok: false, reason: 'task_ask_not_open' };
+  if (!ask || (ask.answer !== undefined && !(change === 'take_back' && ask.answer === 'not_now'))) return { ok: false, reason: 'task_ask_not_open' };
   const updated = { ...normalizeTodoResponsiblePerson(todo), updatedAt: now };
   if (change === 'take_back') {
     if (accountId !== ask.by) return { ok: false, reason: 'task_ask_not_asker' };
@@ -733,12 +750,16 @@ export function changeTodoAskV1(todo: TodoItemV1, change: TodoAskChangeV1, accou
   return { ok: true, todo: state === 'backlog' || state === 'unstarted' ? transitionTodoItemV1(updated, 'started', now) : updated };
 }
 
-function openTodoAsk(todo: TodoItemV1, to: string, by: string, at: number): TodoItemV1 {
-  return { ...todo, ask: { to, by, at }, updatedAt: at };
+/** Asking the same person again keeps what they could open before the first question. */
+function openTodoAsk(todo: TodoItemV1, to: string, by: string, at: number,
+  accessBefore = todo.ask?.by === by && todo.ask.to === to ? todo.ask.accessBefore : undefined): TodoItemV1 {
+  return { ...todo, ask: { to, by, at, ...(accessBefore === undefined ? {} : { accessBefore }) }, updatedAt: at };
 }
 
 function updateAskForResponsibleChange(todo: TodoItemV1, previousOwner: string | undefined, accountId: string | undefined, now: number) {
   if (todo.owner === previousOwner) return todo;
+  const ask = todo.ask;
+  if (ask?.accessBefore !== undefined && ask.by !== accountId && ask.answer !== 'taken') return todo;
   if (todo.owner !== undefined && accountId !== undefined && todo.owner !== accountId) {
     return openTodoAsk(todo, todo.owner, accountId, now);
   }

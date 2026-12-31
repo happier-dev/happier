@@ -26,12 +26,17 @@ export function readTodoWorkSpendingLimitToCheckV1(todo: TodoItemV1) {
 function jobMembers(job: TodoItemV1, scope: InternalTaskScope, inventory: TaskGraphInventory) {
   const owned = inventory.rows.filter(row => row.ownerAccountId === scope.accountId);
   const descendants = readTodoDescendantIdsV1(job.id, indexTodoChildrenV1(owned));
-  const leadSessionId = readTodoLeadSessionIdV1(job) ?? undefined;
-  const members = new Set<string>();
-  const workerSessionDigests = new Set<string>();
-  if (leadSessionId !== undefined) members.add(leadSessionId);
-  if (job.planOrigin) members.add(job.planOrigin.sessionId);
-  let omitsOtherAccounts = inventory.unavailable.some(address => address.ownerAccountId === scope.accountId);
+  const leadSessionId = readTodoLeadSessionIdV1(job);
+  const originSessionId = job.planOrigin?.sessionId;
+  const workerSessionDigests = new Set(job.formerWorkers);
+  const leadSessionIds = new Set<string>();
+  if (originSessionId !== undefined) leadSessionIds.add(originSessionId);
+  // An owner handover records its destination in the job history. A recipient's handover does not.
+  const omitsCurrentLead = leadSessionId !== null && leadSessionId !== originSessionId
+    && !workerSessionDigests.has(digestTodoWorkerSessionIdV1(leadSessionId));
+  if (leadSessionId !== null && !omitsCurrentLead) leadSessionIds.add(leadSessionId);
+  const members = new Set(leadSessionIds);
+  let omitsOtherAccounts = omitsCurrentLead || inventory.unavailable.some(address => address.ownerAccountId === scope.accountId);
   for (const { todo } of owned) {
     if (todo.group) continue;
     if (!descendants.has(todo.id) && (job.group || todo.id !== job.id)) continue;
@@ -46,7 +51,7 @@ function jobMembers(job: TodoItemV1, scope: InternalTaskScope, inventory: TaskGr
     if (todo.attemptBinding) workerSessionDigests.add(digestTodoWorkerSessionIdV1(todo.attemptBinding.sessionId));
     if (todo.settledClaim) workerSessionDigests.add(digestTodoWorkerSessionIdV1(todo.settledClaim.attempt.sessionId));
   }
-  return { members: [...members].map(sessionId => ({ kind: 'session' as const, sessionId })), leadSessionId, workerSessionDigests: [...workerSessionDigests], omitsOtherAccounts };
+  return { members: [...members].map(sessionId => ({ kind: 'session' as const, sessionId })), leadSessionIds: [...leadSessionIds], workerSessionDigests: [...workerSessionDigests], omitsOtherAccounts };
 }
 
 export async function applyTodoWorkSpendingLimitV1(input: Readonly<{
@@ -67,11 +72,10 @@ export async function applyTodoWorkSpendingLimitV1(input: Readonly<{
   if (!limit) return { status: 'proceed' };
   const inventory = await input.membership();
   if (!inventory) return { status: 'proceed' };
-  const { members, leadSessionId, workerSessionDigests, omitsOtherAccounts } = jobMembers(job.todo, scope, inventory);
+  const membership = jobMembers(job.todo, scope, inventory);
   let result;
   try {
-    result = await port.check({ limit, members, workerSessionDigests, requester: scope, omitsOtherAccounts,
-      ...(leadSessionId === undefined ? {} : { leadSessionId }) });
+    result = await port.check({ limit, requester: scope, ...membership });
   } catch {
     return { status: 'proceed' };
   } finally {

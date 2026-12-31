@@ -559,11 +559,12 @@ describe('Internal Task Action revisions', () => {
     expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.list', input: { ready: true },
       spending: { check, notice: async () => {} } })).toMatchObject({ status: 'ok' });
     expect(check).toHaveBeenCalledTimes(1);
-    expect(check.mock.calls[0]?.[0].members.map(({ sessionId }) => sessionId).sort())
+    const spending = check.mock.calls[0]![0];
+    expect(spending.leadSessionIds).toEqual(['lead', 'other-lead']);
+    expect(spending.members.map(({ sessionId }) => sessionId).sort())
       .toEqual(['lead', 'other-lead', 'replaced', 'returned']);
-    expect(check.mock.calls[0]?.[0]).toMatchObject({ leadSessionId: 'other-lead' });
-    expect(check.mock.calls[0]?.[0].workerSessionDigests?.slice().sort())
-      .toEqual(['lead', 'released', 'replaced', 'returned'].map(digestTodoWorkerSessionIdV1).sort());
+    expect(spending.workerSessionDigests?.slice().sort())
+      .toEqual(['lead', 'other-lead', 'released', 'replaced', 'returned'].map(digestTodoWorkerSessionIdV1).sort());
   });
 
   it.each([false, true])('admits both nested limits once, even when the phase is marked (%s)', async (marked) => {
@@ -946,6 +947,56 @@ describe('Internal Task Action revisions', () => {
     await read('completed');
     expect(await run('tasks.internal.transition', { taskId: 'work', state: 'unstarted' })).toMatchObject({ status: 'applied' });
     await read('started');
+  });
+
+  it('hides a former or retained lead Session from another Account read and list', async () => {
+    const { port, rows } = planGraphFixture();
+    const lead = { kind: 'session' as const, sessionId: 'lead-session' };
+    const resources: TaskResourceV1[] = [];
+    const write = (id: string, planOrigin: string, formerWorkers?: readonly string[]) => rows.set(`todo.${id}`, {
+      key: `todo.${id}`, version: 1,
+      value: (() => {
+        const todo = { ...createTodoItemV1({ id, title: id, group: true, state: 'started' }, 1),
+        assignee: lead,
+        ...(formerWorkers === undefined ? {} : { formerWorkers }),
+        planOrigin: { sessionId: planOrigin, source: { kind: 'plan_run', id: 'plan' }, digest: id } };
+        resources.push({ ownerAccountId: 'owner', taskId: id, version: 1, access: 'edit', encryptionMode: 'plain', encryptedDataKey: null,
+          content: { t: 'plain', v: todo } });
+        return todo;
+      })(),
+    });
+    write('origin-lead', 'lead-session');
+    write('former-lead', 'another-session', [digestTodoWorkerSessionIdV1(lead.sessionId)]);
+    const resourceOptions = (accountId: string) => ({ accountId, requireCurrent() {},
+      crypto: { randomBytes: (length: number) => new Uint8Array(length), openAccount: async () => ({ value: null }),
+        sealAccount: async () => '', openKey: async () => null, open: async () => null, seal: async () => '' },
+      request: async ({ method, path }: { method: 'GET' | 'PUT' | 'POST' | 'DELETE'; path: string }) => {
+        if (method !== 'GET') return { status: 405, body: { error: 'method_not_allowed' } };
+        if (path === '/v1/tasks') return { status: 200, body: { tasks: resources } };
+        const match = path.match(/^\/v1\/tasks\/owner\/([^/]+)$/);
+        const resource = resources.find(item => item.taskId === match?.[1]);
+        return resource ? { status: 200, body: resource } : { status: 404, body: { error: 'task_not_found' } };
+      },
+    });
+    const run = (accountId: string, actionId: 'tasks.internal.read' | 'tasks.internal.list', input: unknown) =>
+      executeInternalTaskAction({ actionId, input, scope: { serverId: 'home', accountId }, port,
+        requireCurrent() {}, createId: () => 'unused', resources: resourceOptions(accountId) });
+
+    for (const id of ['origin-lead', 'former-lead']) {
+      await expect(run('owner', 'tasks.internal.read', { ownerAccountId: 'owner', taskId: id })).resolves.toMatchObject({
+        status: 'applied', todo: { id, assignee: lead },
+      });
+      await expect(run('viewer', 'tasks.internal.read', { ownerAccountId: 'owner', taskId: id })).resolves.toMatchObject({ status: 'applied' });
+      const hidden = await run('viewer', 'tasks.internal.read', { ownerAccountId: 'owner', taskId: id });
+      expect(hidden).not.toHaveProperty('todo.assignee');
+    }
+    const listed = await run('viewer', 'tasks.internal.list', {});
+    expect(listed).toMatchObject({ status: 'ok' });
+    if (listed.status === 'ok') {
+      for (const todo of listed.todos.filter(todo => todo.id === 'origin-lead' || todo.id === 'former-lead')) {
+        expect(todo).not.toHaveProperty('assignee');
+      }
+    }
   });
 
   it.each([
@@ -1736,6 +1787,38 @@ describe('Internal Task Action revisions', () => {
     expect(accepted).toMatchObject({ ok: true, result: { status: 'applied', todo: {
       version: 1, lastReturned, state: 'completed', completedBy: actor, returnAcceptances: [
         { returnVersion: 0, attempt, acceptedBy: actor },
+      ],
+    } } });
+    const settledRow = await port.read(`todo.${taskId}`);
+    expect(await accept()).toEqual(accepted);
+    expect(await port.read(`todo.${taskId}`)).toEqual(settledRow);
+  });
+
+  it('accepts a return added when saving a Task at edition zero and leaves replay unchanged', async () => {
+    const { port, rows } = planGraphFixture();
+    const taskId = 'returned-on-save';
+    const attempt = { sessionId: 'helper', runId: 'finished-run' };
+    rows.set(`todo.${taskId}`, { key: `todo.${taskId}`, version: 0, value: {
+      ...createTodoItemV1({ id: taskId, title: 'Finished', state: 'ready_for_review' }, 1),
+      settledClaim: { attempt }, report: 'Saved finished work',
+    } });
+    const base = { port, scope: { serverId: 'home', accountId: 'lead' }, requireCurrent() {}, createId: () => 'unused' };
+    const executor = createActionExecutor({
+      internalTaskAction: async ({ actionId, input, acceptanceAuthor }) => executeInternalTaskAction({
+        ...base, actionId, input, acceptanceAuthor,
+      }),
+    } as ActionExecutorDeps);
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const read = () => executor.execute('tasks.internal.read', { taskId }, context);
+    const accept = () => executor.execute('tasks.internal.transition', {
+      taskId, expectedVersion: 0, claim: { kind: 'accept', returnVersion: 0 },
+    }, context);
+    const lastReturned = { by: attempt, version: 0, addedAtSave: true };
+    expect(await read()).toMatchObject({ ok: true, result: { status: 'applied', todo: { version: 0, lastReturned } } });
+    const accepted = await accept();
+    expect(accepted).toMatchObject({ ok: true, result: { status: 'applied', todo: {
+      version: 1, lastReturned, state: 'completed', returnAcceptances: [
+        { returnVersion: 0, attempt, acceptedBy: { kind: 'person', accountId: 'lead' } },
       ],
     } } });
     const settledRow = await port.read(`todo.${taskId}`);

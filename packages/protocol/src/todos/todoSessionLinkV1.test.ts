@@ -149,6 +149,38 @@ describe('stored Todo session linking', () => {
     expect(cleared.ask).toBeUndefined();
   });
 
+  it('keeps the recorded recipient when responsibility changes away from an access-backed ask', () => {
+    const created = createTodoItemV1({ id: 'task', title: 'Task', owner: 'nora' }, 9);
+    const asked = changeTodoAskV1(created, { ask: 'sam', accessBefore: 'view' }, 'nora', 10);
+    if (!asked.ok) throw new Error(asked.reason);
+    const changedByAnotherEditor = updateTodoItemV1(asked.todo, { owner: 'eve' }, 11, 'editor');
+    expect(changedByAnotherEditor).toMatchObject({ owner: 'eve', ask: { to: 'sam', by: 'nora', accessBefore: 'view' } });
+    const changedByAsker = updateTodoItemV1(asked.todo, { owner: 'eve' }, 11, 'nora');
+    expect(changedByAsker.ask).toEqual({ to: 'eve', by: 'nora', at: 11 });
+  });
+
+  it('asks the next person when the person who took the job passes it on', () => {
+    const job = createTodoItemV1({ id: 'job', title: 'Job', owner: 'nora' }, 1);
+    const asked = changeTodoAskV1(job, { ask: 'sam', accessBefore: 'none' }, 'nora', 2);
+    if (!asked.ok) throw new Error(asked.reason);
+    const taken = changeTodoAskV1(asked.todo, 'take', 'sam', 3);
+    if (!taken.ok) throw new Error(taken.reason);
+
+    expect(updateTodoItemV1(taken.todo, { owner: 'eve' }, 4, 'sam').ask).toEqual({ to: 'eve', by: 'sam', at: 4 });
+  });
+
+  it('opens a new question with the same access record when the asker picks someone who said Not now', () => {
+    const job = createTodoItemV1({ id: 'job', title: 'Job', owner: 'nora' }, 1);
+    const asked = changeTodoAskV1(job, { ask: 'sam', accessBefore: 'view' }, 'nora', 2);
+    if (!asked.ok) throw new Error(asked.reason);
+    const declined = changeTodoAskV1(asked.todo, 'not_now', 'sam', 3);
+    if (!declined.ok) throw new Error(declined.reason);
+
+    expect(updateTodoItemV1(declined.todo, { owner: 'sam' }, 4, 'nora').ask).toEqual({ to: 'sam', by: 'nora', at: 4, accessBefore: 'view' });
+    expect(changeTodoAskV1(declined.todo, { ask: 'sam' }, 'nora', 4)).toMatchObject({
+      ok: true, todo: { ask: { to: 'sam', by: 'nora', at: 4, accessBefore: 'view' } } });
+  });
+
   it('hands over a running Task without changing Responsible until the recipient takes it', () => {
     const running = createTodoItemV1({ id: 'task', title: 'Task', owner: 'nora', state: 'started' }, 1);
     const opened = changeTodoAskV1(running, { ask: 'sam' }, 'nora', 2);
@@ -321,6 +353,22 @@ describe('stored Todo session linking', () => {
   });
 });
 
+it('records access before an offer and lets its asker take back an answered not-now offer', () => {
+  const task = createTodoItemV1({ id: 'access', title: 'Access', owner: 'nora' }, 1);
+  const opened = changeTodoAskV1(task, { ask: 'sam', accessBefore: 'view' }, 'nora', 2);
+  expect(opened).toMatchObject({ ok: true, todo: { ask: { accessBefore: 'view' } } });
+  if (!opened.ok) throw new Error(opened.reason);
+  const declined = changeTodoAskV1(opened.todo, 'not_now', 'sam', 3);
+  if (!declined.ok) throw new Error(declined.reason);
+  const takenBack = changeTodoAskV1(declined.todo, 'take_back', 'nora', 4);
+  expect(takenBack).toMatchObject({ ok: true, todo: { owner: 'nora' } });
+  if (!takenBack.ok) throw new Error(takenBack.reason);
+  expect(takenBack.todo).not.toHaveProperty('ask');
+  const accepted = changeTodoAskV1(opened.todo, 'take', 'sam', 4);
+  if (!accepted.ok) throw new Error(accepted.reason);
+  expect(changeTodoAskV1(accepted.todo, 'take_back', 'nora', 5)).toEqual({ ok: false, reason: 'task_ask_not_open' });
+
+});
 
 describe('giving back a refused Take', () => {
   const priorAttempt = { sessionId: 'original' };

@@ -8,7 +8,7 @@ import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixture
 import { describeHandOverSummary, readHandOverHelpers, type HandOverFacts } from './handOverFacts';
 
 const piece = (title: string) => ({ title }) as WorkPiece;
-const facts = (parts: Partial<HandOverFacts>): HandOverFacts => ({ helpers: [], goal: null, back: [], todo: [], paused: [], asking: [], question: null, ...parts });
+const facts = (parts: Partial<HandOverFacts>): HandOverFacts => ({ helpers: [], goal: null, back: [], todo: [], paused: [], asking: [], question: null, asker: null, ...parts });
 const summary = (parts: Partial<HandOverFacts>) => describeHandOverSummary({ facts: facts(parts), title: 'Summer window', names: 'Awnings' }).split('\n').slice(1);
 
 it('takes the lead’s helpers along and leaves the steps of a Workflow with their run', () => {

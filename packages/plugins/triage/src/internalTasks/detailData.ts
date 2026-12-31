@@ -54,6 +54,7 @@ const askSchema = defineProtocolObject({
   to: defineProtocolString({ minLength: 1 }),
   by: defineProtocolString({ minLength: 1 }),
   at: defineProtocolNumber(),
+  accessBefore: defineProtocolUnion([defineProtocolLiteral('none'), defineProtocolLiteral('view')]).optional(),
   answer: defineProtocolUnion([defineProtocolLiteral('taken'), defineProtocolLiteral('not_now')]).optional(),
   answeredAt: defineProtocolNumber().optional(),
 }, { policy: 'closed' });
@@ -70,6 +71,7 @@ export type InternalTaskDetailDataV1 = Readonly<{
   quotesAtTop?: true;
   state?: string;
   savedJobLeadSessionId?: string;
+  group?: true;
   /** A worker returned it or handed it over. */
   hasEarlierWork?: true;
   notes?: string;
@@ -79,6 +81,7 @@ export type InternalTaskDetailDataV1 = Readonly<{
   runLink?: Readonly<{ sessionId: string; runId: string }>;
   /** The Task was given to a person: who asked whom, and the answer. */
   ask?: ReturnType<typeof askSchema.parse>;
+  canChooseSavedLead?: true;
   /** The returned attempt's facts; the live claim is represented separately. */
   earlierResult?: InternalTaskEarlierResultV1;
   returnedAtMs?: number;
@@ -158,6 +161,7 @@ export function readInternalTaskDetailDataV1(
         ...(typeof pause.reason === 'string' ? { reason: pause.reason } : {}) } } : {}),
     ...(nonEmptyString(record.state) ? { state: record.state } : {}),
     ...(nonEmptyString(record.savedJobLeadSessionId) ? { savedJobLeadSessionId: record.savedJobLeadSessionId } : {}),
+    ...(record.group === true ? { group: true as const } : {}),
     ...(record.hasEarlierWork === true ? { hasEarlierWork: true } : {}),
     ...(typeof record.notes === 'string' ? { notes: record.notes } : {}),
     ...(typeof record.howTested === 'string' ? { howTested: record.howTested } : {}),
@@ -168,6 +172,7 @@ export function readInternalTaskDetailDataV1(
     ...(links === undefined ? {} : { links }),
     ...(runLink === undefined ? {} : { runLink }),
     ...(ask === undefined ? {} : { ask }),
+    ...(record.canChooseSavedLead === true ? { canChooseSavedLead: true } : {}),
     ...(earlierResult.success ? { earlierResult: earlierResult.data,
       ...(typeof record.returnedAtMs === 'number' && Number.isFinite(record.returnedAtMs) ? { returnedAtMs: record.returnedAtMs } : {}),
     } : {}),

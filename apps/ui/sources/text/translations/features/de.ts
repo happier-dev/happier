@@ -20831,6 +20831,8 @@ const shareSheetTranslations = { de: {
                 sendKeys: "Schlüssel jetzt senden",
             },
             errors: {
+                piecesStillShared: ({ count }) => count === 1 ? "1 Teilaufgabe ist weiterhin freigegeben." : `${count} Teilaufgaben sind weiterhin freigegeben.`,
+                piecesUnchecked: ({ count }) => count === 1 ? "1 Teilaufgabe konnte nicht überprüft werden." : `${count} Teilaufgaben konnten nicht überprüft werden.`,
                 unavailable: "Freigabe ist für diese Aufgabe nicht verfügbar.",
                 updateRequired: "Dieses Home braucht ein Happier-Update, bevor Aufgaben geteilt werden können.",
                 ownerOnly: "Nur die Besitzerin oder der Besitzer und alle, die das hier verwalten können, können ändern, wer Zugriff hat.",

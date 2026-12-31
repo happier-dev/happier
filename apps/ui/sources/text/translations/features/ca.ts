@@ -21047,6 +21047,8 @@ const shareSheetTranslations = { ca: {
                 sendKeys: "Envia les claus ara",
             },
             errors: {
+                piecesStillShared: ({ count }) => count === 1 ? "Encara es comparteix 1 subtasca." : `${count} subtasques encara es comparteixen.`,
+                piecesUnchecked: ({ count }) => count === 1 ? "No s’ha pogut comprovar 1 subtasca." : `No s’han pogut comprovar ${count} subtasques.`,
                 unavailable: "Compartir no està disponible per a aquesta tasca.",
                 updateRequired: "Aquest Home necessita una actualització de Happier per compartir tasques.",
                 ownerOnly: "Només el propietari i les persones que ho poden gestionar poden canviar qui hi té accés.",

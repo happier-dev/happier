@@ -77,16 +77,16 @@ function Seat({ over, index, travel, width, still, children }: Readonly<{
 
 /** A way to choose who leads from now on. */
 export function HandOverWay({ icon, title, line, selected, onPress, testID }: Readonly<{
-    icon: IconName; title: string; line: string; selected: boolean; onPress: () => void; testID: string;
+    icon: IconName; title: string; line?: string; selected: boolean; onPress: () => void; testID: string;
 }>) {
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
-    return <Pressable testID={testID} accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={`${title}, ${line}`} onPress={onPress}
+    return <Pressable testID={testID} accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={line ? `${title}, ${line}` : title} onPress={onPress}
         style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => [styles.way, phone ? styles.wayPhone : null, hovered || pressed ? styles.wayHovered : null, selected ? (phone ? styles.wayPhoneSelected : styles.waySelected) : null]}>
         <Icon name={icon} size={17} color={selected ? theme.colors.text.primary : theme.colors.text.secondary} />
         <View style={styles.wayWords}>
             <Text style={[styles.wayTitle, selected ? styles.wayTitleSelected : null]}>{title}</Text>
-            <Text style={styles.wayLine}>{line}</Text>
+            {line ? <Text style={styles.wayLine}>{line}</Text> : null}
         </View>
     </Pressable>;
 }

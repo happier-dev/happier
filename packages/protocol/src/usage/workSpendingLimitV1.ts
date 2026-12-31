@@ -127,7 +127,7 @@ export type WorkSpendingLimitCheckInputV1<Kind extends keyof WorkSpendingLimitMe
 }> & {
   session: Readonly<{
     workerSessionDigests?: readonly string[];
-    leadSessionId?: string;
+    leadSessionIds?: readonly string[];
     requester: Readonly<{ serverId: string; accountId: string }>;
     nowMs?: number;
   }>;
@@ -265,6 +265,20 @@ export async function checkWorkSpendingLimitV1(
   const matched = accounting?.breakdowns?.session?.filter(row => sessionIds.has(row.key)
     || (unmatched.size > 0 && unmatched.has(digestTodoWorkerSessionIdV1(row.key)))) ?? [];
 
+  const matchedAccounting = accounting && matched.length > 0 ? {
+    coverage: accounting.coverage,
+    totals: {
+      eventCount: matched.reduce((sum, row) => sum + row.eventCount, 0),
+      tokens: matched.reduce((sum, row) => addUsageMeasuredTokens(sum, row.tokens), createEmptyUsageTokens()),
+      cost: aggregateUsageCostPartitions(matched.map(row => row.cost), measure === 'tokens' ? 'reported' : measure),
+    },
+  } : undefined;
+  // Complete ranked Usage already has the totals for the owner Sessions matched above.
+  // Read them directly unless a scoped report can narrow incomplete Account coverage.
+  if (ranking?.complete && readWorkUsageTotalV1(matchedAccounting, measure).bound === 'exact') {
+    return decideWorkSpendingLimitV1(limit, matchedAccounting, omitsOtherAccounts);
+  }
+
   const resolved = new Set(matched.map(row => row.key));
   if (unmatched.size > 0 && !ranking?.complete) for (const id of sessionIds) resolved.add(id);
   // A scoped retry uses the matched Sessions' coverage, excluding unrelated Account gaps.
@@ -274,13 +288,5 @@ export async function checkWorkSpendingLimitV1(
       omitsOtherAccounts || !ranking?.complete);
   }
 
-  const matchedAccounting = accounting && matched.length > 0 ? {
-    coverage: accounting.coverage,
-    totals: {
-      eventCount: matched.reduce((sum, row) => sum + row.eventCount, 0),
-      tokens: matched.reduce((sum, row) => addUsageMeasuredTokens(sum, row.tokens), createEmptyUsageTokens()),
-      cost: aggregateUsageCostPartitions(matched.map(row => row.cost), measure === 'tokens' ? 'reported' : measure),
-    },
-  } : undefined;
   return decideWorkSpendingLimitV1(limit, matchedAccounting, omitsOtherAccounts || !ranking?.complete);
 }

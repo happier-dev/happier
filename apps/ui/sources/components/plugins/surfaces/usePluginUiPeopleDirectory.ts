@@ -13,6 +13,7 @@ import type {
   HostPerson,
 } from '@happier-dev/plugin-ui/hostApi';
 
+import { endPersonTaskOfferAccess, type AccessKept } from '@/components/sessions/stayInCharge/personTaskOffer';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
 import type {
   SessionAccessCandidateRowModel,
@@ -22,6 +23,7 @@ import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresen
 import { shareRecipientReadinessLabels } from '@/components/sharing/shareRecipientReadinessLabels';
 import { failureCode, presentTaskShareFailure } from '@/components/sharing/tasks/useTaskShareController';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
+import { resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
@@ -48,7 +50,7 @@ function person(
   };
 }
 
-type TaskRosterGrant = Pick<TaskAccessGrantRowV1, 'accessLevel' | 'readiness'>;
+type TaskRosterGrant = Pick<TaskAccessGrantRowV1, 'accessLevel' | 'readiness'> & Partial<Pick<TaskAccessGrantRowV1, 'display'>>;
 
 type TaskRoster = Readonly<{
   key: string;
@@ -145,7 +147,16 @@ function useTaskReadinessNotes(
     const note = code === 'task_share_required' ? await readTaskAccessNote(recipient) : undefined;
     return note ?? presentTaskShareFailure(code).message;
   }, [context, execute, key, ownerAccountId, readTaskAccessNote, scope, taskId]);
-  return { roster, giveTask, readTaskAccessNote };
+  const endTaskOfferAccess = React.useCallback(async (entry: AccessKept) => {
+    if (taskId === undefined || ownerAccountId === undefined) return null;
+    const person = current.current?.accounts.get(entry.accountId)?.display?.name || resolveUnknownAccountActorName('sentence');
+    const outcome = await endPersonTaskOfferAccess({
+      execute: (action, input) => execute(action, input, context),
+      address: { taskId, ownerAccountId }, scope, ...entry,
+    });
+    return outcome.kind === 'ended' ? null : t('stayInCharge.personStillOpens', { person });
+  }, [context, execute, ownerAccountId, scope, taskId]);
+  return { roster, giveTask, readTaskAccessNote, endTaskOfferAccess };
 }
 
 /**
@@ -174,7 +185,7 @@ export function usePluginUiPeopleDirectory(
     principalKinds: ACCOUNT_ONLY,
   });
   const viewerProfile = useShareViewerProfile(scope);
-  const { roster, giveTask: giveCurrentTask, readTaskAccessNote } = useTaskReadinessNotes(scope, task);
+  const { roster, giveTask: giveCurrentTask, readTaskAccessNote, endTaskOfferAccess } = useTaskReadinessNotes(scope, task);
   const resolve = directory.sections.find(
     (section) => section.kind === 'account',
   )?.resolveCandidates;
@@ -237,9 +248,9 @@ export function usePluginUiPeopleDirectory(
     people,
     retry,
     searchable: true,
-    ...(taskPicker ? { giveTask, readTaskAccessNote } : {}),
+    ...(taskPicker ? { giveTask, readTaskAccessNote, endTaskOfferAccess } : {}),
     ...(page?.nextCursor && !page.failed
       ? { continuation: { label: continuationLabel, loading: page.loadingMore === true, load: loadMore } }
       : {}),
-  }), [continuationLabel, giveTask, loadMore, page?.failed, page?.loadingMore, page?.nextCursor, people, readTaskAccessNote, retry, status, taskPicker]);
+  }), [continuationLabel, endTaskOfferAccess, giveTask, loadMore, page?.failed, page?.loadingMore, page?.nextCursor, people, readTaskAccessNote, retry, status, taskPicker]);
 }
