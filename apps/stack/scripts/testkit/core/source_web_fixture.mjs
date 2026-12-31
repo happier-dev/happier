@@ -30,15 +30,20 @@ export function readFiniteSourceWebArtifacts(inventoryPath) {
   return module.exports.BUNDLED_PLUGIN_UI_APP_ARTIFACTS;
 }
 
-export async function prepareFiniteSourceWebFixture({ sourceRepo, repoDir }) {
+export async function prepareFiniteSourceWebFixture({ sourceRepo, repoDir, includeBundledPluginSources = true }) {
   const { files, workspaceDirs } = await readSourceComponentBuildInputs({ repoDir: sourceRepo, component: 'expo' });
   // This fixture authors its own app below and has no native modules. Copy
   // the real compiler/tooling, without first copying the app it replaces. The
   // other UI sources stay: the real asset owner (prepareSourceUiAssets) compiles
   // the web workers and the atmosphere worklet from them.
+  // The capture-only case authors its complete plugin set below. Other fixtures
+  // retain the checkout's plugin sources for their broader compiler assertions.
+  const includeWorkspace = path => includeBundledPluginSources || !path.startsWith('packages/plugins/');
   await captureBuildInputFiles({ sourceDir: sourceRepo, captureDir: repoDir,
-    readPaths: async () => files.filter(path => !path.startsWith('apps/ui/sources/app/') && !path.startsWith('apps/ui/modules/')) });
-  await mountCapturedWorkspaceDependencies({ sourceDir: sourceRepo, captureDir: repoDir, workspaceDirs });
+    readPaths: async () => files.filter(path => includeWorkspace(path)
+      && !path.startsWith('apps/ui/sources/app/') && !path.startsWith('apps/ui/modules/')) });
+  await mountCapturedWorkspaceDependencies({ sourceDir: sourceRepo, captureDir: repoDir,
+    workspaceDirs: workspaceDirs.filter(includeWorkspace) });
   // Keep the real captured compiler/tooling, but author one small app/plugin.
   // The separate whole-app export case exercises the complete plugin census.
   const pluginName = '@happier-dev/plugins-source-web-fixture';

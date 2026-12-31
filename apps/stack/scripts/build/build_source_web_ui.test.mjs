@@ -1377,12 +1377,17 @@ test('source web export uses fresh private source projections and one-shot origi
 
 test('source web export gives Expo the captured inputs, not those edited meanwhile',
   { skip: process.platform !== 'linux', timeout: 180000 }, async (context) => {
+    // The Expo stand-in exercises captured source and plugin artifacts.
+    // Public worker assets are covered by the dedicated source preparation cases.
+    withPatchedProcessEnv(context, { HAPPIER_UI_POSTINSTALL_TASKS: '[]' });
     const fixture = await createTempFixture(context, { prefix: 'happier-source-expo-admission-', registerCleanup: false });
     let pending;
     context.after(async () => { await Promise.allSettled([pending]); await fixture.cleanup(); });
     const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
     const repoDir = fixture.path('repo');
-    const { uiInput, uiSource, pluginInput, toolInput, toolDigest } = await prepareFiniteSourceWebFixture({ sourceRepo, repoDir });
+    const { uiInput, uiSource, pluginInput, toolInput, toolDigest } = await prepareFiniteSourceWebFixture({
+      sourceRepo, repoDir, includeBundledPluginSources: false,
+    });
     const uiRemoval = 'apps/ui/sources/removedDuringExport.ts';
     const workspaceInput = 'packages/protocol/src/webExportChurn.ts';
     const lateUiInput = 'apps/ui/sources/createdDuringExport.ts';
