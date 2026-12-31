@@ -1260,7 +1260,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const subject = visibleAcceptedContext && 'subject' in visibleAcceptedContext ? visibleAcceptedContext.subject : undefined;
     const task = subject && isInternalTaskReferenceV1(subject) ? subject : undefined;
     const taskEntries = React.useMemo(() => task === undefined ? [] : [task], [task]);
-    const taskSources = useDiscussionTaskSources(activeAccountScope, taskEntries, activelyViewed);
+    const taskSources = useDiscussionTaskSources(accountLifetime, taskEntries, activelyViewed);
     const taskSource = task === undefined ? null : taskSources.resolve(task);
     const taskTitle = taskSource?.title;
     const taskHref = taskSource?.href;

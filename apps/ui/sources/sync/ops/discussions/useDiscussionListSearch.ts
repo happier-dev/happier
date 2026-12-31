@@ -79,7 +79,7 @@ export function useDiscussionListSearch(input: Readonly<{
     const taskEntries = React.useMemo(() => searching ? visible.items.flatMap(row =>
         row.anchor?.kind === 'task' ? [row.anchor.entry] : [])
         : [], [searching, visible.items]);
-    const { resolve: resolveTask, settled: tasksSettled } = useDiscussionTaskSources(scope, taskEntries, searching);
+    const { resolve: resolveTask, settled: tasksSettled } = useDiscussionTaskSources(accountLifetime, taskEntries, searching);
     const sourceDisplay = React.useMemo(() => {
         if (!searching) return EMPTY_SOURCE_DISPLAY;
         const sessions = new Map(addresses.map((address, index) => [address.sessionId, sessionTitles[index]]));

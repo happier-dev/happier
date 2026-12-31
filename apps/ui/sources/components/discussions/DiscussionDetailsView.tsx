@@ -1034,7 +1034,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         previousTaskEntriesRef.current = next;
         return next;
     }, [discussion?.anchor, embeddedItemThread, linkedTasks, messages]);
-    const taskSources = useDiscussionTaskSources(props.scope, taskEntries, threadViewed && !accessRevoked && !sourceRefused && taskEntries.length > 0);
+    const taskSources = useDiscussionTaskSources(props.accountLifetime, taskEntries, threadViewed && !accessRevoked && !sourceRefused && taskEntries.length > 0);
     const currentTaskSourceHref = React.useRef(taskSources.resolveEntryHref);
     React.useLayoutEffect(() => { currentTaskSourceHref.current = taskSources.resolveEntryHref; }, [taskSources.resolveEntryHref]);
     // A Task opens beside the conversation it belongs to; without that pane it opens in Tasks.

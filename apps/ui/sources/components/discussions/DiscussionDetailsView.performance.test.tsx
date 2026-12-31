@@ -4634,13 +4634,60 @@ it.each(['post', 'reader holds no key', 'omit on older Home', 'copy refused', 'a
     },
 );
 
+/** The App with its Tasks plugin in place. A `resolve` stands for the plugin's own reader of picked Tasks. */
+async function tasksAppForTests(serverId: string, serverIdentityId: string,
+    resolve?: import('@happier-dev/plugin-sdk').PluginWorkItemsRuntime['resolve']) {
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { createExternalWorkItemsPluginFixture } = await import('@/dev/testkit/fixtures/workItemsPlugin');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+    const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
+    const { createPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
+    const { PluginContributesV2Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the signed-in Discussion Account');
+    const { pluginId } = INTERNAL_TASK_SOURCE_V1;
+    const installed = createExternalWorkItemsPluginFixture({});
+    const { version: pluginVersion } = installed.plugin.manifest;
+    const contributes = PluginContributesV2Schema.parse(installed.plugin.manifest.contributes);
+    const executionOrigin = { serverIdentityId,
+        materializationRef: { pluginId, machineId: 'machine', materializationId: 'current' } };
+    const source = { id: `${pluginId}/work-items`, pluginId, pluginVersion, occurrenceId: 'current',
+        definition: contributes.workItems[0]!, executionOrigin };
+    const composition = getInstalledPluginUiClientExecutableComposition();
+    if (resolve) {
+        const cache = createPluginReactNativeBundleCache();
+        const target = { ...installed.client, platform: 'web' as const };
+        const identity = { pluginId, contributionId: 'work-items', platform: target.platform, artifactId: target.artifactId,
+            artifactDigest: `sha256:${'a'.repeat(64)}` as const };
+        cache.putInstalledArtifact({ identity, format: 'plainJs', bytes: new Uint8Array([0]) });
+        const activate: typeof installed.activateClient = api => api.workItems.register('work-items', { ...installed.runtime, resolve });
+        expect(await composition.reconcile([{ pluginId, pluginVersion, contributes, target, executionOrigin, occurrenceId: source.occurrenceId,
+            hostUiApiRange: '^1.0.0', authority: { serverId, machineId: 'machine' }, cache, identity,
+            moduleReference: { exportName: target.exportName }, accountLifetime, isCurrent: accountLifetime.isCurrent,
+            backend: { backendId: 'commonJs', available: true, async loadInstalledBundle() { return activate; } },
+        }])).toMatchObject([{ result: { ok: true } }]);
+    }
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, workItemsById: { [source.id]: source } };
+    return {
+        wrap: (children: React.ReactNode) => <AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: projection, accountLifetime,
+            interactionEnabled: true, pluginBrowserProjection: null, phase: 'current', machineId: 'machine', serverId,
+            platform: 'web', clientExecutableActivation: { status: 'ready' },
+            reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
+        }}>{children}</AppShellPluginUiProjectionValueProvider>,
+        unload: () => composition.reconcile([]),
+    };
+}
+
 it('shares Task reads across open and reopened Discussions with Details closed', async () => {
-    const { serverId, scope, fixture, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { serverId, serverIdentityId, scope, fixture, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
     const { buildTaskResourceChangeEntityIdV1, TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
     const { TaskResourceSelectionV1Schema } = await import('@happier-dev/protocol/todos/taskResourceV1');
     const { publishActivePluginCollectionChanges } = await import('@/sync/api/plugins/data/pluginCollectionChangeWatch');
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { INTERNAL_TASK_LIST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/internalTaskActionIdsV1');
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
     const { t } = await import('@/text');
     const first = 'committed-thread';
     const second = 'second-thread';
@@ -4656,7 +4703,8 @@ it('shares Task reads across open and reopened Discussions with Details closed',
             content: { t: 'plain', v: { id: taskId, title, notes: '> **Alice**\n> Can we check the receipt?',
                 done, createdAt, updatedAt: createdAt + version, discussion: { serverId, discussionId } } } };
     };
-    const tasks = [makeTask('receipt', 'Check the receipt', 1), makeTask('invoice', 'Check the invoice', 1, second)];
+    const tasks = [makeTask('receipt', 'Check the receipt', 1), makeTask('invoice', 'Check the invoice', 1, second),
+        makeTask('stamps', 'Buy stamps', 1), makeTask('letter', 'Write the letter', 1)];
     const reads: Array<unknown> = [];
     homes.answer(serverId, 'GET /v1/tasks', { select: (_input, { url }) => {
         const query = new URL(url).searchParams.get('selection');
@@ -4668,14 +4716,20 @@ it('shares Task reads across open and reopened Discussions with Details closed',
             : { tasks }) };
     } });
     homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    // The Tasks plugin answers for picked Tasks from a whole list of its own.
+    const { wrap, unload } = await tasksAppForTests(serverId, serverIdentityId, async ({ itemIds }) => {
+        await scopedHomeActionExecutor(scope)(INTERNAL_TASK_LIST_ACTION_ID_V1, {}, { surface: 'ui', authority: 'present_user' });
+        return Object.fromEntries(itemIds.map(id => [id, { title: 'A Task', category: 'started' as const, linkedSessions: [],
+            page: { pageId: 'tasks', subPath: id } }]));
+    });
     const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
     function PaneControls() { pane.current = useAppPaneScope(`discussion:${first}`); return null; }
-    const show = (...ids: string[]) => <>{ids.map(id => <AppPaneProvider key={id}>
+    const show = (...ids: string[]) => wrap(<>{ids.map(id => <AppPaneProvider key={id}>
         {id === first && <PaneControls />}
         <DiscussionPaneHost discussionId={id} scope={scope} main={
             <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: id }} active standaloneSurface />
         } />
-    </AppPaneProvider>)}</>;
+    </AppPaneProvider>)}</>);
     const screen = await renderScreen(show(first));
     const row = (taskId: string) => screen.findByTestId(`session-discussion-made-task-${internalTaskLocalRefV1(taskId).entryId}`);
     const changed = (taskId: string, cursor: number) => publishActivePluginCollectionChanges([{
@@ -4687,6 +4741,11 @@ it('shares Task reads across open and reopened Discussions with Details closed',
             expect(row('receipt')).not.toBeNull();
             expect(screen.getTextContent(row('receipt')!)).toContain('Check the receipt');
             expect(screen.getTextContent(row('receipt')!)).toContain(t('session.collaboration.discussion.work.youMadeFrom', { count: 1 }));
+        });
+        approvalRouterPush.mockClear();
+        await vi.waitFor(async () => {
+            await screen.pressByTestIdAsync(`session-discussion-made-task-${internalTaskLocalRefV1('receipt').entryId}-open`);
+            expect(JSON.stringify(approvalRouterPush.mock.lastCall)).toContain(internalTaskLocalRefV1('receipt').entryId);
         });
         const receiptDone = `session-discussion-made-task-${internalTaskLocalRefV1('receipt').entryId}-done`;
         expect(screen.findByTestId(receiptDone)).toBeNull();
@@ -4738,6 +4797,44 @@ it('shares Task reads across open and reopened Discussions with Details closed',
         expect(row('receipt')).toBeNull();
     } finally {
         await screen.unmount();
+        await unload();
+    }
+});
+
+it('shows a made Task with Details closed once the Home answers again after a failed first read', async () => {
+    const { serverId, serverIdentityId, scope, fixture, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const discussionId = 'committed-thread';
+    expect((await client.create({ creationLocalId: discussionId, messageLocalId: 'root', title: 'Receipts',
+        content: { v: 1, parts: [{ t: 'text', text: 'Can we check the receipt?' }] } })).kind).toBe('succeeded');
+    const createdAt = fixture.messages[0]!.createdAt + 1;
+    let answering = false;
+    let failed = 0;
+    homes.answer(serverId, 'GET /v1/tasks', { select: () => {
+        if (!answering) { failed += 1; return { status: 503, body: { error: 'unavailable' } }; }
+        return { body: TaskResourcesListResponseV1Schema.parse({ tasks: [{ ownerAccountId: 'alice', taskId: 'receipt', access: 'owner',
+            encryptionMode: 'plain', encryptedDataKey: null, version: 1, content: { t: 'plain', v: { id: 'receipt',
+                title: 'Check the receipt', notes: '> **Alice**\n> Can we check the receipt?', done: false, createdAt,
+                updatedAt: createdAt, discussion: { serverId, discussionId } } } }] }) };
+    } });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    const { wrap } = await tasksAppForTests(serverId, serverIdentityId);
+    const screen = await renderScreen(wrap(<AppPaneProvider><DiscussionPaneHost discussionId={discussionId} scope={scope} main={
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
+    } /></AppPaneProvider>));
+    const row = () => screen.findByTestId(`session-discussion-made-task-${internalTaskLocalRefV1('receipt').entryId}`);
+    try {
+        await vi.waitFor(() => expect(failed).toBeGreaterThan(0));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Can we check the receipt?'));
+        expect(row()).toBeNull();
+        answering = true;
+        await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true }));
+        await vi.waitFor(() => expect(screen.getTextContent(row()!)).toContain('Check the receipt'));
+        expect(screen.findByTestId('discussion-details-tab')).toBeNull();
+    } finally {
+        await screen.unmount();
     }
 });
 
@@ -4747,14 +4844,6 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
     const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
-    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-    const { createExternalWorkItemsPluginFixture } = await import('@/dev/testkit/fixtures/workItemsPlugin');
-    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
-    const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
-    const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
-    const { createPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
-    const { PluginContributesV2Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
-    const { buildTriageEntryRouteSegmentV1 } = await import('@happier-dev/triage-protocol/v1');
     const discussionId = 'committed-thread';
     const privateTitle = 'Review the cross-account report';
     const postedEditionId = '11111111-1111-4111-8111-111111112940';
@@ -4763,8 +4852,8 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
     expect((await client.create({ creationLocalId: 'results', messageLocalId: 'results-root', title: 'Release discussion',
         content: { v: 1, parts: [{ t: 'text', text: 'What did the checks find?' }] } })).kind).toBe('succeeded');
     const entryFor = (id: string, owner: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, owner) });
-    const openable = entryFor('receipt', 'alice');
-    const closed = entryFor('report', 'bob');
+    const linked = entryFor('carriers', 'bob');
+    const linkedTitle = 'Compare the carriers';
     if (populated) {
         fixture.messages.push(
             { ...fixture.messages[0]!, id: 'my-result', seq: 2, localId: 'task-return-receipt',
@@ -4782,39 +4871,17 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
         );
     }
     homes.answer(serverId, 'GET /v1/tasks', { body: TaskResourcesListResponseV1Schema.parse({ tasks: populated ? [{
-        taskId: 'report', ownerAccountId: 'bob', access: 'view', encryptionMode: 'plain', encryptedDataKey: null, version: 1,
-        content: { t: 'plain', v: { id: 'report', title: privateTitle, done: true, createdAt: 1, updatedAt: 2,
+        taskId: 'receipt', ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version: 1,
+        content: { t: 'plain', v: { id: 'receipt', title: taskResultTitle, done: true, createdAt: 1, updatedAt: 2 } },
+    }, {
+        taskId: 'carriers', ownerAccountId: 'bob', access: 'view', encryptionMode: 'plain', encryptedDataKey: null, version: 1,
+        content: { t: 'plain', v: { id: 'carriers', title: linkedTitle, done: true, createdAt: 1, updatedAt: 2,
             createdBy: 'bob', discussion: { serverId, discussionId } } },
     }] : [] }) });
     homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
-    const accountLifetime = captureActiveServerAccountScopeLifetime();
-    if (!accountLifetime) throw new Error('Expected the signed-in Discussion Account');
-    const installed = createExternalWorkItemsPluginFixture({
-        [buildTriageEntryRouteSegmentV1(openable)]: { title: taskResultTitle, category: 'completed', linkedSessions: [],
-            page: { pageId: 'tasks', subPath: 'selected/receipt' } },
-    });
-    const { version: pluginVersion } = installed.plugin.manifest;
-    const pluginId = INTERNAL_TASK_SOURCE_V1.pluginId;
-    const contributes = PluginContributesV2Schema.parse(installed.plugin.manifest.contributes);
-    const executionOrigin = { serverIdentityId,
-        materializationRef: { pluginId, machineId: 'machine', materializationId: 'current' } };
-    const source = { id: `${pluginId}/work-items`, pluginId, pluginVersion, occurrenceId: 'current',
-        definition: contributes.workItems[0]!, executionOrigin };
-    const composition = getInstalledPluginUiClientExecutableComposition();
-    const cache = createPluginReactNativeBundleCache();
-    const target = { ...installed.client, platform: 'web' as const };
-    const identity = { pluginId, contributionId: 'work-items', platform: target.platform, artifactId: target.artifactId,
-        artifactDigest: `sha256:${'a'.repeat(64)}` as const };
-    cache.putInstalledArtifact({ identity, format: 'plainJs', bytes: new Uint8Array([0]) });
-    // The Work Items runtime is the installed provider boundary; the source resolver and navigation stay real.
-    expect(await composition.reconcile([{ pluginId, pluginVersion, contributes, target, executionOrigin, occurrenceId: source.occurrenceId,
-        hostUiApiRange: '^1.0.0', authority: { serverId, machineId: 'machine' }, cache, identity,
-        moduleReference: { exportName: target.exportName }, accountLifetime, isCurrent: accountLifetime.isCurrent,
-        backend: { backendId: 'commonJs', available: true, async loadInstalledBundle() { return installed.activateClient; } },
-    }])).toMatchObject([{ result: { ok: true } }]);
+    const { wrap } = await tasksAppForTests(serverId, serverIdentityId);
     const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
     function PaneControls() { pane.current = useAppPaneScope(`discussion:${discussionId}`); return null; }
-    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, workItemsById: { [source.id]: source } };
     const { PluginDetailsActionNavigationContext } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
     // The pane beside the conversation takes the first open and refuses the second.
     const besides: unknown[] = [];
@@ -4822,15 +4889,11 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
         besides.push(request);
         return besides.length === 1 ? { ok: true as const } : { ok: false as const, code: 'unavailable' as const, reason: 'no_pane' };
     } };
-    const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: projection, accountLifetime,
-        interactionEnabled: true, pluginBrowserProjection: null, phase: 'current', machineId: 'machine', serverId,
-        platform: 'web', clientExecutableActivation: { status: 'ready' },
-        reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
-    }}><AppPaneProvider><PaneControls /><DiscussionPaneHost discussionId={discussionId} scope={scope} main={
+    const screen = await renderScreen(wrap(<AppPaneProvider><PaneControls /><DiscussionPaneHost discussionId={discussionId} scope={scope} main={
         <PluginDetailsActionNavigationContext.Provider value={beside}>
             <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
         </PluginDetailsActionNavigationContext.Provider>
-    } /></AppPaneProvider></AppShellPluginUiProjectionValueProvider>);
+    } /></AppPaneProvider>));
     try {
         await vi.waitFor(() => {
             expect(screen.getTextContent()).toContain('What did the checks find?');
@@ -4845,7 +4908,7 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
             expect(besides).toMatchObject([{ instanceKey: expect.stringContaining('receipt') }]);
             expect(approvalRouterPush).not.toHaveBeenCalled();
             await screen.pressByTestIdAsync(`${ownCard}-open`);
-            expect(JSON.stringify(approvalRouterPush.mock.lastCall)).toContain('selected/receipt');
+            expect(JSON.stringify(approvalRouterPush.mock.lastCall)).toContain(internalTaskLocalRefV1('receipt', 'alice').entryId);
             expect(screen.getTextContent(screen.findByTestId(ownCard)!)).toContain(taskResultTitle);
             expect(screen.getTextContent(screen.findByTestId(ownCard)!)).toContain(taskResultWords);
             expect(screen.findByTestId(otherCard)).not.toBeNull();
@@ -4866,21 +4929,21 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
         const resultsLabel = t('session.collaboration.discussion.work.results');
         const linkedLabel = t('session.collaboration.discussion.work.linked');
         if (populated) {
-            const row = `discussion-details-task-${closed.entryId}`;
+            const row = `discussion-details-task-${linked.entryId}`;
             await vi.waitFor(() => expect(screen.findHostByTestId(row)).not.toBeNull());
             expect(screen.getTextContent()).toContain(resultsLabel);
             expect(screen.getTextContent()).toContain(linkedLabel);
             expect(screen.findByTestId('discussion-details-result-other-result')).not.toBeNull();
-            expect(screen.getTextContent(screen.findHostByTestId(row)!)).toContain(privateTitle);
+            expect(screen.getTextContent(screen.findHostByTestId(row)!)).toContain(linkedTitle);
             expect(screen.getTextContent()).not.toContain('workStatus.');
-            expect(screen.findHostByTestId(row)?.props.onPress).toBeUndefined();
+            await screen.pressByTestIdAsync(row);
+            expect(JSON.stringify(approvalRouterPush.mock.lastCall)).toContain(linked.entryId);
         } else {
             expect(screen.getTextContent()).not.toContain(resultsLabel);
             expect(screen.getTextContent()).not.toContain(linkedLabel);
         }
     } finally {
         await screen.unmount();
-        await composition.reconcile([]);
     }
 });
 
