@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
@@ -321,6 +322,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     const readMargin = useDocumentReviewMargin({ threads: margin, findings, artifactId: props.artifactId, source: text,
         revision: artifact?.bodyVersion === undefined ? null : { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion }, onOpenVersion: openVersion });
     const activeLifetime = useActiveServerAccountScopeLifetime();
+    const [accepted, setAccepted] = React.useState<Readonly<{ read: typeof body.result; acceptance: ArtifactRevisionAcceptanceV1 }> | null>(null);
     const styles = stylesheet;
     // Back from a passage's thread lands where the reader was (lab K1-Ap/Rp).
     const scroller = React.useRef<ScrollView>(null);
@@ -414,6 +416,14 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         <DocHomeUnreachable serverId={addressedScope?.serverId} />
         {computerAway}
     </>;
+    // Whether exactly this version was accepted, as its read says; the answer to a press stands until that read comes back.
+    const acceptance = openedVersion === undefined ? undefined : accepted?.read === body.result ? accepted.acceptance : body.result?.acceptance;
+    const accept = openedVersion !== undefined && acceptance === null && !earlier && operations.canEdit ? async () => {
+        const read = body.result;
+        const receipt = await operations.accept(openedVersion);
+        if (receipt) setAccepted({ read, acceptance: receipt });
+        body.retry();
+    } : null;
     const actions = { artifact, earlier, operations, collaboration, threadMenuOpen, onThreadMenuOpenChange, addressedScope, bodyActions, askForChange };
     const facts = { artifact, collaboration, provenanceAddress, fileFacts: bodyActions?.facts };
     // Any saved Document shows its versions there; other kinds once they were opened as a result. A side pane's head has its own.
@@ -425,11 +435,11 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     // On a phone a Document's actions stand at the page's foot (labs 4-3, 6-review); a page or a picture keeps them right under it (lab 2-8).
     const pinned = phone && classifyArtifactViewKind(artifact) === 'document';
     const resultActions = openedVersion === undefined || body.state === 'loading' ? null
-        : <ArtifactActions {...actions} presentation="result" pinned={pinned ? props.presentation : undefined} review={steps.steps} asking={steps.asking} />;
+        : <ArtifactActions {...actions} presentation="result" pinned={pinned ? props.presentation : undefined} review={steps.steps} asking={steps.asking} onAccept={accept} />;
     const result = openedVersion === undefined ? null : <>
         {unreachable}
         {content}
-        <ResultAccepted acceptance={body.result && 'acceptance' in body.result ? body.result.acceptance : undefined} bodyVersion={openedVersion} actionsFollow={!pinned} />
+        <ResultAccepted acceptance={acceptance} bodyVersion={openedVersion} actionsFollow={!pinned} />
         {pinned ? null : resultActions}
         <ArtifactResultFacts {...facts} earlier={earlier !== null} openThreadList={openThreadList} />
         {openedVersion === undefined ? null : <ResultChecks checks={artifact.provenance?.checks} bodyVersion={openedVersion}
@@ -633,8 +643,8 @@ function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadLis
 /**
  * Edit and History quiet, Share bordered, rare operations (Delete) behind ⋯ — in the pane and on the page. Under an
  * opened `result` one leads (open the page, save the file, or go to the newest), the way back to its Agent stands
- * beside it, and everything rarer waits behind ⋯. Once a reader found something, putting that right leads. `pinned`
- * at a phone's foot, the leading one stands on the right, or as wide as the screen when it puts something right.
+ * beside it, and everything rarer waits behind ⋯. While nobody accepted the newest version, accepting it leads. Once
+ * a reader found something, putting that right leads. `pinned` at a phone's foot, the leading one stands on the right, or as wide as the screen when it puts something right.
  */
 export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
     /** An earlier version is read, compared, downloaded and shared; changing the document starts from the newest one. */
@@ -644,6 +654,8 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
     pinned?: 'pane' | 'page';
     /** What can be asked for about a Document somebody read; while one request is under way nothing else is asked for. */
     review?: DocumentReviewSteps | null; asking?: boolean; operations: ReturnType<typeof useArtifactOperations>; collaboration: DocCollaboration | null;
+    /** Accepts that version, for who may. */
+    onAccept?: (() => void) | null;
     threadMenuOpen: boolean; onThreadMenuOpenChange: (open: boolean) => void;
     /** A file body's View full screen and Download, quiet beside History. */
     bodyActions: ArtifactBodyActions | null; addressedScope?: ServerAccountScope }>) {
@@ -699,6 +711,7 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
         const askForChange = props.asking ? null : props.askForChange;
         const fix = review?.fix ?? null;
         const asks = askForChange !== null || review !== null;
+        const onAccept = props.asking ? null : props.onAccept ?? null;
         const size = phone ? 'normal' : 'small';
         const openPage = props.bodyActions?.openFullScreen ?? null;
         const { bodyVersion } = artifact;
@@ -707,14 +720,14 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
         const toShare = (anchor: Parameters<typeof share>[0]) => share(anchor, artifact);
         // One line of a phone holds two worded buttons and ⋯, no third.
         const shareInMenu = canShare && Boolean(earlier || phone && (asks || again));
-        // There using it again keeps its words, so asking its Agent moves behind ⋯. What a reader found is put right in the row.
-        const listedAsk = phone && again && fix === null ? askForChange ?? review?.onAsk ?? null : null;
+        // There using it again, or accepting a page and opening it, keep their words, so asking its Agent moves behind ⋯. What a reader found is put right in the row.
+        const listedAsk = phone && fix === null && (again || onAccept !== null && !props.pinned) ? askForChange ?? review?.onAsk ?? null : null;
         const more: PageHeaderMenuAction[] = [
             ...(listedAsk ? [{ id: 'askForChange', title: t('sessionWork.allResults.askForChange'), testID: 'artifact:askForChange', onSelect: listedAsk }] : []),
             ...(shareInMenu ? [{ id: 'share', title: t('artifacts.browser.actions.share'), testID: 'artifact:share',
                 onSelect: () => toShare({ kind: 'view', ref: anchorRef }) }] : []),
             ...((!isPage || fix && phone) && openPage ? [{ id: 'fullScreen', title: t('files.viewer.viewFullScreen'), testID: 'artifact:fullScreen', onSelect: openPage }] : []),
-            ...(save && (isPage || fix) ? [save] : []),
+            ...(save && (isPage || fix || onAccept && props.pinned) ? [save] : []),
             ...(edits ? [{ id: 'edit', title: t('artifacts.browser.actions.edit'), testID: 'artifact:edit', onSelect: () => { void edit(); } }] : []),
             ...(earlier ? [{ id: 'compare', title: t('artifacts.browser.history.compareLatest'), testID: 'artifact:compareLatest',
                 onSelect: () => { history(undefined, earlier.bodyVersion); } }] : []),
@@ -729,9 +742,12 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
             onPress={openPage ?? undefined} />;
         const wide = props.pinned !== undefined && fix !== null;
         const work = fix ? <RoundButtonSizeScope size={wide ? 'large' : size} presentation="uniform">{fix}</RoundButtonSizeScope>
-            : isPage ? page(earlier ? 'secondary' : 'default')
-            : save ? <RoundButton testID={save.testID} size={size} display={earlier ? 'secondary' : 'default'} loading={save.loading}
+            : isPage ? page(earlier || onAccept ? 'secondary' : 'default')
+            : save && !(onAccept && props.pinned) ? <RoundButton testID={save.testID} size={size} display={earlier || onAccept ? 'secondary' : 'default'} loading={save.loading}
                 title={save.title} onPress={save.onSelect} /> : null;
+        // It steps back while something is left to put right, or a reader is still in this version.
+        const acceptButton = onAccept ? <RoundButton testID="artifact:accept" size={wide ? 'large' : size} display={fix || review?.reading ? 'secondary' : 'default'}
+            loading={props.operations.accepting} title={t('artifacts.browser.proposal.accept')} onPress={onAccept} /> : null;
         const ask = listedAsk ? null : !earlier && askForChange ? <RoundButton testID="artifact:askForChange" size={wide ? 'large' : size} display="secondary"
             title={t('sessionWork.allResults.askForChange')} onPress={askForChange} />
             : review ? <RoundButtonSizeScope size={wide ? 'large' : size} presentation="uniform">{review.ask}</RoundButtonSizeScope> : null;
@@ -750,17 +766,17 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
             <View ref={anchorRef} collapsable={false} style={fix ? styles.phoneFix : null} testID="artifact:actions">
                 {fix ? work : null}
                 <RoundButtonSizeScope size={wide ? 'large' : size} presentation="uniform"><View style={styles.phoneRow}>
-                    {fix ? <View style={styles.phoneAsk}>{ask}</View> : lead ? work : null}
+                    {fix ? <><View style={styles.phoneAsk}>{ask}</View>{acceptButton}</> : lead ? work : null}
                     {useAgain}
                     {fix || lead ? null : ask}
                     {fix ? null : <View style={styles.phoneGap} />}
                     {rest}
-                    {fix ? null : lead ?? work}
+                    {fix ? null : lead ?? acceptButton ?? work}
                 </View></RoundButtonSizeScope>
             </View>
         </PagePinnedBar>;
         return <View ref={anchorRef} collapsable={false} style={[styles.resultActions, Platform.OS === 'web' && !phone ? styles.resultFoot : null]} testID="artifact:actions">
-            {useAgain}{lead}{work}{fix && isPage && !phone ? page('secondary') : null}{ask}{rest}
+            {useAgain}{lead}{fix ? <>{work}{acceptButton}</> : <>{acceptButton}{work}</>}{fix && isPage && !phone ? page('secondary') : null}{ask}{rest}
         </View>;
     }
     return (

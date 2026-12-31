@@ -14,7 +14,7 @@ import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollecti
 import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
-import { ModalProvider } from '@/modal';
+import { Modal, ModalProvider } from '@/modal';
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useArtifactVersion } from './useArtifactVersion';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -96,10 +96,13 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     legacyExact?: 'missing' | 'present';
     removedAtExactRead?: number;
     canAccept?: boolean;
+    /** How the Home answers an acceptance instead: a refusal, or no reply at all. */
+    refuses?: Readonly<{ status: number; error: string }> | 'lostReply';
     render?: (serverId: string) => React.ReactElement;
     page?: boolean;
     mime?: string;
     otherHome?: boolean;
+    /** Somebody else's Document, open to this reader for looking only. */ access?: 'view';
 }>) {
     const provenance = (sessionId: string, bodyVersion: number) => sealArtifactPrivateRevisionMetadata({
         mode: 'plain', artifactId: 'report', bodyVersion,
@@ -109,7 +112,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
         },
     });
     const retainedSource = input.returns ? await provenance(input.returns.earlier, 2) : undefined;
-    const head: Artifact = { id: 'report', ownerAccountId: 'owner', access: input.otherHome ? 'view' : 'owner', publicAudience: 'none', encryptionMode: 'plain',
+    const head: Artifact = { id: 'report', ownerAccountId: input.access ? 'somebody' : 'owner', access: input.otherHome || input.access ? 'view' : 'owner', publicAudience: 'none', encryptionMode: 'plain',
         headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3_000,
         header: encodePlainArtifactStoredContent({ ...(input.page ? { kind: 'html', mime: 'text/html' } : { kind: typeof input.v3 === 'string' ? 'markdown' : 'artifact.legacy' }), title: 'Customer update', ...(input.mime ? { mime: input.mime } : {}),
             ...(input.returns ? { returned: { v: 1, at: 3_000, bodyVersion: 3, by: { kind: 'session', id: input.returns.later } } } : {}) }),
@@ -132,10 +135,13 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
             if (request.path === '/v1/artifacts/report') return Response.json(head);
             if (request.path === '/v1/artifacts/report/revisions') return Response.json({ retentionCount: 10, revisions: [[2, input.v2]].map(([bodyVersion, body]) => (
                 { bodyVersion, body: encodePlainArtifactStoredContent({ body }), createdAt: 2_000, sizeBytes: 10 })) });
-            if (request.method === 'POST' && request.path === '/v1/artifacts/report/revisions/2/accept') {
+            if (request.method === 'POST' && /\/revisions\/\d+\/accept$/.test(request.path)) {
+                const pressed = Number(request.path.split('/').at(-2));
+                if (input.refuses === 'lostReply') throw new TypeError('Failed to fetch');
+                if (input.refuses) return Response.json({ error: input.refuses.error }, { status: input.refuses.status });
                 if (!input.canAccept || request.accountId !== 'owner') return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
-                acceptance[2] ??= { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 12_345 };
-                return Response.json(acceptance[2]);
+                acceptance[pressed] ??= { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 12_345 };
+                return Response.json(acceptance[pressed]);
             }
             const revision = /^\/v1\/artifacts\/report\/revisions\/(\d+)$/.exec(request.path);
             if (revision) {
@@ -409,6 +415,77 @@ describe('Acceptance on the opened Artifact version', () => {
             JSON.stringify({ body: 'Earlier', acceptance: { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 12_345 } })));
         await screen.unmount();
     });
+
+    const accepts = (paths: readonly string[]) => paths.filter(path => path.endsWith('/accept'));
+
+    it('accepts exactly the version on screen and then says who did', async () => {
+        const { screen, paths } = await openVersion({ v2: 'Earlier', v3: 'Current', bodyVersion: 3, canAccept: true, acceptance: { 2: null, 3: null } });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:accept')).not.toBeNull());
+        // The same result as an open list of saved results holds it, its version 2 accepted before.
+        const earlier = { bodyVersion: 2, acceptedAt: 5 };
+        const row: DecryptedArtifact = { id: 'report', title: 'Customer update', isDecrypted: true, header: { kind: 'markdown', title: 'Customer update' }, access: 'owner', ownerAccountId: 'owner',
+            storageMode: 'plain', headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3_000, acceptedVersions: [earlier] };
+        act(() => getStorage().getState().applyArtifacts([row]));
+        await screen.pressByTestIdAsync('artifact:accept');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:accepted')).not.toBeNull());
+        expect(getStorage().getState().artifacts.report).toMatchObject({ acceptedVersions: [
+            { bodyVersion: 3, acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 12_345 }, earlier] });
+        expect(accepts(paths)).toEqual(['POST /v1/artifacts/report/revisions/3/accept']);
+        expect(screen.getTextContent(screen.findByTestId('artifact:accepted')!)).toContain('sessionWork.allResults.acceptedByYou');
+        expect(screen.findByTestId('artifact:accept')).toBeNull();
+        await screen.unmount();
+    });
+
+    it.each([
+        [{ status: 403, error: 'artifact_access_forbidden' }, 'errors.permissionDenied'],
+        [{ status: 404, error: 'Artifact not found' }, 'artifacts.notFound'],
+        ['lostReply', 'toolView.pending.unknownDescription'],
+    ] as const)('says in words why an acceptance did not come back (%j), and keeps the step', async (refuses, words) => {
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        try {
+            const { screen } = await openVersion({ v2: 'Earlier', v3: 'Current', bodyVersion: 3, acceptance: { 3: null }, refuses });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:accept')).not.toBeNull());
+            await screen.pressByTestIdAsync('artifact:accept');
+            await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledTimes(1));
+            expect(alert.mock.calls[0]!.slice(0, 2).join(' ')).toContain(words);
+            expect(screen.findByTestId('artifact:accepted')).toBeNull();
+            expect(screen.findByTestId('artifact:accept')).not.toBeNull();
+            await screen.unmount();
+        } finally { alert.mockRestore(); }
+    });
+
+    it.each([
+        [{ actor: { kind: 'session' }, acceptedBy: { bodyVersion: 2, displayName: 'Nora' } }, 'acceptedByAgent'],
+        [{ actor: { kind: 'workflowRun' } }, 'acceptedInWorkflow'],
+        [{ acceptedBy: { bodyVersion: 2, displayName: 'Nora' } }, 'acceptedByPerson'],
+        [{}, 'wasAccepted'],
+    ] as const)('says that an earlier version was accepted, without offering it again (%j)', async (facts, key) => {
+        const { screen } = await openVersion({ v2: 'Earlier', v3: 'Current', canAccept: true, acceptance: { 2: { acceptedAt: 12_345, ...facts }, 3: null } });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:accepted')).not.toBeNull());
+        const words = screen.getTextContent(screen.findByTestId('artifact:accepted')!);
+        expect(words.split(/[({ ]/)[0]).toBe(`sessionWork.allResults.${key}`);
+        expect(screen.findByTestId('artifact:earlierVersion')).not.toBeNull();
+        expect(screen.findByTestId('artifact:accept')).toBeNull();
+        await screen.unmount();
+    });
+
+    it('offers acceptance only for the newest version', async () => {
+        const { screen } = await openVersion({ v2: 'Earlier', v3: 'Current', canAccept: true, acceptance: { 2: null, 3: null } });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Earlier'));
+        expect(screen.findByTestId('artifact:viewLatest')).not.toBeNull();
+        expect(screen.findByTestId('artifact:accept')).toBeNull();
+        await screen.unmount();
+    });
+
+    it.each([[null, false], [{ acceptedAt: 12_345, acceptedBy: { bodyVersion: 3, displayName: 'Nora' } }, true]] as const)(
+        'shows somebody who may only look the state, never the step (%j)', async (acceptance, shown) => {
+            const { screen } = await openVersion({ v2: 'Earlier', v3: 'Current', bodyVersion: 3, access: 'view', acceptance: { 3: acceptance } });
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Current'));
+            expect(screen.findByTestId('artifact:download')).not.toBeNull();
+            expect(screen.findByTestId('artifact:accepted') !== null).toBe(shown);
+            expect(screen.findByTestId('artifact:accept')).toBeNull();
+            await screen.unmount();
+        });
 
     it.each(['missing', 'present'] as const)('opens the exact head without acceptance on an older Home with a %s route', async legacyExact => {
         const { screen } = await openVersion({ v2: 'Earlier', v3: 'Current', legacyExact, render: () => <Opened bodyVersion={3} /> });

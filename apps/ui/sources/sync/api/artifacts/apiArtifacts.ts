@@ -607,10 +607,16 @@ export async function acceptArtifactRevision(credentials: AuthCredentials, input
     throwIfAborted(opts.signal);
     const { method, path, body } = bindArtifactRevisionAcceptHttpRequestV1(input, actor);
     return artifactMutationAttempt(credentials, opts, async () => {
+        let issued = false;
         const response = await (opts.request ?? serverFetch)(path, {
             method, body: JSON.stringify(body), signal: opts.signal,
             headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
-        }, { includeAuth: false, retry: 'none' });
+        }, { includeAuth: false, retry: 'none', onIssued: () => { issued = true; } }).catch((error: unknown) => {
+            if (issued && !opts.signal?.aborted && isTransientConnectivityError(error)) {
+                throw new HappyError('Artifact acceptance acknowledgement is unavailable', false, { code: 'outcome_unknown', cause: error });
+            }
+            throw error;
+        });
         throwIfAborted(opts.signal);
         if (!response.ok) {
             const payload: unknown = await response.clone().json().catch(() => null);

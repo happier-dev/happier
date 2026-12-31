@@ -3,6 +3,7 @@ import { getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/pr
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { DESIGN_WORK_ARTIFACT_KIND_V1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readWidgetSurfaceArtifactV1, WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
+import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
@@ -112,6 +113,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
         createMountedArtifactActionExecute(mounted.execute)) : null, [scope, mounted.execute]);
     const deletions = usePendingRows();
     const deleting = deletions.pending.size > 0;
+    const [accepting, setAccepting] = React.useState(false);
     const { canRead, canEdit, canManage, canShare } = readArtifactOperationCapabilities(artifact);
     const shareArtifact = (target: DecryptedArtifact, anchor?: ShareSheetAnchor, shown?: DecryptedArtifact) => {
         if (scope) shareArtifactFrom(scope, { ...target, ...(target.bodyVersion !== undefined
@@ -137,6 +139,20 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     /** `acceptedVersions`: the versions accepted suggestions made, when the caller reads the Doc's threads. */
     const history = (acceptedVersions?: ReadonlySet<number>, compareFromBodyVersion?: number) => {
         if (artifact) openHistory(artifact, acceptedVersions, compareFromBodyVersion);
+    };
+    /** Accepts exactly this version. The Home keeps the first acceptance; a refusal or a lost reply says so in its own words. */
+    const accept = async (bodyVersion: number): Promise<ArtifactRevisionAcceptanceV1 | null> => {
+        if (!artifact || !client || accepting) return null;
+        setAccepting(true);
+        try {
+            const outcome = await client.acceptRevision({ artifactId: artifact.id, bodyVersion });
+            if (!mounted.isCurrent() || 'approvalId' in outcome) return null;
+            if (outcome.ok) return outcome.value;
+            alertActionFailure(presentArtifactActionFailure(outcome.failure, t('common.requestFailed')));
+            return null;
+        } finally {
+            if (mounted.isCurrent()) setAccepting(false);
+        }
     };
     const readRemovalArtifact = async (target: DecryptedArtifact): Promise<DecryptedArtifact | null> => {
         if (!scope) return null;
@@ -213,5 +229,5 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
         }
     };
     const remove = async () => artifact ? removeArtifact(artifact) : null;
-    return { canRead, canEdit, canManage, canShare, deleting, deletingArtifactIds: deletions.pending, share, shareArtifact, history, openHistory, remove, removeArtifact, prepareRemoval, approval: mounted.approval };
+    return { canRead, canEdit, canManage, canShare, accepting, accept, deleting, deletingArtifactIds: deletions.pending, share, shareArtifact, history, openHistory, remove, removeArtifact, prepareRemoval, approval: mounted.approval };
 }

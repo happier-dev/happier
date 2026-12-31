@@ -1670,6 +1670,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 assertCurrent();
                 const result = await acceptArtifactRevision(credentials, input, actor, { request, readTransport, serverId, signal: operationSignal ?? signal });
                 assertCurrent();
+                // What this device already lists says it at once; a later read of the list replaces it.
+                const row = canPublish() ? storage.getState().artifacts[input.artifactId] : undefined;
+                if (row?.isDecrypted) storage.getState().updateArtifact({ ...row, acceptedVersions: [{ ...result, bodyVersion: input.bodyVersion },
+                    ...(row.acceptedVersions ?? []).filter(({ bodyVersion }) => bodyVersion !== input.bodyVersion)] });
                 return result;
             },
             trimArtifactRevisions: async (artifactId: string, operationSignal?: AbortSignal) => {

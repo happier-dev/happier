@@ -1,12 +1,15 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { captureDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
+import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 
 import { ArtifactPassageSelection } from '@/components/artifacts/ArtifactPassageSelection';
 import { useDocumentReviewParts } from '@/components/artifacts/review/DocumentReviewSteps';
 import { ArtifactActions } from '@/components/artifacts/ArtifactView';
+import { presentArtifactActionFailure } from '@/components/artifacts/artifactActionFailure';
+import { ResultAccepted } from '@/components/results/ResultChecks';
 import { ArtifactVersionChoice } from '@/components/artifacts/ArtifactVersionChoice';
 import { ReviewFindingRow } from '@/components/sessions/reviews/findings/ReviewFindingRow';
 import type { DocumentReview } from '@/components/artifacts/review/useDocumentReview';
@@ -19,6 +22,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 /** Dev-only: a saved Document that Claude read, drawn by its real mark, margin and finding cards from fixture findings. */
@@ -62,7 +66,8 @@ const FINDINGS = [
 ];
 const CLAUDE = { name: 'Claude', agentId: 'claude' };
 
-export const DOCUMENT_REVIEW_SCENES = ['unread', 'read', 'left', 'running', 'failed', 'partial', 'ask', 'asked', 'newer', 'again', 'earlier', 'opened', 'openedNewer', 'finding'] as const;
+export const DOCUMENT_REVIEW_SCENES = ['unread', 'read', 'left', 'running', 'failed', 'partial', 'ask', 'asked', 'newer', 'again', 'earlier', 'opened', 'openedNewer', 'finding',
+    'accepted', 'acceptedByWorkflow', 'acceptedEarlier', 'acceptedViewOnly', 'acceptRefused'] as const;
 export type DocumentReviewScene = typeof DOCUMENT_REVIEW_SCENES[number];
 
 export function DocumentReviewSpecimen(props: Readonly<{ scene: DocumentReviewScene }>) {
@@ -80,17 +85,18 @@ function ReviewFindingsScene() {
 
 function DocumentScene(props: Readonly<{ scene: Exclude<DocumentReviewScene, 'finding'> }>) {
     const { scene } = props;
+    const accepting = scene === 'accepted' || scene === 'acceptedByWorkflow' || scene === 'acceptedEarlier' || scene === 'acceptedViewOnly' || scene === 'acceptRefused';
     // The same letter opened as a result: in a side pane, or on a phone its own page. An earlier version always is.
-    const opened = scene === 'opened' || scene === 'openedNewer' || scene === 'earlier';
+    const opened = scene === 'opened' || scene === 'openedNewer' || scene === 'earlier' || accepting;
     const phone = useDeviceType() === 'phone';
-    const shown = scene === 'openedNewer' || scene === 'newer' || scene === 'running' || scene === 'again' || scene === 'asked' ? NEWEST_REVISION : READ_REVISION;
-    const earlier = scene === 'earlier';
+    const shown = scene === 'openedNewer' || scene === 'newer' || scene === 'running' || scene === 'again' || scene === 'asked' || accepting && scene !== 'acceptedEarlier' ? NEWEST_REVISION : READ_REVISION;
+    const earlier = scene === 'earlier' || scene === 'acceptedEarlier';
     const source = shown === NEWEST_REVISION ? NEWEST : READ;
     const version = shown.bodyVersion;
     const readVersion = scene === 'running' || scene === 'again' ? 3 : 2;
     const shownRead = readVersion === version && scene !== 'running';
     const found = scene === 'unread' || scene === 'failed' ? NOTHING : scene === 'partial' ? FINDINGS.slice(0, 1) : FINDINGS;
-    const [pending, setPending] = React.useState<Readonly<Record<string, ReviewTriageStatus>>>(scene === 'left' || scene === 'earlier' || scene === 'again' ? { login: 'reject' } : {});
+    const [pending, setPending] = React.useState<Readonly<Record<string, ReviewTriageStatus>>>(scene === 'left' || earlier || scene === 'again' ? { login: 'reject' } : {});
     const [written, setWritten] = React.useState('');
     const findings = React.useMemo(() => found.length === 0 ? null : {
         comments: found, readerOf: () => CLAUDE, pending, shownRead,
@@ -115,9 +121,10 @@ function DocumentScene(props: Readonly<{ scene: Exclude<DocumentReviewScene, 'fi
             preparing: null, asked: scene === 'asked' ? session : null, start: async () => {}, send: async () => {}, write: setWritten },
         scope: null, lifetime: null, canStart: true, canChange: true, column: opened ? null : 'reading', earlier,
     });
-    const actions = opened ? <ArtifactActions artifact={LETTER} earlier={earlier ? { latest: { ...LETTER, bodyVersion: 3 }, bodyVersion: 2, onViewLatest: noop } : null}
-        presentation="result" pinned={phone ? 'page' : undefined} review={steps} askForChange={null} operations={OPERATIONS} collaboration={null}
-        threadMenuOpen={false} onThreadMenuOpenChange={noop} bodyActions={null} /> : null;
+    const actions = opened ? <><ResultAccepted acceptance={ACCEPTED[scene]} bodyVersion={version} actionsFollow={!phone} /><ArtifactActions artifact={{ ...LETTER, bodyVersion: version }} earlier={earlier ? { latest: { ...LETTER, bodyVersion: 3 }, bodyVersion: 2, onViewLatest: noop } : null}
+        presentation="result" pinned={phone ? 'page' : undefined} review={steps} askForChange={null} operations={scene === 'acceptedViewOnly' ? LOOKING : OPERATIONS}
+        onAccept={earlier || ACCEPTED[scene] ? null : refuse} collaboration={null}
+        threadMenuOpen={false} onThreadMenuOpenChange={noop} bodyActions={null} /></> : null;
     return (
         <View style={opened && !phone ? { flex: 1, maxWidth: 520 } : { flex: 1 }}>
             <ItemList testID="document-review-specimen" pageColumn="reading">
@@ -141,7 +148,17 @@ function DocumentScene(props: Readonly<{ scene: Exclude<DocumentReviewScene, 'fi
 }
 
 const noop = () => {};
+const TWO_HOURS_AGO = Date.now() - 7_200_000;
+const ACCEPTED: Readonly<Partial<Record<DocumentReviewScene, ArtifactRevisionAcceptanceV1>>> = {
+    accepted: { acceptedAt: TWO_HOURS_AGO, acceptedBy: { bodyVersion: 3, displayName: null } },
+    acceptedByWorkflow: { acceptedAt: TWO_HOURS_AGO, actor: { kind: 'workflowRun' } },
+    acceptedEarlier: { acceptedAt: TWO_HOURS_AGO, acceptedBy: { bodyVersion: 2, displayName: 'Nora' } },
+    acceptedViewOnly: { acceptedAt: TWO_HOURS_AGO, acceptedBy: { bodyVersion: 3, displayName: 'Nora' } },
+};
+/** What the Home answers once the right to change this Document is gone. */
+const refuse = () => alertActionFailure(presentArtifactActionFailure({ code: 'artifact_access_forbidden' }, t('common.requestFailed')));
 const LETTER = { id: DOCUMENT_ID, title: 'Letter to the hosts', isDecrypted: true, header: { kind: 'markdown', title: 'Letter to the hosts' }, body: READ, headerVersion: 1, bodyVersion: 2,
     seq: 1, createdAt: 1, updatedAt: 1 } as unknown as DecryptedArtifact;
-const OPERATIONS = { canEdit: true, canManage: true, canShare: true, deleting: false, remove: async () => {}, history: noop, share: noop } as unknown as React.ComponentProps<typeof ArtifactActions>['operations'];
+const OPERATIONS = { canEdit: true, canManage: true, canShare: true, accepting: false, deleting: false, remove: async () => {}, history: noop, share: noop } as unknown as React.ComponentProps<typeof ArtifactActions>['operations'];
+const LOOKING = { ...OPERATIONS, canEdit: false, canManage: false, canShare: false };
 const NOTHING: readonly ReviewCommentV1[] = [];

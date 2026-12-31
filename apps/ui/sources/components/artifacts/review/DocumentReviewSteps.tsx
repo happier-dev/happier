@@ -115,7 +115,8 @@ export function useDocumentReviewSteps(input: Omit<Parameters<typeof useDocument
 }
 
 /** The two steps for a place that already holds a Document's other operations. */
-export type DocumentReviewSteps = Readonly<{ ask: React.ReactNode; /** What `ask` does, for a place that lists it. */ onAsk: () => void; fix: React.ReactNode | null }>;
+export type DocumentReviewSteps = Readonly<{ ask: React.ReactNode; /** What `ask` does, for a place that lists it. */ onAsk: () => void; fix: React.ReactNode | null;
+    /** A reader is still in this version. */ reading: boolean }>;
 
 /** The same parts around a request that is already under way. */
 export function useDocumentReviewParts(input: Readonly<{
@@ -205,7 +206,7 @@ export function useDocumentReviewParts(input: Readonly<{
     if (!foot) return { end, bar: null, steps: null, asking: false };
     const row = <RoundButtonSizeScope size={phone ? 'large' : 'normal'} presentation="uniform"><View style={styles.foot}>{foot}</View></RoundButtonSizeScope>;
     const requested = asking !== null || change.asked !== null;
-    return { end, asking: requested, steps: requested ? null : { ask, onAsk, fix }, bar: input.column
+    return { end, asking: requested, steps: requested ? null : { ask, onAsk, fix, reading: edition?.state === 'running' && edition.version === version }, bar: input.column
         ? <PagePinnedBar testID="document-review:foot" style={styles.barEdge}>
             <PageFrame column={input.column} content="column" style={styles.barColumn}>{row}</PageFrame>
         </PagePinnedBar>
