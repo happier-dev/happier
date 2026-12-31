@@ -80,6 +80,7 @@ type AcpWire = Readonly<{
   configured?: true;
   recordLaunchArguments?: true;
   kimiVersion?: string;
+  closeSession?: true;
   recordLaunchEnvironmentKeys?: readonly string[];
   recordPrompt?: (env: Readonly<Record<string, string | undefined>>, mode: string | undefined, text: string) => AcpPromptRecording;
 }>;
@@ -308,6 +309,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             write(socket, { id, result: { protocolVersion: 1,
               ...(wire.journal === 'kimi' ? { agentInfo: { name: 'kimi', version: wire.kimiVersion ?? '2.4.1' } } : {}),
               agentCapabilities: { loadSession: true,
+                ...(wire.closeSession && { sessionCapabilities: { close: {} } }),
                 ...(wire.steering === 'kiro' ? { _meta: { kiro: { extensionMethods: ['_session/steer'] } } } : {}),
                 ...(wire.steering === 'fx' ? { _meta: { fx: { steering: true } } } : {}) },
               authMethods: wire.authMethod ? [{ id: wire.authMethod, name: 'Local sign-in' }] : [],
@@ -444,6 +446,9 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             }
             if (wire.steering || wire.emptyReplyFails) update({ sessionUpdate: 'agent_message_chunk',
               content: { type: 'text', text: 'Working on it.' } });
+          } else if (method === 'session/close' && wire.closeSession) {
+            stops += 1;
+            write(socket, { id, result: {} });
           } else if (method === 'session/cancel' && live?.socket === socket) {
             stops += 1;
             const replayStop = recordedStop;
@@ -756,6 +761,10 @@ export const withRecordedCopilotEngine = (recordPrompt: NonNullable<AcpWire['rec
 export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata' });
 export const withDroidEngine = acpEngine('droid', createDroidAgentRuntime, { modes: ['auto-medium', 'normal'] });
 export const withKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'] });
+// The caller supplies the recorded prompt frames, including whether the vendor echoes the person.
+export const withKimiCloseEngine = acpEngine('kimi', createKimiAgentRuntime, {
+  journal: 'kimi', modes: ['default', 'plan'], kimiVersion: '2.11.1', closeSession: true, recordPrompt: () => [],
+});
 export const withKimiPlanEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default', 'plan'], kimiVersion: '2.9.1' });
 export const withRecordedKimiEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
   acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'], recordPrompt });

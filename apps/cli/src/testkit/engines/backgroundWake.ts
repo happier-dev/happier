@@ -12,7 +12,7 @@ import { withOpenCodeEngine } from './opencode';
 
 type Engine = Parameters<typeof startRun>[0];
 type Conversation = Pick<Awaited<ReturnType<typeof startRun>>, 'outcome'> & Readonly<{ working: boolean | Promise<boolean> }>;
-type WakeCase = (engine: Engine, started: Readonly<{
+type WakeCase<E extends Engine = Engine> = (engine: E, started: Readonly<{
   /**
    * The newest message's answer ends with a command still running. The command ends, the Agent goes on by itself and asks
    * to write; `write` runs when it may.
@@ -97,7 +97,9 @@ const withOpenCode = (use: WakeCase) => withOpenCodeEngine(engine => use(engine,
   },
 }), 'managed-v2');
 
-const withKimi = (use: WakeCase) => withKimiPlanEngine(engine => use(engine, {
+export const KIMI_WAKE_TEXT = 'It ended, I write.';
+type KimiEngine = Parameters<Parameters<typeof withKimiPlanEngine>[0]>[0];
+export const withKimiBackgroundWake = (use: WakeCase<KimiEngine>, withEngine = withKimiPlanEngine) => withEngine(engine => use(engine, {
   async wakeAndAsk(conversation, write) {
     const { vendor, cwd } = engine;
     const native = vendor.captureAcpPrompt();
@@ -118,7 +120,7 @@ const withKimi = (use: WakeCase) => withKimiPlanEngine(engine => use(engine, {
 
     // Kimi numbers and records the turn it starts by itself in its journal; the question arrives over ACP.
     record({ type: 'turn.prompt', turnId: turnId + 1, origin: { kind: 'task', taskId: 'task', status: 'completed' } });
-    record({ type: 'context.append_loop_event', event: { type: 'content.part', turnId: `${turnId + 1}`, part: { type: 'text', text: 'It ended, I write.' } } });
+    record({ type: 'context.append_loop_event', event: { type: 'content.part', turnId: `${turnId + 1}`, part: { type: 'text', text: KIMI_WAKE_TEXT } } });
     await vi.waitFor(async () => expect(await conversation.working).toBe(true), { timeout: 5_000 });
     const text = (value: string) => ({ type: 'content', content: { type: 'text', text: value } });
     return { reply: native.requestPermission({
@@ -143,5 +145,5 @@ const withKimi = (use: WakeCase) => withKimiPlanEngine(engine => use(engine, {
 export const BACKGROUND_WAKES = [
   { agent: 'Claude', withWake: withClaude },
   { agent: 'OpenCode 2', withWake: withOpenCode },
-  { agent: 'Kimi', withWake: withKimi },
+  { agent: 'Kimi', withWake: withKimiBackgroundWake },
 ] as const;

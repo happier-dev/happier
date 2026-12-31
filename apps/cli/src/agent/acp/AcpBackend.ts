@@ -750,7 +750,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private turnInactivityTimeoutMs: number | null = null;
   private permissionFlushTurnGeneration: number | null = null;
   private prePromptResponseUpdateGuard: 'none' | 'completed' | 'terminal' = 'none';
-  /** The turn whose prompt the Agent has ended last. Nothing of that turn can follow its answer. */
+  /** Latest generation whose native turn ended, by prompt reply or native session teardown. */
   private endedPromptTurnGeneration: number | null = null;
   private dropPromptTurnUpdatesUntilPromptResponse = false;
   private pendingPromptResponseTurnGeneration: number | null = null;
@@ -4367,6 +4367,9 @@ export class AcpBackend implements CatalogAcpBackend {
       this.options.onConnectionLost?.({ detail: error instanceof Error ? error.message : String(error) });
       throw error;
     }
+    // A successful close or process restart ends native output from the stopped turn.
+    // A provider continuation has no session/prompt response to mark that boundary.
+    if (!this.disposed) this.endedPromptTurnGeneration = cancelledTurnGeneration;
     this.finalizeTurnOutcome({ kind: 'aborted', stopReason: 'cancelled' });
     this.emit({ type: 'status', status: 'stopped', detail: 'Cancelled by user' });
   }
