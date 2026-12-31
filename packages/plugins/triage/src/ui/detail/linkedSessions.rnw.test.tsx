@@ -37,6 +37,7 @@ const mounted: PluginUiTestkit[] = [];
 async function mountHeader(titles = ['Route repair', 'Parser cleanup'], options: Readonly<{
   surface?: typeof renderHeader;
   onRead?: (sessionId: string) => void;
+  missingSessionId?: string;
   onWatch?: (sessionId: string, signal: AbortSignal) => void;
 }> = {}) {
   calls.length = 0;
@@ -53,6 +54,7 @@ async function mountHeader(titles = ['Route repair', 'Parser cleanup'], options:
     handlers: {
       readSession: ({ sessionId }) => {
         options.onRead?.(sessionId);
+        if (sessionId === options.missingSessionId) return null;
         return {
           sessionId, title: titles[sessionId === 'session-linked' ? 0 : sessionId === 'session-other' ? 1 : 2],
           lifecycle: 'active', runtime: 'waiting', operational: 'ready',
@@ -169,6 +171,17 @@ describe('common-header linked Sessions', () => {
     await mountHeader(undefined, { surface: surface(true) });
     expect(card('worker')).toContain('Stopped');
     expect(card('worker')).not.toContain('Ready for you to look at');
+  });
+  it('drops Open for a linked Session that the reader reports missing when the Task reopens', async () => {
+    const initial = await mountHeader();
+    await expect(initial.getByRole('button', { name: 'Open Route repair' })).resolves.toBeDefined();
+    await mounted.pop()!.dispose();
+
+    const reopened = await mountHeader(undefined, { missingSessionId: 'session-linked' });
+    await expect(reopened.getByText('Session not found')).resolves.toBeDefined();
+    await expect(reopened.queryByRole('button', { name: 'Open Route repair' })).resolves.toBeUndefined();
+    await expect(reopened.queryByRole('button', { name: 'Route repair' })).resolves.toBeUndefined();
+    await expect(reopened.getByRole('button', { name: 'Open Parser cleanup' })).resolves.toBeDefined();
   });
   it('names linked Session controls from the current public host snapshot', async () => {
     const header = await mountHeader(['Current investigation', 'Current parser cleanup']);
