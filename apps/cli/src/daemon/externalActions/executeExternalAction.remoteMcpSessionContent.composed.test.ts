@@ -79,6 +79,16 @@ import { registerAccountProfileRoute } from '../../../../server/sources/app/api/
 import { registerApiTokenIntrospectionRoute } from '../../../../server/sources/app/api/routes/auth/registerApiTokenIntrospectionRoute';
 import { registerAccountApiTokenManagementRoutes } from '../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
+import { ACP_CATALOG_ACCOUNT_ROW_KEY_V1, AcpCatalogRecordV1Schema, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { admitEmbedCredential } from '../../../../ui/sources/embed/credential/admitEmbedCredential';
+import { buildEmbedSessionSpawnInput } from '../../../../ui/sources/embed/runtime/buildEmbedSessionSpawnInput';
+import { executeApiTokenAction } from '../../../../ui/sources/sync/ops/actions/apiTokenActionTransport';
+import { createCustomAcpAdmittedRuntimeFixture } from '@/plugins/testkit/customAcp';
+import { registerConfiguredAgentRowsRoutes } from '../../../../server/sources/app/account/agents/registerConfiguredAgentRowsRoutes';
 import { registerAccountSettingsRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountSettingsRoutes';
 import { registerPromptLibraryRoutes } from '../../../../server/sources/app/account/prompts/registerPromptLibraryRoutes';
 import { registerConnectedAccountConfigurationRowsRoutes } from '../../../../server/sources/app/account/connectedAccounts/registerConfigurationRowsRoutes';
@@ -125,6 +135,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
+import { createManagedSessionDirectories, isManagedSessionDirectoryPath } from '@/session/creation/managedSessionDirectories';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import { registerSessionCreationTargetPreparationRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -165,10 +176,21 @@ import { createDaemonExternalActionExecution } from './execution';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createInstalledAccountActionCustody, projectInstalledAccountEncryption } from './installedAccountEncryption';
 import { createSignedRootActionApprovalAcknowledgement } from './signedRootActionApproval';
+import { executeSpawnSessionRequest } from '@/daemon/startup/executeSpawnSessionRequest';
+import { ApiClient } from '@/api/api';
+import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createExternalActionRuntime } from './externalActionRuntime.testkit';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...filesystem,
+    // The test runner can be inside the jobs slice without access to a systemd user bus.
+    readFile: ((...args: Parameters<typeof filesystem.readFile>) => String(args[0]) === '/proc/self/cgroup'
+      ? Promise.resolve('0::/user.slice\n') : filesystem.readFile(...args)) as typeof filesystem.readFile };
+});
 
 // Replace the external Agent program. The Run owner processes its normal structured reply.
 const FINDING_TITLE = 'Validate input before saving';
@@ -281,7 +303,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   requireApproval: (actionId: string, surfaces?: readonly ('mcp' | 'api')[]) => Promise<void>;
   /** The person saves an encrypted Workflow for this computer. */
   saveWorkflow: () => Promise<string>;
-  seedSavedSecret: () => Promise<{ resourceId: string; revision: number }>;
+  seedConfiguredAgent: (record: ReturnType<typeof AcpCatalogRecordV1Schema.parse>, person?: ReaderAccount) => Promise<void>;
+  seedSavedSecret: (person?: ReaderAccount) => Promise<{ resourceId: string; revision: number }>;
   pluginRuns: () => number;
   finishReviewWorkflow: (runId: string) => Promise<void>;
   /** Opens the person's app, which answers Actions with its own keys. Returns the Actions that reach it. */
@@ -290,7 +313,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   sdk: (credential: 'encrypted' | 'keyless' | 'limited', person?: Awaited<ReturnType<typeof createEncryptedAccount>>) => Promise<ReturnType<typeof connectSdk>>;
   /** A limited token its person made for this Session. `alter` changes what the person signed or what Home stores. */
   permittedSdk: (alter?: PermittedTokenChange) => Promise<ReturnType<typeof connectSdk>>;
-  plainSdk: (person: ReaderAccount, grant?: ApiTokenGrantV1, issued?: (reconnect: () => ReturnType<typeof connectSdk>) => void) => Promise<ReturnType<typeof connectSdk>>;
+  plainSdk: (person: ReaderAccount, grant?: ApiTokenGrantV1, issued?: (reconnect: () => ReturnType<typeof connectSdk>) => void, config?: typeof embedConfig) => Promise<ReturnType<typeof connectSdk>>;
   addEncryptedSession: (title: string, key: Uint8Array, active: boolean, machineId?: string) => Promise<string>;
   mountAdditionalComputer: (person?: ReaderAccount) => Promise<{ machineId: string; disconnect: () => void;
     finishReviewWorkflow?: (runId: string, outcome?: ReviewWorkflowExpectation) => Promise<void> }>;
@@ -301,9 +324,10 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   openPage: () => Promise<Readonly<{ embedPublicKey: string; open: (sealed: string) => Uint8Array;
     /** Calls the owner's computer the way the page does, with the proof it received. */
     connect: (credential: EmbedCredentialV1) => ReturnType<typeof connectSdk>;
+    start: (credential: EmbedCredentialV1) => Promise<ActionExecuteResult>;
     executeExisting: (credential: EmbedCredentialV1, actionId: ActionId, input: object) => Promise<ActionExecuteResult | null>;
     /** Puts a message for the fixture's Session in Home's queue. */
-    send: (credential: EmbedCredentialV1, text: string) => Promise<Readonly<{ localId: string; status: number; body: string }>>;
+    send: (credential: EmbedCredentialV1, text: string, sessionId?: string) => Promise<Readonly<{ localId: string; status: number; body: string }>>;
     /** Why Home says that message still waits. */
     readHold: (credential: EmbedCredentialV1, localId: string) => Promise<string | undefined> }>>;
   /** The Session's person asks for the start of a waiting message in their own app. */
@@ -314,6 +338,12 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   changeProfile: (change: ApprovalProfileArtifactChangeV1) => Promise<ReadableApprovalProfileV1>;
   /** Sessions this computer really started. */
   started: readonly StartedSession[];
+  /** From now on a start here runs this computer's own launch, which stops where the Session's process would begin. */
+  useOwnLaunch: () => void;
+  /** The daemon starts again: its memory is empty and it reads its Account's settings first. */
+  restartDaemon: () => Promise<void>;
+  /** This computer's own launch of a request, up to that point. */
+  launch: (options: SpawnSessionOptions) => Promise<Readonly<{ reachedProcess: boolean; result: SpawnSessionResult }>>;
   /** This computer signs in as itself and holds the Account's current key, as it does before it can start a Session. */
   readyToStart: () => Promise<void>;
   mountSessionRunner: (options?: { acceptInput: true }) => Promise<void>;
@@ -322,7 +352,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   /** This computer measures itself. Only the operating system's own files are replaced. */
   measureComputer: () => Promise<void>;
   /** `expected` is what this computer answers when Home asks it to start the Session for this message. */
-  activateWaitingInput: (localId: string, expected?: object) => Promise<void>;
+  activateWaitingInput: (localId: string, expected?: object,
+    other?: Readonly<{ sessionId: string; spawnSession: PendingSessionResumePort }>) => Promise<void>;
   /** The Session's process ends. With `byPerson`, its person stopped it and expects it to stay stopped. */
   endSession: (byPerson?: true) => Promise<void>;
   finishSessionInput: (localId: string, waitsForReply?: boolean) => Promise<void>;
@@ -462,7 +493,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       registerAccountSettingsRoutes, registerAutomationV3Routes, registerAutomationActionIndexRoutes, registerAccountApiTokenManagementRoutes,
       registerApiTokenIntrospectionRoute, machinesRoutes,
       registerSavedSecretResourceRoutes, registerPrivateLabelRecipientCensusRoute, registerProjectAccountRowRoutes,
-      registerPluginAvailabilityRoutes, registerPluginAccountSettingsRoutes]) register(typed);
+      registerPluginAvailabilityRoutes, registerPluginAccountSettingsRoutes, registerConfiguredAgentRowsRoutes]) register(typed);
     if (reviewWorkspace) {
       const { registerReviewReadRoutes } = await import('../../../../server/sources/app/reviews/readRoutes');
       registerReviewReadRoutes(typed);
@@ -478,7 +509,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     restoreHttp = installAxiosFastifyAdapter({ app, origin: address });
     const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true }, workflows: { enabled: true }, ...(reviewAgents ? { execution: { runs: { enabled: true } } } : {}) },
-      capabilities: { serverIdentity: { serverIdentityId } } });
+      capabilities: { serverIdentity: { serverIdentityId }, encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'e2ee' } } });
     const fetchForSdk = globalThis.fetch;
     vi.stubGlobal('fetch', async (request: RequestInfo | URL, init?: RequestInit) => {
       const url = request instanceof Request ? request.url : String(request);
@@ -523,6 +554,20 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
 
     const isSessionCallerCurrent = async () => true;
     const started: StartedSession[] = [];
+    let ownLaunch = false;
+    const launch = async (options: SpawnSessionOptions, computer = { credentials: installed as StoredCredentials, machineId }) => {
+      let reachedProcess = false;
+      const result = await runWithServerHttpBaseUrl(address, async () => await executeSpawnSessionRequest({
+        options: { ...options, beforeSessionRunnerLaunch: async () => { reachedProcess = true; return false; } },
+        ...computer, api: await ApiClient.create(computer.credentials),
+        connectedServicesMaterializationBaseDir: join(configuration.happyHomeDir, 'connected-services'),
+        connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
+        connectedServiceRuntimeRegistry: { registerTarget: () => {} },
+        trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+        spawnWebhookTimeoutByKey: new Map(), spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+        resolveCanonicalTrackedSessionId: () => '', onChildExited: () => {}, processEnv: { ...process.env } }));
+      return { reachedProcess, result };
+    };
     const createMachineClient = () => new ApiMachineClient(installed.token, { id: machineId, encryptionMode: 'e2ee', encryptionVariant: 'dataKey',
       encryptionKey: account.encryption.machineKey, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
       metadata: { host: 'own', platform: 'linux', happyCliVersion: 'dev', homeDir: '/home/own', happyHomeDir: '/home/own/.happier' } }, undefined, {
@@ -600,14 +645,21 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
           readMachineMetadataSnapshot: () => machineClient.getMachineMetadataSnapshot(),
           prepare: (request, options) => prepareSessionCreationTarget({ request, signal: options?.signal }),
           spawnedSession: { resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }), spawn: async (request, options) => {
-            const created = await getOrCreateSessionByTag({ credentials: installed, tag: request.sessionCreationTag!, agentState: null, launchMachineId: machineId,
+            if (ownLaunch) return (await launch(request, { credentials, machineId })).result;
+            const created = await getOrCreateSessionByTag({ credentials, tag: request.sessionCreationTag!, agentState: null, launchMachineId: machineId,
               metadata: buildCommittedLaunchMetadata({ options: request, directory: request.directory }),
               ...(options?.creationAuthorization ? { creationAuthorizationToken: options.creationAuthorization.token,
                 prepareCreationAuthorizationProof: options.creationAuthorization.prepareRequestProof } : {}),
-              accountEncryptionCurrentness: await fetchAccountEncryptionCurrentness({ credentials: installed, token: installed.token }) });
+              accountEncryptionCurrentness: await fetchAccountEncryptionCurrentness({ credentials, token: credentials.token }) });
             // Home already let this computer publish the Session it created; the Session's own process reports that it runs.
             await db.session.update({ where: { id: created.session.id }, data: { active: true, lastActiveAt: new Date(), runtimeMachineTarget: {
-              homeId: serverIdentityId, accountId: account.id, sessionId: created.session.id, machineId, installationId: installationRecordForComputer.installationId } } });
+              homeId: serverIdentityId, accountId: connection.accountId, sessionId: created.session.id, machineId, installationId: installationRecordForComputer.installationId } } });
+            // The launch also makes the Session's private folder.
+            if (isManagedSessionDirectoryPath(request.directory)) {
+              const folders = createManagedSessionDirectories();
+              const { allocationId } = await folders.materializeForFreshSpawn({ sessionCreationTag: request.sessionCreationTag! });
+              await folders.bind({ allocationId, sessionId: created.session.id });
+            }
             started.push({ sessionId: created.session.id, permissionMode: request.permissionMode, directory: request.directory,
               ...(options?.callerInputConstraints ? { rules: options.callerInputConstraints } : {}) });
             return { type: 'success', sessionId: created.session.id, sessionCreationOutcome: {
@@ -644,6 +696,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }),
     });
     let sessionInputMounted = false;
+    // A person's own computer with the daemon's executor, not the script one.
+    const runsAsDaemon = (encryption: StoredCredentials['encryption']) => reviewWorkspace !== undefined || startsSessions === true && encryption === null;
     const connectComputer = async (
       machineId: string,
       record: typeof installationRecord,
@@ -676,7 +730,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         approvalAcknowledgement,
         executor: { execute: (...args) => {
           executed.push(args[0]);
-          return (reader && !reviewWorkspace ? createCliActionExecutorFromCredentials({ credentials }) : execute(credentials)).execute(...args);
+          return (reader && !runsAsDaemon(reader.credentials.encryption) ? createCliActionExecutorFromCredentials({ credentials }) : execute(credentials)).execute(...args);
         } },
       });
       const joined = new Promise<import('socket.io').Socket>(resolve => io.once('connection', socket => {
@@ -775,16 +829,22 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       if (!person) computers.set(machineId, record);
       const token = person && await auth.createToken(person.id, undefined, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
       const reader = person && token ? { accountId: person.id, credentials: { token, encryption: person.encryption } } : undefined;
-      if (reader && reviewWorkspace) {
+      if (reader && runsAsDaemon(reader.credentials.encryption)) {
         await writeStoredCredentialsForServerId(serverIdentityId, reader.credentials);
         await ensureLocalMachineId({ accountId: reader.accountId, initialMachineId: machineId });
       }
-      const plainMachineClient = plain && reader && reviewWorkspace
-        ? runWithServerHttpBaseUrl(address, () => new ApiMachineClient(reader.credentials.token, {
+      const plainMachineClient = plain && reader && runsAsDaemon(null)
+        ? currentInstallation.run(record, () => runWithServerHttpBaseUrl(address, () => new ApiMachineClient(reader.credentials.token, {
           id: machineId, encryptionMode: 'plain', metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
           metadata: { host: 'recipient', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/recipient', happyHomeDir: '/home/recipient/.happier' },
-        }, undefined, { resolveCurrentServerIdentityId: () => serverIdentityId }))
+        }, undefined, { resolveCurrentServerIdentityId: () => serverIdentityId })))
         : undefined;
+      if (startsSessions && plainMachineClient) {
+        // A start reads this computer's Agents and prepares the folder through its own handlers.
+        plainMachineClient.setRPCHandlers({ requestShutdown: unmounted('unexpected daemon shutdown'),
+          stopSession: unmounted('unexpected stop'), spawnSession: unmounted('unexpected spawn') });
+        registerSessionCreationTargetPreparationRpc({ rpcHandlerManager: plainMachineClient.getMachineRoleRpcHandlerManager() });
+      }
       let socket: ReturnType<typeof connectSocket> | undefined;
       const connection = { accountId: reader?.accountId ?? account.id, isConnected: () => socket?.connected === true };
       const reviewComputer = plainMachineClient && reader ? { ...connection, machineId, client: plainMachineClient,
@@ -902,8 +962,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       }
     };
     const plainSdk = async (person: ReaderAccount, grant = API_TOKEN_FULL_GRANT_V1,
-      issued?: (reconnect: () => ReturnType<typeof connectSdk>) => void) => {
-      const { token } = await auth.createApiToken({ accountId: person.id, tokenId: randomUUID(), grant,
+      issued?: (reconnect: () => ReturnType<typeof connectSdk>) => void, config?: typeof embedConfig) => {
+      const { token } = await auth.createApiToken({ accountId: person.id, tokenId: randomUUID(), grant, ...(config ? { embedConfig: config } : {}),
         label: await preparePlainAccountApiTokenLabel(person.id, 'Review script') });
       const reconnect = () => connectSdk({ endpoint: address, token, transport: { fetch: fetchForSdk } });
       issued?.(reconnect);
@@ -1012,6 +1072,28 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
             serverIdentityId, accountId: account.id, contentPublicKey: encodeBase64(account.encryption.publicKey),
             permissionPublicKey: proof.permissionPublicKey, childStatement: proof.statement }));
         },
+        start: async ({ token, proof }) => {
+          const request = (path: string, init?: RequestInit) => {
+            const headers = new Headers(init?.headers);
+            for (const [name, value] of Object.entries(buildCurrentAccountStoredContentCompatibilityHttpHeaders())) {
+              headers.set(name, value);
+            }
+            headers.set('authorization', `Bearer ${token}`);
+            return fetchForSdk(`${address}${path}`, { ...init, headers });
+          };
+          const self = await admitEmbedCredential({ request, parentOrigin: 'https://crm.example', ancestorOrigins: [] });
+          // An Account without encryption gives its Page no proof.
+          const secret = proof && open(proof.secret);
+          try {
+            const input = buildEmbedSessionSpawnInput({ draft: {}, attemptId: randomUUID(), self, endpointUrl: address });
+            return await executeApiTokenAction({ request, target: { kind: 'machine', machineId: input.executionTarget.machineId },
+              ...(proof && secret ? { proof: { secret, statement: proof.statement, permissionPublicKey: proof.permissionPublicKey,
+                accountId: self.accountId, tokenId: self.credentialId } } : {}) },
+            'session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2(input));
+          } finally {
+            secret?.fill(0);
+          }
+        },
         executeExisting: async (credential: EmbedCredentialV1, actionId: ActionId, input: object) => {
           const { token, proof, sessionKey: deliveredSessionKey } = credential;
           if (!proof || !deliveredSessionKey) throw new Error('The Page needs a Session credential');
@@ -1034,9 +1116,9 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
           if (response.statusCode !== 200) return { ok: false as const, errorCode: response.json().error, error: response.body };
           return openExternalActionResponseV2({ envelope: response.json(), binding, request: sealed.envelope, material: sealed.material });
         },
-        send: async ({ token, sessionKey: sealed }: EmbedCredentialV1, text: string) => {
+        send: async ({ token, sessionKey: sealed }: EmbedCredentialV1, text: string, sessionId = session.id) => {
           const localId = randomUUID();
-          const response = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`,
+          const response = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending`,
             headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${token}` },
             payload: { localId, messageRole: 'user', requestedAction: { v: 1, kind: 'send_now' }, content: sealSessionMessageContent({ mode: 'e2ee',
               ctx: { encryptionKey: open(sealed!), encryptionVariant: 'dataKey' },
@@ -1096,7 +1178,12 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       await db.accessKey.create({ data: { accountId: account.id, machineId: onMachineId, sessionId: row.id, data: 'opaque' } });
       return row.id;
     };
-    const runCase = () => run({ saveWorkflow, serverId: serverIdentityId, accountId: account.id, token: account.token, machineId, sessionId: session.id, artifactId, connect, own, command, executed, callHome, sdk, permittedSdk, plainSdk, addEncryptedSession, mountAdditionalComputer, shareSessionWith, connectToken, openPage, started,
+    const runCase = () => run({ saveWorkflow, serverId: serverIdentityId, accountId: account.id, token: account.token, machineId, sessionId: session.id, artifactId, connect, own, command, executed, callHome, sdk, permittedSdk, plainSdk, addEncryptedSession, mountAdditionalComputer, shareSessionWith, connectToken, openPage, started, launch,
+      useOwnLaunch: () => { ownLaunch = true; },
+      restartDaemon: () => runWithServerHttpBaseUrl(address, async () => {
+        resetActiveAccountSettingsSnapshotForTests();
+        await bootstrapAccountSettingsContext({ credentials: installed, mode: 'blocking', refresh: 'force' });
+      }),
       askForStart: async localId => {
         const response = await app.inject({ method: 'PATCH', url: `/v2/sessions/${session.id}/pending/${localId}/action`,
           headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${account.token}` },
@@ -1186,14 +1273,15 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
             material: { type: 'dataKey', machineKey: account.encryption.machineKey },
             ownerMetadata: { ...stopped.ownerMetadata, ...ownerMetadataIdentity }, randomBytes: tweetnacl.randomBytes })) } });
       },
-      activateWaitingInput: async (localId, expected = { status: 'activated' }) => {
-        const row = await db.session.findUniqueOrThrow({ where: { id: session.id },
+      activateWaitingInput: async (localId, expected = { status: 'activated' }, other) => {
+        const sessionId = other?.sessionId ?? session.id;
+        const row = await db.session.findUniqueOrThrow({ where: { id: sessionId },
           select: { pendingActivationRequestId: true, pendingActivationStatus: true, pendingVersion: true } });
         expect(row).toMatchObject({ pendingActivationStatus: 'waiting', pendingActivationRequestId: localId });
         const result = await runWithServerHttpBaseUrl(address, () => activatePendingInactiveSession({
-          credentials: installed, machineId, sessionId: session.id, requestId: localId, pendingVersion: row.pendingVersion,
+          credentials: installed, machineId, sessionId, requestId: localId, pendingVersion: row.pendingVersion,
           resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId }),
-          spawnSessionForInternalResume: spawnSession,
+          spawnSessionForInternalResume: other?.spawnSession ?? spawnSession,
         }));
         expect(result, JSON.stringify(result)).toMatchObject(expected);
       },
@@ -1240,15 +1328,24 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         });
         return reached;
       },
-      seedSavedSecret: async () => {
+      seedConfiguredAgent: async (record, person = account) => {
+        const mode = person.encryption ? 'e2ee' : 'plain';
+        const content = sealAcpCatalogContentV1({
+          writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+          mode, material: person.encryption && { type: 'dataKey', machineKey: person.encryption.machineKey }, record,
+        });
+        await db.userKVStore.create({ data: { accountId: person.id, key: ACP_CATALOG_ACCOUNT_ROW_KEY_V1, version: 1,
+          value: new TextEncoder().encode(JSON.stringify(content)) } });
+      },
+      seedSavedSecret: async (person = account) => {
         const { prepareSavedSecretResourceCreateForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
         const payload = await prepareSavedSecretResourceCreateForOperation({
-          credentials: { token: account.token, encryption: account.encryption },
-          accountId: account.id, accountMode: 'e2ee', resourceId: randomUUID(),
+          credentials: { token: person.token, encryption: person.encryption },
+          accountId: person.id, accountMode: person.encryption ? 'e2ee' : 'plain', resourceId: randomUUID(),
           displayName: 'Admission fixture', kind: 'apiKey', value: 'fixture-only', serverHttpBaseUrl: address,
         });
         const response = await app.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
-          headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: 'Bearer ' + account.token }, payload });
+          headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: 'Bearer ' + person.token }, payload });
         expect(response.statusCode, response.body).toBe(200);
         return SharedSavedSecretMutationOutputV1Schema.parse(response.json());
       },
@@ -2125,6 +2222,159 @@ it('lets an Embed start chats on its person\'s computer, and its visitor start o
     }
     await agent.dispose();
   }, { startsSessions: true });
+}, 90_000);
+
+const OWN_AGENT_ENV = 'FIXTURE_PRIVATE_ENV';
+type AssistantHome = Parameters<Parameters<typeof withRemoteAssistantHome>[0]>[0];
+
+/** An Embed whose owner signed one of their own Agents for new chats. Its owner also has a second one. */
+async function withOwnAgentEmbed(env: 'none' | 'saved secret' | 'unset value', run: (context: AssistantHome & Readonly<{
+  client: ReturnType<typeof connectSdk>; page: Awaited<ReturnType<AssistantHome['openPage']>>;
+  issue: (input?: object) => Promise<EmbedCredentialV1>;
+  agentTarget: ReturnType<typeof buildConfiguredAcpAgentSelectionV1>['agentTarget'];
+  /** The start an API token asks for. */
+  start: (definitionId?: string) => Parameters<ReturnType<ReturnType<typeof connectSdk>['machine']>['sessions']['spawn']>[0];
+  /** What a caller reads when its call fails, without anything of the owner's in it. */
+  answer: (call: Promise<unknown>) => Promise<string>;
+  ownerDetails: RegExp;
+  /** The owner's own API token: full access, or the Embed's rules without an Embed. */
+  ownToken: (rules?: 'same rules') => Promise<ReturnType<typeof connectSdk>>;
+}>) => Promise<void>, accountMode: 'e2ee' | 'plain' = 'e2ee') {
+  await withRemoteAssistantHome(async home => {
+    const { permittedSdk, plainSdk, mountAdditionalComputer, openPage, mountSessionRunner, readyToStart, seedConfiguredAgent, seedSavedSecret } = home;
+    await mountSessionRunner({ acceptInput: true });
+    await readyToStart();
+    const person = accountMode === 'plain' ? await createPlainAccount() : undefined;
+    const { machineId } = person ? await mountAdditionalComputer(person) : home;
+    const plugin = await createCustomAcpAdmittedRuntimeFixture({ controller: pluginReloadController });
+    const directory = await mkdtemp(join(tmpdir(), 'embed-configured-agent-'));
+    try {
+      const script = join(directory, 'fixture-acp.cjs');
+      await writeFile(script, 'process.exitCode = 0;');
+      const secret = env === 'saved secret' ? await seedSavedSecret(person) : undefined;
+      const definition = (id: string, values: object) => ({ id, name: id, title: 'Embed fixture',
+        launch: { kind: 'command', command: process.execPath, args: [script] }, env: values, capabilities: {}, createdAt: 1, updatedAt: 1 });
+      await seedConfiguredAgent(AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [
+        definition('embed-command', secret ? { [OWN_AGENT_ENV]: { t: 'savedSecret', secretId: formatSharedSavedSecretRefV1(secret.resourceId) } }
+          : env === 'unset value' ? { [OWN_AGENT_ENV]: { t: 'literal', v: '${HAPPIER_FIXTURE_UNSET_VALUE}' } } : {}),
+        definition('other-command', {}) ] }), person);
+      const { agentTarget } = buildConfiguredAcpAgentSelectionV1('embed-command');
+      const grant = buildEmbedParentGrantV1({ send: true, approve: false, changeModel: false,
+        models: null, permissionModes: ['default'], sites: ['https://crm.example'], create: { machineId,
+          agentTargetKey: buildBackendTargetKeyV2(agentTarget), directory: 'managed', placement: embedConfig.organization } }, embedConfig);
+      const client = person ? await plainSdk(person, grant, undefined, embedConfig) : await permittedSdk({ embedConfig, grant });
+      const page = await openPage();
+      try {
+        await run({ ...home, accountId: person?.id ?? home.accountId, machineId, client, page, agentTarget,
+          ownToken: rules => person ? plainSdk(person, rules ? grant : undefined) : rules ? home.permittedSdk({ grant }) : home.sdk('encrypted'),
+          ownerDetails: new RegExp(['Admission fixture', OWN_AGENT_ENV, 'HAPPIER_FIXTURE_UNSET_VALUE', directory, process.execPath,
+            ...(secret ? [secret.resourceId] : [])].join('|')),
+          issue: (input = {}) => client.embed.createCredential({ embedPublicKey: page.embedPublicKey, expiresInSeconds: 900, ...input }),
+          start: (definitionId = 'embed-command') => ({ agent: buildBackendTargetKeyV2(buildConfiguredAcpAgentSelectionV1(definitionId).agentTarget),
+            permissionMode: 'default', directory: { kind: 'managed' }, organizationPlacement: { sectionId: null, tagIds: [] }, creationKey: randomUUID() }),
+          answer: call => call.then(value => { throw new Error(`Expected a refusal, got ${JSON.stringify(value)}`); },
+            (error: unknown) => JSON.stringify(error instanceof Error ? { ...error, message: error.message } : error)) });
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await plugin.dispose();
+      await rm(directory, { recursive: true });
+    }
+  }, { startsSessions: true });
+}
+
+it('starts the owner\'s own Agent for an Embed and its visitor, and opens that chat again after a restart', async () => {
+  await withOwnAgentEmbed('none', async ({ accountId, client, page, issue, agentTarget, started, launch, restartDaemon, activateWaitingInput }) => {
+    // The backend's own start carries the same signed grant.
+    const own = await client.embed.createSession();
+    const child = await issue();
+    const result = await page.start(child);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success' } });
+    const chat = await db.session.findFirstOrThrow({ where: { accountId, createdByApiTokenId: child.tokenId }, select: { id: true } });
+    expect(started.map(({ sessionId }) => sessionId)).toEqual([own.id, chat.id]);
+
+    await db.session.update({ where: { id: chat.id }, data: { active: false } });
+    await restartDaemon();
+    const sent = await page.send(await issue({ sessionId: chat.id, requireCreatedBy: child.tokenId }), 'Anybody there?', chat.id);
+    expect(sent.status, sent.body).toBe(200);
+    const reopened: unknown[] = [];
+    await activateWaitingInput(sent.localId, undefined, { sessionId: chat.id, spawnSession: async request => {
+      const { reachedProcess, result } = await launch(request);
+      reopened.push({ sessionId: request.existingSessionId, agentTarget: request.agentTarget, reachedProcess,
+        ...(reachedProcess ? {} : { result }) });
+      return { type: 'success', sessionId: chat.id };
+    } });
+    expect(reopened, JSON.stringify(reopened)).toEqual([{ sessionId: chat.id, agentTarget, reachedProcess: true }]);
+  });
+}, 90_000);
+
+it('starts the owner\'s own Agent for an Embed and its visitor on an Account without encryption', async () => {
+  await withOwnAgentEmbed('none', async ({ accountId, client, page, issue, started }) => {
+    const own = await client.embed.createSession();
+    const child = await issue();
+    const result = await page.start(child);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success' } });
+    const chat = await db.session.findFirstOrThrow({ where: { accountId, createdByApiTokenId: child.tokenId }, select: { id: true } });
+    expect(started.map(({ sessionId }) => sessionId)).toEqual([own.id, chat.id]);
+  }, 'plain');
+}, 90_000);
+
+it.each(['e2ee', 'plain'] as const)('keeps an own Agent with a Saved Secret from an Embed and its visitor (%s Account)', async accountMode => {
+  await withOwnAgentEmbed('saved secret', async ({ accountId, client, page, issue, answer, ownerDetails, started }) => {
+    const child = await issue();
+    const result = await page.start(child);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'client_required' });
+    expect(JSON.stringify(result)).not.toMatch(ownerDetails);
+    const own = await answer(client.embed.createSession());
+    expect(own).toContain('client_required');
+    expect(own).not.toMatch(ownerDetails);
+    expect(started).toHaveLength(0);
+    expect(await db.session.count({ where: { accountId, createdByApiTokenId: child.tokenId } })).toBe(0);
+  }, accountMode);
+}, 90_000);
+
+it('refuses a visitor the owner\'s other Agent and another person\'s computer', async () => {
+  await withOwnAgentEmbed('none', async ({ machineId, page, issue, start, answer, ownerDetails, started, mountAdditionalComputer }) => {
+    const other = await mountAdditionalComputer(await createEncryptedAccount(41));
+    const visitor = page.connect(await issue());
+    try {
+      expect(await answer(visitor.machine(machineId).sessions.spawn(start('other-command')))).not.toMatch(ownerDetails);
+      expect(await answer(visitor.machine(other.machineId).sessions.spawn(start()))).not.toMatch(ownerDetails);
+      expect(started).toHaveLength(0);
+    } finally {
+      await visitor.close();
+    }
+  });
+}, 90_000);
+
+it('starts an own Agent with a Saved Secret for the owner\'s ordinary API token on an Account without encryption', async () => {
+  await withOwnAgentEmbed('saved secret', async ({ machineId, start, started, ownToken }) => {
+    const token = await ownToken('same rules');
+    try {
+      const { id } = await token.machine(machineId).sessions.spawn(start());
+      expect(started.map(({ sessionId }) => sessionId)).toEqual([id]);
+    } finally {
+      await token.close();
+    }
+  }, 'plain');
+}, 90_000);
+
+it.each(['e2ee', 'plain'] as const)('tells a visitor the code of a failed launch, and the owner its text (%s Account)', async accountMode => {
+  await withOwnAgentEmbed('unset value', async ({ machineId, page, issue, start, answer, ownerDetails, started, ownToken, useOwnLaunch }) => {
+    useOwnLaunch();
+    const result = await page.start(await issue());
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'spawn_failed',
+      details: { launchError: { code: 'SPAWN_FAILED', message: 'The Session could not start.' } } });
+    expect(JSON.stringify(result)).not.toMatch(ownerDetails);
+    const owner = await ownToken();
+    try {
+      expect(await answer(owner.machine(machineId).sessions.spawn(start()))).toContain(OWN_AGENT_ENV);
+    } finally {
+      await owner.close();
+    }
+    expect(started).toHaveLength(0);
+  }, accountMode);
 }, 90_000);
 
 it('lists the signed encrypted Embed’s current key-holding Sessions by folder and tag', async () => {

@@ -150,6 +150,14 @@ export function createCliSpawnActionDeps(
   }>,
 ): SpawnActionDeps {
 
+/** A visitor of an Embed learns why a start failed by its code. The text can name the owner's command, folder or environment. */
+function withoutLaunchText(result: unknown): unknown {
+  const { launchError, providerError: _providerError, ...refusal } = readRecord(result);
+  if (launchError === undefined) return result;
+  const { kind, code, policyPath } = readRecord(launchError);
+  return { ...refusal, launchError: { kind, code, message: 'The Session could not start.', ...(policyPath ? { policyPath } : {}) } };
+}
+
 function hasPossiblyAcceptedSpawnNonce(error: unknown): boolean {
   const details = readRecord(readRecord(error).details);
   return typeof details.spawnNonce === 'string' && details.spawnNonce.trim().length > 0;
@@ -356,7 +364,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
     }
     return prepared;
   };
-  return {
+  const deps: SpawnActionDeps = {
     prepareSessionSpawnProjectFilesReview: async (input, context) => {
       const birthPlacement = params.sessionSpawnBirthContext?.sessionPlacement;
       const sessionPlacement = birthPlacement ?? input.sessionPlacement;
@@ -2168,4 +2176,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       }
     },
   };
+  return { ...deps, sessionSpawnNew: async (input, continuation) => {
+    const result = await deps.sessionSpawnNew(input, continuation);
+    const binding = input.context?.externalActionExecutionAuthorization?.binding;
+    // A visitor's token was made by the Embed's.
+    const isVisitor = binding && 'credentialId' in binding && binding.parentTokenId != null;
+    return isVisitor ? withoutLaunchText(result) : result;
+  } };
 }

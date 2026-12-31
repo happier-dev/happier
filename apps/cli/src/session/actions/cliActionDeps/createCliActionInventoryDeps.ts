@@ -15,7 +15,7 @@ import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSch
   AgentConfigOptionsProbeObservationSchema, projectProbedConfigOptionDefinitions } from '@happier-dev/protocol/capabilities';
 import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectAgentModelInventoryLimit } from '@happier-dev/protocol/actions/actionSpecs';
-import { MACHINE_DETAIL_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_DETAIL_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -70,7 +70,12 @@ import { createMachineInventoryProbe } from './probeMachineInventory';
 import type { CliOriginalAccountMachineActionDispatch } from './machineTransport';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import { readRequesterAccountActionContext, resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { isProvenLimitedTokenReview } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
+import { isEmbedStatementV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { isProvenLimitedTokenReview, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { listValueRefSecretIdsV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 
 type ModelInventoryItem = Readonly<{
   id: string;
@@ -687,11 +692,31 @@ export function createCliActionInventoryDeps(params: Readonly<{
         items: limitItems(items, args.limit),
       };
     },
-    readAccountAcpCatalog: async ({ signal }) => {
+    readAccountAcpCatalog: async ({ signal, context, definitionId }: Readonly<{
+      signal?: AbortSignal; context?: ActionExecutorContext; definitionId?: string;
+    }>) => {
+      // The owner's signed grant names this one Agent, so the computer reads it with its own sign-in. Saved Secrets stay with the owner.
+      const authorization = context?.externalActionExecutionAuthorization;
+      const binding = authorization?.binding;
+      const namesThisAgent = definitionId !== undefined && binding?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && 'grant' in binding
+        && binding.grant.create?.agentTargetKey === buildBackendTargetKeyV2(buildConfiguredAcpAgentSelectionV1(definitionId).agentTarget);
+      const grantedAgent = !namesThisAgent ? undefined
+        // An Account without encryption opens its own Agents for this call already. Its ordinary tokens keep their Saved Secrets.
+        : binding.accountEncryptionMode === 'plain'
+          ? !isEmbedStatementV2(binding) ? undefined : { source: undefined, refusal: apiTokenEncryptionAccessRequired('This API token can’t start this Agent. Start it in the signed-in Happier app.') }
+          : params.credentials?.encryptionUnavailable && params.installedCredentials && readProvenLimitedApiToken(authorization)
+            ? { source: { operation: null, credentials: params.installedCredentials }, refusal: params.credentials.encryptionUnavailable }
+            : undefined;
       try {
-        const captured = await readAcpCatalogSnapshot(signal);
+        const captured = await readAcpCatalogSnapshot(signal, grantedAgent?.source);
         await captured.assertCurrent();
-        return captured.catalog;
+        const catalog: AcpCatalogSnapshotV1 = captured.catalog;
+        if (!grantedAgent || !('record' in catalog)) return catalog;
+        const definitions = catalog.record.definitions.filter(definition => definition.id === definitionId);
+        if (definitions.some(({ env }) => Object.values(env).some(value => listValueRefSecretIdsV1(value).length > 0))) {
+          throw createActionExecuteFailureError(grantedAgent.refusal);
+        }
+        return { ...catalog, record: { ...catalog.record, definitions } };
       } catch (error) {
         const { AcpCatalogUnavailableError } = await import("@/agent/acp/catalog/configured/resolveBackend");
         if (error instanceof AcpCatalogUnavailableError) return { status: 'unavailable', reason: error.reason };

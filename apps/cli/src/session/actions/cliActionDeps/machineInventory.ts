@@ -126,7 +126,7 @@ export function createCliMachineInventoryActionDeps(
           const catalogPromise = needsAccountCatalog
             ? (() => {
                 try {
-                  return Promise.resolve(inventoryDeps!.readAccountAcpCatalog({ signal: context.signal }));
+                  return Promise.resolve(inventoryDeps!.readAccountAcpCatalog({ signal: context.signal, context, definitionId: args.definitionId }));
                 } catch (error) {
                   return Promise.reject(error);
                 }
