@@ -13,6 +13,14 @@ import { usePreferredLanguage } from '@/text';
 import { localizeWorkflowBuiltinDefinition } from './workflowBuiltinInputPresentation';
 import { formatWorkflowDefinitionLibraryTitle } from './workflowProblemPresentation';
 
+/** A Run's admitted definition as its page shows it: the steps of a built-in under their translated names. A new start keeps the admitted one. */
+export function useWorkflowRunShownDefinition(definition: WorkflowDefinitionV1 | null, catalogRef: string | null): WorkflowDefinitionV1 | null {
+    const builtinId = getBuiltinWorkflowCatalogV1().find((item) => item.id === catalogRef)?.id;
+    const language = usePreferredLanguage(builtinId !== undefined);
+    return React.useMemo(() => definition === null || builtinId === undefined ? definition
+        : localizeWorkflowBuiltinDefinition(builtinId, definition, language), [builtinId, definition, language]);
+}
+
 /** Accessible definition content, shared by child bindings and trigger inputs. Saved/shared
  * references always use Get: list metadata is not content-disclosure authority. */
 export function useWorkflowReferenceDefinition(ref: string | null, libraryEnabled = true, accountLifetime?: ServerAccountScopeLifetime | null): Readonly<{

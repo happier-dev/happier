@@ -307,7 +307,10 @@ vi.mock('react-native-unistyles', async () => {
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key, params) =>
+    return createTextModuleMock({
+        // One built-in step has a translated name, so a page that shows the admitted English one is told apart.
+        getTranslationValue: (key) => key === 'workflows.builtins.previewSteps.builtin:improve-through-experiments.visitor-pr' ? 'Translated pull request step' : undefined,
+        translate: (key, params) =>
         key === 'workflows.start.agentForStep' || key === 'workflows.run.failedStepOnlySentence' ? `${key}: ${params?.step}`
             // Which file or computer a line names is what these pages are judged by.
             : key.startsWith('workflows.destination.repository.waiting') ? `${key}: ${params?.file ?? params?.files}`
@@ -2457,14 +2460,15 @@ describe('WorkflowRunScreen', () => {
     ];
 
     it.each([
-        ['names the step that stopped where its reason has no words', 'visitor-pr', { code: 'invalid_condition' }, 'workflows.run.failedStepOnlySentence: Open the pull request'],
+        ['names the step that stopped where its reason has no words', 'visitor-pr', { code: 'invalid_condition' }, 'workflows.run.failedStepOnlySentence: Translated pull request step'],
         ['says it in words where the site refused the start', 'visitor-switch', { code: 'deployment_invalid', message: 'deployment_invalid' }, 'workflows.problem.deploymentInvalid'],
     ] as const)('%s, on the page of an experiment with visitors', async (_, blockId, reason, words) => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: 'workflow_failed', origin: { kind: 'direct' }, availability: { cancel: false, pause: false } });
         const details = [visitorRow(run.id, 'visitor-plan', 1, '1', 'completed', {}), visitorRow(run.id, blockId, 1, '2', 'failed', undefined, reason)];
         const [step] = DEFINITION.blocks;
         const definition = { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, blocks: [step!, { ...step!, id: 'visitor-pr', name: 'Open the pull request' }, { ...step!, id: 'visitor-switch', name: 'Start the visitor round' }] };
-        const screen = await renderRunScreen({ run, definition, invocations: details.map(({ index }) => index), invocationDetails: details });
+        const screen = await renderRunScreen({ run, definition, invocations: details.map(({ index }) => index), invocationDetails: details,
+            acceptedContext: { ...ACCEPTED_CONTEXT, source: { kind: 'catalog', ref: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, version: 1 } } });
         try {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('experiments.endFailed')));
             expect(screen.getTextContent()).toContain(words);

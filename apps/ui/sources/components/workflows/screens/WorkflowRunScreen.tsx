@@ -105,6 +105,7 @@ import { resolveWorkflowRunReport } from '../run/workflowRunReport';
 import { useWorkflowSuiteResults } from '../run/useWorkflowSuiteResults';
 import { readWorkflowSuiteBasis } from '../run/workflowSuiteResult';
 import { useWorkflowRetainedEvent } from '../events/useWorkflowFolderArrival';
+import { useWorkflowRunShownDefinition } from '../presentation/useWorkflowReferenceDefinition';
 import { useCalledWorkflowNames } from '../presentation/useCalledWorkflowNames';
 import { workflowHasCollectOutcomesPolicy, workflowRunMayProduceReview } from '../run/workflowRunReviewResult';
 import {
@@ -1251,6 +1252,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const failedStartComputer = useWorkflowRunFailedStartComputer(activeAccountScope?.serverId, summary, activelyViewed && !historyOnly);
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
+    const shownDefinition = useWorkflowRunShownDefinition(visibleDefinition,
+        visibleAcceptedContext?.source.kind === 'catalog' ? visibleAcceptedContext.source.ref : null);
     const reviewImproveWithoutRoundLimit = contentBelongsToActiveScope && detail?.reviewImproveWithoutRoundLimit === true;
     const visibleAuthoredDefinition = contentBelongsToActiveScope ? detail?.authoredDefinition : undefined;
     // Only once its provider confirmed it: this Run's own computer is gone, so nothing in it can be tried again there.
@@ -1521,13 +1524,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     })), [invocationSessionAddresses, invocationSessionTitles, isSessionVisible]);
     const presentEngine = useRoleEnginePresentation(activeAccountScope?.serverId, { recorded: true });
     const invocationStructureProjector = React.useMemo(() => createWorkflowInvocationStructureProjector({
-        definition: visibleDefinition,
+        definition: shownDefinition,
         frozenChildren: visibleAcceptedContext?.frozenChildren,
         materializedLeaves: visibleAcceptedContext?.materializedLeaves,
         inputs: visibleAcceptedContext?.inputs,
         serverId: activeAccountScope?.serverId,
         resolveAgentLabel: targetKey => presentEngine({ agentTargetKey: targetKey }).label,
-    }), [activeAccountScope?.serverId, presentEngine, visibleAcceptedContext?.frozenChildren, visibleAcceptedContext?.inputs, visibleAcceptedContext?.materializedLeaves, visibleDefinition]);
+    }), [activeAccountScope?.serverId, presentEngine, visibleAcceptedContext?.frozenChildren, visibleAcceptedContext?.inputs, visibleAcceptedContext?.materializedLeaves, shownDefinition]);
     const invocationStructure = React.useMemo(() => invocationStructureProjector({
         invocations: allInvocations,
         progressByInvocationId: visibleProgressByInvocationId,
@@ -1565,9 +1568,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     React.useEffect(() => {
         if (invocationWindow?.loaded) setAnnouncementsEnabled(true);
     }, [invocationWindow?.loaded]);
-    const announcementProjection = React.useMemo(() => visibleDefinition === null ? null
-        : projectWorkflowFlow(visibleDefinition, visibleAcceptedContext?.frozenChildren, calledWorkflowNames, { presentation: 'run' }),
-    [calledWorkflowNames, visibleAcceptedContext?.frozenChildren, visibleDefinition]);
+    const announcementProjection = React.useMemo(() => shownDefinition === null ? null
+        : projectWorkflowFlow(shownDefinition, visibleAcceptedContext?.frozenChildren, calledWorkflowNames, { presentation: 'run' }),
+    [calledWorkflowNames, visibleAcceptedContext?.frozenChildren, shownDefinition]);
     const suiteResults = useWorkflowSuiteResults({ run: summary, definition: visibleDefinition, invocations: allInvocations,
         structure: invocationStructure, accountLifetime, enabled: activelyViewed });
     // A pull request can run a file's committed version against other code, so such a Run says both, suite or not.
@@ -3071,7 +3074,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     : { machineReachable: runMachineReachable })}
                 title={runTitle.title}
                 titlePending={runTitle.kind === 'pending'}
-                definition={visibleDefinition}
+                definition={shownDefinition}
                 // Before its Machine accepts a Run there is nothing to load: its header says what it waits for.
                 mapUnavailable={visibleDefinition !== null || loadState === 'loading' ? undefined
                     : loadProblem?.code === 'content_unavailable' ? 'locked' : 'absent'}
@@ -3304,7 +3307,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             style={props.embedded ? styles.embeddedRoot : styles.root}
         >
             <WorkflowAccountLifetimeProvider value={accountLifetime}>{experiment === null ? runPage : <ExperimentRunPage
-                run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} definition={visibleDefinition} steps={runPage} stepsUnderTitle={React.cloneElement(runPage, { underTitle: true })}
+                run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} definition={shownDefinition} steps={runPage} stepsUnderTitle={React.cloneElement(runPage, { underTitle: true })}
                 hold={experimentHold}
                 maxTries={visibleAcceptedContext?.inputs?.mode === 'keep_trying' && Number.isInteger(maxTries) && maxTries > 0 ? maxTries : null}
                 spending={visibleUsageLabel ?? undefined}

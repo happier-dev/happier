@@ -1,8 +1,10 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
+import { workflowBuiltinTranslations } from '@/text/translations/workflowBuiltinTranslations';
 
 import { formatWorkflowValueReference } from './workflowValuePresentation';
 import { listWorkflowPersonInputs, localizeWorkflowBuiltinDefinition, resolveWorkflowInputTitle } from './workflowBuiltinInputPresentation';
@@ -45,6 +47,21 @@ describe('built-in workflow input presentation', () => {
         expect(resolveWorkflowInputTitle({
             name: 'steps', required: false, valueType: 'json', presentation: { title: 'Release checklist' },
         })).toBe('Release checklist');
+    });
+
+    it('names every step of the experiments starter in every language, also inside its rounds', async () => {
+        const { definition } = resolveBuiltinWorkflowDefinitionV1('improve-through-experiments')!;
+        const readNames = (shown: typeof definition) => new Map([...walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(shown))]
+            .flatMap(block => [block, ...(block.kind === 'parallel' ? block.branches : [])]).map(({ id, name }) => [id, name]));
+        const ids = [...readNames(definition).keys()];
+        expect(ids).toContain('visitor-reading-retry');
+        for (const [language, { previewSteps }] of Object.entries(workflowBuiltinTranslations)) {
+            const names: Readonly<Record<string, string>> = previewSteps['builtin:improve-through-experiments'];
+            expect(ids.filter(id => !names[id]?.trim()), language).toEqual([]);
+        }
+        await preloadTranslationsForSettings('de');
+        expect(readNames(localizeWorkflowBuiltinDefinition('builtin:improve-through-experiments', definition, 'de')))
+            .toEqual(new Map(ids.map(id => [id, (workflowBuiltinTranslations.de.previewSteps['builtin:improve-through-experiments'] as Readonly<Record<string, string>>)[id]])));
     });
 
     it('shows an authored text input even when its name matches the JSON replay binding', () => {
