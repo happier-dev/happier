@@ -809,6 +809,84 @@ describe('Design collaboration', () => {
         expect(field.querySelector('[role=alert]')).toBeNull();
     });
 
+    it.each(['new comment', 'guest reply'] as const)('locks an unconfirmed first sticker in a %s until the exact submission is retried', async entry => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const pin = { frameId, nodeId: layerId, x: 0.5, y: 0.5 };
+        const guest = (id: string, name: string) => ({
+            id, guestActorId: id, createdAt: 1, hidden: false, author: 'guest' as const,
+            content: { parts: [{ t: 'text' as const, text: 'Looks good' }], publicReview: { name, pin } },
+        });
+        const comments = entry === 'guest reply' ? projectDesignLinkReview([guest('first-guest', 'Alex'),
+            { ...guest('second-guest', 'Bella'), replyTo: 'first-guest' }], { artifactId: 'work-1', shareId: 'share-1' }, work) : [];
+        type DraftValue = Extract<Parameters<PluginUiHostApi['deviceState']>[0], { operation: 'update' }>['initial'];
+        const drafts = new Map<string, DraftValue>();
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (mutation.operation === 'update') drafts.set(mutation.key, { ...(drafts.get(mutation.key) ?? mutation.initial), ...mutation.set });
+            return { status: 'ready', value: drafts.get(mutation.key) ?? null };
+        };
+        const pending = Promise.withResolvers<{ accepted: boolean; outcomeUnknown: true }>();
+        const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>()
+            .mockImplementationOnce(() => pending.promise)
+            .mockResolvedValueOnce({ accepted: true });
+        const props = {
+            work, chrome: 'touch' as const, comments, onComment,
+            ...(entry === 'new comment' ? { initialFeedback: { frameId, layerId, audience: 'discussion' as const } } : {}),
+            commentDraftDevice: { request, key: 'pricing-draft' },
+            expressionHost: {
+                openExpressionPicker: async () => ({ kind: 'compose' as const, delivery: 'send' as const, choice: refusedMedia[0] }),
+                suggestExpressions: async () => ({ rows: [] }),
+            },
+        };
+        const open = async () => {
+            const editor = await mount(props);
+            if (entry === 'guest reply') {
+                const marker = editor.container.querySelector<HTMLButtonElement>('.dce-pin')!;
+                await act(async () => marker.click());
+            }
+            return editor;
+        };
+        const field = (editor: Awaited<ReturnType<typeof open>>) => editor.container.querySelector('.dce-thread')!;
+        const recipient = (editor: Awaited<ReturnType<typeof open>>) => field(editor).querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
+        const expectLocked = (editor: Awaited<ReturnType<typeof open>>) => {
+            expect(editor.button('Add expression')?.disabled).toBe(true);
+            expect(field(editor).querySelector('textarea')?.getAttribute('aria-autocomplete')).toBeNull();
+            expect(field(editor).querySelector('textarea')?.readOnly).toBe(true);
+            if (entry === 'guest reply') {
+                expect(recipient(editor)?.getAttribute('aria-label')).toBe('Bella');
+                expect(recipient(editor)?.disabled).toBe(true);
+            }
+        };
+
+        const first = await open();
+        try {
+            expect(first.button('Add expression')?.disabled).toBe(false);
+            expect(field(first).querySelector('textarea')?.getAttribute('aria-autocomplete')).toBe('list');
+            if (entry === 'guest reply') {
+                await act(async () => recipient(first)!.click());
+                const bella = [...field(first).querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+                    .find(option => option.textContent?.trim() === 'Bella')!;
+                await act(async () => bella.click());
+            }
+            await act(async () => first.button('Add expression')!.click());
+            expect(onComment.mock.calls[0]?.[1]).toMatchObject({ text: '', expressions: [refusedMedia[0]] });
+            if (entry === 'guest reply') expect(onComment.mock.calls[0]?.[4]).toBe('second-guest');
+            expectLocked(first);
+            await act(async () => pending.resolve({ accepted: false, outcomeUnknown: true }));
+            expectLocked(first);
+        } finally {
+            await first.unmount();
+        }
+
+        const resumed = await open();
+        onTestFinished(resumed.unmount);
+        expectLocked(resumed);
+        await act(async () => resumed.button('Post comment')!.click());
+        expect(onComment.mock.calls).toEqual([onComment.mock.calls[0], onComment.mock.calls[0]]);
+        expect(resumed.button('Add expression')?.disabled).toBe(false);
+    });
+
     it('shows the original guest on a pending sticker retry until it settles', async () => {
         const work = createPricingWork();
         const frameId = 'pricing-page';
