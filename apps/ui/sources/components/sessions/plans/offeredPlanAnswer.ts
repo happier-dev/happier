@@ -53,8 +53,8 @@ export function selectOfferedPlanDecline(choices: readonly SessionPermissionChoi
 }
 
 /**
- * What a kept answer to a plan does once the Agent gets it. An Agent's own choice counts by its id: its `approved` is
- * only there for older computers.
+ * A kept plan answer uses the Agent's choice ID when present. The permission footer's `presentGivenPermissionAnswer`
+ * reads `approved` when it can't match the choice ID to an offered choice.
  */
 export function readWaitingPlanAnswer(given: PendingNativeAnswerContent, start: SessionPermissionChoice | undefined): 'start' | 'change' | 'decline' {
     const choice = given.nativeChoice;
