@@ -26,7 +26,7 @@ import { deleteDiscussionMessageReactionsInTx } from '@/app/expressions/deleteMe
 import { acquireArtifactPublicationLocksInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { admitGuestReviewPassOnSourceInTx } from '@/app/share/publicArtifactReviewSource';
-import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccounts, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
+import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccounts, readDiscussionSessionScopeInTx, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
 import { admitDiscussionSecondOpinionSourceInTx } from './secondOpinion';
@@ -349,6 +349,10 @@ export async function createDiscussionInTx(
     if (!preparedAdmission) await fenceDiscussionCreationAdmissionInTx(tx, creationAdmission);
     if (!await isDiscussionCredentialCurrentInTx(tx, { accountId: input.actorAccountId, authentication: input.authentication })) {
         return discussionFailure('discussion_post_denied');
+    }
+    // A signed Session without the person's own sign-in answers where it takes part and starts nothing for the Account.
+    if (input.authentication.signedSession && await readDiscussionSessionScopeInTx(tx, input.authentication) !== null) {
+        return discussionFailure('discussion_publication_context_unavailable');
     }
     const runtime = input.authentication.sessionRuntimePrincipal;
     const rawProducer = input.producer ?? (runtime ? { v: 1 as const, kind: 'agent' as const, sessionId: runtime.sessionId } : undefined);
@@ -884,13 +888,13 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         if (parsed.data.localId !== deriveWorkflowDiscussionReplyLocalIdV1(identity)) return discussionFailure('discussion_workflow_local_id_mismatch');
     } else if (input.workflowReturn) return discussionFailure('discussion_workflow_producer_mismatch');
     let authentication = input.authentication;
-    if (returnProgress?.workflow && runtime) {
+    if (returnProgress?.workflow && (runtime || authentication.signedSession)) {
         if (!await isDiscussionCredentialCurrentInTx(tx, {
             accountId: input.actorAccountId, authentication: input.authentication,
         })) return discussionFailure('discussion_post_denied');
         // This exact protected original grants publication, not general runtime
         // membership or access to another Discussion operation.
-        const { sessionRuntimePrincipal: _principal, ...accountAuthentication } = authentication;
+        const { sessionRuntimePrincipal: _principal, signedSession: _signedSession, ...accountAuthentication } = authentication;
         authentication = accountAuthentication;
     }
     const refusals = new Map<string, DiscussionFailure>();

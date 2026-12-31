@@ -2106,6 +2106,21 @@ describe('Home Discussion resource transport', () => {
     expect(postAgentMessage).toHaveBeenCalledTimes(1);
   });
 
+  it('tells an Agent whose Session may not start a Discussion what the person can do, and keeps other refusals', async () => {
+    const { caller, homeId, currentnessResponse } = await discussionCreateFixture('plain');
+    axiosRequest.mockImplementation(async (request: { url: string }) => readDiscussionCurrentnessFixture(new URL(request.url))
+      ? { status: 200, data: currentnessResponse } : { status: 200, data: { discussions: [], nextCursor: null } });
+    const createRefusedWith = (error: 'discussion_publication_context_unavailable' | 'discussion_access_forbidden') => action({
+      credentials: caller, serverIdentityId: homeId, postAgentMessage: async () => ({ v: 1, ok: false, error }) })({
+      actionId: 'discussion.create', input: createInput, context: { ...context, surface: 'agent', defaultSessionId: 'agent-session',
+        actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } } });
+    expect(await createRefusedWith('discussion_publication_context_unavailable')).toMatchObject({ ok: false,
+      errorCode: 'discussion_publication_context_unavailable', error: expect.stringContaining('in a new Session here') });
+    // A quoted Doc or another Session that may not be shown there has nothing to do with this Session.
+    expect(await createRefusedWith('discussion_access_forbidden')).toMatchObject({ ok: false,
+      errorCode: 'discussion_access_forbidden', error: 'discussion_access_forbidden' });
+  });
+
   it('keeps native approved creation closed when fresh Account currentness is unavailable', async () => {
     axiosRequest.mockResolvedValue({ status: 503, data: { error: 'unavailable' } });
     const postAgentMessage = vi.fn<NonNullable<Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage']>>();
@@ -2854,6 +2869,18 @@ describe('Home Discussion resource transport', () => {
     expect(result).toMatchObject({ message: { content, producerV1: { sessionId: 'participant-session', runId: 'run-1', toolCallId: 'tool-1' } } });
     expect(postAgentMessage.mock.calls[0]?.[0]).toMatchObject({ sessionId: 'participant-session', discussionId });
     expect(axiosRequest.mock.calls.some(([request]) => request.method === 'POST')).toBe(false);
+  });
+
+  it('tells an Agent that its Session posts only where it takes part, and keeps other refusals', async () => {
+    const postRefusedWith = (error: 'discussion_publication_context_unavailable' | 'discussion_access_forbidden') => action({
+      postAgentMessage: async () => ({ v: 1, ok: false, error }) })({ actionId: 'discussion.post',
+      input: { discussionId, localId: 'post-1', content },
+      context: { serverId: 'server-1', surface: 'agent', authority: 'account_automation', defaultSessionId: 'agent-session',
+        actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } } });
+    expect(await postRefusedWith('discussion_publication_context_unavailable')).toMatchObject({ ok: false,
+      errorCode: 'discussion_publication_context_unavailable', error: expect.stringContaining('only post in its own Discussion') });
+    expect(await postRefusedWith('discussion_access_forbidden')).toMatchObject({ ok: false,
+      errorCode: 'discussion_access_forbidden', error: 'discussion_access_forbidden' });
   });
 
   it.each((['plain', 'e2ee'] as const).flatMap(mode => [

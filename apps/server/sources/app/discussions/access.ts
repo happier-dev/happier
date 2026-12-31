@@ -1,6 +1,8 @@
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import * as privacyKit from "privacy-kit";
 import type { Prisma } from "@prisma/client";
+import { findOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
+import { hasFullGuestSignInAccessInTx } from '@/app/session/secretGrants/requesterSignInGrant';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { DiscussionAnchorV1Schema, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { acquireArtifactPublicationLocksInTx, readArtifactCallerKeysInTx, resolveArtifactAccessBatchInTx, resolveArtifactAudiencesInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
@@ -327,16 +329,35 @@ function teamsFromFacts(rows: readonly DiscussionAccessFacts[]) {
     ]).map(team => [team.id, team])).values()];
 }
 
+/**
+ * The one Session a credential speaks for in Discussions, or null when it speaks for the whole Account.
+ * It reads and answers where that Session takes part. A signed Session speaks for the Account when its start brought the
+ * person's sign-in to that computer and they still have Full access and that sign-in there. The listed sign-in alone doesn't
+ * tell: every start lists one, also those that bring none. A Session started to answer in one Discussion stays with it.
+ */
+export async function readDiscussionSessionScopeInTx(tx: Tx, authentication: SessionAccessAuthentication): Promise<string | null> {
+    const { sessionRuntimePrincipal, signedSession } = authentication;
+    if (sessionRuntimePrincipal) return sessionRuntimePrincipal.sessionId;
+    if (!signedSession) return null;
+    const { accountId, machineId, sessionId, broughtSignIn } = signedSession;
+    if (!broughtSignIn) return sessionId;
+    const session = await tx.session.findUnique({ where: { id: sessionId }, select: { originKind: true } });
+    const holdsSignIn = session !== null && session.originKind !== 'discussion'
+        && await hasFullGuestSignInAccessInTx(tx, { machineId, accountId })
+        && await findOtherComputerSignInInTx(tx, accountId, machineId) !== null;
+    return holdsSignIn ? null : sessionId;
+}
+
 /** PAT resource ceilings cannot be widened from a Session or Machine to a Discussion. */
 export async function isDiscussionAccountCredentialAdmittedInTx(tx: Tx, input: Readonly<{
     accountId: string; authentication: SessionAccessAuthentication; discussionId?: string;
 }>): Promise<boolean> {
     if (!await isDiscussionCredentialCurrentInTx(tx, input)) return false;
-    const principal = input.authentication.sessionRuntimePrincipal;
-    if (!principal) return true;
+    const sessionId = await readDiscussionSessionScopeInTx(tx, input.authentication);
+    if (sessionId === null) return true;
     if (!input.discussionId) return false;
     return await tx.discussionParticipant.findUnique({ where: { discussionId_sessionId: {
-        discussionId: input.discussionId, sessionId: principal.sessionId,
+        discussionId: input.discussionId, sessionId,
     } }, select: { sessionId: true, removedAt: true } }).then(row => row !== null && row.removedAt === null);
 }
 
@@ -355,6 +376,7 @@ async function readDiscussionViewerInTx(tx: Tx, input: DiscussionViewer) {
     const principal = input.authentication.sessionRuntimePrincipal;
     if (principal && (principal.accountId !== input.accountId
         || !await verifyCurrentMaterializedRunnerPrincipalInTx(tx, principal))) return null;
+    if (input.authentication.signedSession && input.authentication.signedSession.accountId !== input.accountId) return null;
     return account;
 }
 
@@ -398,7 +420,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
     const contexts = new Map<string, DiscussionContext>();
     const accountMode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
     const viewerAccountMode = accountMode.status === 'ready' ? accountMode.mode : null;
-    const principal = params.authentication.sessionRuntimePrincipal;
+    const scopedSessionId = await readDiscussionSessionScopeInTx(tx, params.authentication);
     const readRows = () => tx.discussion.findMany({
         where: { id: { in: [...params.discussionIds] }, ...(attentionRows ? { archivedAt: null } : {}) },
         select: {
@@ -409,7 +431,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
                 ? { where: { recipientAccountId: params.accountId }, select: {
                     encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
                 } } : false,
-            ...(principal ? { participants: { where: { sessionId: principal.sessionId, removedAt: null }, select: { sessionId: true } } } : {}),
+            ...(scopedSessionId ? { participants: { where: { sessionId: scopedSessionId, removedAt: null }, select: { sessionId: true } } } : {}),
         },
     }).then(rows => rows.map(row => ({ ...row, ...projectResourceGrantRows(row.grants) })));
     let rows = await readRows();
@@ -467,7 +489,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
     }
     const waitingForItemKey: Array<Readonly<{ context: DiscussionContext; artifactId: string; wrappedKey: Uint8Array }>> = [];
     for (const row of rows) {
-        if (principal && !row.participants?.length) continue;
+        if (scopedSessionId && !row.participants?.length) continue;
         const itemSignInTeamId = row.anchorArtifactId === null ? undefined : itemSignInTeamIds.get(row.anchorArtifactId);
         if (lostItemRowIds.has(row.id)) {
             if (itemSignInTeamId) params.refusals?.set(row.id, discussionFailure('team_authentication_required', itemSignInTeamId));
@@ -490,7 +512,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             } : undefined;
             if (access.encryptionMode === 'plain' && privacyKit.encodeBase64(row.dataEncryptionKey) !== ARTIFACT_PLAIN_DATA_KEY_MARKER) continue;
             contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, viewerAccountMode, storageMode: access.encryptionMode,
-                access: principal && access.level !== 'view' ? { ...access, level: 'edit' } : access,
+                access: scopedSessionId && access.level !== 'view' ? { ...access, level: 'edit' } : access,
                 keyReadiness: access.encryptionMode === 'plain' || taskKey !== undefined, dataEncryptionKey: null,
                 ...(taskKey ? { taskKey } : {}), ...(audienceAccountIds ? { audienceAccountIds } : {}),
                 ...(audienceGrantFacts ? { taskAudienceGrantFacts: audienceGrantFacts } : {}),
@@ -508,7 +530,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             continue;
         }
         const throughItem = ownAccess ? {} : { throughItem: true as const };
-        const admittedAccess = principal && access.level !== "view" ? { ...access, level: "edit" as const } : access;
+        const admittedAccess = scopedSessionId && access.level !== "view" ? { ...access, level: "edit" as const } : access;
         const actorAudience = params.includeActorAudience && itemAudiences ? {
             audienceAccountIds: projectDiscussionAudienceFromFacts(row, commentedItemReaders(row, itemAudiences)), explicitGrantFacts: discussionGrantFacts(row),
         } : {};
@@ -873,9 +895,11 @@ export async function filterDiscussionsWithCurrentReadAccessInTx(tx: Tx, params:
     const principal = authentication.sessionRuntimePrincipal;
     if (principal && (accountIds.length !== 1 || accountIds[0] !== principal.accountId
         || !await verifyCurrentMaterializedRunnerPrincipalInTx(tx, principal))) return result;
+    if (authentication.signedSession && (accountIds.length !== 1 || accountIds[0] !== authentication.signedSession.accountId)) return result;
+    const scopedSessionId = await readDiscussionSessionScopeInTx(tx, authentication);
     const rows = (await tx.discussion.findMany({ where: { id: { in: [...params.discussionIds] } }, select: {
         ...discussionAccessFactsSelect(),
-        ...(principal ? { participants: { where: { sessionId: principal.sessionId, removedAt: null }, select: { sessionId: true } } } : {}),
+        ...(scopedSessionId ? { participants: { where: { sessionId: scopedSessionId, removedAt: null }, select: { sessionId: true } } } : {}),
     } })).map(row => ({ ...row, ...projectResourceGrantRows(row.grants) }));
     const accounts = await tx.account.findMany({ where: { id: { in: accountIds }, status: "active",
         ...(authentication.tokenEpoch === undefined ? {} : { tokenEpoch: authentication.tokenEpoch }) }, select: { id: true } });
@@ -892,7 +916,7 @@ export async function filterDiscussionsWithCurrentReadAccessInTx(tx: Tx, params:
         resourceIds: taskRowIds, accountIds: accounts.map(account => account.id), authentication,
     }) : undefined;
     for (const row of rows) {
-        if (principal && !row.participants?.length) continue;
+        if (scopedSessionId && !row.participants?.length) continue;
         const taskRowId = taskRowIdForDiscussion(row.id);
         if (taskRowId !== null) {
             for (const [id, decision] of taskAccess?.get(taskRowId) ?? []) {

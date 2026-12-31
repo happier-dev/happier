@@ -116,6 +116,14 @@ function failure(code: string) {
   return { ok: false as const, errorCode: code, error: code };
 }
 
+/** The Home's refusal of an Agent's Discussion or message, with what helps when its Session can't reach that Discussion. The Agent tells the person. */
+function agentPublicationRefusal(code: string, publishes: 'discussion' | 'message') {
+  if (code !== 'discussion_publication_context_unavailable') return failure(code);
+  return { ...failure(code), error: publishes === 'discussion'
+    ? "This Session can't start a Discussion. Ask the person to start it in the app, or in a new Session here if they have Full access to this computer."
+    : "This Session can only post in its own Discussion. Ask the person to add it there, or to post in the app." };
+}
+
 /** Preserve definite transport/domain failures across auxiliary reads. */
 class DiscussionRequestError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -829,7 +837,7 @@ export function createDiscussionActionDeps(options: Readonly<{
             if (error instanceof DiscussionRequestError || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) throw error;
             return publicationFailure(error);
           }
-          if (!response.ok) return failure(response.error);
+          if (!response.ok) return agentPublicationRefusal(response.error, 'discussion');
           value = response.value;
         } else {
           value = DiscussionCreateResponseV1Schema.parse(args.replayOnly ? await request(bound, body)
@@ -970,7 +978,7 @@ export function createDiscussionActionDeps(options: Readonly<{
             return publicationFailure(error);
           }
           if (!response.ok) {
-            const refusal = failure(response.error);
+            const refusal = agentPublicationRefusal(response.error, 'message');
             return refusal.errorCode === 'discussion_audience_changed' ? { ...refusal, effectAttempted: false as const } : refusal;
           }
           value = response.value;

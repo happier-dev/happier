@@ -43,6 +43,8 @@ export type SessionAccessAuthentication = Readonly<{
     authenticationEvidence: readonly AuthTokenAuthenticationEvidenceV1[] | undefined;
     tokenEpoch?: number;
     sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
+    /** The one Session of this Account that a computer proves with its signed start, and whether that start brought the Account's sign-in. */
+    signedSession?: Readonly<{ accountId: string; sessionId: string; machineId: string; broughtSignIn: boolean }>;
     /** Verified executable destination, not an additional source-access grant. */
     contentDisclosureSessionId?: string;
     /** The turn that asks is this Account's own, not another person's. */
@@ -182,11 +184,16 @@ export function readSessionAccessAuthenticationFromSocket(socket: Pick<Socket, "
         throw new Error("Verified socket authentication authority is unavailable");
     }
     const admission = (socket.data as Readonly<{
-        ephemeralRunnerAdmission?: Readonly<{ kind?: string; principal?: VerifiedEphemeralSessionRunnerPrincipal }>;
+        ephemeralRunnerAdmission?: Readonly<{ kind?: string; principal?: VerifiedEphemeralSessionRunnerPrincipal;
+            sessionId?: string; scope?: Readonly<{ accountId: string; machineId: string }>;
+            binding?: Pick<ExternalActionExecutionAuthorizationBindingV1, 'sealsRequesterSignIn'> }>;
         apiTokenPrincipal?: ApiTokenSender;
     }>).ephemeralRunnerAdmission;
     const runtimePrincipal = admission?.kind === "session-runtime" || admission?.kind === "machine-runtime"
         ? admission.principal : undefined;
+    const signedSession = admission?.kind === "restricted-session" && admission.sessionId && admission.scope
+        ? { accountId: admission.scope.accountId, sessionId: admission.sessionId, machineId: admission.scope.machineId,
+            broughtSignIn: admission.binding?.sealsRequesterSignIn === true } : undefined;
     const apiTokenPrincipal = socket.data.apiTokenPrincipal as ApiTokenSender | undefined;
     const embedVisitor = readEmbedVisitorSender(apiTokenPrincipal);
     return {
@@ -194,6 +201,7 @@ export function readSessionAccessAuthenticationFromSocket(socket: Pick<Socket, "
         authority: runtimePrincipal ? "account_automation" : socket.data.authAuthority,
         authenticationEvidence: socket.data.authTokenAuthenticationEvidence,
         ...(runtimePrincipal ? { sessionRuntimePrincipal: runtimePrincipal, contentDisclosureSessionId: runtimePrincipal.sessionId } : {}),
+        ...(signedSession ? { signedSession } : {}),
         ...(apiTokenPrincipal ? { apiTokenGrant: apiTokenPrincipal.grant,
             callerInputConstraints: { models: apiTokenPrincipal.grant.models, permissionModes: apiTokenPrincipal.grant.permissionModes },
         } : {}),
