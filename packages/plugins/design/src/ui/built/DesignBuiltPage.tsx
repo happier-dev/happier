@@ -241,17 +241,20 @@ function BuiltVersion(props: PageProps & Readonly<{
     const mayDecide = Boolean(controls.onFine || controls.onRepair || controls.onChangeDesign);
     const missing = Boolean(pair && (!pair.built || !pair.design));
     const own = pair?.built?.source?.kind === 'added';
-    const shown: HappierPictureComparisonView = missing && view === 'slider' ? phone ? 'after' : 'side' : view ?? (phone ? 'after' : 'side');
+    // The page may have been turned from a phone into a wide window since: only the divider is a choice in both, a wide page always has both pictures.
+    const shown: HappierPictureComparisonView = view === 'slider' && !missing ? 'slider' : !phone ? 'side' : view === 'before' ? 'before' : 'after';
     const changed = version.designVersion !== undefined && version.designVersion !== props.designVersion;
     const stopDrawing = () => { setDrawing(false); setDrawn(null); drawButton.current?.focus({ preventScroll: true }); };
-    const pickSize = (next: DesignBuiltPair) => { lookAt(next); setChosen(phone ? undefined : null); setDrawn(null); };
+    // Nothing is picked: each width starts at what it opens with. All of a picture somebody added stays.
+    const unpicked = phone || !version.added ? undefined : null;
+    const pickSize = (next: DesignBuiltPair) => { lookAt(next); setChosen(unpicked); setDrawn(null); };
     const choose = (item: DesignBuiltObservation) => {
         setChosen(selected?.id === item.id ? null : item.id);
         const home = opened?.pairs.find(({ id }) => id === item.viewId);
         if (home && !designBuiltSeen(item, pair?.id)) lookAt(home);
         setDrawing(false);
         setDrawn(null);
-        if (phone && view === 'before') setView(undefined);
+        if (view === 'before') setView(undefined);
     };
     const { onAddPicture } = controls;
     const { onPictureTarget } = props;
@@ -433,7 +436,7 @@ function BuiltVersion(props: PageProps & Readonly<{
                                     : <><i className="dce-spin" />{say('plugins.design.built.repairing', 'Being repaired')}</>}</span>
                                     : mayDecide && (!phone || on) ? <span className="ac">
                                         {act('repair', controls.onRepair && (() => controls.onRepair!(number, item.id)), say('plugins.design.built.repair', 'Repair'), 'secondary')}
-                                        {act('fine', controls.onFine && (async () => { await controls.onFine!(number, item.id, true); setChosen(phone ? undefined : null); }), say('plugins.design.built.fineSo', 'It’s fine so'), 'ghost')}
+                                        {act('fine', controls.onFine && (async () => { await controls.onFine!(number, item.id, true); setChosen(unpicked); }), say('plugins.design.built.fineSo', 'It’s fine so'), 'ghost')}
                                         {act('change', controls.onChangeDesign && (() => controls.onChangeDesign!(number, item.id)), say('plugins.design.built.changeTheDesign', 'Change the design'), 'ghost')}
                                     </span> : null}
                         </li>;

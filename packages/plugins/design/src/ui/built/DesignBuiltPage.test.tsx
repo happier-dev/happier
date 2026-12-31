@@ -98,6 +98,34 @@ it('keeps the open Built, selected observation and slider when switching between
     }
 });
 
+it('looks after a width change like a page that was opened at that width', async () => {
+    const page = await open({}, { initialBuilt: 3, chrome: 'touch' });
+    const sides = () => ['before', 'after'].filter((side) => page.container.querySelector(`[data-testid="design-built-${side}"]`));
+    const flip = () => act(async () => page.container.querySelector<HTMLElement>('.dce-builtflip')!.click());
+    // One at a time on a phone, both beside each other in a wide window.
+    await flip();
+    expect(sides()).toEqual(['before']);
+    await page.render(page.controls, 'studio');
+    expect(sides()).toEqual(['before', 'after']);
+    await page.press('Slider');
+    await page.press('Side by side');
+    await page.render(page.controls, 'touch');
+    expect(sides()).toEqual(['after']);
+    // Another size picked in the wide window is no picked thing: the phone starts at its first one.
+    await page.render(page.controls, 'studio');
+    await page.press('Phone');
+    await page.press('Desktop');
+    expect(page.button(price.text)?.getAttribute('aria-pressed')).toBe('false');
+    await page.render(page.controls, 'touch');
+    expect(page.button(price.text)?.getAttribute('aria-pressed')).toBe('true');
+    // All of it, once asked for, stays all of it.
+    await page.press(price.text);
+    for (const chrome of ['studio', 'touch'] as const) {
+        await page.render(page.controls, chrome);
+        expect(page.button(price.text)?.getAttribute('aria-pressed')).toBe('false');
+    }
+});
+
 it('says where the plugin runs beside the design, not beside what was built', async () => {
     const page = await open({}, { pageMachine: { label: 'Studio Mac', open: () => {} } });
     expect(page.button('Plugin runs on Studio Mac')).toBeDefined();

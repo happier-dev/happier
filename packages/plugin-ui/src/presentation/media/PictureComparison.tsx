@@ -96,6 +96,9 @@ const MARK = 24;
 const STEP = 5;
 const MARK_HIT_REACH = { top: 10, right: 10, bottom: 10, left: 10 } as const;
 
+/** A long caption ends in “…” at the picture's edge and never widens the column. */
+const CAPTION_AS_WIDE_AS_FRAME = { width: 0, minWidth: '100%' } as const satisfies ViewStyle;
+
 const percent = (share: number) => `${Number((share * 100).toFixed(4))}%` as DimensionValue;
 const FILL = { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 } as const satisfies ViewStyle;
 
@@ -141,14 +144,17 @@ export function HappierPictureComparison(props: HappierPictureComparisonProps) {
   );
   // A picture narrower than its caption keeps its width and the caption goes on beside it.
   const narrow = fitted !== undefined && fitted < SIDE_MIN_WIDTH;
+  const ownWidth = view === 'side' && fitted !== undefined && fitted < SIDE_MAX_WIDTH ? fitted : undefined;
+  const travels = ownWidth !== undefined && Platform.OS === 'web';
   const figure = (side: HappierPictureComparisonSide, isAfter: boolean) => {
     const frame = isAfter ? afterFrame : beforeFrame;
     return <View key={isAfter ? 'after' : 'before'} role="figure" aria-label={side.label} testID={props.testID && `${props.testID}-${isAfter ? 'after' : 'before'}`}
       style={view !== 'side' ? { width: '100%', maxWidth: fitted, alignSelf: 'center' }
         : narrow ? { flexGrow: 0, flexShrink: 0 }
-          : { minWidth: 0, maxWidth: Math.min(fitted ?? Infinity, SIDE_MAX_WIDTH), flexGrow: 1, flexShrink: 1, flexBasis: SIDE_MIN_WIDTH }}>
-      {side.caption === null ? null : <View style={[{ paddingBottom: 8 }, stay]}><Caption side={side} colors={colors} centred /></View>}
-      <Frame {...frame} ring={side.ring} width={view === 'side' && fitted !== undefined && fitted < SIDE_MAX_WIDTH ? fitted : undefined}>{side.picture === undefined ? <View style={FILL}>{side.placeholder}</View>
+          // While the frame grows or shrinks on its way to another look, its column goes with it, so the two stay in the middle.
+          : { minWidth: 0, maxWidth: travels ? 'max-content' as DimensionValue : Math.min(fitted ?? Infinity, SIDE_MAX_WIDTH), flexGrow: 1, flexShrink: 1, flexBasis: SIDE_MIN_WIDTH }}>
+      {side.caption === null ? null : <View style={[{ paddingBottom: 8 }, travels && !narrow ? CAPTION_AS_WIDE_AS_FRAME : undefined, stay]}><Caption side={side} colors={colors} centred /></View>}
+      <Frame {...frame} ring={side.ring} width={ownWidth}>{side.picture === undefined ? <View style={FILL}>{side.placeholder}</View>
         : <Page window={frame.window} scroll={isAfter ? together.after : together.before}>
           <Picture side={side} {...frame} />
           {isAfter ? marks : null}
@@ -164,7 +170,7 @@ export function HappierPictureComparison(props: HappierPictureComparisonProps) {
 type FrameProps = Readonly<{ shape: number; window: PictureComparisonWindow; colors: HappierPictureComparisonColors; travel: ViewStyle | undefined }>;
 
 const TRAVEL = {
-  transitionProperty: 'left, top, width, height',
+  transitionProperty: 'left, top, width',
   transitionDuration: `${HAPPIER_MOTION_V1.slowMs}ms`,
   transitionTimingFunction: HAPPIER_MOTION_V1.standardEasingCss,
 } as unknown as ViewStyle;
@@ -236,9 +242,10 @@ function Picture({ side, window, travel, colors, coveredShare }: FrameProps & Re
     <MetaText style={{ color: colors.secondaryText, textAlign: 'center' }}>{side.uncovered}</MetaText>
   </View> : null}
   <View style={[{ position: 'absolute', left: percent(-window.x / window.width), top: percent((top / width - window.y) / window.height),
-    width: percent(1 / window.width), height: percent(height / width / window.height) }, travel]}>
+    // The picture's own proportions, also halfway from one look to another.
+    width: percent(1 / window.width), aspectRatio: width / height }, travel]}>
     {typeof side.picture === 'string'
-      ? <Image source={{ uri: side.picture }} accessibilityLabel={side.label} resizeMode="stretch" style={{ width: '100%', height: '100%' }} />
+      ? <Image source={{ uri: side.picture }} accessibilityLabel={side.label} resizeMode="stretch" style={FILL} />
       : side.picture.draw(coveredShare)}
     {side.overlay ? <View style={[FILL, { pointerEvents: 'box-none' }]}>{side.overlay}</View> : null}
   </View>
