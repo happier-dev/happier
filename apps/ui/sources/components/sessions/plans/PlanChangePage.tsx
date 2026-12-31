@@ -82,7 +82,10 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
             ] : undefined}
         >
             {change ? <PlanVersionChangeView change={change} onOpenTask={openTask} testID="plan-change" />
-                : state.kind === 'unsaved' && save.known ? <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>
+                : state.kind === 'unsaved' && save.known ? <View style={styles.unread}>
+                    <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>
+                    <RoundButton testID="plan-change-again" size="small" display="secondary" title={t('common.retry')} action={compare} />
+                </View>
                 : state.kind === 'unsaved' || (state.kind === 'changed' && state.look !== 'failed') || used ? <ActivitySpinner size="small" color={theme.colors.text.secondary} />
                 : <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state"
                     onOpen={openHref ? () => router.push(openHref as never) : undefined}
@@ -135,8 +138,9 @@ const styles = StyleSheet.create(theme => ({
     answers: { flexDirection: 'row', gap: theme.space.s8 },
     foot: { flexDirection: 'row', gap: theme.space.s8 },
     half: { flex: 1, minWidth: 0 },
-    reason: { flexDirection: 'row', gap: theme.space.s10, maxWidth: 720 },
+    reason: { flexDirection: 'row', gap: theme.space.s10, marginTop: theme.space.s8, maxWidth: 720 },
     reasonMark: { alignSelf: 'flex-start', height: 21, justifyContent: 'center' },
     reasonWords: { flex: 1, minWidth: 0, color: theme.colors.text.secondary, ...Typography.variant('reading') },
+    unread: { alignItems: 'flex-start', gap: theme.space.s12 },
     words: { color: theme.colors.text.secondary, ...Typography.variant('body') },
 }));

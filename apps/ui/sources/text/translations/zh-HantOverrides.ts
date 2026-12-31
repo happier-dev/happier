@@ -9827,7 +9827,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             versionPhase: ({ name }: { name: string }) => `階段「${name}」`,
             versionAllIn: ({ name }: { name: string }) => `都在「${name}」中`,
             versionNotBegun: '還沒有人開始',
-            versionKept: '有人正在處理，都不會改變',
+            versionKept: ({ count }: { count: number }) => count === 1 ? '有人正在處理，不會改變' : '有人正在處理，都不會改變',
             versionPage: '一項變更',
             versionTasksPage: '任務',
             versionTitle: '對工作的變更',

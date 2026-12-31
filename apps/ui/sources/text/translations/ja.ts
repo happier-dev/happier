@@ -11503,7 +11503,7 @@ localTailscale: {
       versionPhase: ({ name }: { name: string }) => `フェーズ「${name}」`,
       versionAllIn: ({ name }: { name: string }) => `すべて${name}`,
       versionNotBegun: 'まだ誰も始めていません',
-      versionKept: '誰かが作業中で、どれも変わりません',
+      versionKept: ({ count }: { count: number }) => count === 1 ? '誰かが作業中で、変わりません' : '誰かが作業中で、どれも変わりません',
       versionPage: '変更',
       versionTasksPage: 'タスク',
       versionTitle: 'ジョブの変更',

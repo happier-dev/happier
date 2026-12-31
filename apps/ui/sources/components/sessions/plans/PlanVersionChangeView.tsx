@@ -66,7 +66,7 @@ export function PlanVersionChangeView(props: Readonly<{
                 <Part mark="gone" title={t('session.planOutput.versionGone', { count: change.gone.length })} tasks={change.gone} testID={`${testID}-gone`}
                     note={t('session.planOutput.versionNotBegun')} onOpen={onOpenTask} />
                 <Part mark="working" title={t('session.planOutput.versionStays', { count: change.goesOn.length })} tasks={change.goesOn} testID={`${testID}-stays`}
-                    note={t('session.planOutput.versionKept')} onOpen={onOpenTask} shown={SHOWN} />
+                    note={t('session.planOutput.versionKept', { count: change.goesOn.length })} onOpen={onOpenTask} shown={SHOWN} />
             </View>
             {change.rearranged > 0 ? <Text style={styles.quiet}>{t('session.planOutput.versionRearranged', { count: change.rearranged })}</Text> : null}
         </View>

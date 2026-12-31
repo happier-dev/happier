@@ -10879,7 +10879,7 @@ export const zhHans: TranslationStructure = {
       versionPhase: ({ name }: { name: string }) => `阶段“${name}”`,
       versionAllIn: ({ name }: { name: string }) => `都在“${name}”中`,
       versionNotBegun: '还没有人开始',
-      versionKept: '有人正在处理，都不会改变',
+      versionKept: ({ count }: { count: number }) => count === 1 ? '有人正在处理，不会改变' : '有人正在处理，都不会改变',
       versionPage: '一项更改',
       versionTasksPage: '任务',
       versionTitle: '对工作的更改',

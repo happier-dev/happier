@@ -49,6 +49,10 @@ type Presentation = Readonly<{ state: PlanTaskSaveState; saved?: SavedPlanTasks;
 const UNSAVED: Presentation = { state: { kind: 'unsaved' } };
 const UNSURE: Presentation = { state: { kind: 'unsure' } };
 
+/** Before any answer nobody knows that a saved job changed, so nothing says so. */
+const notCompared = (prior: Presentation): Presentation => prior.state.kind === 'unsaved' ? prior
+    : { state: { kind: 'changed', look: 'failed' }, openTaskId: prior.openTaskId };
+
 function presentReply(reply: ActionReply | null, operation: Operation, prior = UNSAVED, review?: Review): Presentation | null {
     if (reply?.status === 'plan_applied') {
         const { jobTaskId, tasks, alreadySaved } = reply;
@@ -79,12 +83,12 @@ function presentReply(reply: ActionReply | null, operation: Operation, prior = U
         if (operation === 'revise' && prior.state.kind === 'changed' && prior.state.change) {
             return { ...prior, state: { kind: 'changed', change: { ...prior.state.change, refused: reply.reason } } };
         }
-        if (operation === 'compare') return { state: { kind: 'changed', look: 'failed' }, openTaskId: prior.openTaskId };
+        if (operation === 'compare') return notCompared(prior);
         if (operation === 'lookup') return null;
         if (operation === 'check') return reply.reason === 'task_plan_not_saved' ? { state: { kind: 'absent' } } : UNSURE;
         return { state: { kind: 'refused', reason: reply.reason } };
     }
-    if (operation === 'compare') return { state: { kind: 'changed', look: 'failed' }, openTaskId: prior.openTaskId };
+    if (operation === 'compare') return notCompared(prior);
     return operation === 'lookup' ? null : UNSURE;
 }
 
@@ -266,7 +270,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             if (state.kind !== 'changed' || !shownChange || state.change !== shownChange || review === undefined) return Promise.resolve(null);
             plan = { ...makePlan(), revision: { review, remove: shownChange.gone.map(({ id }) => id) } };
         } else if (operation === 'compare') {
-            if (state.kind !== 'changed' || state.change) return Promise.resolve(null);
+            if (state.kind !== 'unsaved' && (state.kind !== 'changed' || state.change)) return Promise.resolve(null);
             plan = { ...makePlan(), compare: true };
         } else if (operation === 'check') {
             if (state.kind !== 'unsure') return Promise.resolve(null);

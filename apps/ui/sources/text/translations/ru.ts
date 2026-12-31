@@ -11740,7 +11740,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       versionPhase: ({ name }: { name: string }) => `Этап «${name}»`,
       versionAllIn: ({ name }: { name: string }) => `Все в: ${name}`,
       versionNotBegun: 'Никто ещё не начал',
-      versionKept: 'Над ними кто-то работает, и ни одна не меняется',
+      versionKept: ({ count }: { count: number }) => count === 1 ? 'Над ней кто-то работает, и она не меняется' : 'Над ними кто-то работает, и ни одна не меняется',
       versionPage: 'Изменение',
       versionTasksPage: 'Задачи',
       versionTitle: 'Изменение в работе',

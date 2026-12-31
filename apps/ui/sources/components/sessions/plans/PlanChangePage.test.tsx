@@ -22,7 +22,7 @@ afterEach(standardCleanup);
 const SOURCE = { kind: 'native_exit_plan', id: 'plan-request' } as const;
 
 /** A job saved from an Agent's plan, and the same request as the Session now has it: with a changed plan. */
-async function openChange(revised: boolean = false) {
+async function openChange(revised: boolean = false, firstReadFails: boolean = false) {
     const home = await mountPlanSaveHome({ versioned: true });
     const card = await home.mount({ ...home.offer, title: undefined, source: SOURCE });
     await act(async () => { await card.getCurrent().save(); });
@@ -38,8 +38,9 @@ async function openChange(revised: boolean = false) {
             tasks: [{ id: 'build', title: 'Build' }, { id: 'pay', title: 'Show their payment page', milestoneId: 'shop' }],
         } } } },
     })]);
+    if (firstReadFails) home.onNextLookup(async () => Response.json({ error: 'unavailable' }, { status: 503 }));
     const screen = await renderScreen(<PlanChangePage sessionId="lead" serverId={home.offer.serverId!} source={SOURCE} />);
-    await vi.waitFor(() => expect(screen.findByTestId('plan-change-use')).toBeTruthy());
+    await vi.waitFor(() => expect(screen.findByTestId(firstReadFails ? 'plan-change-again' : 'plan-change-use')).toBeTruthy());
     return { home, saved, screen, words: () => screen.getTextContent() };
 }
 
@@ -79,6 +80,7 @@ it('changes nothing and says who began when the job moved on while the person wa
     await vi.waitFor(() => expect(screen.findByTestId('plan-change-note')).toBeTruthy());
     expect(words()).toContain('Nothing was changed yet');
     expect(words()).toContain('“Review” began while you were looking');
+    expect(words()).toContain('Somebody works on it, and it doesn’t change');
     expect(home.taskIds()).toContain(saved.tasks[1]!.taskId);
     expect(screen.findByTestId('plan-change-use')).toBeTruthy();
 });
@@ -92,4 +94,12 @@ it('keeps the change in sight and says why when the Home refuses it', async () =
     expect(words()).toContain('The tasks could not be saved. Try again.');
     expect(words()).toContain('Show their payment page');
     expect(screen.findByTestId('plan-change-use')).toBeTruthy();
+});
+
+it('compares again on Retry when its first read got no answer', async () => {
+    const { screen, words } = await openChange(false, true);
+    expect(words()).not.toContain('Show their payment page');
+    await pressTestInstanceAsync(screen.findByTestId('plan-change-again')!);
+    await vi.waitFor(() => expect(screen.findByTestId('plan-change-use')).toBeTruthy());
+    expect(words()).toContain('Show their payment page');
 });

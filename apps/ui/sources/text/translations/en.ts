@@ -11946,7 +11946,7 @@ const enSession = {
     versionPhase: ({ name }: { name: string }) => `Phase “${name}”`,
     versionAllIn: ({ name }: { name: string }) => `All in ${name}`,
     versionNotBegun: 'None of them had begun',
-    versionKept: 'Somebody works on them, and none of them changes',
+    versionKept: ({ count }: { count: number }) => count === 1 ? 'Somebody works on it, and it doesn’t change' : 'Somebody works on them, and none of them changes',
     versionPage: 'A change',
     versionTasksPage: 'Tasks',
     versionTitle: 'A change to the job',
