@@ -5,6 +5,7 @@ import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions
 import { InternalTaskCreateOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { savedWorkRunNameV1 } from '@happier-dev/protocol/todos/todoPlanSaveV1';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { saveAndTakeDelegatedRunTask } from './saveAndTakeDelegatedRunTask';
 
 type StoredRow = { key: string; value: unknown; version: number };
@@ -88,4 +89,22 @@ it('reuses the released Always Task when a manual Save uses the canonical Run na
   const saved = InternalTaskCreateOutputSchema.parse(manual.ok ? manual.result : null);
   expect(saved).toMatchObject({ status: 'plan_applied', tasks: [{ planTaskId: runName, taskId }] });
   expect(taskRows()).toHaveLength(1);
+});
+
+it('starts every helper of an Agent that starts several at once', async () => {
+  const { rows, executor, context } = fixture();
+  const start = (runId: string) => saveAndTakeDelegatedRunTask({
+    resolveExecutor: async () => executor, context, runId, sessionId: 'lead', title: runId, instructions: runId,
+  });
+  const releases = await Promise.all(['a', 'b', 'c', 'd'].map(start));
+
+  const held = () => [...rows.values()].flatMap(({ value }) => {
+    const parsed = TodoItemV1StoredSchema.safeParse(value);
+    return parsed.success && parsed.data.attemptBinding?.runId ? [parsed.data.attemptBinding.runId] : [];
+  }).sort();
+  expect(held()).toEqual(['a', 'b', 'c', 'd']);
+
+  // The later saves raised the version of the earlier Tasks; a failed start still gives its own Task back.
+  await releases[0]!();
+  expect(held()).toEqual(['b', 'c', 'd']);
 });
