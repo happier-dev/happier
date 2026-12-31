@@ -399,6 +399,7 @@ describe('local model Session voice consumption', () => {
     await coldStarted.promise;
 
     // Concurrent warmDaemonVoiceInferenceOnVoiceHomeAttach publishes the pack while our read is in flight.
+    if (!statusReply.ok) throw new Error('expected ok statusReply');
     captureDaemonVoiceModelCatalogObservation('tts-machine').observeModels(statusReply.models);
     coldRead.resolve(statusReply);
     await pendingSpeak.pending;

@@ -241,9 +241,10 @@ describe('external Provider broker dispatcher', () => {
         const badTermRes = await dispatchWithUpstreamResponse(new Uint8Array(0), { responseFrames: badTermFrames });
         expect(badTermRes.result).toMatchObject({ ok: true, statusCode: 200 });
         if (!badTermRes.result.ok) throw new Error('Expected ok response');
+        const badTermBody = badTermRes.result.body;
         const badTermYielded: Uint8Array[] = [];
         await expect((async () => {
-            for await (const chunk of badTermRes.result.body) badTermYielded.push(chunk);
+            for await (const chunk of badTermBody) badTermYielded.push(chunk);
         })()).rejects.toThrow('invalid chunk terminator');
         expect(badTermYielded).toHaveLength(0);
         expect(badTermRes.transportCloseCount()).toBe(1);
@@ -256,9 +257,10 @@ describe('external Provider broker dispatcher', () => {
         const truncBodyRes = await dispatchWithUpstreamResponse(new Uint8Array(0), { responseFrames: truncBodyFrames });
         expect(truncBodyRes.result).toMatchObject({ ok: true, statusCode: 200 });
         if (!truncBodyRes.result.ok) throw new Error('Expected ok response');
+        const truncBody = truncBodyRes.result.body;
         const truncYielded: Uint8Array[] = [];
         await expect((async () => {
-            for await (const chunk of truncBodyRes.result.body) truncYielded.push(chunk);
+            for await (const chunk of truncBody) truncYielded.push(chunk);
         })()).rejects.toThrow('truncated chunk');
         expect(truncYielded).toHaveLength(0);
         expect(truncBodyRes.transportCloseCount()).toBe(1);
@@ -270,8 +272,9 @@ describe('external Provider broker dispatcher', () => {
         const truncHeaderRes = await dispatchWithUpstreamResponse(new Uint8Array(0), { responseFrames: truncHeaderFrames });
         expect(truncHeaderRes.result).toMatchObject({ ok: true, statusCode: 200 });
         if (!truncHeaderRes.result.ok) throw new Error('Expected ok response');
+        const truncHeaderBody = truncHeaderRes.result.body;
         await expect((async () => {
-            for await (const _chunk of truncHeaderRes.result.body) { /* noop */ }
+            for await (const _chunk of truncHeaderBody) { /* noop */ }
         })()).rejects.toThrow('truncated chunk header');
         expect(truncHeaderRes.transportCloseCount()).toBe(1);
 

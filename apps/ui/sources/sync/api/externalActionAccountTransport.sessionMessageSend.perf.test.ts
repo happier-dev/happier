@@ -694,7 +694,7 @@ it('preserves stopped own unmanaged computer deleted-at-Home unavailable outcome
       serverId,
       localId: 'local-stopped-deleted',
       message: 'hello stopped deleted',
-      requestedAction: { kind: 'send_now' },
+      requestedAction: { v: 1, kind: 'send_now' },
       authoredInput: { localId: 'local-stopped-deleted', message: 'hello stopped deleted' },
       context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
     });

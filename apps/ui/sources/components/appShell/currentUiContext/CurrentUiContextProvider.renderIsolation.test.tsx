@@ -11,6 +11,7 @@ import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { CurrentUiContextReader } from './CurrentUiContextProvider';
+import type { CurrentUiContextMountedEnrichment } from './currentUiContextModel';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -193,18 +194,18 @@ describe('CurrentUiContextProvider root render isolation cost contract', () => {
 
         function SettingsMountProbe() {
             capturedReader = useOptionalCurrentUiContextReader();
-            const enrichment = React.useMemo(() => ({
-                recordRef: { kind: 'plugin_page' as const, id: 'settings:voice' },
+            const enrichment = React.useMemo<CurrentUiContextMountedEnrichment>(() => ({
+                recordRef: { kind: 'plugin_page', id: 'settings:voice' },
                 commands: [
                     {
                         title: 'Reveal voice model',
-                        command: { kind: 'hostReveal' as const, reveal },
+                        command: { kind: 'hostReveal', reveal },
                     },
                     {
                         title: 'Run voice action',
                         command: {
-                            kind: 'hostLocal' as const,
-                            invoke: () => ({ status: 'completed' as const }),
+                            kind: 'hostLocal',
+                            invoke: () => ({ ok: true }),
                         },
                     },
                 ],

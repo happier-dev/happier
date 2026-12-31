@@ -386,7 +386,7 @@ function createMountRecord(input: Readonly<{
             needsDefaultSelection = true;
         }
     }
-    const defaultProjection = needsDefaultSelection
+    const defaultProjection: CurrentUiContextMountProjection = needsDefaultSelection
         ? Object.freeze({
             ...projection,
             ...selectMountCommandsFrom(projectedCommands, semanticCommands, entry => entry.foreground === undefined),
@@ -414,7 +414,7 @@ function selectMountCommandsFrom(
     projectedCommands: NonNullable<CurrentUiContextMountProjection['commands']>,
     semanticCommands: CurrentUiContextMountRecord['semanticCommands'],
     eligible: (entry: MountedCommandEntry, index: number) => boolean,
-) {
+): Pick<CurrentUiContextMountProjection, 'commands' | 'revealableTargets'> {
     let effects: Set<string> | undefined;
     let revealableTargets: Array<CurrentUiContextMountProjection['commands'][number]> | undefined;
     const commands = projectedCommands.filter((descriptor, index) => {

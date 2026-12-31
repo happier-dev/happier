@@ -117,8 +117,8 @@ describe('VoiceComposerPlanetMount retained presentation', () => {
                                 visual: {
                                     ...state.settings.voice.visual,
                                     // Unrelated visual setting mutation must not re-render VoiceComposerPlanetRuntime.
-                                    autoAttachScreen: !state.settings.voice.visual?.autoAttachScreen,
-                                } as any,
+                                    defaultAccess: state.settings.voice.visual?.defaultAccess === 'use' ? 'see' : 'use',
+                                },
                             },
                         },
                     }));
