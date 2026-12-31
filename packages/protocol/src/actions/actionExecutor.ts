@@ -992,7 +992,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     options?: import('./executor/types.js').ActionPrepareOptions) => Promise<ActionPrepareResult>;
   execute: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
   /** A keyless Account CLI proposes this exact start to its own App. */
-  requestRequesterAppSessionStart: (input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
+  requestRequesterAppSessionStart: (input: unknown, context: ActionExecutorContext) =>
+    Promise<ActionExecuteResult | Readonly<{ kind: 'own_direct' }>>;
   /** Host-only consent for an effect already admitted by its owning boundary. Never transported. */
   requestApprovalForAdmittedInvocation: (args: Readonly<{
     actionId: ActionId; input: unknown; context: ActionExecutorContext;
@@ -12171,10 +12172,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (failure) return failure;
       const selected = MachineAccessGrantsListResultV1Reader.safeParse(access);
       if (!selected.success || 'kind' in selected.data || selected.data.machineId !== target.machineId
-        || selected.data.access.accessState !== 'ready' || selected.data.access.sessionStart !== 'scoped') {
+        || selected.data.access.accessState !== 'ready'
+        || selected.data.access.custodian.accountId !== selected.data.custodian.accountId) {
         return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };
       }
-      const { custodian, access: { effectiveAccessClass } } = selected.data;
+      const { custodian, access: { effectiveAccessClass, sessionStart } } = selected.data;
+      if (sessionStart === undefined && custodian.accountId === accountId && effectiveAccessClass === 'full') {
+        return { kind: 'own_direct' };
+      }
+      if (sessionStart !== 'scoped') {
+        return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };
+      }
       const requesterCredentialDisclosure = { ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester',
         accountId, machineId: target.machineId, custodian, effectiveAccessClass }), fullSignIn: false, effectiveAccessClass };
       const children = sessionProjectFilesOpenChildrenV1(admitSessionSpawnNewTargetedAuthoringInputV2(input));
