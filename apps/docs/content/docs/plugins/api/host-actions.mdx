@@ -9742,7 +9742,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `execution.run.start`
 
-**Start execution run** — Start a Run: a helper that does one bounded task and returns its result. For an ordinary task take the example, choose the Agent in backendTarget and put the task in instructions. To choose a model, configuration or account, resolve the options with draftInput.backendTargetKey set to the chosen Agent’s option.value, then pass the matching backendTarget object here. waitForCompletion:true waits for the result; waitTimeoutSeconds only ends the waiting, it never stops, retries or starts the Run. A nonempty sessionId selects that exact authorized Session. Omitting sessionId inherits the current Action Session, or selects detached scope when none exists. sessionId:null selects detached scope even inside a current Session.
+**Start execution run** — Start a Run: a helper that does one bounded task and returns its result. For an ordinary task take the example, choose the Agent in backendTarget, put the task in instructions and name it in display.title in two to four words, so that people can tell helpers apart. To choose a model, configuration or account, resolve the options with draftInput.backendTargetKey set to the chosen Agent’s option.value, then pass the matching backendTarget object here. waitForCompletion:true waits for the result; waitTimeoutSeconds only ends the waiting, it never stops, retries or starts the Run. A nonempty sessionId selects that exact authorized Session. Omitting sessionId inherits the current Action Session, or selects detached scope when none exists. sessionId:null selects detached scope even inside a current Session.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -11699,6 +11699,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `owner` (json): Owner
 - `displayName` (text, required): Display name
 - `config` (json, required): Config
+- `id` (text): Id
+- `brokerCredential` (json): Broker credential
 
 ## `identity.providers.disable`
 
@@ -11796,6 +11798,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `owner` (json): Owner
 - `id` (text, required): Id
 - `expectedRevision` (integer, required): Expected revision
+- `brokerCredential` (json): Broker credential
 
 ## `identity.providers.test.consume`
 
@@ -11847,6 +11850,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (integer, required): Expected revision
 - `displayName` (text): Display name
 - `config` (json): Config
+- `brokerCredential` (json): Broker credential
 
 ## `identity.providers.validate`
 
@@ -11867,7 +11871,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `inbox.get`
 
-**Read Inbox** — Read the canonical Inbox for the invoking Home and own Account. Without a mounted app, the default snapshot reads owned notices and reports unavailable sources as partial. Set projection to automation_attention to page through Automation occurrences needing attention, even without a mounted Inbox or a linked Workflow Run. Set projection to decisions with the exact Sessions and Bots to read their open and settled decisions. Never opens Inbox.
+**Read Inbox** — Read the canonical Inbox for the invoking Home and own Account. Without a mounted app, the default snapshot reads owned notices and reports unavailable sources as partial. Set projection to automation_attention to page through Automation occurrences needing attention, even without a mounted Inbox or a linked Workflow Run. Set projection to decisions to read open and settled decisions for the step’s exact Sessions, including Bots’ Sessions. Home checks access to each for this Account. Never opens Inbox.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -13710,6 +13714,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `agentStart` (json): Agent startup
 - `reviewedFacts` (json): Reviewed configuration facts
 - `creationScopeRetention` (json): Creation scope retention
+- `oneOffSetupContent` (json): One off setup content
 - `presetContentOverride` (json): Preset content override
 - `reuse` (json): Reuse
 - `homeFunding` (json): Home funding

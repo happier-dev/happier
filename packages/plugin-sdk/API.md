@@ -589,6 +589,7 @@
 | `./actions` | `CrewsActionInputById` | type | any |
 | `./actions` | `CrewsActionResultById` | type | any |
 | `./actions` | `DESIGN_BUILD_SAVE_ACTION_REF_V1` | value | any |
+| `./actions` | `DESIGN_REPO_LIST_LOCAL_IDS_V1` | value | any |
 | `./actions` | `DaemonAdminActionInputById` | type | any |
 | `./actions` | `DaemonAdminActionResultById` | type | any |
 | `./actions` | `DeploymentSuggestionsActionInputById` | type | any |
@@ -1044,6 +1045,7 @@
 | `./actions` | `waitForMachineSetupOperationV1` | value | any |
 | `./actions` | `writeInputPath` | value | any |
 | `./actions/design-build-identity` | `DESIGN_BUILD_SAVE_ACTION_REF_V1` | value | any |
+| `./actions/design-build-identity` | `DESIGN_REPO_LIST_LOCAL_IDS_V1` | value | any |
 | `./actions/external-action-limits` | `EXTERNAL_ACTION_ACTION_ID_MAX_LENGTH` | value | any |
 | `./actions/external-action-limits` | `EXTERNAL_ACTION_REQUEST_ID_MAX_LENGTH_V1` | value | any |
 | `./actions/external-action-limits` | `EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES` | value | any |
@@ -3242,6 +3244,7 @@
 | `./protocol` | `MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1` | value | any |
 | `./protocol` | `OpenedDeploymentArtifactV1` | type | any |
 | `./protocol` | `PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1` | value | any |
+| `./protocol` | `PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1` | value | any |
 | `./protocol` | `PluginJsonSchema` | type | any |
 | `./protocol` | `PluginUiActionOperationHostReadResultV1` | type | any |
 | `./protocol` | `PluginUiActionOperationHostReadResultV1ProtocolSchema` | value | any |
@@ -3306,6 +3309,7 @@
 | `./protocol` | `ProtocolOwnedNoticeV1` | type | any |
 | `./protocol` | `ProtocolProjectComputeExecResultV1Schema` | value | any |
 | `./protocol` | `ProtocolProjectDefinitionInspectOutputSchema` | value | any |
+| `./protocol` | `ProtocolProjectSessionDefaultsGetOutputV1Schema` | value | any |
 | `./protocol` | `ProtocolSchemaInput` | type | any |
 | `./protocol` | `ProtocolSchemaOutput` | type | any |
 | `./protocol` | `ProtocolSchemaSafeParseResult` | type | any |
@@ -3313,6 +3317,8 @@
 | `./protocol` | `ProtocolServiceHealthNoticeMachineV1Schema` | value | any |
 | `./protocol` | `ProtocolServiceHealthNoticePageV1Schema` | value | any |
 | `./protocol` | `ProtocolServiceHealthNoticeSourceV1Schema` | value | any |
+| `./protocol` | `ProtocolSessionDefaultWorktreeValueV1Schema` | value | any |
+| `./protocol` | `ProtocolSettingsGetOutputV1Schema` | value | any |
 | `./protocol` | `ProtocolStoredReadSchema` | type | any |
 | `./protocol` | `ProtocolStringOptions` | type | any |
 | `./protocol` | `ProtocolTranscriptAnnotationV1Schema` | value | any |
@@ -3334,6 +3340,7 @@
 | `./protocol` | `ReviewRoundBindingV1` | type | any |
 | `./protocol` | `ReviewRoundBindingV1ProtocolSchema` | value | any |
 | `./protocol` | `SESSION_PRESET_BODY_VERSION` | value | any |
+| `./protocol` | `SETTINGS_GET_ACTION_ID_V1` | value | any |
 | `./protocol` | `ScmHostingProjectReadinessSourceFactV1ProtocolSchema` | value | any |
 | `./protocol` | `ScmHostingPullRequestLifecycleActionV1ProtocolSchema` | value | any |
 | `./protocol` | `ScmHostingPullRequestLifecycleV1ProtocolSchema` | value | any |
@@ -3459,6 +3466,7 @@
 | `./protocol` | `projectDeploymentPreviewPublicationStatusV1` | value | any |
 | `./protocol` | `projectDeploymentPreviewStateV1` | value | any |
 | `./protocol` | `projectNativeJsonValueForTransport` | value | any |
+| `./protocol` | `readAccountLocalCheckoutChoiceV1` | value | any |
 | `./protocol` | `readDeploymentArtifactJsonBodyV1` | value | any |
 | `./protocol` | `readDeploymentDomainArtifactV1` | value | any |
 | `./protocol` | `readDeploymentDomainServingUrlV1` | value | any |
@@ -3473,6 +3481,7 @@
 | `./protocol` | `readOwnedAccountNoticeHeaderV1` | value | any |
 | `./protocol` | `readOwnedNoticeArtifactV1` | value | any |
 | `./protocol` | `readPaddedBase64DecodedLength` | value | any |
+| `./protocol` | `readProjectLocalCheckoutChoiceV1` | value | any |
 | `./protocol` | `readSessionStartCheckoutChoiceV1` | value | any |
 | `./protocol` | `readTodoClaimedSessionIdV1` | value | any |
 | `./protocol` | `readTodoOutsideTakeWorkBlockV1` | value | any |
