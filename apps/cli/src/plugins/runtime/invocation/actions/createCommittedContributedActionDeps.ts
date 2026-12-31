@@ -5,7 +5,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { admitAccountActionInvokeConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { readPluginActionApprovalScopeSubjectKindV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
 import type { PluginAutomationSubjectKindDeclarationV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
-import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { ActionDefinitionV1Schema, projectContributedActionCatalogText } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ActionDefinitionV1 } from '@happier-dev/protocol';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -46,14 +46,19 @@ import { logger } from '@/ui/logger';
 const admittedProjectedActionDefinitions = new WeakSet<ActionDefinitionV1>();
 
 function projectDefinition(definition: ResolvedActionDefinition, identity: NonNullable<ResolvedActionContribution['identity']>,
-  subjectKinds: readonly PluginAutomationSubjectKindDeclarationV1[]): ActionDefinitionV1 {
+  subjectKinds: readonly PluginAutomationSubjectKindDeclarationV1[],
+  authored?: ResolvedActionContribution['localizedPresentation']): ActionDefinitionV1 {
   const kind = readPluginActionApprovalScopeSubjectKindV1({ declaration: definition.approvalScope, pluginId: identity.pluginId, subjectKinds });
   const execution = PluginActionExecutionV2Schema.safeParse(definition.execution);
+  const localizedApprovalText = authored ? projectContributedActionCatalogText(authored) : undefined;
   const projected = {
     kindVersion: definition.kindVersion,
     id: formatQualifiedPluginActionId(identity),
     title: definition.title,
     description: definition.description,
+    ...(localizedApprovalText ? { localizedApprovalText } : {}),
+    ...(definition.confirmVerb === undefined ? {} : { confirmVerb: definition.confirmVerb }),
+    ...(definition.confirmation === undefined ? {} : { confirmation: definition.confirmation }),
     safety: definition.safety,
     placements: definition.placements,
     slash: definition.slash,
@@ -92,7 +97,7 @@ export function projectDaemonContributedActionDefinition(
 ): ActionDefinitionV1 {
   const identity = { pluginId: manifest.id, localId: declaration.id };
   return projectDefinition(toActionDefinition(declaration), identity,
-    manifest.contributes.subjectKinds.map(definition => ({ pluginId: manifest.id, definition })));
+    manifest.contributes.subjectKinds.map(definition => ({ pluginId: manifest.id, definition })), declaration);
 }
 
 export function readContributedActionInvocationSurface(surface: string | null | undefined): PluginActionSurface | null {
@@ -412,7 +417,7 @@ function projectRuntimeActionDefinition(
   const identity = action.identity;
   if (!identity || identity.localId !== action.definition.id
     || registry.targetActionInvocations?.evaluateCatalogPolicy(identity.pluginId, identity.localId).outcome !== 'visible') return null;
-  return projectDefinition(action.definition, identity, registry.contributes.subjectKinds ?? []);
+  return projectDefinition(action.definition, identity, registry.contributes.subjectKinds ?? [], action.localizedPresentation);
 }
 
 /** Re-read the same current, policy-filtered catalog used by discovery. */

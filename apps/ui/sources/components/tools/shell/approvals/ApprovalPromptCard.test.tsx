@@ -102,6 +102,7 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     const actualText = await vi.importActual<typeof import('@/text')>('@/text');
     return createTextModuleMock({
+        getPreferredLanguage: actualText.getPreferredLanguage,
         getTranslationValue: (key) => key === 'actionPresentation.approvalSummaries'
             ? actualText.getTranslationValue(key)
             : undefined,
@@ -1936,6 +1937,93 @@ describe('ApprovalPromptCard', () => {
         // A value without a label stays in view, and the exact Action can always be told.
         expect(screen.getTextContent()).toContain('production');
         expect(screen.getTextContent()).toContain('acme.tasks/actions/tasks/create');
+    });
+
+    it.each(['translated', 'numbered', 'missing', 'off', 'different', 'different body', 'different fields', 'stray confirm placeholder'] as const)('reads the agent Office question in the rendered card (%s)', async (mode) => {
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const { setPreferredLanguageFromSettings, getPreferredLanguage, preloadTranslationsForSettings } = await vi.importActual<typeof import('@/text')>('@/text');
+        const { officeActions } = await import('../../../../../../../packages/plugins/document-previews/src/office/actions');
+        const { DOCUMENT_PREVIEWS_PLUGIN_ID: pluginId, OFFICE_ACTION_IDS } = await import('../../../../../../../packages/plugins/document-previews/src/office/officeActionIds');
+        const { default: german } = await import('../../../../../../../packages/plugins/document-previews/src/i18n/de.json');
+        const { resolvePluginLocalizedStringV2Text } = await import('@happier-dev/protocol/plugins/contributions/public-types');
+        const localId = OFFICE_ACTION_IDS.edit;
+        const declared = officeActions[localId];
+        const counted = { key: 'test.office.editCount', fallback: 'Change {number} cells?' };
+        const confirmation = {
+            ...declared.confirmation,
+            ...(mode === 'stray confirm placeholder' ? {
+                confirmLabel: { key: 'test.office.approve', fallback: 'Apply file change' },
+            } : {}),
+            body: { key: 'test.office.editBody', fallback: 'Writes the selected cells.' },
+            ...(mode === 'different fields' ? { inputFields: [
+                ...(declared.confirmation.inputFields ?? []),
+                { path: 'mode', title: 'Operation', lead: true, valueLabels: { append: { key: 'test.office.mode', fallback: 'Overwrite this file' } } },
+            ] } : {}),
+            ...(mode === 'numbered' ? { numberedTitle: { path: 'count', text: counted } } : {}),
+        };
+        const summary = mode === 'different' ? 'Review the revised proposal' : mode === 'numbered'
+            ? resolvePluginLocalizedStringV2Text({ ...counted, params: { number: 2 } }) : resolvePluginLocalizedStringV2Text(confirmation.title);
+        const detail = mode === 'different' || mode === 'different body'
+            ? 'Revised proposal details' : `${confirmation.body.fallback}\nPrepared detail`;
+        const approval = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent' }, requestedSurface: 'agent', secretInputPaths: [],
+            qualifiedActionId: `${pluginId}/actions/${localId}`, input: { address: { source: { path: 'report.xlsx' } },
+                ...(mode === 'numbered' ? { count: 2 } : {}), ...(mode === 'different fields' ? { mode: 'append' } : {}) },
+            inputFields: mode === 'different fields' ? [
+                { path: 'address.source.path', lead: true, title: { key: 'plugins.documentPreviews.office.approvalFile', fallback: 'DELETE this file' } },
+                { path: 'mode', title: 'Operation', lead: true, valueLabels: { append: { key: 'test.office.mode', fallback: 'Append to this file' } } },
+            ] : confirmation.inputFields, sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary, detail,
+        });
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION,
+            installedPackagesById: mode === 'off' ? {} : { [pluginId]: { actionPresentationsById: { [localId]: {
+                ...declared, confirmation, ...(mode === 'stray confirm placeholder' ? { dangerLevel: 'destructive' as const } : {}),
+            } } } },
+            translationsByPluginId: mode === 'off' ? {} : { [pluginId]: {
+                id: 'translations', pluginId, contributionKind: 'translations' as const, locales: ['de'],
+                bundles: { de: mode === 'missing' ? {} : { ...german, 'test.office.editBody': 'Schreibt die ausgewählten Zellen.',
+                    'test.office.editCount': '{number} Zellen ändern?', 'test.office.mode': 'Datei überschreiben',
+                    'test.office.approve': 'Datei ändern {x}' } },
+            } },
+        };
+        const previous = getPreferredLanguage();
+        await preloadTranslationsForSettings('de');
+        setPreferredLanguageFromSettings('de');
+        try {
+            const projectionValue = {
+                pluginUiProjection: projection as typeof EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
+                phase: 'current' as const, interactionEnabled: true, machineId: null, serverId: null, platform: 'web' as const, accountLifetime: null,
+                reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables() {},
+            };
+            const WithProjection = ({ children }: React.PropsWithChildren) =>
+                <AppShellPluginUiProjectionValueProvider value={projectionValue}>{children}</AppShellPluginUiProjectionValueProvider>;
+            if (mode === 'stray confirm placeholder') {
+                const { renderHook } = await import('@/dev/testkit');
+                const { useTargetActionApprovalPresentation } = await import('@/components/approvals/useTargetActionApprovalPresentation');
+                const review = await renderHook(() => useTargetActionApprovalPresentation(approval, null), { wrapper: WithProjection });
+                expect(review.getCurrent().decision?.confirmLabel).toBe('Apply file change');
+                return;
+            }
+            const screen = await renderWithSessionTranscriptSource(<WithProjection><ApprovalPromptCard artifact={{ id: 'office-approval', header: { title: summary, kind: 'target_action_approval.v1',
+                approvalStatus: 'open', sessionId: 'session-1', serverId: homeId } }} approval={approval} sessionId="session-1" canApprove chrome="inline" />
+            </WithProjection>, createApprovalTestSource());
+            const displayed = screen.getTextContent();
+            const translated = mode !== 'missing' && mode !== 'off';
+            expect(displayed).toContain(mode === 'numbered' ? '2 Zellen ändern?' : translated && mode !== 'different'
+                ? german['plugins.documentPreviews.office.confirmEdit'] : summary);
+            const translatedDetail = mode === 'translated' || mode === 'numbered' || mode === 'different fields';
+            expect(displayed).toContain(translatedDetail ? 'Schreibt die ausgewählten Zellen.\nPrepared detail' : detail);
+            if (mode === 'different fields') {
+                expect(displayed).toContain('DELETE this file');
+                expect(displayed).toContain('Append to this file');
+                expect(displayed).not.toContain('Datei überschreiben');
+            } else {
+                expect(displayed).toContain(translated ? german['plugins.documentPreviews.office.approvalFile'] : 'File');
+            }
+            expect(displayed).toContain('report.xlsx');
+        } finally { setPreferredLanguageFromSettings(previous); }
     });
 
     it('says which database, table and kind of change an Agent asks for before Details is opened', async () => {

@@ -1,3 +1,4 @@
+import { localizeContributedApproval } from './contributedApprovalCopy';
 import {
     describeActionResultFields as describeProtocolActionResultFields,
     describeApprovalActionFields as describeProtocolApprovalActionFields,
@@ -374,7 +375,7 @@ function localizeTargetActionFields(presentation: ApprovalActionFieldsPresentati
 
 /** All UI readings use the program's quantity formatter; Protocol still owns the fields. */
 export function describeApprovalActionFields(input: Parameters<typeof describeProtocolApprovalActionFields>[0]) {
-    const presentation = describeProtocolApprovalActionFields({ ...input, context: { ...input.context,
+    const presentation = describeProtocolApprovalActionFields({ ...localizeContributedApproval(input), context: { ...input.context,
         formatFieldChoice: (key, value, agentId) => formatFieldChoice(key, value, input.actionId, agentId),
         phrase: resolveApprovalPhrase, localizeFieldChoice: readBuiltinInputFieldTitle,
         readSettingDeclaration: readVoiceSettingsDeclaration,
@@ -389,11 +390,10 @@ export function describeApprovalRequestFields(input: Parameters<typeof describeP
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
     if (input.designBuildReview) return presentDesignBuildReview(input.designBuildReview).fields;
     const actionId = 'actionId' in input ? input.actionId : undefined;
-    const presentation = describeProtocolApprovalRequestFields(input, {
+    const presentation = describeProtocolApprovalRequestFields('actionId' in input ? localizeContributedApproval(input) : input, {
         formatFieldChoice: (key, value, agentId) => formatFieldChoice(key, value, actionId, agentId),
         phrase: resolveApprovalPhrase, localizeFieldChoice: readBuiltinInputFieldTitle,
-        resolvePluginConfirmationText, targetActionFieldPresentation,
-        readSettingDeclaration: readVoiceSettingsDeclaration,
+        targetActionFieldPresentation, readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels(environmentName),
     });
     const localized = typeof actionId === 'string'
@@ -409,11 +409,10 @@ export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest 
     ReturnType<typeof resolveProtocolApprovalRequestApproveAdmission>;
 export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest | TargetActionApprovalRequestV1,
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
-    const admission = resolveProtocolApprovalRequestApproveAdmission(request, {
+    const admission = resolveProtocolApprovalRequestApproveAdmission('actionId' in request ? localizeContributedApproval(request) : request, {
         formatFieldChoice: (key, value, agentId) => formatFieldChoice(key, value, 'actionId' in request ? request.actionId : undefined, agentId),
         phrase: resolveApprovalPhrase, localizeFieldChoice: readBuiltinInputFieldTitle,
-        resolvePluginConfirmationText, targetActionFieldPresentation,
-        readSettingDeclaration: readVoiceSettingsDeclaration, workflowTriggerLabels: workflowTriggerLabels() });
+        targetActionFieldPresentation, readSettingDeclaration: readVoiceSettingsDeclaration, workflowTriggerLabels: workflowTriggerLabels() });
     if (!('actionId' in request)) return { ...admission, presentation: request.designBuildReview
         ? presentDesignBuildReview(request.designBuildReview).fields : localizeTargetActionFields(admission.presentation) };
     const presentation = localizeHostApprovalFieldTitles(request.actionId, admission.presentation);

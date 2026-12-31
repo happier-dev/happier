@@ -1,3 +1,4 @@
+import { localizeContributedApproval } from '@/components/approvals/contributedApprovalCopy';
 import type { ActionExecuteFailure, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { createAccountRoleActionExecutorV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
@@ -63,11 +64,11 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
   accountRoleAction?: ReturnType<typeof createAccountRoleActionExecutorV1> | null;
 }>): ConfirmationPresenter {
   const accountRoleAction = opts?.accountRoleAction;
-  return async ({ actionId, input, context, preview, nativeConfirmationSubject, reviewRecovery }) => {
+  return async ({ actionId, input, context, preview: carriedPreview, nativeConfirmationSubject, reviewRecovery }) => {
     accountContext.assertCurrent();
     throwIfAborted(context.signal);
     if (opts?.presentUserActionConfirmation) {
-      const confirmed = await opts.presentUserActionConfirmation({ actionId, input, context, ...(preview === undefined ? {} : { preview }),
+      const confirmed = await opts.presentUserActionConfirmation({ actionId, input, context, ...(carriedPreview === undefined ? {} : { preview: carriedPreview }),
         ...(nativeConfirmationSubject === undefined ? {} : { nativeConfirmationSubject }),
         ...(reviewRecovery ? { reviewRecovery } : {}) });
       if (context.signal?.aborted) return false;
@@ -82,6 +83,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       accountContext.assertCurrent();
       return confirmed;
     }
+    const { preview } = localizeContributedApproval({ actionId, actionArgs: input, preview: carriedPreview }, accountContext.accountLifetime?.scope);
     const { Modal } = await import('@/modal');
     // A Board item is named by its title and deleted with the words of its menu, never by its id.
     const boardItem = actionId === 'session.board.item.remove' ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
@@ -221,8 +223,9 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
           retry: async () => {
             try {
               const retried = await reviewRecovery.retry();
-              return 'ok' in retried ? { ok: false as const, notice: presentReviewFailure(retried) }
-                : { ok: true as const, preview: retried.preview, summary: present(retried.preview).summary };
+              if ('ok' in retried) return { ok: false as const, notice: presentReviewFailure(retried) };
+              const { preview } = localizeContributedApproval({ actionId, actionArgs: input, preview: retried.preview }, accountContext.accountLifetime.scope);
+              return { ok: true as const, preview, summary: present(preview).summary };
             } catch {
               return { ok: false as const, notice: presentReviewFailure(reviewRecovery.failure) };
             }

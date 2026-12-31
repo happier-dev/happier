@@ -37,7 +37,7 @@ import { ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '../s
 import { StoredApprovalRequestSchema, ApprovalRequestV1Schema, ApprovalRequestV2Schema, type StoredApprovalRequestV2, type ApprovalExecutionOriginV1, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '../approvals/targetActionApprovalRequestV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
-import { evaluateInputPredicate, InputPathSchema, readInputPath } from '../inputs/inputPredicates.js';
+import { evaluateInputPredicate, InputPathSchema, readInputPath, readInputPredicatePaths } from '../inputs/inputPredicates.js';
 import type { PluginActionConfirmationV2 } from '../plugins/actions/v2.js';
 import type { PluginLocalizedStringV2 } from '../plugins/contributions/publicTypes.js';
 import { resolvePluginLocalizedStringV2Text } from '../plugins/contributions/publicTypes.js';
@@ -1778,7 +1778,7 @@ export function describeApprovalActionFields(input: Readonly<{
     return { rows: [], unrepresentable: { path: '', reason: 'missing_required_context' } };
   }
   if (input.actionId === 'action.invoke') {
-    const contributed = describeContributedActionInvocation(input.actionArgs, input.preview);
+    const contributed = describeContributedActionInvocation(resolveApprovalPresentationInput(input), input.preview);
     if (contributed) return contributed;
   }
   if (input.actionId === 'session.permission.respond' && isRecord(input.actionArgs)
@@ -2327,9 +2327,10 @@ export function resolveTargetActionConfirmationPresentation(
 ): (Omit<Pick<PluginActionConfirmationV2, 'title' | 'body' | 'confirmLabel' | 'inputFields'>, 'title'>
   & { title: PluginLocalizedStringV2 }) | undefined {
   const variant = confirmation?.variant;
-  const presentation = variant && projection && evaluateInputPredicate(variant.when, projection.input) ? variant : confirmation;
+  const presentation = variant && projection && !readInputPredicatePaths(variant.when).some(projection.isConfidential)
+    && evaluateInputPredicate(variant.when, projection.input) ? variant : confirmation;
   const numberedTitle = presentation?.numberedTitle;
-  if (!numberedTitle || !projection) return presentation;
+  if (!numberedTitle || !projection || projection.isConfidential(numberedTitle.path)) return presentation;
   const number = readInputPath(projection.input, numberedTitle.path);
   if (typeof number !== 'number') return presentation;
   const title = { ...numberedTitle.text, params: { number } };
@@ -2338,7 +2339,7 @@ export function resolveTargetActionConfirmationPresentation(
 
 /** Declared operands shared by immediate confirmations and retained target Action reviews. */
 export function projectTargetActionApprovalOperandRows(
-  projection: NonNullable<ReturnType<typeof projectTargetActionApprovalInput>>,
+  projection: Pick<NonNullable<ReturnType<typeof projectTargetActionApprovalInput>>, 'input' | 'confidentialPaths'>,
   fields: readonly TargetActionApprovalInputField[],
   resolveText: (text: TargetActionApprovalInputField['title']) => string = resolvePluginLocalizedStringV2Text,
   formatValue?: (path: string, value: unknown) => string | null,
@@ -2453,18 +2454,20 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
       if (threads.length > 0) previewPaths.add(`input.${field.path}`);
       return threads;
     });
-    const fallback = request.inputFields?.length ? undefined : context?.targetActionFieldPresentation;
-    const resolveText = context?.resolvePluginConfirmationText ?? resolvePluginLocalizedStringV2Text;
+    const fieldPresentation = context?.targetActionFieldPresentation;
+    const storedFields = request.inputFields ?? [];
+    const authoredFields = fieldPresentation?.localizeField ? storedFields.map(fieldPresentation.localizeField) : storedFields;
+    const fallback = authoredFields.length ? undefined : fieldPresentation;
     const declaredRows = projectTargetActionApprovalOperandRows(projection,
-      fallback?.fields ?? request.inputFields ?? [], resolveText, context?.targetActionFieldPresentation?.formatValue)
+      fallback?.fields ?? authoredFields, undefined, fieldPresentation?.formatValue)
       .map(row => previewPaths.has(row.path) ? { ...row, technical: true as const } : row);
     const declaredPaths = declaredRows.map(row => row.path);
     // The author can name hidden values too: every value of one declared operand then reads as that one hidden fact.
     const namedConfidentialPaths = new Set<string>();
-    const namedConfidentialRows = (request.inputFields ?? []).flatMap(field => {
+    const namedConfidentialRows = authoredFields.flatMap(field => {
       const paths = confidentialPaths.filter(path => path && matchesConfidentialInputPath(field.path.split('.'), path.split('.')));
       paths.forEach(path => namedConfidentialPaths.add(path));
-      return paths.length > 0 ? [confidentialRow(paths[0]!, resolveText(field.title))] : [];
+      return paths.length > 0 ? [confidentialRow(paths[0]!, resolvePluginLocalizedStringV2Text(field.title))] : [];
     });
     const rows: ApprovalActionFieldRow[] = [
       // The facts an author chose lead; what stays hidden follows them.

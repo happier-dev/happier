@@ -75,12 +75,12 @@ export type ApprovalPresentationContext = Readonly<{
   formatFieldChoice?: (key: string, value: unknown, agentId?: string) => Readonly<{ label: string; note?: string }> | null;
   /** Localize a closed choice's display label, leaving its exact value intact. */
   localizeFieldChoice?: (label: string) => string | undefined;
-  /** Resolve the localized copy authored for a plugin confirmation. */
-  resolvePluginConfirmationText?: (text: import('../../plugins/actions/v2.js').PluginActionConfirmationInputFieldV2['title']) => string;
   /** Visible field hints and choice labels from an admitted target Action declaration. */
   targetActionFieldPresentation?: Readonly<{
     fields: readonly import('../../plugins/actions/v2.js').PluginActionConfirmationInputFieldV2[];
     formatValue: (path: string, value: unknown) => string | null;
+    localizeField?: (field: import('../../plugins/actions/v2.js').PluginActionConfirmationInputFieldV2)
+      => import('../../plugins/actions/v2.js').PluginActionConfirmationInputFieldV2;
   }>;
   /** The presenting host's catalog supplies declaration labels and units, never mutation policy. */
   readSettingDeclaration?: (anchor: string) => PortableSettingDeclarationV1 | null;

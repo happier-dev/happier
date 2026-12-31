@@ -14039,6 +14039,18 @@ current attempt to execute one fails safely as `approval_stale`. Current
 effect-bearing approvals use strict `ApprovalRequestV2`, including the immutable
 execution origin admitted before the user is asked to decide.
 
+App-created `action.invoke` reviews keep their plain title, description, question,
+body, verb, and field labels in the language available to the creating App.
+Optional keyed copy lets a newer reader use the contributing plugin's translation.
+An older App can still read the plain copy, and a newer App uses it when no
+translation is available.
+
+Agent and MCP `plugin_target_action` requests keep their stored summary and detail.
+The reviewing App can translate a declared question when its evaluated fallback
+matches the stored summary. It translates a matching body prefix and leaves the
+prepared detail after it intact. Stored field declarations supply their labels
+and fallback text even when the plugin is unavailable.
+
 Current development creation derives one exact Artifact id from the captured
 Home, Account, requester, request id, Action and destination subject. A retained
 child can keep its root request id while naming a different Action/destination

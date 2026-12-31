@@ -7,9 +7,12 @@ import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions
 import type { ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import type { PluginActionConfirmationInputFieldV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { resolvePluginLocalizedStringV2Text, type PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { resolveApprovalLocalizedText } from './contributedApprovalCopy';
 import { useBoardTaskItems } from '@/components/boards/model/useBoardTaskItems';
 import { formatWorkItemTransitionOperand, readWorkItemTransitionSubject } from '@/components/boards/model/workItemTransitionNames';
 import { formatActionInputFieldChoice } from '@/components/sessions/actions/ActionInputFields';
@@ -54,7 +57,33 @@ export function useTargetActionApprovalPresentation(
         // The daemon asks no declared question for a safe Action.
         const confirmation = action.dangerLevel === 'safe' ? undefined
             : resolveTargetActionConfirmationPresentation(action.confirmation, input);
-        const decision = resolvePluginActionConfirmationDecision(action, confirmation, text => localize(identity.pluginId, text));
+        const approvalText = (value: PluginLocalizedStringV2) =>
+            resolveApprovalLocalizedText(value, text => localize(identity.pluginId, text));
+        const decision = resolvePluginActionConfirmationDecision(action, confirmation, approvalText);
+        const declaredFields = confirmation?.inputFields;
+        const resolveText = (stored: PluginLocalizedStringV2, declared: PluginLocalizedStringV2 | undefined) =>
+            typeof stored === 'object' && typeof declared === 'object' && stored.key === declared.key && stored.fallback === declared.fallback
+                ? approvalText(stored) : stored;
+        const localizeField = declaredFields?.length ? (field: PluginActionConfirmationInputFieldV2): PluginActionConfirmationInputFieldV2 => {
+            const declared = declaredFields.find(candidate => candidate.path === field.path);
+            if (!declared) return field;
+            return {
+                ...field,
+                title: resolveText(field.title, declared.title),
+                ...(field.valueLabels ? { valueLabels: Object.fromEntries(Object.entries(field.valueLabels).map(([value, label]) =>
+                    [value, resolveText(label, Object.hasOwn(declared.valueLabels ?? {}, value) ? declared.valueLabels?.[value] : undefined)])) } : {}),
+            };
+        } : undefined;
+        const storedQuestion = confirmation && resolvePluginLocalizedStringV2Text(confirmation.title).replace(/\s+/g, ' ').trim();
+        const matchesQuestion = storedQuestion === request.summary;
+        const body = confirmation?.body;
+        const storedBody = body && resolvePluginLocalizedStringV2Text(body);
+        const detail = request.detail;
+        const declared = confirmation && matchesQuestion ? {
+            title: approvalText(confirmation.title).replace(/\s+/g, ' ').trim(),
+            detail: body && storedBody && detail && (detail === storedBody || detail.startsWith(`${storedBody}\n`))
+                ? approvalText(body) + detail.slice(storedBody.length) : null,
+        } : null;
         const { inputHints } = resolvePluginProjectedActionPresentation({ pluginId: identity.pluginId, presentation: action, projection, localize });
         const fields = inputHints?.fields.length && !request.inputFields?.length && input
             ? resolveEffectiveActionInputFields({ inputHints }, input.input).filter(field => field.widget !== 'secret')
@@ -62,12 +91,13 @@ export function useTargetActionApprovalPresentation(
         const draft = input?.input;
         // Without a declared confirmation the request carries only a fixed sentence, so the Action's own name and
         // description say what is asked.
+        const actionTitle = approvalText(action.title);
         const undeclared = confirmation || request.detail ? null : {
-            title: localize(identity.pluginId, action.title),
-            detail: presentPluginActionApprovalDescription(action.description === undefined ? null : localize(identity.pluginId, action.description)),
+            title: actionTitle,
+            detail: presentPluginActionApprovalDescription(action.description === undefined ? null : approvalText(action.description)),
         };
-        return { undeclared, actionTitle: localize(identity.pluginId, action.title), decision: decision.destructive ? decision : null, irreversible: action.irreversible === true, fields,
-            draftInput: isRecord(draft) ? draft : undefined };
+        return { wording: declared ?? undeclared, actionTitle, decision: decision.destructive ? decision : null, irreversible: action.irreversible === true, fields,
+            draftInput: isRecord(draft) ? draft : undefined, localizeField };
     }, [localize, projection, request]);
     const requests = React.useMemo(() => (review?.fields ?? []).flatMap(field =>
         (field.widget === 'select' || field.widget === 'multiselect') && (field.inputType || field.optionsSourceId)
@@ -89,9 +119,11 @@ export function useTargetActionApprovalPresentation(
         const readTaskMove = (path: string, value: unknown) => !taskMove ? readSourceTaskMove?.(path, value) ?? null
             : tasks.settled ? formatWorkItemTransitionOperand(tasks.items.get(taskMove.key), path, value)
             : path === 'itemId' || path === 'transitionId' ? t('common.loading') : null;
-        if (!review?.fields) return taskMove || readSourceTaskMove ? { fields: [], formatValue: readTaskMove } : undefined;
+        const localizeField = review?.localizeField;
+        if (!review?.fields) return localizeField || taskMove || readSourceTaskMove ? { fields: [], formatValue: readTaskMove, localizeField } : undefined;
         const byPath = new Map(review.fields.map(field => [field.path, field]));
         return {
+            localizeField,
             fields: review.fields.map(field => ({ path: field.path, title: field.title ?? field.path })),
             formatValue: (path, value) => {
                 const moved = readTaskMove(path, value);
@@ -104,5 +136,5 @@ export function useTargetActionApprovalPresentation(
         };
     }, [readSourceTaskMove, resolveOptions, review, taskMove, tasks]);
     const buildReview = request?.designBuildReview && presentDesignBuildReview(request.designBuildReview);
-    return { fieldPresentation, actionTitle: review?.actionTitle ?? null, title: buildReview?.title ?? review?.undeclared?.title ?? null, detail: buildReview ? '' : review?.undeclared?.detail ?? null, decision: review?.decision, irreversible: review?.irreversible ?? false };
+    return { fieldPresentation, actionTitle: review?.actionTitle ?? null, title: buildReview?.title ?? review?.wording?.title ?? null, detail: buildReview ? '' : review?.wording?.detail ?? null, decision: review?.decision, irreversible: review?.irreversible ?? false };
 }

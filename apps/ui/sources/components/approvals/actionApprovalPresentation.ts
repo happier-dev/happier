@@ -1,3 +1,4 @@
+import { localizeContributedApproval, readContributedApprovalReview } from './contributedApprovalCopy';
 import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { MachineReachabilityConfigureResultV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
@@ -15,7 +16,6 @@ import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } from '@happier-dev/protocol/en
 import { TEAM_CREATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { HOME_HUB_LAYOUT_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/specs/homeHub';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
-import { readContributedActionReviewV1 } from '@happier-dev/protocol/actions/contributedActionReviewV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { presentPluginActionApprovalDescription } from '@/sync/domains/plugins/ui/actionPresentation';
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, FRIENDS_REMOVE_ACTION_ID_V1, isWorkspaceSyncConflictResolveActionIdV1, REGISTRY_SOURCE_DELETE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -242,6 +242,7 @@ export function readApprovalPreviewSummary(preview: unknown, request?: ApprovalS
     const actionId = request ? ActionIdSchema.safeParse(request.actionId) : null;
     if (!request || !actionId?.success) return storedSummary;
     const presentationInput = { ...request, preview, subject, homeLayoutWidgets, gatewayDestination };
+    if (readContributedApprovalReview(presentationInput)) return presentActionApproval(presentationInput).summary;
     if (!storedSummary) {
         if (request.actionArgs == null && !request.execution?.ok) return null;
         const presentation = presentActionApproval(presentationInput);
@@ -342,6 +343,8 @@ export function readActionApprovalConfirmLabel(actionId: string, preview: unknow
     if (parsed.data === 'session.pending.markHandled') return t('session.pendingMessages.actions.markHandled');
     if (parsed.data === 'session.pending.dismiss') return t('common.discard');
     if (parsed.data === 'session.pending.sendAsNew') return t('session.pendingMessages.actions.sendAgain');
+    const contributed = readContributedApprovalReview({ actionId, preview });
+    if (contributed?.confirmVerb !== undefined) return resolvePluginLocalizedStringV2Text(contributed.confirmVerb);
     const fileEditor = presentFileEditorApproval({ actionId, preview });
     if (fileEditor) return fileEditor.confirmLabel;
     const verb = getActionSpec(parsed.data).confirmVerb;
@@ -478,13 +481,11 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     }
     const spec = getActionSpec(parsed.data);
     // A pressed contribution is named by its own declaration (title, verb), never the generic host Action.
-    const contributed = spec.id === 'action.invoke' ? readContributedActionReviewV1(input.preview) : null;
+    const contributed = readContributedApprovalReview(localizeContributedApproval(input, input.accountScope));
     if (contributed) {
         const verb = contributed.confirmVerb === undefined ? '' : resolvePluginLocalizedStringV2Text(contributed.confirmVerb).trim();
-        // Without a declared confirmation the description is all that says what the press does, so it stands here as the
-        // plugin's own words, whoever they were written for.
-        return { title: contributed.confirmation?.title ?? contributed.title, summary: contributed.confirmation?.body
-            ?? presentPluginActionApprovalDescription(contributed.description),
+        return { title: contributed.confirmation?.title ?? contributed.title,
+            summary: presentPluginActionApprovalDescription(contributed.confirmation?.body ?? contributed.description),
             confirmLabel: verb || (input.kind === 'confirmation' ? contributed.title : resolveActionConfirmVerb(undefined)),
             ...(contributed.destructive ? { destructive: true } : {}) };
     }

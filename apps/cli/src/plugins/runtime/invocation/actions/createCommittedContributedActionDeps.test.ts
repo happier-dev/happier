@@ -2,6 +2,8 @@ import { accountSettingsParse } from '@happier-dev/protocol';
 import { afterEach, expect, it, vi } from 'vitest';
 import { definePlugin, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { prepareApprovalRequest } from '@happier-dev/protocol/actions/executor/approvalPreparation';
+import { readContributedActionReviewV1 } from '@happier-dev/protocol/actions/contributedActionReviewV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -395,6 +397,38 @@ it.each(['committed CLI', 'daemon external', 'daemon current-process'] as const)
     await expect(service.executeWithExecutionOrigin(action, {}, { expectedExecutionRouting: { ...routing, machineId: 'other-machine' } }))
       .rejects.toMatchObject({ code: 'plugin_action_execution_origin_mismatch' });
     expect(effects).toBe(1);
+  } finally { await fixture.dispose(); }
+});
+
+it('carries the computer Action question and keeps the existing review rows', async () => {
+  const pluginId = 'example.workbook-copy';
+  const authored = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+    actions: { edit: { title: 'Change workbook', description: 'Changes the selected cell.', dangerLevel: 'writesLocal',
+      surfaces: ['ui'],
+      inputSchema: { type: 'object', properties: { cell: { type: 'string' }, sheet: { type: 'string' } } },
+      inputHints: { fields: [{ path: 'cell', title: 'Cell', widget: 'text' }, { path: 'sheet', title: 'Sheet', widget: 'text' }] },
+      confirmation: { title: 'Change this cell?', body: 'The current value will be replaced.',
+        inputFields: [{ path: 'cell', title: 'Cell to change' }] },
+      confirmVerb: 'Replace',
+      run() { return null; },
+    } } });
+  const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: authored.manifest,
+    files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: authored.activate }) }],
+    resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
+      loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })),
+  });
+  try {
+    const input = { action: { pluginId, localId: 'edit' }, input: { cell: 'B1', sheet: 'Revenue' } };
+    const prepared = await prepareApprovalRequest({
+      actionId: 'action.invoke', input, actionArgs: input, context: { surface: 'ui' },
+      forCarriedReview: true, carriedContributedSecretInputPaths: [],
+      deps: { listContributedActionDefinitions: selection => listRuntimeContributedActionDefinitions(fixture.registry, selection) },
+    });
+    expect(readContributedActionReviewV1(prepared && 'preview' in prepared ? prepared.preview : null)).toMatchObject({
+      title: 'Change workbook', description: 'Changes the selected cell.', confirmVerb: 'Replace',
+      confirmation: { title: 'Change this cell?', body: 'The current value will be replaced.' },
+      fields: [{ path: 'cell', title: 'Cell to change' }, { path: 'sheet', title: 'Sheet' }],
+    });
   } finally { await fixture.dispose(); }
 });
 

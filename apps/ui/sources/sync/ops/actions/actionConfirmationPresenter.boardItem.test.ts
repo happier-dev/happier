@@ -39,6 +39,75 @@ describe('Action confirmations', () => {
     beforeEach(async () => { await homes.reset(); vi.mocked(Modal.confirm).mockClear(); vi.mocked(Modal.show).mockClear(); });
     afterEach(async () => { await homes.reset(); });
 
+    it.each(['press', 'voice'] as const)('keeps German App-authored approval copy for %s', async (surface) => {
+        const { prepareApprovalRequest } = await import('@happier-dev/protocol/actions/executor/approvalPreparation');
+        const { ApprovalRequestSchema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+        const { buildApprovalRequestArtifactHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
+        const { PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const { projectedActionToDefinition } = await import('@/components/appShell/currentUiContext/contributedActionDefinition');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const { readSpokenApprovalQuestion } = await import('@/voice/context/spokenApprovalQuestion');
+        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+        const { getPreferredLanguage, setPreferredLanguageFromSettings, preloadTranslationsForSettings } = await import('@/text');
+        const serverId = await homes.addHome({ name: 'Workbook', serverUrl: 'https://workbook-review.example.test', accountId: 'alice' });
+        const account = await captureLazyActionAccountContext(serverId);
+        const pluginId = 'acme.workbook';
+        const question = 'Diese Änderung anwenden?';
+        const german = { question, field: 'Modus', value: 'Wert setzen', verb: 'Anwenden' };
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, translationsByPluginId: { [pluginId]: {
+            pluginId, id: 'translations', contributionKind: 'translations' as const, locales: ['de'], bundles: { de: german },
+        } } };
+        const action = PluginProjectedActionV2Schema.parse({ id: 'apply', pluginId, occurrenceId: 'workbook-1',
+            title: 'Apply change', dangerLevel: 'writesLocal', scopes: ['global'], surfaces: ['ui', 'voice'], execution: { target: 'daemon' },
+            secretInputPaths: ['credentials'],
+            inputHints: { fields: [{ path: 'privateCount', title: 'Private count', widget: 'secret' }] },
+            confirmation: { title: { key: 'question', fallback: 'Apply this change?' }, confirmLabel: { key: 'verb', fallback: 'Apply' },
+                inputFields: [
+                    { path: 'mode', title: { key: 'field', fallback: 'Mode' }, valueLabels: { set: { key: 'value', fallback: 'Set value' } } },
+                    { path: 'credentials.token', title: 'Access token' },
+                ] },
+        });
+        const input = { action: { pluginId, localId: action.id }, input: { mode: 'set', credentials: { token: 'private-token' }, privateCount: 87 } };
+        const previous = getPreferredLanguage();
+        const abort = new AbortController();
+        await preloadTranslationsForSettings('de');
+        setPreferredLanguageFromSettings('de');
+        try {
+            const prepared = await prepareApprovalRequest({ actionId: 'action.invoke', input, actionArgs: input,
+                context: { surface: surface === 'voice' ? 'voice' : 'ui' },
+                deps: { listContributedActionDefinitions: () => [projectedActionToDefinition(action, projection)] } });
+            if (!prepared || !('preview' in prepared)) throw new Error('Expected the contributed approval preview');
+            // Older Apps read these existing plain fields and ignore any keyed companions.
+            expect(prepared.preview).toMatchObject({ contributedAction: { title: 'Apply change',
+                confirmation: { title: question }, confirmVerb: german.verb,
+                fields: [{ path: 'mode', title: german.field, valueLabels: { set: german.value } }],
+            } });
+            if (surface === 'press') {
+                const deciding = createActionConfirmationPresenter(account)({ actionId: 'action.invoke', input,
+                    preview: prepared.preview, context: { surface: 'ui', signal: abort.signal } });
+                try {
+                    await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
+                    expect(vi.mocked(Modal.show).mock.calls[0]?.[0]).toMatchObject({
+                        chrome: { title: question }, props: { confirmLabel: german.verb },
+                    });
+                } finally {
+                    abort.abort();
+                    await deciding;
+                }
+            } else {
+                const artifactId = '8743107f-75d2-47a3-847c-39959b805e29';
+                const request = ApprovalRequestSchema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+                    createdBy: { surface: 'voice' }, requestedSurface: 'voice', actionId: 'action.invoke',
+                    actionArgs: prepared.actionArgs, summary: 'Apply change', preview: prepared.preview });
+                await account.createArtifactDocument({ artifactId, header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) });
+                const spoken = await readSpokenApprovalQuestion({ artifactId, account, input: input.input,
+                    prefs: { ...settingsDefaults.voice.privacy, shareSessionSummary: true, shareDeviceInventory: true } });
+                for (const text of [question, german.field, german.value]) expect(spoken.full).toContain(text);
+                expect(spoken.full).not.toMatch(/Private count|Access token|87|private-token/);
+            }
+        } finally { account.dispose(); setPreferredLanguageFromSettings(previous); }
+    });
+
     it.each(['connected', 'reconnected'] as const)('names the item by its title on a %s Home', async (connection) => {
         const serverId = await homes.addHome({ name: 'Board', serverUrl: 'https://board-delete.example.test', accountId: 'alice' });
         const boardSessionId = connection === 'connected' ? sessionId : 'board-delete-reconnected';

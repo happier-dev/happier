@@ -1,3 +1,4 @@
+import { localizeContributedApproval, readContributedApprovalReview } from '@/components/approvals/contributedApprovalCopy';
 import { ActionIdSchema, isScmActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readScmApprovalRepository } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { ActionPreparedOperation } from '@happier-dev/protocol/actions/executor/types';
@@ -128,7 +129,7 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
     const artifact = await account.fetchArtifact(artifactId, { prepareRecipientKeys: false });
     const parsed = typeof artifact?.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
     if (!artifact || parsed?.family !== 'built_in' || isHistoricalPublishApprovalRequestV2(parsed.request)) return onScreen;
-    const { request } = parsed;
+    const request = localizeContributedApproval(parsed.request, account.accountLifetime.scope);
     // A stored request can hold an Action that no longer exists.
     const known = ActionIdSchema.safeParse(request.actionId);
     if (!known.success) return onScreen;
@@ -140,8 +141,12 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
         // The App's own word for a choice, or what Voice asked for. Anything else was read from a computer.
         : sharesNames || value !== stored || ownWords.has(value.trim().toLowerCase()) ? value : null);
 
-    const { title, saysWhat, counted } = await readTitle({ speaker, actionId, titleInput: readApprovalArtifactTitleInput(artifact, parsed),
-        summary: request.summary, scmRepository: readScmApprovalRepository(request.preview) ?? undefined, serverId, prefs });
+    const titleInput = readApprovalArtifactTitleInput(artifact, parsed);
+    const carried = readContributedApprovalReview(parsed.request);
+    const storedTitle = carried && (titleInput.storedTitle === carried.title || titleInput.storedTitle === carried.confirmation?.title)
+        ? null : titleInput.storedTitle;
+    const { title, saysWhat, counted } = await readTitle({ speaker, actionId,
+        titleInput: { ...titleInput, preview: request.preview, storedTitle }, summary: request.summary, scmRepository: readScmApprovalRepository(request.preview) ?? undefined, serverId, prefs });
 
     const facts: string[] = [];
     const fields = presentRequestFields(resolveApprovalRequestApproveAdmission(request).presentation, request, serverId, account.accountLifetime.scope);

@@ -38,8 +38,9 @@ import { ArtifactActionOutputSchemasV1 } from '../../artifacts/artifactActionsV1
 import { DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { readMaintenanceDomainNames } from './deploymentAction.js';
 import { ActionInvokeInputSchema } from '../actionInvokeInput.js';
+import { readActionSecretInputPaths } from '../actionInputHintsRuntime.js';
 import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
-import { resolvePluginLocalizedStringV2Text } from '../../plugins/contributions/publicTypes.js';
+import { resolvePluginLocalizedStringV2Text, type PluginLocalizedStringV2 } from '../../plugins/contributions/publicTypes.js';
 import type { PluginActionContributionV2 } from '../../plugins/actions/v2.js';
 import { isDatabaseActionIdV1 } from '../actionIdsDatabaseV1.js';
 import { databaseActionMetadata } from '../databaseActionMetadata.js';
@@ -386,39 +387,64 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
 }
 
 /** The pressed contribution's own title, verb, description and field names, read once from the receiver's catalog. */
-export function readContributedActionReview(deps: Pick<ActionExecutorDeps, 'listContributedActionDefinitions'>, input: unknown) {
+export function readContributedActionReview(
+  deps: Pick<ActionExecutorDeps, 'listContributedActionDefinitions'>, input: unknown, forCarriedReview = false,
+) {
   const invocation = ActionInvokeInputSchema.safeParse(input);
   if (!invocation.success) return null;
   const id = formatQualifiedPluginActionId(invocation.data.action);
   const definition = deps.listContributedActionDefinitions?.({ id }).find(candidate => candidate.id === id);
   const bundledDatabase: Pick<PluginActionContributionV2, 'title' | 'confirmation' | 'dangerLevel' | 'secretInputPaths'> | undefined =
     isDatabaseActionIdV1(id) ? databaseActionMetadata[id] : undefined;
-  const title = definition?.title ?? (bundledDatabase ? resolvePluginLocalizedStringV2Text(bundledDatabase.title) : undefined);
+  const catalogText = definition?.localizedApprovalText;
+  const localizedTitle = catalogText?.title ?? (definition ? undefined : bundledDatabase?.title);
+  const title = definition?.title ?? (localizedTitle === undefined ? undefined : resolvePluginLocalizedStringV2Text(localizedTitle));
   if (!title) return null;
+  const localizedDescription = catalogText?.description;
   const description = definition?.description;
-  // The receiver's own declaration is in the reader's language; the bundled one is the fallback without a catalog.
-  const declaredConfirmation = resolveTargetActionConfirmationPresentation(definition?.confirmation ?? bundledDatabase?.confirmation,
-    projectTargetActionApprovalInput(invocation.data.input ?? null, bundledDatabase?.secretInputPaths ?? []));
+  const hiddenPaths = readActionSecretInputPaths({
+    inputHints: definition?.inputHints, secretInputPaths: definition?.secretInputPaths ?? bundledDatabase?.secretInputPaths,
+  }, invocation.data.input, { includeInactive: true });
+  const projection = projectTargetActionApprovalInput(invocation.data.input ?? null, hiddenPaths);
+  const declaredConfirmation = resolveTargetActionConfirmationPresentation(definition?.confirmation ?? bundledDatabase?.confirmation, projection);
   const confirmVerb = definition?.confirmVerb ?? declaredConfirmation?.confirmLabel;
-  // The facts the author chose for this question; a hidden operand stays out of it.
-  const confirmationFields = declaredConfirmation?.inputFields?.filter(field => !bundledDatabase?.secretInputPaths?.includes(field.path));
-  const confirmationTitle = declaredConfirmation?.title === undefined ? '' : resolvePluginLocalizedStringV2Text(declaredConfirmation.title).trim();
-  const confirmationBody = declaredConfirmation?.body === undefined ? '' : resolvePluginLocalizedStringV2Text(declaredConfirmation.body).trim();
+  const confirmationFields = declaredConfirmation?.inputFields;
+  const visible = (field: { path: string }) => projection !== null && !projection.isConfidential(field.path);
+  // A local confirmation shows the author's chosen fields. A Computer's carried review also shows its form facts.
+  const hintedFields = confirmationFields === undefined || forCarriedReview ? definition?.inputHints?.fields ?? [] : [];
+  const question = declaredConfirmation?.title;
+  const body = declaredConfirmation?.body;
+  const confirmationTitle = question === undefined ? '' : resolvePluginLocalizedStringV2Text(question).trim();
+  const confirmationBody = body === undefined ? '' : resolvePluginLocalizedStringV2Text(body).trim();
+  const fieldTitle = (fallback: PluginLocalizedStringV2, localized?: PluginLocalizedStringV2) => ({
+    title: resolvePluginLocalizedStringV2Text(fallback),
+    ...(typeof localized === 'object' ? { localizedTitle: localized } : {}),
+  });
   return {
     presentation: {
       title,
-      ...(confirmVerb === undefined ? {} : { confirmVerb }),
+      ...(typeof localizedTitle === 'object' ? { localizedTitle } : {}),
+      ...(confirmVerb === undefined ? {} : { confirmVerb: resolvePluginLocalizedStringV2Text(confirmVerb) }),
+      ...(typeof confirmVerb === 'object' ? { localizedConfirmVerb: confirmVerb } : {}),
       ...(description ? { description } : {}),
+      ...(typeof localizedDescription === 'object' ? { localizedDescription } : {}),
       ...(confirmationTitle || confirmationBody ? { confirmation: {
-        ...(confirmationTitle ? { title: confirmationTitle } : {}),
-        ...(confirmationBody ? { body: confirmationBody } : {}),
+        ...(confirmationTitle ? { title: confirmationTitle, ...(typeof question === 'object' ? { localizedTitle: question } : {}) } : {}),
+        ...(confirmationBody ? { body: confirmationBody, ...(typeof body === 'object' ? { localizedBody: body } : {}) } : {}),
       } } : {}),
       ...(bundledDatabase?.dangerLevel === 'destructive' || definition?.sideEffectClass === 'danger' || definition?.irreversible === true ? { destructive: true as const } : {}),
-      fields: confirmationFields ? confirmationFields.map(({ path, title, valueLabels }) => ({ path,
-        title: resolvePluginLocalizedStringV2Text(title), ...(valueLabels ? { valueLabels } : {}) }))
-        : (definition?.inputHints?.fields ?? []).map(field => ({ path: field.path, title: field.title })),
+      fields: [
+        ...(confirmationFields ?? []).filter(visible).map(({ path, title, valueLabels }) => ({ path,
+          ...fieldTitle(title, title), ...(valueLabels ? {
+            valueLabels: Object.fromEntries(Object.entries(valueLabels).map(([value, label]) => [value, resolvePluginLocalizedStringV2Text(label)])),
+            ...(Object.values(valueLabels).some(label => typeof label === 'object') ? { localizedValueLabels: valueLabels } : {}),
+          } : {}) })),
+        ...hintedFields.filter(field => visible(field) && !confirmationFields?.some(declared => declared.path === field.path))
+          .map(field => ({ path: field.path, ...fieldTitle(field.title, catalogText?.fieldTitles?.[field.path]) })),
+      ],
     },
-    secretInputPaths: bundledDatabase?.secretInputPaths?.map(path => `input.${path}`) ?? [],
+    secretInputPaths: hiddenPaths.map(path => `input.${path}`),
+    ...(projection?.confidentialPaths.length ? { displayInput: { ...invocation.data, input: projection.input } } : {}),
   };
 }
 
@@ -767,7 +793,8 @@ export async function prepareApprovalRequest(params: Readonly<{
   if (computerApprovalDisplay && params.actionId === 'computer.target.select') {
     computerApprovalDisplay = { machineDisplayName: computerApprovalDisplay.machineDisplayName, requiresTargetSelection: true };
   }
-  const contributed = params.actionId === 'action.invoke' ? readContributedActionReview(params.deps, params.input) : null;
+  const contributed = params.actionId === 'action.invoke'
+    ? readContributedActionReview(params.deps, params.input, params.forCarriedReview) : null;
   const carriedContributedInput = params.carriedContributedSecretInputPaths === undefined ? undefined
     : projectTargetActionApprovalInput(params.input, [...params.carriedContributedSecretInputPaths, ...(contributed?.secretInputPaths ?? [])]);
   if (carriedContributedInput === null) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
@@ -946,7 +973,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     actionId: params.actionId,
     ...(contributed ? { contributedAction: contributed.presentation } : {}),
     ...hostReviewed,
-    actionArgs: observedInput,
+    actionArgs: carriedContributedInput ? observedInput : contributed?.displayInput ?? observedInput,
     summary: buildApprovalPreviewSummary(spec, summaryInput, { ...(widgetPresentation ? { widgetPresentation } : {}),
       ...(teamMemberPresentation ? { teamMemberPresentation } : {}), ...(teamMemberSeat ? { teamMemberSeat } : {}),
       ...(scmRepository ? { scmRepository } : {}), ...(crewUpdate ? { crewUpdate } : {}),
@@ -1095,7 +1122,8 @@ export async function prepareApprovalRequest(params: Readonly<{
     // This private preview is distinct from shared observations. A declared
     // review schema validates its safe projection, including live-only inputs
     // whose raw operands stay with the originating waiter.
-    actionArgs: workflowStartReviewInput ?? (carriedContributedInput ? observedInput : projectApprovalReviewInput(spec, params.input)),
+    actionArgs: workflowStartReviewInput ?? (carriedContributedInput ? observedInput
+      : contributed?.displayInput ?? projectApprovalReviewInput(spec, params.input)),
     summary: restoresProjectVariableInheritance ? `${summary}\n\n${PROJECT_SETUP_VARIABLE_INHERITANCE_NOTICE_V1}` : summary,
     ...(accountSignIn ? { accountSignIn } : {}),
     ...(teamCredentialDefaults ? { teamCredentialDefaults } : {}),

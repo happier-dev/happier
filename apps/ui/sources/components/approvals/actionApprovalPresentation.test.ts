@@ -264,7 +264,7 @@ describe('the shared Action approval presentation owner', () => {
 
         expect(presentActionApproval({ actionId: 'action.invoke', actionArgs, preview, kind: 'confirmation' })).toEqual({
             title: 'Clear capture?',
-            summary: 'Removes recorded requests, traces and logs for this checkout.',
+            summary: t('approvals.fromPluginText', { text: 'Removes recorded requests, traces and logs for this checkout.' }),
             confirmLabel: 'Clear capture',
             destructive: true,
         });

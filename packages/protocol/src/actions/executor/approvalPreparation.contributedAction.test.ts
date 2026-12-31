@@ -108,8 +108,53 @@ describe('approval preparation for a pressed contributed Action', () => {
     };
     expect(await review({ itemId: 'LIN-482', transitionId: 'done' })).toMatchObject({ destructive: true,
       confirmation: { title: 'Close this task?', body: 'People who follow it are told.' }, fields: [{ path: 'itemId', title: 'Task to close' }] });
-    // An author who names no operand leaves none in the question: the form's field names don't come back.
     expect(await review({ itemId: 'LIN-482', transitionId: 'done', silent: true })).toMatchObject({ confirmation: { title: 'Close this task quietly?' }, fields: [] });
+  });
+
+  it('keeps hidden operands from choosing a confirmation variant or its count', async () => {
+    const declared = { ...definition, secretInputPaths: ['silent'], confirmation: {
+      title: 'Close this task?', variant: { when: { op: 'truthy' as const, path: 'silent' }, title: 'Close this task quietly?' },
+      numberedTitle: { path: 'silent', text: { key: 'number', fallback: 'Close {number} tasks?' } },
+    } };
+    const input = { action: { pluginId: 'happier.triage', localId: 'work-items/transition-v1' }, input: { silent: 7 } };
+    const prepared = await prepareApprovalRequest({ actionId: 'action.invoke', input, actionArgs: input,
+      context: { surface: 'ui' }, deps: { listContributedActionDefinitions: () => [declared] } });
+    expect(readContributedActionReviewV1(prepared && 'preview' in prepared ? prepared.preview : null)?.confirmation?.title)
+      .toBe('Close this task?');
+  });
+
+  it.each([true, false])('keeps secret hints and nested confidential fields out of the visible review (authored rows: %s)', async (authored) => {
+    const declared = ActionDefinitionSummaryV1Schema.parse({
+      ...definition, secretInputPaths: ['credentials'], inputHints: { fields: [
+        { path: 'itemId', title: 'Task', widget: 'text' },
+        { path: 'credentials.token', title: 'Access token', widget: 'text' },
+        { path: 'privateCount', title: 'Private count', widget: 'secret' },
+      ] }, confirmation: {
+        title: 'Close this task?',
+        variant: { when: { op: 'truthy', path: 'privateCount' }, title: 'Secret variant' },
+        numberedTitle: { path: 'privateCount', text: { key: 'number', fallback: 'Close {number} tasks?' } },
+        ...(authored ? { inputFields: [
+          { path: 'itemId', title: 'Task' }, { path: 'credentials.token', title: 'Access token' },
+          { path: 'privateCount', title: 'Private count' },
+        ] } : {}),
+      },
+    });
+    const input = {
+      action: { pluginId: 'happier.triage', localId: 'work-items/transition-v1' },
+      input: { itemId: 'LIN-482', credentials: { token: 'private-token' }, privateCount: 87 },
+    };
+    const prepared = await prepareApprovalRequest({ actionId: 'action.invoke', input, actionArgs: input,
+      context: { surface: 'ui' }, deps: { listContributedActionDefinitions: () => [declared] } });
+    if (!prepared || !('preview' in prepared)) throw new Error('Expected the contributed approval preview');
+    const review = readContributedActionReviewV1(prepared.preview);
+    const { rows } = describeApprovalActionFields({ actionId: 'action.invoke', actionArgs: prepared.actionArgs, preview: prepared.preview });
+    expect({
+      title: review?.confirmation?.title,
+      fields: review?.fields.map(field => field.path),
+      rows: rows.flatMap(row => row.kind === 'value' && !row.technical ? [[row.title, row.value]] : []),
+    }).toEqual({ title: 'Close this task?', fields: ['itemId'], rows: [['Task', 'LIN-482']] });
+    expect(prepared.preview.summary).not.toMatch(/87|private-token|Secret variant/);
+    expect(JSON.stringify(rows)).not.toMatch(/87|private-token/);
   });
 
   it('marks a catalog-declared irreversible contribution destructive, as the Action presentation resolver does', async () => {
@@ -151,6 +196,9 @@ describe('approval preparation for a pressed contributed Action', () => {
     const { rows } = describeApprovalActionFields({ actionId: 'action.invoke', actionArgs: input, preview });
     expect(rows.flatMap(row => row.kind === 'value' && !row.technical ? [[row.title, row.value]] : []))
       .toEqual([['SQL', 'update customers set country = $1 where id = 5']]);
+    const technical = rows.find(row => row.kind === 'value' && row.technical && row.path === 'input');
+    expect(technical?.kind === 'value' && JSON.parse(technical.value)).toMatchObject({ mode: 'write', executionMode: 'transaction' });
+    expect(JSON.stringify(rows)).not.toContain('private country');
   });
 
   it('reads undeclared input by its own keys and identifies the Home when the contribution is unavailable', () => {
