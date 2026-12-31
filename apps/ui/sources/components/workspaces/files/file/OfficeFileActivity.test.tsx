@@ -9,6 +9,9 @@ import { OFFICE_ACTION_REFS } from '@happier-dev/plugins-document-previews/actio
 
 import { createSessionFilesViewFixture, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { standardCleanup } from '@/dev/testkit';
+import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 
@@ -183,6 +186,39 @@ it('says what failed, and nothing after her own Stop', async () => {
         await vi.waitFor(() => expect(screen.findByTestId('office-file-answer')).not.toBeNull());
         expect(screen.getTextContent()).not.toContain('This workbook has macros');
     } finally { await screen.unmount(); }
+});
+
+it('says at the file why the change she approved was not made, until she puts it away', async () => {
+    const open = TargetActionApprovalRequestV1Schema.parse({
+        v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 5, updatedAtMs: 5,
+        createdBy: { surface: 'session_agent', sessionId: fixture.session.id }, requestedSurface: 'agent',
+        qualifiedActionId: formatQualifiedPluginActionId(OFFICE_ACTION_REFS.edit), input: {}, summary: 'Change the price',
+        sourceCustody: { kind: 'development', registeredRootId: 'office' },
+        policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+    });
+    const show = (request: typeof open, version: number) => act(async () => {
+        fixture.storage.getState().applyArtifacts([{ id: 'change-price', title: 'Change the price', draft: false,
+            header: buildTargetActionApprovalArtifactHeaderV1(request), body: JSON.stringify(request), sessions: [fixture.session.id],
+            sourceServerId: fixture.scope.serverId, headerVersion: version, bodyVersion: version, seq: version, createdAt: 5, updatedAt: 5 + version,
+            isDecrypted: true } as DecryptedArtifact]);
+    });
+    const reason = 'The file has changed since it was read, so it stays as it is.';
+    const refused = TargetActionApprovalRequestV1Schema.parse({ ...open, status: 'failed', updatedAtMs: 8, decision: { kind: 'approve', decidedAtMs: 7 },
+        execution: { executedAtMs: 8, ok: false, errorCode: 'office_file_changed', error: reason } });
+    const screen = await fixture.render(phone(path));
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).not.toBeNull());
+        await show(open, 1);
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).toBeNull());
+        await show(refused, 2);
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-refused')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(reason);
+        await screen.pressByTestIdAsync('office-file-refused-close');
+        expect(screen.findByTestId('office-file-refused')).toBeNull();
+    } finally { await screen.unmount(); }
+    // Opened again later, an old failure isn't news.
+    const later = await fixture.render(phone(path));
+    try { expect(later.findByTestId('office-file-refused')).toBeNull(); } finally { await later.unmount(); }
 });
 
 it('leaves the place to the change itself, also after she undid it', async () => {

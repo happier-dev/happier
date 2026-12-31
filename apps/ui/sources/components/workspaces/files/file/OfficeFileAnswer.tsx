@@ -11,9 +11,12 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import { describeSessionLastTurnFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
+import { readFailedApprovalReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
+import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
 import { PendingPromptDot } from '@/components/tools/shell/permissions/PendingPromptPointer';
 import { isComposerTrayQuestion } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -24,7 +27,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { storage, useStorage } from '@/sync/domains/state/storage';
 import { hasSessionAgentInputAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
-import { useOpenApprovalArtifactsForSession, useSessionOpenApproval } from '@/sync/store/hooks';
+import { useComposerApprovalArtifactsForSession, useSessionOpenApproval } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { buildPermissionToolCallRoute } from '@/utils/sessions/permissions/buildPermissionToolCallRoute';
 import { resolvePermissionToolCallLocations } from '@/utils/sessions/permissions/resolvePermissionToolCallLocations';
@@ -54,6 +57,7 @@ type AnswerFacts = Readonly<{
  * one plain line at the file, so a phone reader needn't look for the reason in the chat. It is kept with the
  * page, never stored: the next turn, a changed file or the person puts it away, and a file opened later starts without it.
  * While the Agent waits for her, the same line says that instead, unless the composer under the file holds the question.
+ * When what she approved here could not be done, the line says why; the chat keeps its own card.
  */
 export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path, activeTurnId, docked, enabled, edition }: Readonly<{
     sessionId: string;
@@ -68,6 +72,7 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
     edition?: OpenedOfficeEdition;
 }>): Readonly<{ line: React.ReactElement | null; waiting: boolean }> {
     const router = useRouter();
+    const { theme } = useUnistyles();
     const sha256 = React.useSyncExternalStore(edition?.watchOpenedEdition ?? watchNothing,
         () => edition?.readOpenedEdition?.()?.sha256 ?? null, () => null);
     const [turn, follow] = React.useState<FollowedTurn | null>(null);
@@ -111,11 +116,15 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
         { tag: 'files.officeAnswer', hydrate: 'unsettled', resultTurnId: demanded });
     // An approval lies beside the Session; the composer lists the same ones.
     const openApproval = useSessionOpenApproval(serverId, turnId ? sessionId : '');
-    const composerApprovals = useOpenApprovalArtifactsForSession(address, openApproval !== null);
+    const composerApprovals = useComposerApprovalArtifactsForSession(enabled ? address : null, COMPOSER_SETTLED_APPROVAL_PRESENTATIONS);
+    const openRequestId = composerApprovals.find(({ approval }) => approval.status === 'open')?.artifact.id ?? null;
+    const [asked, followRequest] = React.useState<Readonly<{ id: string; path: string }> | null>(null);
+    React.useEffect(() => { if (openRequestId) followRequest({ id: openRequestId, path }); }, [openRequestId, path]);
+    const failed = !openRequestId && asked?.path === path ? composerApprovals.find(({ artifact, approval }) =>
+        artifact.id === asked.id && (approval.status === 'failed' || approval.status === 'outcome_unknown'))?.approval : undefined;
 
-    if (!facts) return NOTHING;
-    if (facts.asks || openApproval) {
-        const shownBelow = docked && facts.composerShowsAsk && (!openApproval || composerApprovals.length > 0);
+    if (facts && (facts.asks || openApproval)) {
+        const shownBelow = docked && facts.composerShowsAsk && (!openApproval || openRequestId !== null);
         if (shownBelow || !facts.canAnswer) return NOTHING;
         const question = facts.question;
         return { waiting: true, line: <OfficeFileLine testID="office-file-waiting" mark={<PendingPromptDot />} waiting
@@ -127,7 +136,13 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
                 router.pushRetainingCurrent(buildPermissionToolCallRoute({ sessionId, serverId, location }) as Href);
             }} /> };
     }
-    if (!facts.words) return NOTHING;
+    if (failed) {
+        const reason = readFailedApprovalReason('kind' in failed ? { family: 'target_action', request: failed } : { family: 'built_in', request: failed });
+        return { waiting: false, line: <OfficeFileLine testID="office-file-refused" mark={<Icon name="warning-circle" size={16} color={theme.colors.state.warning.textForeground} />}
+            words={reason ?? t('approvals.failureNoReason')} onClose={() => followRequest(null)}
+            onOpen={() => router.pushRetainingCurrent(buildScopedSessionRouteHref({ sessionId, serverId }))} /> };
+    }
+    if (!facts?.words) return NOTHING;
     const seq = facts.seq;
     return { waiting: false, line: <OfficeFileLine testID="office-file-answer" mark={<AgentMarkGlyph agentId={facts.agentId} size={16} />}
         words={facts.words} onClose={() => follow(null)} onOpen={() => router.pushRetainingCurrent(buildScopedSessionRouteHref({
