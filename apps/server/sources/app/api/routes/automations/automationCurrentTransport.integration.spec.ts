@@ -143,9 +143,11 @@ describe("Automation current transport and retained 0.2 data", () => {
             const claim = await post("/v3/automations/runs/claim", { machineId, scope: "workflow", leaseDurationMs: 30_000 });
             expect(claim.statusCode, claim.body).toBe(200);
             const { run, accountCurrentness } = AutomationV3WorkerClaimResponseSchema.parse(claim.json());
-            if (!run) throw new Error("No scheduled occurrence was claimed");
+            if (!run || run.automationId === null || !accountCurrentness || !run.executionInputEnvelope) {
+                throw new Error("No scheduled Automation occurrence was claimed");
+            }
             expect(accountCurrentness.mode).toBe(encryptionMode);
-            expect(JSON.parse(run.executionInputEnvelope!)).toEqual(definition);
+            expect(JSON.parse(run.executionInputEnvelope)).toEqual(definition);
             expect([scheduled, unrelated]).toContain(run.id);
             const request = {
                 operation: "usage.spending", publisherMachineId: machineId, runId: run.id, parentAttempt: run.attempt,
