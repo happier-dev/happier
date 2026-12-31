@@ -173,7 +173,7 @@ export function createMemorySessionLocalityReader(params: Readonly<{
       const current = readCurrentMemorySessionLocality(input);
       if (current !== null) return remember(current);
       if (accountEncryptionMode === 'e2ee' && readSessionAccessProjectionRoleV1(session) === 'owner' && params.readRetainedLocality) {
-        return params.readRetainedLocality(session, accountEncryptionMode, signal);
+        return params.readRetainedLocality(session, accountEncryptionMode, signal).then(local => local === null ? null : remember(local));
       }
       return remember(false);
     },
