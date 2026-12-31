@@ -819,6 +819,7 @@ export const zhHans = {
     workflow_run_resume: "恢复工作流运行",
     workflow_run_edit: "编辑工作流运行",
     workflow_run_update: "更改本次运行的步骤",
+    workflow_run_handover: "移交工作流结果",
     workflow_run_cancel: "取消工作流运行",
     workflow_run_locator_repair_search: "查找测试的修复方法",
     workflow_run_locator_repair_accept: "接受测试的修复方法",

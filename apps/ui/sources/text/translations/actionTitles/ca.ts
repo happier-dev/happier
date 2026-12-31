@@ -819,6 +819,7 @@ export const ca = {
     workflow_run_resume: "Reprèn una execució del flux de treball",
     workflow_run_edit: "Edita una execució del flux de treball",
     workflow_run_update: "Canvia els passos d’aquesta execució",
+    workflow_run_handover: "Transfereix el resultat d’un flux de treball",
     workflow_run_cancel: "Cancel·la una execució del flux de treball",
     workflow_run_locator_repair_search: "Busca una reparació per a una prova",
     workflow_run_locator_repair_accept: "Accepta una reparació per a una prova",

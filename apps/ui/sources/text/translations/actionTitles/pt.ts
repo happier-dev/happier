@@ -819,6 +819,7 @@ export const pt = {
     workflow_run_resume: "Retomar execução do fluxo de trabalho",
     workflow_run_edit: "Editar a execução do fluxo de trabalho",
     workflow_run_update: "Alterar as etapas desta execução",
+    workflow_run_handover: "Transferir o resultado de um fluxo de trabalho",
     workflow_run_cancel: "Cancelar execução do fluxo de trabalho",
     workflow_run_locator_repair_search: "Procurar um reparo para um teste",
     workflow_run_locator_repair_accept: "Aceitar um reparo para um teste",

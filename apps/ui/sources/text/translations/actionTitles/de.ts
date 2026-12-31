@@ -819,6 +819,7 @@ export const de = {
     workflow_run_resume: "Workflow-Durchlauf fortsetzen",
     workflow_run_edit: "Workflow-Durchlauf bearbeiten",
     workflow_run_update: "Schritte in diesem Durchlauf ändern",
+    workflow_run_handover: "Workflow-Ergebnis übergeben",
     workflow_run_cancel: "Workflow-Durchlauf abbrechen",
     workflow_run_locator_repair_search: "Reparatur für einen Test suchen",
     workflow_run_locator_repair_accept: "Reparatur für einen Test annehmen",

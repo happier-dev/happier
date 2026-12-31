@@ -819,6 +819,7 @@ export const it = {
     workflow_run_resume: "Riprendi l'esecuzione del flusso di lavoro",
     workflow_run_edit: "Modifica l’esecuzione del flusso di lavoro",
     workflow_run_update: "Modifica i passaggi di questa esecuzione",
+    workflow_run_handover: "Trasferisci il risultato di un flusso di lavoro",
     workflow_run_cancel: "Annulla l'esecuzione del flusso di lavoro",
     workflow_run_locator_repair_search: "Cerca una riparazione per un test",
     workflow_run_locator_repair_accept: "Accetta una riparazione per un test",
