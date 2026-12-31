@@ -2091,6 +2091,27 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await expect(admitWorkflowRun(peerReplay)).resolves.toMatchObject({
             kind: "created", run: { ownerAccountId: another.owner.id, visibleTeamId: another.team.id },
         });
+        await db.artifactGrant.updateMany({
+            where: { artifactId: f.artifact.id, teamId: another.team.id },
+            data: { accessLevel: "view" },
+        });
+        const readOnlyReplay = start({}, another);
+        await expect(inTx(tx => readWorkflowRunRecipientCensusInTx(tx, {
+            actorAccountId: readOnlyReplay.accountId, runId: readOnlyReplay.runId,
+            sourceArtifactId: readOnlyReplay.sourceArtifactId, executionAdmission: readOnlyReplay.executionAdmission,
+        }))).resolves.toMatchObject({ access: "owner", ownerAccountId: another.owner.id, visibleTeamId: another.team.id });
+        await expect(admitWorkflowRun(readOnlyReplay)).resolves.toMatchObject({
+            kind: "created", run: { ownerAccountId: another.owner.id, visibleTeamId: another.team.id },
+        });
+        // The Run this member just started is their own; they may start it again from a step too.
+        const ownAttemptId = crypto.randomUUID();
+        await db.workflowRunInvocation.create({ data: {
+            id: ownAttemptId, runId: readOnlyReplay.runId, sequence: 1n, memberOrdinal: 0n, lifecycle: "failed", contentEnvelope: "test-cut",
+        } });
+        await expect(admitWorkflowRun(start({ seededFromRunId: readOnlyReplay.runId, sourceAttemptId: ownAttemptId }, another)))
+            .resolves.toMatchObject({ kind: "created", run: { ownerAccountId: another.owner.id, visibleTeamId: another.team.id } });
+        await expect(admitWorkflowRun(start({ kind: "test_step" }, another)))
+            .rejects.toMatchObject({ code: "run_access_denied" });
         await db.team.update({ where: { id: another.team.id }, data: {
             authenticationPolicy: { v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "email_password" }] },
         } });
@@ -2148,19 +2169,22 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const viewGrant = await db.artifactGrant.create({ data: { principalKind: "account", artifactId: f.artifact.id, accountId: f.owner.id,
             accessLevel: "view", createdByAccountId: another.owner.id } });
         await expect(getWorkflowRun({ accountId: f.owner.id, runId: f.runId })).resolves.toMatchObject({ run: { id: f.runId } });
-        await expect(admitWorkflowRun(start())).rejects.toMatchObject({ code: "run_access_denied" });
+        // Can use is enough to start this Workflow, so it is enough to start the person's own Run again from a step.
+        await expect(admitWorkflowRun(start())).resolves.toMatchObject({ kind: "created", run: { visibleTeamId: null } });
         const savedReplay = start({ targetRevision: { headerVersion, bodyVersion } });
         await expect(inTx(tx => readWorkflowRunRecipientCensusInTx(tx, {
             actorAccountId: savedReplay.accountId, runId: savedReplay.runId, sourceArtifactId: savedReplay.sourceArtifactId,
             executionAdmission: savedReplay.executionAdmission,
-        }))).rejects.toMatchObject({ code: "run_access_denied" });
-        await expect(admitWorkflowRun(savedReplay)).rejects.toMatchObject({ code: "run_access_denied" });
+        }))).resolves.toMatchObject({ access: "owner", ownerAccountId: f.owner.id });
+        await expect(admitWorkflowRun(savedReplay)).resolves.toMatchObject({ kind: "created", run: { visibleTeamId: null } });
 
         await db.artifactGrant.update({ where: { id: viewGrant.id }, data: { accessLevel: "edit" } });
         await expect(admitWorkflowRun(start({ targetRevision: { headerVersion, bodyVersion: bodyVersion - 1 } })))
             .rejects.toMatchObject({ code: "currentness_conflict" });
         await expect(admitWorkflowRun(start({ targetRevision: { headerVersion, bodyVersion } })))
             .resolves.toMatchObject({ kind: "created", run: { visibleTeamId: null } });
+        await db.artifactGrant.delete({ where: { id: viewGrant.id } });
+        await expect(admitWorkflowRun(start())).rejects.toMatchObject({ code: "run_not_found" });
     });
 
     it("a key holder prepares a late joiner, skips changed recipient bindings and loses access on live revocation", async () => {

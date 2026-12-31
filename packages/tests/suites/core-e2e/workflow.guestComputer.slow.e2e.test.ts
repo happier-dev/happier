@@ -85,6 +85,7 @@ const document = (text: string) => ({ text, references: [], attachments: [] });
 
 let fixture: ProjectDaemonFixture;
 let testDir: string;
+let encryptedOutsider: Person;
 let people: Record<Mode, Readonly<{ owner: Person; guest: Person; stranger: Person }>>;
 const restore: (() => void)[] = [];
 
@@ -155,6 +156,7 @@ beforeAll(async () => {
     serverEnv: { ...FEATURES, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
   const encrypted = { owner: await fixture.createAccount('encrypted-owner'), guest: await fixture.createAccount('encrypted-guest'),
     stranger: await fixture.createAccount('encrypted-stranger') };
+  encryptedOutsider = await fixture.createAccount('encrypted-replay-outsider');
   await fixture.claimHomeOwner(encrypted.owner);
   // The Home owner's recommendation decides whether the next new Accounts are encrypted.
   const home = HomeGovernanceProjectionV1Schema.parse(await accept(encrypted.owner, 'home.governance.get', {}));
@@ -423,6 +425,117 @@ it.each(['restricted', 'full'] as const)('finishes a pressed encrypted guest Wor
     expect(await owner.executeAsPerson('workflow.run.get', { runId: cliWorkflowRunId })).toMatchObject({ ok: false });
   }
 });
+
+it('replays step two of an encrypted Team Run as a reader on a shared computer', async () => {
+  const { owner, guest, stranger: readerWithoutComputer } = people.encrypted;
+  const outsider = encryptedOutsider;
+  const marker = `team-replay-${randomUUID()}`;
+  const standIn = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, marker),
+    captureEnvironmentKeys: ['ANTHROPIC_API_KEY'], logFullStdin: true, scenario: 'echo-user-text' });
+  const pairingOwner = { ...owner, uiCredentials: buildTestAccountCliAuthCredentials({ auth: owner.auth, mode: 'legacy' }) };
+  const machine = await fixture.enrollDaemon(pairingOwner, { env: { ...FEATURES, HAPPIER_CLAUDE_PATH: standIn.executablePath } });
+  const { machineId } = machine.target;
+  const onMachine = { executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
+
+  const { id: teamId } = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', {
+    v: 1, name: marker, initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID(),
+  }));
+  for (const person of [guest, readerWithoutComputer]) {
+    await accept(owner, 'teams.members.add', {
+      v: 1, teamId, accountId: accountIdOf(person), role: 'member', historyAccess: 'all_existing',
+    });
+  }
+  await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: accountIdOf(guest) },
+  });
+  expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+  const ownerSignIn = await connectAccount(owner);
+  const guestSignIn = await connectAccount(guest);
+  for (const [person, signIn] of [[owner, ownerSignIn], [guest, guestSignIn]] as const) {
+    await accept(person, 'connectedServices.accounts.default.set', {
+      account: signIn.ref, agentId: 'claude', makeDefault: true, machineId,
+    });
+  }
+
+  const saved = WorkflowDefinitionCreateResultV1Schema.parse(await accept(owner, 'workflow.definition.create', {
+    definitionId: randomUUID(), metadata: { title: marker }, definition: {
+      version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [
+        { kind: 'code', id: 'proof', code: 'return { proof: "accepted" };', input: [] },
+        { kind: 'step', id: 'reply', document: document(marker), input: [],
+          execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } },
+      ],
+    },
+  }));
+  const { definitionId, revision } = saved;
+  expect(await owner.executeReviewed('artifact.access.grants.set', {
+    artifactId: definitionId, principal: { kind: 'team', teamId }, accessLevel: 'view',
+  })).toMatchObject({ ok: true });
+
+  const finish = async (execute: Execute, runId: string, person: Person) => {
+    const result = await execute('workflow.run.wait', { runId, timeoutSeconds: 180, conditions: ['terminal', 'attention'] });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { observation: 'terminal', run: {
+      id: runId, state: 'succeeded', ownerAccountId: accountIdOf(person),
+    } } });
+  };
+  const sourceRunId = randomUUID();
+  await owner.withPersonActionClient(async execute => {
+    const started = await execute('workflow.run.start', { runId: sourceRunId, executionTarget: { kind: 'session' },
+      source: { kind: 'saved', definitionId, revision, visibleTeamId: teamId } }, onMachine);
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { run: { id: sourceRunId } } });
+    await finish(execute, sourceRunId, owner);
+  });
+
+  const { definition, occurrence } = await guest.withPersonActionClient(async execute => {
+    const opened = await execute('workflow.run.get', { runId: sourceRunId });
+    if (!opened.ok) throw new Error(`The Team reader cannot open the source Run: ${JSON.stringify(opened)}`);
+    const source = WorkflowRunGetResultV1Schema.parse(opened.result);
+    expect(source).toMatchObject({ run: { ownerAccountId: accountIdOf(owner), visibleTeamId: teamId },
+      callerAccess: { canEdit: false }, authoredDefinition: { blocks: [{ id: 'proof' }, { id: 'reply', document: { text: marker } }] } });
+    const readHistory = await execute('workflow.run.invocations.list', { runId: sourceRunId, includeContent: true });
+    if (!readHistory.ok) throw new Error(`The Team reader cannot open the source history: ${JSON.stringify(readHistory)}`);
+    const history = WorkflowInvocationListResultV1Schema.parse(readHistory.result);
+    const reply = history.invocationDetails?.find(row => row.progress.invocationPath.blockId === 'reply');
+    if (!reply) throw new Error('The source reply never ran');
+    expect(JSON.stringify(reply.progress.result)).toMatch(/FAKE_CLAUDE_ECHO_[\da-f]{16}/u);
+
+    return { definition: source.authoredDefinition, occurrence: reply };
+  });
+
+  const replay = (runId: string) => ({ runId, executionTarget: { kind: 'session' }, source: {
+    kind: 'inline', definition, sourceArtifactId: definitionId, replay: {
+      runId: sourceRunId, intent: 'from_occurrence', fromOccurrencePath: occurrence.progress.invocationPath,
+      sourceAttemptId: occurrence.index.id, targetRevision: revision,
+    },
+  } });
+  const hidden = await outsider.executeAsPerson('workflow.run.get', { runId: sourceRunId });
+  expect(hidden).toMatchObject({ ok: false, errorCode: 'run_not_found' });
+  expect(await readerWithoutComputer.executeAsPerson('workflow.run.get', { runId: sourceRunId })).toMatchObject({ ok: true });
+  for (const refused of [outsider, readerWithoutComputer]) {
+    const deniedRunId = randomUUID();
+    const denied = await refused.executeAsPerson('workflow.run.start', replay(deniedRunId), onMachine);
+    expect(denied, JSON.stringify(denied)).toMatchObject({ ok: false });
+    expect(await refused.executeAsPerson('workflow.run.get', { runId: deniedRunId }))
+      .toMatchObject({ ok: false, errorCode: 'run_not_found' });
+  }
+
+  await guest.withPersonActionClient(async execute => {
+    // The test answers the App's confirmation at the native modal boundary;
+    // the App's actual approval request and replay still carry the selected occurrence.
+    const replayRunId = randomUUID();
+    const restarted = await execute('workflow.run.start', replay(replayRunId), onMachine);
+    expect(restarted, JSON.stringify(restarted)).toMatchObject({ ok: true, result: { run: { id: replayRunId } } });
+    await finish(execute, replayRunId, guest);
+    const reopened = await execute('workflow.run.get', { runId: replayRunId });
+    expect(reopened).toMatchObject({ ok: true, result: { replay: { sourceRunId, reused: [{ scope: [], blockId: 'proof' }] } } });
+  });
+
+  const events = await readFakeClaudeLogEvents(standIn.logPath);
+  const launches = events.filter(event => event.type === 'sdk_stdin' && String(event.userText).includes(marker))
+    .map(prompt => events.find(event => event.type === 'invocation' && event.invocationId === prompt.invocationId));
+  expect(launches.map(launch => launch?.environmentAttestation?.ANTHROPIC_API_KEY?.sha256))
+    .toEqual([sha256(ownerSignIn.key), sha256(guestSignIn.key)]);
+}, 600_000);
 
 it('finishes a three-Account Workflow with its accepted Preset after the author withdraws access', async () => {
   const { owner: author, guest, stranger: computerOwner } = people.encrypted;

@@ -1055,7 +1055,7 @@ async function admitWorkflowExecutionDestinationInTx(tx: Tx, input: Readonly<{
         : await resolveArtifactAccessInTx(tx, { actorAccountId: input.actorAccountId, artifactId: input.sourceArtifactId,
             authentication: input.artifactAuthentication });
     if (!access) throw new WorkflowRunAccessError("run_not_found");
-    if (access.level === "view") throw new WorkflowRunAccessError("run_access_denied");
+    if (access.level === "view" && input.executionAdmission.kind !== "replay") throw new WorkflowRunAccessError("run_access_denied");
     const revision = input.executionAdmission.kind === "replay" ? input.executionAdmission.targetRevision : undefined;
     if (revision) {
         const current = await tx.artifact.findFirst({ where: { id: input.sourceArtifactId,
