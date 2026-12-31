@@ -64,6 +64,14 @@ describe('Action failure presentation', () => {
         }
     });
 
+    it('says that the connected account changed while a Run was starting', () => {
+        const code = 'execution_run_connected_service_generation_refresh_required';
+        for (const error of [code, 'Connected-service credentials changed.']) {
+            expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error }, 'Fallback'))
+                .toBe('The connected account changed while this was starting, so nothing was started. Start it again.');
+        }
+    });
+
     it('tells the person to choose when several of their Tasks are about the issue', () => {
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'task_choices', error: 'task_choices' }, 'Fallback'))
             .toBe('Nothing was started: several of your Tasks are about this. Open the one you want done and start it there.');

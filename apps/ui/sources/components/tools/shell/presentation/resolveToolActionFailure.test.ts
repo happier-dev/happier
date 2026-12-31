@@ -108,8 +108,8 @@ describe('resolveToolActionFailure', () => {
         expect(resolveToolStatusIndicatorKind(tool)).toBe('error');
     });
 
-    it('shows the existing reason in the row when an OpenCode handoff target cannot answer', () => {
-        const code = 'execution_run_target_unavailable';
+    it.each(['execution_run_target_unavailable', 'execution_run_connected_service_generation_refresh_required'] as const)(
+        'shows the existing reason in the row when an OpenCode handoff cannot start (%s)', code => {
         const outcome = { ok: false, errorCode: code, error: 'Internal runtime detail' };
         const tool: ToolCall = {
             ...actionCall(SUBAGENTS_DELEGATE_START_ACTION_ID_V1, {}),
@@ -117,7 +117,7 @@ describe('resolveToolActionFailure', () => {
             result: { error: { type: 'tool.execution', message: JSON.stringify(outcome) }, metadata: {} },
         };
         expect(resolveToolActionFailure(tool)).toMatchObject({ outcome: 'failed', code,
-            summary: t('session.startFailure.cause.execution_run_target_unavailable') });
+            summary: t(`session.startFailure.cause.${code}`) });
         expect(resolveToolErrorSummary(tool)).toBe(t('toolView.actionOutcome.failed'));
     });
 

@@ -1793,7 +1793,8 @@ describe('composed finite Run model recovery', () => {
         enqueue('second-waiting', 'Second waiting question');
         const turns = () => processes.flatMap(({ rpcRequests }) =>
           rpcRequests.filter(({ method }) => method === 'turn/start').map(({ params }) => params));
-        const overtaken = { ok: false, errorCode: EXECUTION_RUN_ACCOUNTS_CHANGED };
+        const overtaken = { ok: false, errorCode: EXECUTION_RUN_ACCOUNTS_CHANGED,
+          errorMessage: expect.stringMatching(/account changed.*nothing was started.*start it again/i) };
         const waitingIds = ['first-waiting', 'second-waiting'];
         if (race === 'remove') {
           await vi.waitFor(() => {

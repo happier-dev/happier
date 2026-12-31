@@ -10245,6 +10245,7 @@ export const zhHans: TranslationStructure = {
         setup_manage_required: "设置这台机器需要管理权限。请向其所有者申请，然后重试。",
         execution_run_contribution_snapshot_unavailable: "此会话无法启动后台工作。请重试。如果仍然失败，请停止会话，然后发送一条消息重新启动它。",
         execution_run_target_unavailable: "为此运行选择的机器不可用。请确认它在线，然后重试。",
+        execution_run_connected_service_generation_refresh_required: "启动过程中已连接账户发生了变化，因此未启动任何内容。请重新启动。",
         invalid_output: "无法将代理的回答读取为结果。请重试，或选择其他模型。",
         controller_workspace_agent_unavailable: "此代理暂时无法从其控制器在工作区中工作。请在消息下方选择“在工作区中”，然后重新发送。",
         execution_run_protocol_unsupported: "为此运行选择的机器需要更新版本的 Happier。请更新机器上的 Happier，然后重试。",

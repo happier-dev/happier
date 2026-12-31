@@ -1252,7 +1252,9 @@ export function createExecutionRunConnectedServicesBridge(
                         logger.warn('[DAEMON RUN] Execution-run connected services currentness refused', {
                             runId: input.runId, agentId, errorCode: currentnessCode.data,
                         });
-                        return { ok: false, errorCode: currentnessCode.data, errorMessage: currentnessCode.data };
+                        return { ok: false, errorCode: currentnessCode.data, errorMessage: currentnessCode.data === EXECUTION_RUN_ACCOUNTS_CHANGED
+                            ? 'The connected account changed while this was starting, so nothing was started. Start it again.'
+                            : currentnessCode.data };
                     }
                     if (error instanceof ConnectedServiceSpawnModelUnavailableError) {
                         return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.modelUnavailable,

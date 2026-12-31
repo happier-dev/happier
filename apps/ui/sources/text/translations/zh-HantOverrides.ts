@@ -9001,6 +9001,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               setup_manage_required: "設定這台機器需要管理權限。請向其擁有者申請，然後重試。",
               execution_run_contribution_snapshot_unavailable: "此工作階段無法啟動背景工作。請重試。如果仍然失敗，請停止工作階段，然後傳送一則訊息重新啟動它。",
               execution_run_target_unavailable: "為此執行選擇的機器無法使用。請確認它在線上，然後重試。",
+              execution_run_connected_service_generation_refresh_required: "啟動過程中已連結帳戶發生變更，因此未啟動任何內容。請重新啟動。",
               invalid_output: "無法將代理的回答讀取為結果。請重試，或選擇其他模型。",
               controller_workspace_agent_unavailable: "此代理暫時無法從其控制器在工作區中工作。請在訊息下方選擇「在工作區中」，然後重新傳送。",
               execution_run_protocol_unsupported: "為此執行選擇的機器需要較新版本的 Happier。請更新機器上的 Happier，然後重試。",

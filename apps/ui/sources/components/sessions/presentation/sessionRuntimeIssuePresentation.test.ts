@@ -535,6 +535,7 @@ it('names the refused tool of a Run that ended there, and says so without the na
 it.each([
     ['execution_run_target_unavailable', /Machine/], ['execution_run_protocol_unsupported', /Machine/], ['invalid_output', /answer/],
     ['execution_run_contribution_snapshot_unavailable', /stop the session.*send a message/],
+    ['execution_run_connected_service_generation_refresh_required', /connected account changed.*nothing was started.*start it again/i],
     ['execution_run_host_lost', /service stopped or was updated.*output may be partial\.$/i],
     ['provider_inactivity_timeout', /agent stopped responding.*try again/i],
     ['claude_sdk_stream_error', /agent stopped with an error/i],

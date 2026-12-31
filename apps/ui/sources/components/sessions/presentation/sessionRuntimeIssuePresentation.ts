@@ -193,7 +193,8 @@ export function presentProjectRequesterSignInFailure(
 }
 
 export function presentExecutionRunStartupUnavailable(code: unknown): string | null {
-    if (code === 'execution_run_target_unavailable' || code === 'execution_run_contribution_snapshot_unavailable') {
+    if (code === 'execution_run_target_unavailable' || code === 'execution_run_contribution_snapshot_unavailable'
+        || code === 'execution_run_connected_service_generation_refresh_required') {
         return t(`session.startFailure.cause.${code}`);
     }
     return null;
