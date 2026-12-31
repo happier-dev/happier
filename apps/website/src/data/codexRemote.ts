@@ -289,7 +289,7 @@ export const CODEX_COMPARISON_ROWS: ReadonlyArray<CodexComparisonRow> = [
         id: 'agents',
         capability: 'Agents it drives',
         codex: 'Codex',
-        happier: `${NAMED_AGENTS.length} agents + any ACP CLI`,
+        happier: `${NAMED_AGENTS.length} built in, 40+ with the ACP Registry, or any ACP CLI`,
     },
     {
         id: 'hostOs',

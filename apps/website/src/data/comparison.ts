@@ -327,7 +327,7 @@ export const COMPARISON_ROWS: ReadonlyArray<ComparisonRow> = [
         id: 'agents',
         capability: 'Agents supported',
         rc: 'Claude Code',
-        happier: `${NAMED_AGENTS.length} agents + any ACP CLI`,
+        happier: `${NAMED_AGENTS.length} built in, 40+ with the ACP Registry, or any ACP CLI`,
     },
     {
         id: 'auth',

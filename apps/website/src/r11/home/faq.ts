@@ -45,7 +45,7 @@ export const HOME_FAQ: ReadonlyArray<{ id: string; q: string; a: ReadonlyArray<s
         'This works on your own computer, once it has reached your Home before, with the agent’s own sign-in there. A sign-in you connected to Happier, a Project with a saved setup and starts from your phone need the Home, so they wait until it answers.',
     ] },
     { id: 'agents', q: 'Which agents does Happier support?', a: [
-        `${NAMED_AGENTS.length} coding agents ship as built-ins, including Claude Code, Codex, OpenCode, Cursor, Antigravity, Copilot, Qwen, Kimi, Auggie, Kilo, Kiro, Pi and Grok. Beyond those, the Custom ACP backend takes any CLI that speaks the Agent Client Protocol, and once you have defined it, it appears in the agent picker next to the built-ins.`,
+        `${NAMED_AGENTS.length} coding agents ship as built-ins, including Claude Code, Codex, OpenCode, Cursor, Antigravity, Copilot, Qwen, Kimi, Auggie, Kilo, Kiro, Pi and Grok. Dozens more, such as goose, Amp and Cline, come from the public ACP Registry with one press, and the Custom ACP backend takes any other CLI that speaks the Agent Client Protocol, and once you have defined it, it appears in the agent picker next to the built-ins.`,
         'Happier does not bundle the agent CLIs. It detects what is installed on the computer you selected and shows you the rest: each agent’s settings page reports detection status and can run a best-effort installer on that computer if you want it to. Not every agent supports every Happier feature, either; session handoff, for one, depends on the agent runtime, including Claude Code, OpenCode and Codex.',
     ] },
     { id: 'plan', q: 'Does it work with my Claude or Codex subscription?', a: [

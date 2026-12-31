@@ -48,3 +48,62 @@ it('calls in the boat you press, and only its maker hears it', async () => {
     expect(now()).toEqual(['Devin Cloud', 'Devin Cloud']);
     expect(section.querySelector('.lke__a')!.textContent).toContain('Eleven are in.');
 });
+
+/** One of the scenes with everything settled at once, as for somebody who asked for less motion. */
+async function still(name: string, id: string) {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, addListener: () => {} }));
+    vi.stubGlobal('IntersectionObserver', class { observe() {} });
+    vi.resetModules();
+    const { mount } = (await import(`./${name}.js`)) as { mount: (section: Element) => void };
+    render();
+    const section = document.querySelector<HTMLElement>(`#${id}`)!;
+    mount(section);
+    return { section, press: (text: string) => [...section.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent!).includes(text))!.click() };
+}
+
+it('gives an agent from the registry a place in the row, and a command of yours, too', async () => {
+    const { section, press } = await still('hooks', 'any-agent'), place = () => section.querySelector('.hk__new [data-sign]')?.getAttribute('data-sign');
+    expect(section.querySelectorAll('.hk__hook')).toHaveLength(NAMED_AGENTS.length);
+    press('Cline');
+    expect(place()).toBe('cline');
+    expect(section.textContent).toContain('Cline has a place.');
+    press('Your own command');
+    expect(place()).toBe('own');
+});
+
+it('downloads nothing before you add an agent, and says what the registry does not check', async () => {
+    const { section, press } = await still('add', 'add-it'), at = () => section.querySelector<HTMLElement>('.adg')!.dataset.at;
+    press('What you trust');
+    expect(at()).toBe('read');
+    expect(section.textContent).toContain('It doesn’t review what an agent does. Nothing is downloaded until you add one.');
+    expect(section.querySelector('.adg__inst')!.hasAttribute('hidden')).toBe(true);
+    press('Add agent');
+    expect(at()).toBe('install');
+    expect(section.querySelector('.adg__inst')!.hasAttribute('hidden')).toBe(false);
+    expect(section.textContent).toContain('Installs when it’s back online.');
+});
+
+it('shows the helpers an agent called in itself, and what the one you press is doing', async () => {
+    const { section, press } = await still('berg', 'own-helpers'), row = () => section.querySelector('.brg__row')!.textContent;
+    press('From above');
+    expect(section.querySelector<HTMLElement>('.brg')!.dataset.at).toBe('above');
+    expect([...section.querySelectorAll<HTMLButtonElement>('.brg__h')].every((b) => b.disabled)).toBe(true);
+    press('Below the water');
+    press('Sort the photos');
+    expect(row()).toContain('Sort the photos');
+    expect(row()).toContain('Haiku 5.5');
+});
+
+it('lets a reviewer look and a builder build', async () => {
+    const { section, press } = await still('village', 'roles'), house = () => section.querySelector<HTMLElement>('.vil')!.dataset;
+    press('Reviewer');
+    expect([house().at, house().files]).toEqual(['reviewer', 'never']);
+    press('Builder');
+    expect([house().at, house().files]).toEqual(['builder', 'may']);
+});
+
+it('counts the agents it ships and those one press away', () => {
+    render();
+    expect(document.querySelector('.ed-hero')!.textContent).toContain('ACP Registry');
+    expect(document.querySelector('#gets')!.textContent).toContain('40+ with the ACP Registry');
+});

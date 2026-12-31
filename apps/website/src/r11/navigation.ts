@@ -1,6 +1,5 @@
 import { DISCORD_INVITE_URL } from '../data/community';
 import { LICENSE_URL } from '../data/downloads';
-import { NAMED_AGENTS } from './agentRoster';
 /**
  * Canonical navigation and route-locale classification for the Happier 0.3 website.
  *
@@ -106,7 +105,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         label: 'Build with agents',
         say: 'Agents, Bots and Workflows that plan, build and review the work.',
         items: [
-            { slug: 'agents', href: '/features/agents', icon: 'agent', label: 'Agents and subagents', hint: `${NAMED_AGENTS.length} coding agents working together` },
+            { slug: 'agents', href: '/features/agents', icon: 'agent', label: 'Agents and subagents', hint: '40+ coding agents, and their helpers' },
             { slug: 'agent-swarms', href: '/features/agent-swarms', icon: 'subagents', label: 'Agent swarms', hint: 'A lead, crews below it, one report back' },
             { slug: 'goals', href: '/features/goals', icon: 'target', label: 'Goals and experiments', hint: 'Twice as fast? Let agents hill climb' },
             { slug: 'tasks', href: '/features/tasks', icon: 'plan', label: 'Plans and tasks', hint: 'A hundred tasks on one page' },

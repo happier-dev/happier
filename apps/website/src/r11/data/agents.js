@@ -1,4 +1,5 @@
 import { NAMED_AGENTS, REVIEW_ENGINES } from '../agentRoster';
+import { NATIVE_HISTORY_AGENT_COUNT } from '../generated/bundled-plugins';
 import { facts } from '../scenes/markup.js';
 // Agents and subagents: every agent in one conversation, helpers from other makers, terminal and phone, undo, and accounts that take
 // over from each other. A live scene opens each chapter (../scenes/agents); the demos, the real screenshots and the facts follow it.
@@ -10,7 +11,9 @@ import { facts } from '../scenes/markup.js';
 // (apps/ui/.../useSessionComposerSuggestions.ts); agent switching from sessions/continue-with-another-agent.mdx; attach from
 // apps/cli/src/cli/commands/attachHelp.ts ("press Ctrl-] to detach; the session keeps running"); session CLI from
 // apps/cli/src/cli/firstClassSessionCommands.ts; Custom ACP launch kinds from packages/protocol/src/acp/catalog/settingsV1.ts
-// (command, npm, uv, archive); sharing and responsibility from accounts/session-sharing.mdx; handoff from
+// (command, npm, uv, archive); the ACP Registry, what it checks, installs, updates and removal from agentAddTranslations.ts and
+// settingsAgents.detailPage in apps/ui/.../translations; roles from packages/protocol/src/prompts/roles/builtInRolesV1.ts and agents/roles.mdx;
+// an agent's own subagents from extending/subagents.mdx; sharing and responsibility from accounts/session-sharing.mdx; handoff from
 // sessions/session-handoff.mdx; the approval reviewer from sessions/approval-reviewer.mdx; Session presets from
 // sessions/start-a-session.mdx; providers from agents/provider-integrations.mdx. The live scenes are illustrations, not captures.
 // Frames: R11's own 2× exports of the session-orchestration-1126 lab (media/agents, 2880×1840 and 780×1688, zero `leeroy`,
@@ -24,6 +27,8 @@ import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
 import { livePickerHTML, mountLivePicker } from '../engines/live-picker.js';
 import { reserveHTML } from '../engines/reserve.js';
+import * as add from '../scenes/agents/add.js';
+import * as berg from '../scenes/agents/berg.js';
 import * as build from '../scenes/agents/build.js';
 import * as can from '../scenes/agents/can.js';
 import * as cards from '../scenes/agents/cards.js';
@@ -31,6 +36,7 @@ import * as constellation from '../scenes/agents/constellation.js';
 import * as desk from '../scenes/agents/desk.js';
 import * as fold from '../scenes/agents/fold.js';
 import * as hang from '../scenes/agents/hang.js';
+import * as hooks from '../scenes/agents/hooks.js';
 import * as knit from '../scenes/agents/knit.js';
 import * as lake from '../scenes/agents/lake.js';
 import * as mirror from '../scenes/agents/mirror.js';
@@ -42,6 +48,7 @@ import * as scrub from '../scenes/agents/scrub.js';
 import * as snap from '../scenes/agents/snap.js';
 import * as start from '../scenes/agents/start.js';
 import * as tracks from '../scenes/agents/tracks.js';
+import * as village from '../scenes/agents/village.js';
 import { said } from '../shared/said.js';
 
 const DESK = [2880, 1840], WINDOW = [2880, 1880];
@@ -248,7 +255,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Every coding agent.<br>One conversation.',
-    lede: `Run Claude Code, Codex, Antigravity and ${NAMED_AGENTS.length - 3} other coding agents on your own machines. Change agents mid-thread, let one lead the others, and approve changes from your desk or phone.`,
+    lede: `Run Claude Code, Codex, Antigravity and ${NAMED_AGENTS.length - 3} other coding agents on your own machines, and dozens more from the public ACP Registry. Change agents mid-thread, let one lead the others, and approve changes from your desk or phone.`,
     scene: constellation.html,
     mount: constellation.mount,
   },
@@ -278,16 +285,46 @@ export default {
           id: 'bring-sessions',
           flip: false,
           title: 'Started it somewhere else? Bring it along.',
-          text: 'Continue sessions you started outside Happier, with zero migration. Browse the local Claude, Codex and OpenCode sessions already on your machine, open them directly, or import them in one click.',
+          text: `Continue sessions you started outside Happier, with zero migration. Browse what ${NATIVE_HISTORY_AGENT_COUNT} agents have kept on your machines, open a session directly, or import it in one click.`,
           points: [
-            '<strong>Find it fast</strong>: browse, search and resume external Claude Code, Codex and OpenCode sessions, grouped by project folder.',
-            '<strong>Three ways in</strong>: open a session directly, import it to stay in sync, or take over one running in a terminal.',
+            '<strong>Find it fast</strong>: browse and search the sessions of Claude Code, Codex, OpenCode and the others, grouped by project folder.',
+            '<strong>Three ways in</strong>: open a session and read along, import a copy, or take over once it has stopped in your terminal.',
             '<strong>From anywhere</strong>: filter across machines and agents, or start a new Happier session from any Resume ID.',
           ],
           marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'opencode', label: 'OpenCode' }],
           pic: { r11: 'agents/local-history', size: WINDOW, crop: [682, 242, 1514, 1000], alt: 'External sessions on a MacBook Pro: Claude Code sessions grouped by folder, one working, one already in Happier and one imported, with search and machine and agent filters.' },
         },
       ],
+    },
+
+    {
+      type: 'custom',
+      id: 'any-agent',
+      title: 'Your agent isn’t here?<br>Add it with one&nbsp;press.',
+      lede: `Happier comes with ${NAMED_AGENTS.length}. With the public ACP Registry it’s more than 40: goose, Amp, Cline, Mistral Vibe and many others. Or start your own with a&nbsp;command.`,
+      html: `${hooks.html}${facts([
+        ['An agent like the others', 'It stands in the same picker, with the same thread, permissions and approvals. It can lead a session or lend a hand in one.'],
+        ['Your own command', 'Give it a name, a command and its environment, as often as you like: one for work, one for home, one for the version you’re testing.'],
+        ['Or ask an agent to do it', 'Say which one you want. An agent checks that the command runs on your computer and saves it for you.'],
+        ['Already on board?', 'If Happier ships it, you’re told so, and nothing is added twice. The registry’s version can still stand beside it, with a sign-in of its own.'],
+      ])}`,
+      mount: hooks.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'add-it',
+      title: 'Read what it is.<br>Then let it&nbsp;in.',
+      lede: 'You see who makes it, what it downloads and what the registry has checked. Your computers fetch nothing before you say&nbsp;so.',
+      html: `${add.html}${facts([
+        ['What the registry checks', 'That an agent starts and offers a sign-in. Not what it does: it runs as a program on your computer, with your access. <a href="/features/machines#isolation">Keep it in a sandbox</a>'],
+        ['Now, or on first use', 'Let your computers download it straight away, or each one when a session first needs it. One that is off catches up later.'],
+        ['Updates are up to you', 'Happier tells you when the registry has a newer version, and never installs it by itself. If an agent is no longer listed, yours keeps working.'],
+        ['And out again', 'Remove it once, and it goes from your account and from every computer Happier put it on.'],
+      ])}`,
+      mount: add.mount,
+      bleed: true,
     },
 
     {
@@ -312,6 +349,36 @@ export default {
         ['Or a separate Session', 'It gets a transcript of its own, on its own machine and worktree, and messages you back, marked with who sent it.'],
       ])}`,
       mount: pouch.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'own-helpers',
+      title: 'Your agent calls in helpers.<br>You see every&nbsp;one.',
+      lede: 'Claude Code, Codex and others start subagents of their own. In Happier they aren’t hidden in the thread: each has its place in Work, with what it was asked and what it’s&nbsp;doing.',
+      html: `${berg.html}${facts([
+        ['Nothing to set up', 'Your agent starts its own subagents as it always did, on its own account. Happier shows them under the session they belong to.'],
+        ['Open one and read along', 'Every helper has its own transcript and its model, if the agent names it. Open it from Work or from the place in the thread where it began.'],
+        ['Also after the answer', 'If helpers work on when the main answer is there, you still see them. A question of theirs reaches you, too.'],
+        ['A crew you choose yourself?', 'Your agent’s own helpers use its account and its models. For other agents, accounts and computers, <a href="/features/agent-swarms">put together a swarm</a>.'],
+      ])}`,
+      mount: berg.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'roles',
+      title: 'Builder, scout, reviewer.<br>Give your agent a&nbsp;role.',
+      lede: 'A role is what you would otherwise explain every time: what to do, what to leave alone, which agent and which model. Choose it at the start or in the middle of a&nbsp;session.',
+      html: `${village.html}${facts([
+        ['Hands off', 'A role can be kept from changing files. The lead, the scout and the reviewer that come with Happier are, and only you can loosen it.'],
+        ['Write your own', 'Change one that is there or begin a new one: its instructions, its agent, model and effort, and whether it runs as a session or in the background.'],
+        ['The right one for each job', 'Say once that reviews go to Codex and searches to a small, quick model. Whoever leads hands the work out that way.'],
+        ['One for everybody', 'Share a role with your Team or let a preset start with it. <a href="#launch-profiles">Start from a preset</a>'],
+      ])}`,
+      mount: village.mount,
       bleed: true,
     },
 
@@ -617,7 +684,7 @@ export default {
       type: 'ecosystem',
       id: 'agents-wall',
       title: 'The one you use is here.',
-      lede: 'All of them run in the same app, with the same thread, the same controls and your own sign-in.',
+      lede: 'All of them run in the same app, with the same thread, the same controls and your own sign-in. <a href="#any-agent">Dozens more are one press away</a>.',
       groups: [
         { label: `${NAMED_AGENTS.length} coding agents`, items: AGENT_WALL },
         { label: `${REVIEW_ENGINES.length} review engines, and any ACP-compatible CLI`, items: REVIEW_WALL },
@@ -638,14 +705,17 @@ export default {
       title: 'Everything Happier gives your coding&nbsp;agents.',
       items: [
         // Run
-        { icon: 'agent', href: '#agents-wall', title: `${NAMED_AGENTS.length} coding agents, plus any ACP CLI`, text: 'Claude Code, Codex, Antigravity, OpenCode, Cursor, Copilot and more, on your own machines.' },
+        { icon: 'agent', href: '#agents-wall', title: `${NAMED_AGENTS.length} coding agents, 40+ with the ACP Registry`, text: 'Claude Code, Codex, Antigravity, OpenCode, Cursor, Copilot and more, plus any ACP CLI of your own, on your own machines.' },
+        { icon: 'devices', href: '#add-it', title: 'Installed on all your computers', text: 'Add an agent once. Each computer downloads it, checks it and says when it’s ready.' },
         { icon: 'cloud', href: '#where-sessions-run', title: 'Local machines, local sandboxes, or the cloud', text: 'Run sessions on your laptop, inside local Docker/Lima sandboxes, on cloud VPSs, or in on-demand cloud sandboxes.' },
         { icon: 'sessions', href: '#switch-agent', title: 'Switch agents mid-thread', text: 'Hand the next step to another agent and switch back, in the same session.' },
-        { icon: 'folder', href: '#bring-sessions', title: 'Bring your existing sessions', text: 'Open or import the Claude, Codex and OpenCode sessions you started elsewhere.' },
+        { icon: 'folder', href: '#bring-sessions', title: 'Bring your existing sessions', text: `Open or import the sessions you started elsewhere, from ${NATIVE_HISTORY_AGENT_COUNT} agents.` },
         { icon: 'terminal', href: '#terminal-mirror', title: 'Start in the terminal, steer from your phone', text: 'Run happier claude or happier codex, or attach to a running session.' },
         // Delegate
         { icon: 'subagents', href: '/features/agent-swarms', title: 'Agent swarms', text: 'One lead with crews below it, across agents, accounts and computers, and one report back.' },
         { icon: 'branch', href: '#subagents-vs-sessions', title: 'Cross-engine subagents', text: 'Claude Code runs a Codex, Antigravity or OpenCode subagent inside the same session.' },
+        { icon: 'subagents', href: '#own-helpers', title: 'Your agent’s own subagents', text: 'See each one with its job, its transcript and what it’s doing.' },
+        { icon: 'person', href: '#roles', title: 'Roles', text: 'Builder, Scout, Reviewer, Orchestrator or your own: instructions, an agent and a model, used again.' },
         { icon: 'terminal', href: '/features/plugins#code-mode', title: 'Code Mode', text: 'Your agent chains MCP tools and Happier Actions in one script instead of many round-trips.' },
         { icon: 'machines', href: '/features/remote-workspaces#worker-pool', title: 'Workspace sync & remote command pools', text: 'Sync your repo across machines and offload heavy tests, typechecks, builds, and searches to a pool of worker machines.' },
         { icon: 'plan', href: '#orchestrate', title: 'Approve the plan first', text: 'Nothing runs until you approve the task list.' },
@@ -724,6 +794,7 @@ export default {
           body: 'Define a Custom ACP agent once, even several profiles of one binary, installed on first use. Choose a configured compatible Custom ACP Agent or supported native login on the selected Machine; admission is per Agent and login. Editors can drive Happier as an MCP server, and subagents and roles start through the same Actions.',
           specs: [
             ['Launch', '<code>command</code> · <code>npm</code> · <code>uv</code> · <code>archive</code>'],
+            ['Registry', '<code>agents.acp.backends.installFromRegistry</code>'],
             ['Per agent', 'Models, modes and env per definition'],
             ['MCP server', '<code>happier mcp serve</code>'],
             ['Delegate', '<code>subagents.delegate.start</code>'],
@@ -784,12 +855,14 @@ export default {
       type: 'faq',
       title: 'Questions about agents',
       items: [
-        ['Which coding agents work with Happier?', `Happier bundles ${NAMED_AGENTS.length} coding agents: Claude Code, Codex, Antigravity, OpenCode, Cursor CLI, GitHub Copilot, Grok, Devin, Factory Droid, Auggie, Qwen Code, Kimi, Kiro, Kilo, CodeBuddy, FX, Pi, Oh My Pi and Muse among them, plus ${REVIEW_ENGINES.length} review engines: CodeRabbit, DeepSec, RoboRev and Clawpatch. Custom ACP adds any other ACP-compatible CLI.`],
+        ['Which coding agents work with Happier?', `Happier bundles ${NAMED_AGENTS.length} coding agents: Claude Code, Codex, Antigravity, OpenCode, Cursor CLI, GitHub Copilot, Grok, Devin, Factory Droid, Auggie, Qwen Code, Kimi, Kiro, Kilo, CodeBuddy, FX, Pi, Oh My Pi and Muse among them, plus ${REVIEW_ENGINES.length} review engines: CodeRabbit, DeepSec, RoboRev and Clawpatch. Dozens more, such as goose, Amp, Cline and Mistral Vibe, are one press away in the public ACP Registry, and Custom ACP adds any other ACP-compatible CLI. <a href="#any-agent">How to add one</a>.`],
+        ['Is an agent from the ACP Registry safe?', 'The registry checks that it starts and offers a sign-in, not what it does. It runs as a program on your computer with your access, like any other command-line tool, so add the ones you trust. Where the registry publishes a checksum, every download is checked against it. Nothing is downloaded before you add an agent, and nothing runs before you start a session with it. For more distance, <a href="/features/machines#isolation">run it in a sandbox</a>.'],
+        ['Do I see the subagents my agent starts by itself?', 'Yes. Subagents of Claude Code, Codex and others appear in Work under their session, each with its job, its own transcript and, if the agent names it, its model. How far you can steer one depends on the agent; you can always read along.'],
         ['Can I run vendor cloud agents like Codex Cloud, Cursor Cloud, Devin or Droid?', 'Yes. Pick an agent environment, start and follow up in the same cloud thread with supported controls, or open the vendor view. Codex and Kilo run through your connected machine, while supported Cursor, Devin and Droid cloud sessions can run through your Home directly, and eligible Grok or Auggie accounts work where supported. Encrypted Accounts are offered an online computer of their own first, or can consent once per connected account to run unencrypted through the Home and vendor. <a href="#maker-clouds">See them in one list</a>.'],
         ['Do I pay Happier for model tokens?', 'No. Happier does not resell tokens or proxy your model requests. Each agent runs on your machine with the subscription, sign-in or API key you already have, or with a provider you connect such as OpenRouter, Ollama or LM Studio.'],
         ['Can I ask the agent something without interrupting it?', 'Yes. Type /btw and your question. The answer appears in a small panel above the composer while the main turn keeps running, and nothing is added to the main chat. With the session’s own agent it forks the conversation, so it knows the work so far; it uses read-only tools by default. Continue it as a side chat or add the answer to your next message. <a href="/features/sessions#side-questions">See side questions</a>.'],
         ['Can I switch from Claude Code to Codex mid-conversation?', 'Yes. Pick another agent in the Agent picker and send your next message. The session keeps its id, transcript and permissions, the new agent gets a recap, and switching back resumes the original agent’s own session.'],
-        ['Can I bring my existing Claude Code or Codex sessions?', 'Yes. Happier lists the Claude Code, Codex and OpenCode sessions you started outside it. Open one directly, import it to keep it in sync, take over one still running in a terminal, or start a new Happier session from any Resume ID.'],
+        ['Can I bring my existing Claude Code or Codex sessions?', `Yes, and those of the other agents too: Happier reads the local history of ${NATIVE_HISTORY_AGENT_COUNT}. Open a session directly, import a copy, or start a new Happier session from any Resume ID. With Claude Code, Codex, OpenCode, Pi and Oh My Pi you can also take it over, once it has stopped where it runs. <a href="/features/moving-in">Moving in with your sessions</a>.`],
         ['Can I undo what an agent changed?', 'Yes. Roll code back to a checkpoint, roll a Codex conversation back to an earlier message (it returns as an editable draft), use Claude’s own /checkpoints and /rewind, fork at any message, or discard a single change.'],
         ['Can Claude Code delegate work to Codex or Antigravity?', 'Yes. Open Work in the session and use + to Review, Plan, Delegate or get a Second opinion with a compatible agent on a reachable machine. Open the work row to follow its progress and results.'],
         ['What’s the difference between a subagent and a separate session?', 'A Session is a full conversation of its own that you open and steer, on any of your machines. A Happier Subagent takes one task, with another agent, model or account if you like, and reports its result back; follow it in Agents. Your agent’s own subagents need no setup: they run inside its conversation and show up under it. <a href="/features/agent-swarms">Put them together in a swarm</a>.'],
@@ -807,7 +880,7 @@ export default {
     title: 'Bring every coding agent into one&nbsp;workspace.',
     text: `Join the 0.3 alpha list for agent switching, orchestrator sessions and ${NAMED_AGENTS.length} bundled coding agents, plus an invite to #0-3-alpha on Discord.`,
     gaTitle: 'Bring every coding agent into one&nbsp;workspace.',
-    gaText: 'Open-source app, running Claude Code, Codex, Antigravity, OpenCode, Cursor and any ACP agent on machines you control.',
+    gaText: 'Open-source app, running Claude Code, Codex, Antigravity, OpenCode, Cursor, 40+ agents with the ACP Registry and any ACP CLI on machines you control.',
   },
 };
 
