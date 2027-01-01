@@ -2130,7 +2130,7 @@ export function isReviewedChildRecipientPurposeV1(authorization: ExternalActionE
     case 'session_workspace_return_capture':
       return isSessionWorkspaceReturnCaptureChildOperandV1({ reviewedChild: purpose.reviewedChild,
         machineId: recipient.machineId, params: purpose.params });
-    case 'service_move': case 'creation': case 'project_setup_set': return true;
+    case 'service_move': case 'creation': case 'project_setup_set': case 'registry_agent_install': return true;
     // Readiness and Fleet Vitals stay on the root's own installation; no recipient is sealed for them.
     case 'readiness': case 'fleet_vitals': case null: return false;
   }

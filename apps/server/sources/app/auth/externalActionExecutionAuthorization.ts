@@ -273,7 +273,7 @@ import { PET_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds
 import { PET_DAEMON_RPC_METHODS } from '@happier-dev/protocol/pets/daemonRpc';
 import { readSessionAgentReadinessChildActionV1, readSessionOperationGetRpcMethodV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { isBackupReceiverSetupChildOperandV1, isFleetVitalsSummaryChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readBackupReceiverMachineIdV1,
-    readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
+    isRegistryAgentInstallChildMachineV1, readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { MACHINE_MANAGE_REQUIRED, type MachineAccessClassV1, type MachineAdmission, type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
     ManagedActivityReadRequestV1Schema, ManagedAdmissionDrainConfirmRequestV1Schema,
@@ -430,6 +430,7 @@ import { hasAdmittedExternalActionHandoffScope, projectAdmittedExternalActionHan
 import { readExternalActionDeploymentDomainPurpose, type DomainHttpPurpose } from './externalActionDeploymentDomainPurpose';
 import { isAcceptedDeploymentDomainTransitionInTx, readAcceptedDeploymentDomainInTx, readAcceptedDeploymentTeardownDomainContentInTx } from '@/app/deployments/deploymentDomainService';
 import { MCP_RULES_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/capabilityRulesActionIdsV1';
+import { SESSION_CAPABILITIES_SET_ACTION_ID_V1, writesSessionCapabilitiesV1 } from '@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1';
 import { isMcpServerActionIdV1 } from '@happier-dev/protocol/mcp/servers/serverActionIdsV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -6675,12 +6676,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (verified.signedChildPurpose.sibling.coachMcp) {
         if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
         if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
-        if (proof.path !== MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return false;
-        if (proof.method.toUpperCase() === 'GET') return proof.body === undefined
-            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}));
-        const mutation = proof.method.toUpperCase() === 'POST' ? McpServerCatalogRowMutationV1Schema.safeParse(proof.body) : null;
-        return mutation?.success === true && typeof mutation.data.expectedRevision === 'number' && mutation.data.content !== null
-            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, mutation.data));
+        return proof.path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1 && isMcpCatalogRowHttpOperation(proof);
     }
     if (verified.signedChildPurpose.sibling.environmentInventory) {
         const tokenGrant = readUsageAppCallsTokenGrant(verified.binding);
@@ -7223,6 +7219,44 @@ function isSessionStateFieldActionHttpPurpose(verified: VerifiedSignedChildReque
             || proof.path === sessionPath || proof.path === `${sessionPath}?accessProjectionVersion=1`;
     }
     return writer && proof.method.toUpperCase() === 'PATCH' && proof.path === sessionPath
+        && SessionMetadataTuplePatchV1Schema.safeParse(proof.body).success;
+}
+
+/**
+ * An admitted MCP change of an Agent's Session reads and replaces its person's own catalog row; turning a server on in
+ * the Session only reads it. The row's revision check stays with the route.
+ */
+function isSessionMcpCatalogChangeHttpPurpose(verified: VerifiedSignedChildRequest,
+    proof: ExternalActionExecutionRequestProof): boolean {
+    const { binding } = verified;
+    if (!binding.sessionActionOrigin || !('authentication' in binding) || verified.effectActionId !== binding.actionId
+        || !isRequesterOwnMachineRequest(verified) || proof.path !== MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return false;
+    const root = ActionIdSchema.safeParse(binding.actionId);
+    if (!root.success || getActionSpec(root.data).sideEffectClass === 'read') return false;
+    if (root.data === SESSION_CAPABILITIES_SET_ACTION_ID_V1 && proof.method.toUpperCase() !== 'GET') return false;
+    return (isMcpServerActionIdV1(root.data) || root.data === MCP_RULES_SET_ACTION_ID_V1
+        || root.data === SESSION_CAPABILITIES_SET_ACTION_ID_V1) && isMcpCatalogRowHttpOperation(proof);
+}
+
+function isMcpCatalogRowHttpOperation(proof: ExternalActionExecutionRequestProof): boolean {
+    if (proof.method.toUpperCase() === 'GET') return proof.body === undefined
+        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}));
+    const mutation = proof.method.toUpperCase() === 'POST' ? McpServerCatalogRowMutationV1Schema.safeParse(proof.body) : null;
+    return mutation?.success === true && typeof mutation.data.expectedRevision === 'number' && mutation.data.content !== null
+        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, mutation.data));
+}
+
+/**
+ * An admitted Action that changes which skills and servers a Session uses patches only the Agent's own Session.
+ * The tuple is opaque here, so the one Session it can reach is the limit. The route checks access and its versions.
+ */
+function isCallerSessionCapabilityHttpPatch(verified: VerifiedSignedChildRequest,
+    proof: ExternalActionExecutionRequestProof): boolean {
+    const { binding } = verified;
+    const caller = binding.sessionActionOrigin?.caller;
+    return caller !== undefined && writesSessionCapabilitiesV1(binding.actionId) && verified.effectActionId === binding.actionId
+        && isRequesterOwnMachineRequest(verified) && proof.method.toUpperCase() === 'PATCH'
+        && proof.path === `/v2/sessions/${encodeURIComponent(caller.sessionId)}`
         && SessionMetadataTuplePatchV1Schema.safeParse(proof.body).success;
 }
 
@@ -8138,7 +8172,8 @@ export async function verifyExternalActionDomainExecutionRequest(
             refuseScopedTokenGrant(proof, 'target_not_granted');
             return null;
         }
-    } else if (isSessionStateFieldActionHttpPurpose(verified, proof) || isSessionStopRetirementHttpPurpose(verified, proof)) {
+    } else if (isSessionStateFieldActionHttpPurpose(verified, proof) || isSessionStopRetirementHttpPurpose(verified, proof)
+        || isCallerSessionCapabilityHttpPatch(verified, proof)) {
         // The existing Session routes retain actor access, tuple CAS and publisher policy.
     } else if ((lifecycleObservationHttpPurpose = readInstalledLifecycleObservationHttpPurpose(verified, proof, snapshotBatch)) !== null) {
         if (!lifecycleObservationHttpPurpose) return refuse('session_subtree_observation_purpose');
@@ -8521,7 +8556,8 @@ export async function verifyExternalActionDomainExecutionRequest(
         // read; no per-purpose table entry is needed.
     } else if (await isContributedRootEnvironmentRead(verified, proof)) {
         // Environment and Artifact routes retain the requester's access; this opens no content custody.
-    } else if (exactTranscriptRead || admittedReadRootRequesterGet || isAgentRequesterMachineInventoryRead(verified, proof)) {
+    } else if (exactTranscriptRead || admittedReadRootRequesterGet || isAgentRequesterMachineInventoryRead(verified, proof)
+        || isSessionMcpCatalogChangeHttpPurpose(verified, proof)) {
         // Every route retains the requester's own access; a read root gains no mutation.
     } else if ((accountHttpPurpose = await isAccountActionHttpPurpose(verified, { ...proof,
         onRefusal: (phase, failure) => { accountHttpRefusal = phase; accountHttpFailure = failure; } }, snapshotBatch)) !== null) {
@@ -9686,6 +9722,8 @@ export async function verifyExternalActionMachineRpcExecution(
                 && !isProjectServiceMoveChildInputV1(envelope.data.input, effect, machineId, request.params)
             || childFamily === 'fleet_vitals' && typeof request.params !== 'string'
                 && !isFleetVitalsSummaryChildOperandV1({ binding, machineId, params: request.params })
+            || childFamily === 'registry_agent_install' && envelope.data.v === 1
+                && !isRegistryAgentInstallChildMachineV1(envelope.data.input, machineId)
             || returnCaptureChild && typeof request.params !== 'string' && !isSessionWorkspaceReturnCaptureChildOperandV1({
                 reviewedChild: execution.reviewedChild, machineId, params: request.params,
                 ...(envelope.data.v === 1 ? { rootInput: envelope.data.input } : {}) })

@@ -417,9 +417,10 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
     effectActionId: params.externalAction.effectActionId, method: params.method,
     target: { machineId: params.machineId, installationId: params.externalAction.installationId },
     reviewedChild: readHostAdmittedReviewedChildV1(params.externalAction.context) ?? undefined }) : null;
-  // Backup spends its reviewed proof. Fleet's lookup is an Account read under the root;
-  // only the native Machine RPC spends the summary effect.
-  const moveChildRead = childFamily !== null && childFamily !== 'backup_receiver_setup' && childFamily !== 'fleet_vitals';
+  // Backup spends its reviewed proof. Fleet's and a Registry install's lookup is an Account read under
+  // the root; only Fleet's native Machine RPC spends another effect, the summary.
+  const moveChildRead = childFamily !== null && childFamily !== 'backup_receiver_setup' && childFamily !== 'fleet_vitals'
+    && childFamily !== 'registry_agent_install';
   const codecEffectActionId = childFamily === 'fleet_vitals' ? externalAuthorization?.binding.actionId : params.externalAction?.effectActionId;
   if (params.externalAction && (!externalAuthorization || !externalTarget)) {
     throw new Error('External Action Machine HTTP authorization is unavailable');

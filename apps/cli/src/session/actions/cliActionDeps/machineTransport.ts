@@ -34,7 +34,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { dispatchOriginalAccountAction, resolveApprovedProposalAccount } from '@/api/externalActionExecutionAuthorization';
 import type { callExactMachineRpc, callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
-import { CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { EXECUTION_RUN_CAPABILITY_ID } from '@happier-dev/protocol/execution/runs/protocolSupport';
@@ -154,6 +154,11 @@ export function isPresentPersonResumeRoot(binding: ExternalActionExecutionAuthor
     && 'authentication' in binding && binding.authentication.kind === 'account'
     && readExternalActionBindingAuthority(binding) === 'present_user' && context?.authority === 'present_user';
 }
+
+/** The inner steps of an admitted sign-in to one of the person's MCP servers; each handler checks what its step carries. */
+const MCP_SERVER_SIGN_IN_PHASE_METHODS: readonly string[] = [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+  CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
+  CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD];
 
 function isConnectedAccountControlPhase(actionId: string, input: Parameters<CliMachineActionCall>[0]): boolean {
   if (input.method !== CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD) return false;
@@ -481,11 +486,16 @@ export function createCliMachineActionTransport(
       && effectSpec.data !== managedBinding.actionId && getActionSpec(effectSpec.data).bindings?.rpcMethod === input.method;
     // The receiving Action opens the exact operand before invoking its native phase.
     // Reuse its Machine admission here without granting the generic control RPC to the signed root.
-    const admittedConnectedAccountControl = boundToThisMachine && managedBinding
-      && managedBinding.actionId === input.effectActionId
+    const admittedOwnMachineRoot = boundToThisMachine && managedBinding
       && managedBinding.accountId === managedBinding.custodianAccountId
       && managedBinding.target.kind === 'machine' && managedBinding.target.machineId === input.machineId
-      && isConnectedAccountControlPhase(managedBinding.actionId, input);
+      ? managedBinding : undefined;
+    const admittedConnectedAccountControl = admittedOwnMachineRoot !== undefined
+      && admittedOwnMachineRoot.actionId === input.effectActionId
+      && isConnectedAccountControlPhase(admittedOwnMachineRoot.actionId, input);
+    const admittedMcpServerSignIn = admittedOwnMachineRoot !== undefined
+      && admittedOwnMachineRoot.actionId === 'mcp.servers.signIn.start'
+      && MCP_SERVER_SIGN_IN_PHASE_METHODS.includes(input.method);
     const signedRollbackWake = externalRequest && input.effectActionId === SESSION_ROLLBACK_ACTION_ID_V1;
     const rollbackSessionId = managedBinding?.target.kind === 'session' ? managedBinding.target.sessionId : undefined;
     // Both resume phases run on the Machine that already admitted this Session
@@ -537,7 +547,7 @@ export function createCliMachineActionTransport(
       && Boolean(input.context?.continueHandoffRecap);
     const admittedLocalAction = receivedSessionStart || Boolean(boundToThisMachine && managedBinding
       && managedBinding.installationId === params.externalActionMachineInstallationId
-      && (guardUndoWayBack || (managedBinding.actionId === input.effectActionId
+      && (guardUndoWayBack || admittedMcpServerSignIn || (managedBinding.actionId === input.effectActionId
         || readSessionAgentReadinessChildActionV1(managedBinding, reviewedChild) === input.effectActionId)
       && (managedBinding.requesterOperationRead ? admittedRequesterOperation
         : admittedLocalSessionShell || admittedMoveStatusRead || admittedConnectedAccountControl || admittedRollbackWake || admittedIssuedSessionRoot || admittedLocalResume || admittedLocalRecap
@@ -820,7 +830,7 @@ export function createCliMachineActionTransport(
       reviewedChild: readHostAdmittedReviewedChildV1(input.context) ?? undefined });
     const credentials = childFamily === 'creation' || childFamily === 'setup_plan' || childFamily === 'readiness'
       || childFamily === 'backup_receiver_setup' || childFamily === 'session_project_files_source' || childFamily === 'session_workspace_return_capture'
-      || childFamily === 'fleet_vitals'
+      || childFamily === 'fleet_vitals' || childFamily === 'registry_agent_install'
       ? transportRequester?.credentials : params.credentials;
     if (!credentials) throw new RpcError('An authenticated Machine transport is required.', 'not_authenticated');
     const context = input.context;

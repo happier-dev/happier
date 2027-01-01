@@ -112,6 +112,7 @@ import { makeShareEligibleForTest } from '../../../../server/sources/testkit/sha
 import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
 import { accessKeysRoutes } from '../../../../server/sources/app/api/routes/accessKeys/accessKeysRoutes';
 import { registerDiscussionRoutes } from '../../../../server/sources/app/api/routes/discussions/registerDiscussionRoutes';
+import { registerConnectedAccountAttemptTransactionRoutes } from '../../../../server/sources/app/api/routes/connect/connectedAccountAttemptTransactions/registerConnectedAccountAttemptTransactionRoutes';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/session/pendingRoutes';
 import { sessionRoutes } from '../../../../server/sources/app/api/routes/session/sessionRoutes';
@@ -222,6 +223,22 @@ import { registerSessionCreationTargetPreparationRpc } from '@/session/creation/
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { z } from 'zod/mini';
+import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD,
+  CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema,
+  ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { createConnectedAccountAttemptTransactionApi } from '@/api/client/connectedAccountAttemptTransactionApi';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { MCP_OAUTH_CALLBACK_URL_V1, MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
+import { MCP_SIGN_IN_CONNECTED_ACCOUNT_DESCRIPTOR } from '@/mcp/oauth/mcpSignInRuntime';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
+import { ACP_REGISTRY_V1_FIXTURE } from '../../../../../packages/protocol/src/registries/formats/fixtures/acpRegistryV1Fixture';
+
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 vi.mock('react-native', async () => await import('../../../../ui/sources/dev/reactNativeStub'));
@@ -258,6 +275,7 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
   observeWorkflowStorage?: (operation: unknown, status: number, authenticated: boolean, publisher: boolean, actorAccountId: string) => void,
   configurePluginData = false) {
   const signatures: string[] = [];
+  const refused: string[] = [];
   const home = await createDeploymentSocketHome({ ...(encrypted ? {
     encryptionMode: 'e2ee' as const, credentialVariant: 'legacy' as const, enrollPqAccount: true,
     prepareMachineContent: async (key: Uint8Array, metadata: unknown) =>
@@ -268,6 +286,7 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
     sessionPendingRoutes(app);
     registerDiscussionRoutes(app);
     registerQualifiedConnectedAccountCredentialRoutesV4(app);
+    registerConnectedAccountAttemptTransactionRoutes(app);
     if (encrypted || workflows) {
       automationRoutes(app);
       kvRoutes(app);
@@ -280,6 +299,10 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
     }
     app.addHook('onRequest', async request => {
       if (request.method === 'POST' && request.url.endsWith('/execution-authorization')) signatures.push(request.url);
+    });
+    app.addHook('onSend', async (request, reply, payload) => {
+      if (reply.statusCode >= 400) refused.push(`${reply.statusCode} ${request.method} ${request.url} ${String(payload).slice(0, 400)}`);
+      return payload;
     });
     if (observeWorkflowStorage) {
       app.addHook('onResponse', async (request, reply) => {
@@ -333,7 +356,7 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
   await db.machine.update({ where: { id: home.machineId }, data: { operationProtocolCapabilities: computerRuns, operationProtocolCapabilitiesRevision: 1 } });
   /** The computer's road for requests, once it is connected. */
   const requestRoad: { current?: Awaited<ReturnType<typeof createS0DeploymentDaemonIngress>>['externalActionIngressOwner'] } = {};
-  return { home, serverId, signatures, cleanups, ownerCredentials, requestRoad,
+  return { home, serverId, refused, signatures, cleanups, ownerCredentials, requestRoad,
     features: await fetchServerFeaturesSnapshot({ serverUrl: home.baseUrl, token: home.daemonToken }) };
 }
 type Home = Awaited<ReturnType<typeof openHome>>;
@@ -4365,3 +4388,264 @@ it.each(['committed', 'never reached Home', 'ambiguous without a birth'] as cons
     expect(await rows()).toEqual([{ id: repeated.ok ? (repeated.result as { sessionId: string }).sessionId : '' }]);
     expect(launched).toBe(1);
   }, 180_000);
+
+/** A computer opens what its own person's other computer, or its own Session, sealed for it. */
+const opensOwnRequests = ({ home, serverId, ownerCredentials }: Home, machineId: string) =>
+  (request: Omit<Parameters<typeof prepareInstalledRequesterAccountActionContext>[0], 'machineId' | 'serverId' | 'serverHttpBaseUrl'
+    | 'createExecutor' | 'resolveCurrentMachineExecutionOriginContext' | 'purpose'>
+    & Partial<Pick<Parameters<typeof prepareInstalledRequesterAccountActionContext>[0], 'purpose'>>) =>
+    runWithServerHttpBaseUrl(home.baseUrl, () => prepareInstalledRequesterAccountActionContext({ ...request,
+      purpose: request.purpose ?? { kind: 'external_action' }, machineId, serverId, serverHttpBaseUrl: home.baseUrl,
+      ownCredentials: ownerCredentials, resolveAuthenticatedOwnAccountId: async () => home.accountId,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: home.serverId }),
+      createExecutor: () => createActionExecutor(createUnavailableActionTransportDeps()) }));
+
+/** An Agent's Action that the person set to Allowed has a second step at Home or on a computer. It belongs to the same yes. */
+async function openAgentActions(actions: readonly ActionId[], { allowed = true, asker = 'owner' }: Readonly<{ allowed?: boolean; asker?: 'owner' | 'guest' }> = {}) {
+  const fixture = await openHome();
+  const { home } = fixture;
+  const guest = asker === 'guest' ? await addGuest(fixture, 'plain', 'admin') : undefined;
+  await allowForAgent(guest?.accountId ?? home.accountId, Object.fromEntries(actions.map(id => [id, {}])),
+    allowed ? Object.fromEntries(actions.map(id => [id, ['agent']])) : {});
+  const installed = guest ? undefined : openInstalledMachine(fixture, {});
+  installed?.installHandlers({ receivingCustody: testAccountActionCustody, currentServerId: home.serverId,
+    resolveTarget: unmounted('request target'), executor: createActionExecutor(createUnavailableActionTransportDeps()),
+    prepareRequesterAccountContext: opensOwnRequests(fixture, home.machineId) });
+  const own = installed?.machine;
+  if (own) {
+    own.connect();
+    // It says what it can do once its connection settled. This fixture's Home doesn't offer every part, so the test adds the rest.
+    await expect.poll(() => own.getSessionSyncPendingInputServerContractResult(), { timeout: 15_000 }).not.toBeNull();
+    await own.publishOperationProtocolCapabilities(computerRuns);
+  }
+  const session = await openSessionActions(fixture, guest, undefined, false, own);
+  const arrived: { machineId: string; method: string; request: unknown }[] = [];
+  const answer = (method: string, respond: (request: unknown) => unknown, calls: unknown = own && Reflect.get(own, 'rpcHandlerManager'), machineId = home.machineId) => {
+    if (!(calls instanceof RpcHandlerManager)) throw new Error('Missing computer');
+    calls.registerHandler(method, async (request: unknown) => {
+      arrived.push({ machineId, method, request });
+      return respond(request);
+    });
+  };
+  return { fixture, home, guest, session, arrived, answer, own };
+}
+
+const mcpCatalogRow = ({ home }: Home, token: string, change?: object) => axios.request({ url: `${home.baseUrl}${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`,
+  ...(change ? { method: 'POST', data: change } : {}), headers: { Authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() } });
+const saveMcpServer = async (fixture: Home, token: string) => expect((await mcpCatalogRow(fixture, token, {
+  expectedRevision: 'absent', sourceSettingsVersion: 1, referencedSavedSecretIds: [], savedSecretRevisions: [],
+  content: sealMcpServerCatalogContentV1({ mode: 'plain', material: null, writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+    catalog: { v: 1, servers: [{ id: 'linear', name: 'linear', transport: 'http', remote: { url: 'https://example.test/mcp', headers: {} },
+      env: {}, createdAt: 1, updatedAt: 1 }], bindings: [] } }),
+})).data).toMatchObject({ status: 'updated' });
+const newSkill = { source: { kind: 'upload', files: [{ path: 'SKILL.md', contentKind: 'utf8',
+  contentBase64: Buffer.from('---\nname: release-notes\ndescription: Write notes\n---\nWrite them.').toString('base64') }] } };
+const readSkillId = (result: unknown) =>
+  z.object({ result: z.object({ skillIds: z.array(z.string()).check(z.minLength(1)) }) }).parse(result).result.skillIds[0]!;
+const storedSession = async (id: string) => {
+  const { metadata, ownerMetadata } = await db.session.findUniqueOrThrow({ where: { id } });
+  return JSON.stringify([metadata, ownerMetadata]);
+};
+
+it("changes and signs in to a saved MCP server from the person's own Agent", async () => {
+  const { fixture, home, session, answer, arrived } = await openAgentActions(['mcp.servers.tools.set', 'mcp.servers.signIn.start']);
+  await saveMcpServer(fixture, fixture.ownerCredentials.token);
+  const changed = await session.run('mcp.servers.tools.set', { serverId: 'linear', tools: { write: 'allow' } });
+  expect({ changed, refused: fixture.refused }).toMatchObject({ changed: { ok: true, result: { revision: 1 } } });
+  expect((await mcpCatalogRow(fixture, fixture.ownerCredentials.token)).data)
+    .toMatchObject({ content: { v: { servers: [{ id: 'linear', tools: { overrides: { write: 'allow' } } }] } } });
+
+  // The sign-in runs on this computer. Its OAuth server is the absent network; Home keeps the real attempt.
+  const attemptId = randomUUID();
+  const service = MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1;
+  const target = { kind: 'attempt', attemptId, service, modeId: 'oauth' };
+  const mode = MCP_SIGN_IN_CONNECTED_ACCOUNT_DESCRIPTOR.authentication.modes.find(entry => entry.id === 'oauth');
+  const authorizationUrl = 'https://issuer.example.test/authorize';
+  const source = { occurrenceId: 'this computer', sourceCustody: { kind: 'host' } };
+  let values: unknown = {};
+  answer(CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, request => {
+    const { command } = ConnectedAccountControlCommandRequestSchema.parse(request);
+    if (command.operation === 'describeService') return { status: 'described', service, descriptor: MCP_SIGN_IN_CONNECTED_ACCOUNT_DESCRIPTOR,
+      ...source, accounts: [], operationTransport: { kind: 'v4' } };
+    if (command.operation === 'replaceConfiguration') values = command.values;
+    return { status: command.operation === 'readConfiguration' ? 'configuration' : 'configurationCommitted', target, mode, ...source,
+      configuration: { status: 'ready', revision: command.operation === 'readConfiguration' ? null : 'set', values, configuredSecretFieldIds: [], missingFieldIds: [] } };
+  });
+  answer(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, async request => {
+    const { command } = ConnectedAccountAuthenticationCommandRequestSchema.parse(request);
+    if (command.operation === 'beginConnect') {
+      await runWithServerHttpBaseUrl(home.baseUrl, () => createConnectedAccountAttemptTransactionApi({ token: fixture.ownerCredentials.token }).create({
+        kind: 'oauth', attemptId, content: { t: 'plain', v: {} },
+        scope: { machineId: home.machineId, service, modeId: 'oauth', intent: 'connect', phase: 'configurationRequired', createdAtMs: Date.now() } }));
+      return { status: 'configurationRequired', attemptId, target, missingFieldIds: ['serverId', 'resource'] };
+    }
+    return { status: 'starting', attemptId };
+  });
+  answer(CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, () => ({ status: 'awaitingOAuth', attemptId, authorizationUrl,
+    callbackUrl: MCP_OAUTH_CALLBACK_URL_V1, expiresAtMs: Date.now() + 60_000 }));
+  const signIn = await session.run('mcp.servers.signIn.start', { serverId: 'linear' });
+  expect({ signIn, refused: fixture.refused }).toMatchObject({ signIn: { ok: true, result: { attemptId, authorizationUrl, machineId: home.machineId } } });
+  expect(values).toMatchObject({ serverId: 'linear', resource: 'https://example.test/mcp' });
+  expect(new Set(arrived.map(call => call.machineId))).toEqual(new Set([home.machineId]));
+}, 180_000);
+
+it('turns an added skill on in the Session whose Agent asked', async () => {
+  const { fixture, session } = await openAgentActions(['skills.install']);
+  const result = await session.run('skills.install', newSkill);
+  expect({ result, refused: fixture.refused }).toMatchObject({ result: { ok: true, result: { includedInSessionId: session.sessionId } } });
+  expect(await storedSession(session.sessionId)).toContain(readSkillId(result));
+}, 180_000);
+
+it("changes where the person's skills and MCP servers are on", async () => {
+  const { fixture, session } = await openAgentActions(['mcp.rules.set', 'skills.install', 'skills.rules.set']);
+  await saveMcpServer(fixture, fixture.ownerCredentials.token);
+  const change = { kind: 'write', write: { place: { t: 'allMachines' }, state: 'off' } };
+  const off = [{ target: { t: 'allMachines' }, enabled: false }];
+  const server = await session.run('mcp.rules.set', { items: [{ serverId: 'linear' }], change });
+  expect({ server, refused: fixture.refused }).toMatchObject({ server: { ok: true, result: { items: [{ rules: off }], revision: 1 } } });
+  expect(JSON.stringify((await mcpCatalogRow(fixture, fixture.ownerCredentials.token)).data)).toContain('"enabled":false');
+  const skillId = readSkillId(await session.run('skills.install', newSkill));
+  const skill = await session.run('skills.rules.set', { items: [{ skillId }], change });
+  expect({ skill, refused: fixture.refused }).toMatchObject({ skill: { ok: true, result: { items: [{ skillId, rules: off }] } } });
+}, 180_000);
+
+it('turns a found skill on in the Session whose Agent adopted it', async () => {
+  const { fixture, home, session, answer } = await openAgentActions(['skills.found.adopt']);
+  const path = join(home.baseDir, 'skills', 'release-notes');
+  const bundle = Buffer.from(JSON.stringify({ name: 'release-notes', path, agents: [], pluginOwned: null, files: newSkill.source.files }));
+  answer(RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT, () => ({ success: true, downloadId: 'found', chunkSizeBytes: bundle.length, sizeBytes: bundle.length, name: 'release-notes' }));
+  answer(RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_CHUNK, () => ({ success: true, contentBase64: bundle.toString('base64'), isLast: true }));
+  answer(RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_FINALIZE, () => ({ success: true }));
+  const result = await session.run('skills.found.adopt', { machineId: home.machineId, items: [{ name: 'release-notes', path }] });
+  expect({ result, refused: fixture.refused }).toMatchObject({ result: { ok: true, result: { includedInSessionId: session.sessionId } } });
+  expect(await storedSession(session.sessionId)).toContain(readSkillId(result));
+}, 180_000);
+
+it("changes what its own Session uses, and no other Session's", async () => {
+  const { fixture, home, session } = await openAgentActions(['session.capabilities.set', 'skills.install']);
+  await saveMcpServer(fixture, fixture.ownerCredentials.token);
+  // Its Agent said that a resumed turn can use a server added meanwhile.
+  const metadata = { ...createTestMetadata({ machineId: home.machineId, path: home.baseDir, homeDir: home.baseDir, permissionMode: 'default' }),
+    agentRuntimeCapabilitiesV1: { capabilitySelection: { vendorResume: 'supported', skillsLiveReload: 'supported' } } };
+  const owner = createSessionOwnerMetadataV1({ metadata });
+  if (!owner.ok) throw new Error('Invalid Session fixture');
+  await db.session.update({ where: { id: session.sessionId }, data: { metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+    ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata)) } });
+  const skillId = readSkillId(await session.run('skills.install', newSkill));
+  const other = await createSession(home, { accountId: home.accountId, machineId: home.machineId, active: true });
+  const stranger = await addGuest(fixture, 'plain', 'admin');
+  const strangers = await createSession(home, { accountId: stranger.accountId, machineId: home.machineId, active: true });
+  const before = [await storedSession(other), await storedSession(strangers)];
+  for (const [kind, id, state] of [['skill', skillId, 'off'], ['mcp_server', 'linear', 'on']]) {
+    const set = (sessionId: string) => session.run('session.capabilities.set', { sessionId, kind, id, state });
+    const own = await set(session.sessionId);
+    expect(own, JSON.stringify({ own, refused: fixture.refused })).toMatchObject({ ok: true, result: { ok: true, state } });
+    expect(await storedSession(session.sessionId)).toContain(id);
+    expect([await set(other), await set(strangers)]).toMatchObject([{ ok: false }, { ok: false }]);
+  }
+  expect([await storedSession(other), await storedSession(strangers)]).toEqual(before);
+}, 180_000);
+
+/** The Agent Registry answers; only its network is absent. */
+function answerAgentRegistry() {
+  const source = BUILT_IN_REGISTRY_SOURCES_V1.find(entry => entry.format === 'acp-registry')!;
+  const registry = structuredClone(ACP_REGISTRY_V1_FIXTURE);
+  const agent = registry.agents.find(entry => entry.id === 'claude-acp')!;
+  const network = globalThis.fetch;
+  const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
+    (input instanceof Request ? input.url : String(input)) === source.url ? Response.json(registry) : network(input, init));
+  onTestFinished(() => upstream.mockRestore());
+  return { sourceId: source.id, itemId: agent.id, version: agent.version };
+}
+
+/** Another computer of the same person. */
+async function addOwnComputer(fixture: Home) {
+  const { home } = fixture;
+  const installation = installationKeyPairFixture();
+  const token = await auth.createToken(home.accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+  const metadata = { host: 'second computer', platform: 'linux', happyCliVersion: 'test', homeDir: home.baseDir, happyHomeDir: home.baseDir };
+  const machine = await db.machine.create({ data: { id: randomUUID(), accountId: home.accountId,
+    operationProtocolCapabilities: computerRuns, operationProtocolCapabilitiesRevision: 1, signInId: (await auth.verifyToken(token))?.signIn?.id, active: true,
+    installationId: randomUUID(), installationPublicKey: new Uint8Array(installation.ed25519PublicKey), installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
+    installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(installation.publicKey)),
+    metadata: encodePlainMachineStoredContent(metadata), dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)) } });
+  const installationId = machine.installationId!;
+  const socket = await connectComputer(fixture, { token, machineId: machine.id, accountId: home.accountId, installationId, installation });
+  const calls = new RpcHandlerManager({ scopePrefix: machine.id, encryptionMode: 'plain', localMachineId: machine.id,
+    authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, { machineId: machine.id,
+      resolveCustodianAccountId: async () => home.accountId, resolveInstallationId: () => installationId,
+      verifyMachineAdmission: admission => verifyMachineRpcAdmissionCurrent({ ...admission, privateKey: installation.secretKey,
+        daemonToken: token, serverHttpBaseUrl: home.baseUrl }) }, source),
+    prepareRequesterAccountContext: opensOwnRequests(fixture, machine.id) });
+  // Both computers run in this process; each reads the identity file on its own disk.
+  const identity: ReturnType<typeof installationStore.readInstallationIdentityIfExistsSync> = { version: 1, installationId, createdAt: 1,
+    publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') };
+  const here = new AsyncLocalStorage<true>();
+  const readOwnIdentity = installationStore.readInstallationIdentityIfExistsSync;
+  const disk = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation((...args) =>
+    here.getStore() ? identity : readOwnIdentity(...args));
+  fixture.cleanups.push(() => disk.mockRestore());
+  socket.on(SOCKET_RPC_EVENTS.REQUEST, (request: Parameters<typeof calls.handleRequest>[0], reply: (response: unknown) => void) => {
+    void here.run(true, () => calls.handleRequest(request, undefined, 'authenticated_home_socket')).then(reply);
+  });
+  return { machineId: machine.id, calls, start: async () => {
+    const registered = new Promise<void>(resolve => socket.on(SOCKET_RPC_EVENTS.REGISTERED, () => resolve()));
+    calls.onSocketConnect(socket);
+    await registered;
+    await publishMachineOperationProtocolCapabilitiesOnSocket({ socket, machineId: machine.id, capabilities: computerRuns });
+  } };
+}
+
+it.each(['this', 'another'] as const)('installs the Agent it added on %s computer of the person', async where => {
+  const { fixture, home, session, answer, arrived } = await openAgentActions(['agents.acp.backends.installFromRegistry']);
+  const fromRegistry = answerAgentRegistry();
+  const second = where === 'another' ? await addOwnComputer(fixture) : undefined;
+  const machineId = second?.machineId ?? home.machineId;
+  // What is on the computer's disk is the stand-in; its admission of each call is real.
+  answer(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+    () => ({ protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {} } }), second?.calls, machineId);
+  answer(RPC_METHODS.CAPABILITIES_DETECT, request => {
+    const { requests } = z.object({ requests: z.array(z.object({ params: z.object({ definitions: z.array(z.object({ definitionId: z.string(), title: z.string() })) }) })) }).parse(request);
+    return { protocolVersion: 1, results: { 'tool.acpAgentInventory': { ok: true, checkedAt: 1, data: { items: requests.flatMap(entry => entry.params.definitions).map(definition => ({
+      agentId: buildConfiguredAcpAgentSelectionV1(definition.definitionId).agentId, definitionId: definition.definitionId, title: definition.title,
+      installed: false, managed: true, fit: { kind: 'can_run', via: 'npm' }, version: null, latestVersion: null, update: { supported: false, command: null },
+      signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
+      install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] })) } } } };
+  }, second?.calls, machineId);
+  answer(RPC_METHODS.DAEMON_AGENTS_INSTALL_START, () => ({ ok: true, jobId: 'job' }), second?.calls, machineId);
+  await second?.start();
+  const result = await session.run('agents.acp.backends.installFromRegistry', { fromRegistry, installOn: [machineId] });
+  expect({ result, arrived, refused: fixture.refused }).toMatchObject({ result: { ok: true, result: { jobs: [{ machineId, jobId: 'job' }] } } });
+  expect(arrived.filter(call => call.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START)).toMatchObject([{ machineId, request: { intent: 'install' } }]);
+  if (second) expect(arrived.every(call => call.machineId === machineId)).toBe(true);
+}, 180_000);
+
+it("asks first when the person didn't allow it, and does nothing yet", async () => {
+  const { fixture, home, session, answer, arrived } = await openAgentActions(['mcp.servers.tools.set', 'skills.install', 'agents.acp.backends.installFromRegistry'], { allowed: false });
+  await saveMcpServer(fixture, fixture.ownerCredentials.token);
+  answer(RPC_METHODS.DAEMON_AGENTS_INSTALL_START, () => ({ ok: true, jobId: 'job' }));
+  const before = (await mcpCatalogRow(fixture, fixture.ownerCredentials.token)).data;
+  const asked = [
+    await session.run('mcp.servers.tools.set', { serverId: 'linear', tools: { write: 'allow' } }),
+    await session.run('skills.install', newSkill),
+    await session.run('agents.acp.backends.installFromRegistry', { fromRegistry: answerAgentRegistry(), installOn: [home.machineId] }),
+  ];
+  expect(asked, JSON.stringify(asked)).toMatchObject(asked.map(() => ({ ok: true, result: { kind: 'approval_request_created' } })));
+  expect(arrived).toEqual([]);
+  expect((await mcpCatalogRow(fixture, fixture.ownerCredentials.token)).data).toEqual(before);
+}, 180_000);
+
+it("gives a guest's Agent on another person's computer none of these second steps", async () => {
+  const { fixture, home, guest, session } = await openAgentActions(['mcp.servers.tools.set', 'skills.install', 'agents.acp.backends.installFromRegistry'], { asker: 'guest' });
+  await saveMcpServer(fixture, guest!.credentials.token);
+  const results = [
+    await session.run('mcp.servers.tools.set', { serverId: 'linear', tools: { write: 'allow' } }),
+    await session.run('skills.install', newSkill),
+    await session.run('agents.acp.backends.installFromRegistry', { fromRegistry: answerAgentRegistry(), installOn: [home.machineId] }),
+  ];
+  expect(results).toMatchObject([
+    { ok: false, errorCode: 'mcp_catalog_unavailable' },
+    { ok: false, errorCode: 'action_forbidden', details: { incomplete: [{ step: 'session_include' }] } },
+    { ok: false, errorCode: 'agent_install_partial', details: { jobs: [], failures: [{ machineId: home.machineId }] } },
+  ]);
+}, 180_000);

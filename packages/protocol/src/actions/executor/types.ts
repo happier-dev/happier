@@ -3389,7 +3389,7 @@ export type ActionExecutorDeps = Readonly<{
   machineAgentInstallStart?: (args: DaemonAgentInstallStartRequest & {
     machineId: string; serverId?: string; signal?: AbortSignal;
     context?: ActionExecutorContext;
-    effectActionId?: 'machines.agents.install' | 'machines.agents.uninstall';
+    effectActionId?: 'machines.agents.install' | 'machines.agents.uninstall' | 'agents.acp.backends.installFromRegistry';
   }) => Promise<DaemonAgentInstallStartResponse | ActionExecuteFailure>;
   machineAgentInstallRead?: (args: DaemonAgentInstallReadRequest & {
     machineId: string; serverId?: string; signal?: AbortSignal;

@@ -137,7 +137,8 @@ export function readOriginalActionEnvelopeMachineRpcKindV1(input: Readonly<{
     case 'session_workspace_return_capture':
       return typeof params === 'string' || isSessionWorkspaceReturnCaptureChildOperandV1({ reviewedChild: execution.reviewedChild,
         machineId, params, ...(envelope.v === 1 ? { rootInput: envelope.input } : {}) }) ? 'child' : null;
-    case 'readiness': case 'creation': case 'service_move': case 'project_setup_set': case 'fleet_vitals': return 'child';
+    case 'readiness': case 'creation': case 'service_move': case 'project_setup_set': case 'fleet_vitals':
+    case 'registry_agent_install': return 'child';
     case null: break;
   }
   if (root === 'action.operations.cancel') return exactMachineRoot && method === ACTION_OPERATION_RPC_METHODS_V1.cancel ? 'root' : null;
