@@ -46,7 +46,7 @@ import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
-import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/participants';
+import { projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/participants';
 import { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
 import { statSync } from 'node:fs';
@@ -5318,7 +5318,7 @@ describe('workflow Session step executor', () => {
         accountId: 'account-1',
         dispatch: async ({ input }) => {
           expect(reservations).toHaveLength(1);
-          const effectiveLaunch = { ...launch, directory: { kind: 'path', path: workspace.directory },
+          const effectiveLaunch: DiscussionModelParticipantLaunchV1 = { ...launch, directory: { kind: 'path', path: workspace.directory },
             ...(teamId ? { primaryTeamId: teamId } : {}) };
           if (!modelParticipantLaunchesEqual(reservedLaunch, effectiveLaunch)) {
             return { ok: false as const, error: 'discussion_idempotency_conflict', errorCode: 'discussion_idempotency_conflict' };

@@ -496,7 +496,7 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'star
           runtimeIssue: session.lastRuntimeIssue?.code,
           queueStatus: queue.status,
           launchRefusalStages: await scopedLaunchRefusalStages(sessionId),
-          messages: queue.data.pending?.map(row => row.deliveryStatus),
+          messages: queue.data.pending?.map(row => 'deliveryStatus' in row ? row.deliveryStatus : undefined),
         })}`, { cause });
       });
       const continuedInput = await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(message),
@@ -524,7 +524,7 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'star
         active: session.active,
         activationReason: PendingActivationFailureDetailsV1Schema.safeParse(session.pendingActivationFailureDetails).data?.runtimeReason,
         launch: await scopedLaunchRefusalStages(sessionId),
-        messages: queue.data.pending?.map(row => row.deliveryStatus),
+        messages: queue.data.pending?.map(row => 'deliveryStatus' in row ? row.deliveryStatus : undefined),
       })}`, { cause });
     });
     await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Second message after reopening'),

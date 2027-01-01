@@ -4355,14 +4355,14 @@ describe('captured Account Action response decoding', () => {
     });
 
     it.each([
-        ['detached', 'e2ee', 'e2ee', 'matching', null],
-        ['attached', 'e2ee', 'e2ee', 'matching', null],
-        ['attached', 'plain', 'e2ee', 'matching', null],
-        ['attached', 'e2ee', 'plain', 'matching', null],
-        ['attached', 'plain', 'plain', 'matching', null],
-        ['attached', 'e2ee', 'e2ee', 'missing', 'installation_key_unbound'],
-        ['attached', 'e2ee', 'e2ee', 'different', 'installation_key_mismatch'],
-        ['attached', 'e2ee', 'e2ee', 'unopened', 'installation_key_unbound'],
+        ['detached', 'e2ee', 'e2ee', 'matching', null, undefined],
+        ['attached', 'e2ee', 'e2ee', 'matching', null, undefined],
+        ['attached', 'plain', 'e2ee', 'matching', null, undefined],
+        ['attached', 'e2ee', 'plain', 'matching', null, undefined],
+        ['attached', 'plain', 'plain', 'matching', null, undefined],
+        ['attached', 'e2ee', 'e2ee', 'missing', 'installation_key_unbound', undefined],
+        ['attached', 'e2ee', 'e2ee', 'different', 'installation_key_mismatch', undefined],
+        ['attached', 'e2ee', 'e2ee', 'unopened', 'installation_key_unbound', undefined],
         ['attached', 'plain', 'plain', 'matching', null, 'shared pool'],
         ['attached', 'e2ee', 'e2ee', 'matching', null, 'shared pool'],
         ['attached', 'plain', 'plain', 'matching', null, 'withdrawn pool'],
@@ -4602,7 +4602,7 @@ describe('captured Account Action response decoding', () => {
                         const prepared = await prepareExecutionRunRuntimeProviderLaunch({
                             scope: 'detached', backendTarget: selection.backendTarget, machineId,
                             agentId: reviewer.engineId, runId: 'guest-encrypted-review', happyHomeDir: home,
-                            selection: selection.modelSelection,
+                            selection: selection.modelSelection ?? undefined,
                             resolveProvidersFeatureEnabled: () => false,
                             resolveAccountSettingsSnapshot: snapshots.forInvocation({ localActionContext: context, machineAdmission, signal }),
                         }).catch((error: unknown) => {

@@ -286,7 +286,7 @@ async function openNativePoolFixture(
 }
 
 describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native Codex Run credentials', () => {
-  it.for(['owner single', 'owner pool', 'guest'] as const)('uses the selected Codex credential in Runs and Reviews (%s)', async role => {
+  it.for(['owner single', 'owner pool', 'guest'] as const)('uses the selected Codex credential in Runs and Reviews (%s)', { timeout: 720_000 }, async role => {
     if (!tlsDir) throw new Error('Start the Linux box with scripts/test-native-connected-account-pools.sh');
     if (role === 'guest') {
       onTestFinished(installPersonFirstUseAnswerBoundary());
@@ -428,7 +428,7 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native Codex Run
     const started = readReviewStartActionResultV1(review.result, { reviewers });
     expect(started).toMatchObject({ kind: 'native', runs: [expect.objectContaining({ runId: expect.any(String) })] });
     await expectVendor(beforeReview, instructions, activeKey);
-  }, 720_000);
+  });
 });
 
 describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account pools', () => {

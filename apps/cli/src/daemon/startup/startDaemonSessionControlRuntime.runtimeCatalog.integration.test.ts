@@ -24812,6 +24812,8 @@ describe('startDaemonSessionControlRuntime', () => {
             const accountHost = createStablePluginConnectedAccountsHost(accounts);
             onTestFinished(() => accountHost.retire());
             const signal = new AbortController().signal;
+            const authorizedPurposes = snapshot.authorizedPurposes;
+            if (!authorizedPurposes) throw new Error('Missing replacement Pi account purposes');
             const successor = await startPiPoolVendor({
                 initialProvider, providerIds: ['openai', 'anthropic'],
                 async prepare(_root, agentDir) {
@@ -24820,7 +24822,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         contribution: { id: 'pi', qualifiedId: agentTargetKey },
                         session: { id: sessionId }, occurrenceId: 'pi-replacement', correlationId: 'pi-replacement',
                         surface: 'agent', signal, retirementSignal: signal, isOccurrenceCurrent: () => true,
-                    }, snapshot.authorizedPurposes.map(scope => ({
+                    }, authorizedPurposes.map(scope => ({
                         ...scope, purpose: scope.purpose.purpose, operations: ['use' as const],
                     })), { exactPurposeBindingSubjectId: lease.subjectId });
                     const material = await preparePiQualifiedConnectedAccounts({

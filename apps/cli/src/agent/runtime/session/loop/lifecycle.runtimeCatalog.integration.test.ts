@@ -5229,11 +5229,11 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           reconcileWhenEmpty: 'skip',
           refreshBeforeQueuedBatch: false,
         }) : undefined;
-        const poolRpc = new Map<string, (request: unknown) => unknown | Promise<unknown>>();
+        const poolRpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
         if (poolInputConsumer) {
           registerSessionProviderInputAdmissionRpc({
             consumer: poolInputConsumer,
-            rpcHandlerRegistrar: { registerHandler: (method, handler) => { poolRpc.set(method, handler); } },
+            rpcHandlerRegistrar: poolRpc,
           });
         }
         const runLifecycle = () => runSessionLoopLifecycle({
@@ -5351,7 +5351,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                 });
                 const outcome = await dispatcher.enqueueInterruptedOriginContinuation({
                   sessionId, attemptId: continuation.attemptId, interruptedOriginId: 'quota-input',
-                  interruption: 'provider_failed_turn', recoveryKind: 'usage_limit', resumePromptMode: 'generic',
+                  interruption: 'provider_failed_turn', recoveryKind: 'usage_limit', resumePromptMode: 'standard',
                 });
                 expect(outcome).toMatchObject({ status: 'enqueued' });
                 const { classification, modelSourceFailure } = reports[0] as {
@@ -5361,7 +5361,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                 if (poolRecovery === 'normal reply') finishReport.resolve();
                 await switchRecovery.releaseInputAfterUsageLimitContinuation({
                   sessionId, classification, continuation, outcome,
-                  clear: async (_sessionId, scope) => poolRpc.get(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)!({ action: 'clear', ...scope }),
+                  clear: async (_sessionId, scope) => poolRpc.invokeLocal(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, { action: 'clear', ...scope }),
                 }, modelSourceFailure.turnId);
                 await vi.waitFor(() => expect(providerWrites).toEqual([
                   'selected-profile:quota-input',

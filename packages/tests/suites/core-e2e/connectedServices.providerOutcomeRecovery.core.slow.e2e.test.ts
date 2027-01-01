@@ -1199,7 +1199,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         && ((await listPendingQueueV2(query)).data.pending ?? []).length === 0;
     }, { timeoutMs: 45_000, context: 'the refused message is answered once before the newer queued message' }).catch(async error => {
       const session = await fetchSessionV2(query.baseUrl, query.token, sessionId);
-      const pending = (await listPendingQueueV2(query)).data.pending.map(({ localId, status }) => ({ localId, status }));
+      const pending = (await listPendingQueueV2(query)).data.pending?.map(({ localId, status }) => ({ localId, status }));
       const vendorHistory = submissions.map(({ status, userText }) => ({
         status, refusedInput: userText.includes(refusedText), newerInput: userText.includes(newerText),
       }));

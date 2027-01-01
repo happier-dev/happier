@@ -2514,7 +2514,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
               workspaceTarget: { project: { machineId, directory: process.cwd(), checkoutRootPath: process.cwd() } },
               origin: { kind: 'direct', authenticatedStarterV1: { requestRef: authorization.binding.requestId,
                 requester: { accountId: authorization.binding.accountId, serverId: authorization.binding.serverIdentityId } } },
-              authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+              authorization: { principal: { kind: 'host' } } },
           });
           if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
           const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
@@ -2708,8 +2708,9 @@ describe('prepareHeldWorkflowSessionStart', () => {
           expect(definition).toEqual(inlineDefinition);
           for (const step of definition.blocks) {
             if (step.kind !== 'step') throw new Error('Expected an Agent step in the retained Workflow');
-            const started = await f.launch(await f.prepare(credentials, `workflow:${runId}:${step.id}`,
-              step.execution?.connectedServices));
+            const connectedServices = step.execution?.connectedServices;
+            if (connectedServices?.v !== 2) throw new Error('Expected the retained step to carry the picked accounts');
+            const started = await f.launch(await f.prepare(credentials, `workflow:${runId}:${step.id}`, connectedServices));
             if (!started.ok) throw new Error(JSON.stringify(started.result));
             const sessionId = started.session.sessionId;
             const lent = f.home.grants.find(entry => entry.sessionId === sessionId);

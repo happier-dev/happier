@@ -609,7 +609,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     { sessionKind: 'restart', autoSwitch: true, recoveryMode: 'wait_until_reset', outcome: 'usable' },
   ] as const)('settles a pool reset wait ($sessionKind, autoSwitch=$autoSwitch, $recoveryMode, $outcome)', async scenario => {
     const { sessionKind, autoSwitch, recoveryMode, outcome } = scenario;
-    const members = 'members' in scenario ? scenario.members : ['primary', 'backup'];
+    const members = scenario.members ?? ['primary', 'backup'];
     const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
@@ -782,7 +782,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
   });
 
   it('settles a resumed proof wait only after its Home turn is terminal and newer than the arm', async () => {
-    const { RuntimeAuthRecoveryScheduler } = await loadModule();
+    const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
     const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => 1_000,
       recover: async () => ({ status: 'credential_refreshed' }) });
     try {
