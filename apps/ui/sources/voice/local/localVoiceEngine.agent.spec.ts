@@ -1562,7 +1562,7 @@ describe('local voice engine agent behavior', () => {
                             tts: {
                                 ...readLocalConversationVoiceSettings(storage.getState().settings.voice).tts,
                                 provider: 'local_neural',
-                                autoSpeakReplies: false,
+                                autoSpeakReplies: true,
                                 localNeural: {
                                     model: 'kokoro',
                                     assetId: 'kokoro-82m-v1.0-onnx-q8-wasm',
@@ -1681,7 +1681,7 @@ describe('local voice engine agent behavior', () => {
             ...voice, providerId: 'local_conversation', providers: { ...voice.providers,
                 local_conversation: { schemaVersion: 1, config: { ...config,
                     conversationMode: 'agent',
-                    tts: { ...config.tts, provider: 'local_neural', autoSpeakReplies: false,
+                    tts: { ...config.tts, provider: 'local_neural', autoSpeakReplies: true,
                         localNeural: { ...config.tts.localNeural, execution: 'daemon',
                             assetId: 'kokoro-82m-v1.0-onnx-q8-wasm' } },
                 } },

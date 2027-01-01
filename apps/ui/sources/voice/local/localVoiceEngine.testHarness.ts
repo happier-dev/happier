@@ -5,7 +5,7 @@ import { markAccountSettingsHeadUnverified } from '@/sync/engine/settings/accoun
 import type { Socket } from 'socket.io-client';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { projectClaudeJsonlLineToDirectMessages } from '../../../../../packages/plugins/claude/src/agent/transcripts/projection';
-import { SessionMessagesPageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { SessionMessageV1Schema, SessionMessagesPageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { DELIVERY_MUTE_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
@@ -586,7 +586,7 @@ export async function publishLocalVoiceTranscriptMessage(input: Readonly<{
     if (update.body.t !== 'new-message' || update.body.delivery !== 'full') {
         throw new Error('Expected incoming full Voice transcript message');
     }
-    localVoiceRemoteMessages.set(remoteKey, [...messages, update.body.message]);
+    localVoiceRemoteMessages.set(remoteKey, [...messages, SessionMessageV1Schema.parse(update.body.message)]);
     await publishLocalVoiceSocketUpdate(update);
     if (input.messageRole === 'agent' && input.settlesTurn !== false) {
         const user = messages.slice().reverse().find(message => message.messageRole === 'user');
