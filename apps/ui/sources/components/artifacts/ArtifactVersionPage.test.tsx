@@ -3,6 +3,9 @@ import { Dimensions, Platform, Pressable, Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1, type ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { TaskResourcesListResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
@@ -32,7 +35,9 @@ import { encodeBase64 } from '@/encryption/base64';
 import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import type { Artifact, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getStorage } from '@/sync/domains/state/storage';
+import { getStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { useAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
@@ -61,6 +66,12 @@ vi.mock('@legendapp/list/react-native', async () => {
     const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
     return await createLegendListModuleMock({ renderItems: true, renderItemLimit: 20 });
 });
+// Vitest substitutes Metro's lazy loader. The mounted Actions run normally.
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
+    const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    const { createFrontDoorActionExecuteForVitest } = await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary');
+    return { ...original, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(original) };
+});
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
 import { ArtifactDetailScreen } from '@/app/(app)/artifacts/[id]';
@@ -87,6 +98,12 @@ afterEach(async () => {
 const text = (value: string) => new TextEncoder().encode(value);
 const reference = (blobId: string, bytes: Uint8Array) => ({ blobId, mime: 'application/zip', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) });
 
+type ReadableTask = Readonly<{ id: string; title: string; owner?: string; updatedAt?: number; results: readonly Readonly<{ artifactId: string; bodyVersion: number }>[] }>;
+const taskRow = ({ id, title, owner = 'owner', updatedAt = 1, results }: ReadableTask) => ({ taskId: id, ownerAccountId: owner,
+    access: owner === 'owner' ? 'owner' : 'view', version: 3, encryptionMode: 'plain', encryptedDataKey: null,
+    ...(owner === 'owner' ? {} : { ownerDisplayName: 'Nora' }),
+    content: { t: 'plain', v: { id, title, done: false, state: 'ready_for_review', createdAt: 1, updatedAt, results } } });
+
 /** A Home holding version 3, with version 2 kept unless `keeps` says it was removed. */
 async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof reference>; v3: string | ReturnType<typeof reference>;
     blobs?: Readonly<Record<string, Uint8Array>>; keeps?: boolean; bodyVersion?: number; lost?: boolean; held?: boolean;
@@ -103,6 +120,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     mime?: string;
     otherHome?: boolean;
     /** Somebody else's Document, open to this reader for looking only. */ access?: 'view';
+    /** The Tasks this person may read on that Home. */ tasks?: readonly ReadableTask[];
 }>) {
     const provenance = (sessionId: string, bodyVersion: number, returnedSessionId?: string) => sealArtifactPrivateRevisionMetadata({
         mode: 'plain', artifactId: 'report', bodyVersion,
@@ -132,6 +150,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
                 return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, { method: request.method }) ?? undefined;
             }
             if (connection.lost && request.path.startsWith('/v1/artifacts/')) throw new TypeError('Failed to fetch');
+            if (request.path === '/v1/tasks' && input.tasks) return Response.json(TaskResourcesListResponseV1Schema.parse({ tasks: input.tasks.map(taskRow) }));
             if (request.path === '/v1/artifacts/report') return Response.json(head);
             if (request.path === '/v1/artifacts/report/revisions') return Response.json({ retentionCount: 10, revisions: [[2, input.v2]].map(([bodyVersion, body]) => (
                 { bodyVersion, body: encodePlainArtifactStoredContent({ body }), createdAt: 2_000, sizeBytes: 10 })) });
@@ -648,6 +667,81 @@ describe('What can be done with an opened result', () => {
         expect(screen.findByTestId('artifact:viewLatest')).not.toBeNull();
         await screen.pressByTestIdAsync('artifact:openPage');
         expect(screen.findByTestId('artifact:openedPage-screen')).not.toBeNull();
+        await screen.unmount();
+    });
+});
+
+describe('The Task an opened result was returned to', () => {
+    // Another surface of the App, such as the Inbox, that reads the person's Tasks once it is there.
+    let readTasksElsewhere = () => {};
+    let listStatus: string | undefined;
+    function ElsewhereInTheApp() {
+        const [reads, setReads] = React.useState(false);
+        readTasksElsewhere = () => setReads(true);
+        const lifetime = useActiveServerAccountScopeLifetime();
+        listStatus = useAccountTaskInventory(reads ? lifetime : null).status;
+        return null;
+    }
+    const open = async (input: Partial<Parameters<typeof openVersion>[0]> & Readonly<{ tasks: readonly ReadableTask[] }>) => {
+        const opened = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', bodyVersion: 3,
+            returns: { earlier: 'maker', later: 'maker' }, render: () => <><ElsewhereInTheApp /><ArtifactDetailScreen /></>, ...input });
+        await waitForHomeGovernance(() => expect(opened.screen.findByTestId('artifact:madeBy')).not.toBeNull());
+        return { ...opened, taskReads: () => opened.paths.filter(path => path.startsWith('GET /v1/tasks')).length,
+            readTasks: async () => {
+                await act(async () => readTasksElsewhere());
+                await waitForHomeGovernance(() => expect(listStatus).toBe('ready'));
+            } };
+    };
+    const report = (bodyVersion: number) => ({ artifactId: 'report', bodyVersion });
+    const taskHref = (id: string, owner?: string) => buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, owner) }));
+    const links = (screen: Awaited<ReturnType<typeof open>>['screen']) => screen.findAllHostsByTestId('artifact:task:open');
+
+    it.each([[1440, undefined], [390, 'nora']] as const)('stands beside who made it once the App has the Tasks, and opens it, at %s', async (width, owner) => {
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+        const title = 'Ask every customer of the last three months what the new checkout still lacks';
+        const { screen, taskReads, readTasks } = await open({ tasks: [{ id: 'ask', title, owner, results: [report(3)] }] });
+        try {
+            expect(links(screen)).toHaveLength(0);
+            expect(taskReads(), 'opening a document reads no Tasks').toBe(0);
+
+            await readTasks();
+            await waitForHomeGovernance(() => expect(links(screen)).toHaveLength(1));
+            expect(taskReads()).toBe(1);
+            expect(screen.getTextContent(screen.findByTestId('artifact:madeBy')!)).toContain(title);
+            expect(links(screen)[0]!.props.accessibilityLabel ?? links(screen)[0]!.props['aria-label']).toBe(`${t('sessionWork.cameBack.toTask.openTask')}: ${title}`);
+            await screen.pressByTestIdAsync('artifact:task:open');
+            expect(navigation.push).toHaveBeenLastCalledWith(taskHref('ask', owner));
+        } finally { dimensions.mockRestore(); await screen.unmount(); }
+    });
+
+    it.each([
+        ['the one that holds this version', [{ id: 'this', title: 'This version', updatedAt: 5, results: [report(3)] }, { id: 'later', title: 'Later Task', updatedAt: 9, results: [report(2)] }], 'this'],
+        ['the newest when none holds it', [{ id: 'old', title: 'Old Task', updatedAt: 5, results: [report(1)] }, { id: 'later', title: 'Later Task', updatedAt: 9, results: [report(2)] }], 'later'],
+    ] as const)('names one of several Tasks: %s', async (_which, tasks, expected) => {
+        const { screen, readTasks } = await open({ tasks });
+        await readTasks();
+        await waitForHomeGovernance(() => expect(links(screen)).toHaveLength(1));
+        await screen.pressByTestIdAsync('artifact:task:open');
+        expect(navigation.push).toHaveBeenLastCalledWith(taskHref(expected));
+        await screen.unmount();
+    });
+
+    it('says nothing of a Task to a reader whose own Tasks do not hold this document, as with a copy of it', async () => {
+        const { screen, readTasks } = await open({ access: 'view', tasks: [{ id: 'original', title: 'Secret launch', results: [{ artifactId: 'original-report', bodyVersion: 3 }] }] });
+        await readTasks();
+        expect(screen.findByTestId('artifact:task')).toBeNull();
+        expect(links(screen)).toHaveLength(0);
+        expect(screen.getTextContent()).not.toContain('Secret launch');
+        await screen.unmount();
+    });
+
+    it('keeps the Task out of the saved file', async () => {
+        const { screen, readTasks } = await open({ bodyVersion: 2, tasks: [{ id: 'ask', title: 'Ask the customers', results: [report(2)] }] });
+        await readTasks();
+        await waitForHomeGovernance(() => expect(links(screen)).toHaveLength(1));
+        await screen.pressByTestIdAsync('artifact:download');
+        await waitForHomeGovernance(() => expect(saved).toHaveLength(1));
+        expect(new TextDecoder().decode(saved[0]!.bytes)).toBe('Two customers replied.');
         await screen.unmount();
     });
 });
