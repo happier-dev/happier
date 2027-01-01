@@ -12,8 +12,10 @@ import { createWorkMapSpineMeasure, WORK_MAP_SPINE, type WorkMapSpineExtent } fr
 import { HAPPIER_ICON_BUTTON_SIZE } from '../interaction/iconButtonChrome.js';
 import { useHappierPrecisePointer } from '../interaction/precisePointer.js';
 import { useHappierTextPresentation } from '../text/Text.js';
+import { measureLongestWord } from './wordWidth.js';
 import { resolveHappierWorkStatusWordColor, softenHappierWorkColor, type HappierWorkStatusTone } from './workStatus.js';
 import {
+  HAPPIER_WORK_TEXT,
   resolveHappierWorkHost,
   useHappierWorkTheme,
   type HappierWorkHost,
@@ -442,8 +444,8 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
   const g = spine ? SPINE_GEOMETRY : editing ? EDIT_GEOMETRY : GEOMETRY[density];
   // A lane card's name keeps its mark beside it while it has the width the narrowest lane gives a name beside
   // one mark (lab map-M1 wraps "Retry states and copy" there, QA-DESIGN-R2 M1). The width is measured in text:
-  // at a larger text size the name needs proportionally more before it drops under its mark. A full-width
-  // card keeps the lane floor, so one long word never clips beside an ordinal and Agent mark.
+  // at a larger text size the name needs proportionally more before it drops under its mark. Where
+  // its longest word needs more than that, it drops as well, so a word never clips beside an ordinal and Agent mark.
   const { metricScale } = useHappierTextPresentation({ ...(host.textScale === undefined ? {} : { textScale: host.textScale }) });
   const laneCardCopyFloor = (HAPPIER_WORK_MAP_LANE_MIN_WIDTH - (g.markX - g.mark / 2 + g.cardPaddingRight + 2 * CARD_BORDER_WIDTH)
     - g.mark - g.cardGap) * metricScale;
@@ -463,8 +465,7 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
   const lanesFit = (childNodeIds: readonly string[], availableWidth: number | null, gutter: number) => {
     if (availableWidth === null) return true;
     const laneWidth = (availableWidth - gutter * (childNodeIds.length - 1)) / childNodeIds.length;
-    const nestedInset = childNodeIds.reduce((widest, nodeId) => Math.max(widest, nestedInsetByNodeId.get(nodeId) ?? 0), 0);
-    return laneWidth >= HAPPIER_WORK_MAP_LANE_MIN_WIDTH + nestedInset;
+    return childNodeIds.every(nodeId => laneWidth >= (neededWidthByNodeId.get(nodeId) ?? HAPPIER_WORK_MAP_LANE_MIN_WIDTH));
   };
   // Reserve connector space for the actual remaining structure, not an arbitrary depth ceiling.
   // At extreme depth the hairlines can share a compact gutter; no level or edge disappears.
@@ -487,27 +488,36 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
     return levels;
   }, [props.map, props.presentNode]);
 
-  // The ordinary horizontal room a node's structure spends before its deepest card: each frame's
-  // padding and each rail indent along the widest path down.
-  const nestedInsetByNodeId = useMemo(() => {
-    const insets = new Map<string, number>();
+  // A name wraps between its words, never inside one, so its longest word is the least width it can have.
+  const wordWidthByNodeId = useMemo(() => {
+    const fontSize = HAPPIER_WORK_TEXT[compact ? 'mapLabelCompact' : 'mapLabel'].fontSize * metricScale;
+    return new Map(props.map.nodes.map(node => [node.nodeId, measureLongestWord(node.label, fontSize)]));
+  }, [compact, metricScale, props.map]);
+
+  // The narrowest a node still reads at: its own longest word and the lane floor, or its widest path down with
+  // each frame's padding and each rail indent along it.
+  const neededWidthByNodeId = useMemo(() => {
+    const needed = new Map<string, number>();
     const visit = (nodeId: string): number => {
-      const known = insets.get(nodeId);
+      const known = needed.get(nodeId);
       if (known !== undefined) return known;
       const node = props.map.nodesById.get(nodeId);
-      if (node === undefined) return 0;
-      insets.set(nodeId, 0);
+      if (node === undefined) return HAPPIER_WORK_MAP_LANE_MIN_WIDTH;
+      needed.set(nodeId, HAPPIER_WORK_MAP_LANE_MIN_WIDTH);
       const presentation = props.presentNode?.(node) ?? DEFAULT_PRESENTATION;
       const appearance = presentation.appearance ?? 'card';
-      const own = (appearance === 'frame' ? 2 * g.framePadding : 0)
-        + (appearance !== 'lane' && presentation.childLayout !== 'lanes' && node.childNodeIds.length > 0 ? g.railIndent : 0);
-      const inset = own + node.childNodeIds.reduce((widest, childNodeId) => Math.max(widest, visit(childNodeId)), 0);
-      insets.set(nodeId, inset);
-      return inset;
+      const padding = appearance === 'frame' ? 2 * g.framePadding : 0;
+      // Lanes inside a lane stack there, on a rail as well.
+      const indent = appearance !== 'lane' && node.childNodeIds.length > 0 ? g.railIndent : 0;
+      const own = Math.max(HAPPIER_WORK_MAP_LANE_MIN_WIDTH,
+        (wordWidthByNodeId.get(nodeId) ?? 0) + g.markX - g.mark / 2 + g.cardPaddingRight + 2 * CARD_BORDER_WIDTH);
+      const width = padding + node.childNodeIds.reduce((widest, childNodeId) => Math.max(widest, indent + visit(childNodeId)), own);
+      needed.set(nodeId, width);
+      return width;
     };
     for (const nodeId of props.map.nodesById.keys()) visit(nodeId);
-    return insets;
-  }, [g, props.map, props.presentNode]);
+    return needed;
+  }, [g, props.map, props.presentNode, wordWidthByNodeId]);
 
   /** The producer's grammar for a node, with a comparison's state tone over it. */
   const presentationFor = (node: TNode): HappierWorkMapNodePresentation => {
@@ -581,8 +591,9 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
         compressed={placement.compressed === true}
         copyRoom={copyRoom}
         // A frame on the spine is a card wide: its short heading keeps its fact beside it (lab `.wc-grp.err .eh`).
-        copyFloor={(appearance === 'card' && inLane) || (spine && appearance === 'frame')
-          ? laneCardCopyFloor : HAPPIER_WORK_MAP_LANE_MIN_WIDTH}
+        // Its longest word stays whole beside the mark, or the name drops under it.
+        copyFloor={Math.max(appearance === 'card' || (spine && appearance === 'frame')
+          ? laneCardCopyFloor : HAPPIER_WORK_MAP_LANE_MIN_WIDTH, appearance === 'card' ? wordWidthByNodeId.get(node.nodeId) ?? 0 : 0)}
         leadingGap={leadingGap}
         leadingMinWidth={appearance === 'card' ? g.mark : GLYPH_MIN_WIDTH}
         framePadding={placement.framePadding ?? 0}

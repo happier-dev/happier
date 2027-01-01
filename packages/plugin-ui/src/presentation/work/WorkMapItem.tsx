@@ -149,7 +149,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
   // width and its state stacks under it, rather than wrapping a word per line or clipping one.
   const cardAtFloor = appearance === 'card' && besideLeading !== null && besideLeading < copyFloor;
   // A frame or lane caption always lets its trailing fact wrap under the name.
-  const wrapRow = !compact && (appearance !== 'card' || cardAtFloor);
+  const wrapRow = graph === undefined && (appearance !== 'card' || cardAtFloor);
   const copyMinWidth = copyRoom === null ? 0 : cardAtFloor
     ? Math.min(copyFloor, copyRoom)
     : Math.min(copyFloor, Math.max(0, besideLeading ?? 0));
