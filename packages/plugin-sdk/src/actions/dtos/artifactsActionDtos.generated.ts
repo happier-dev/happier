@@ -169,7 +169,7 @@ export type ArtifactsActionInputById = {
         commentMode?: 'off' | 'open' | 'view_only' | undefined;
         commentVisibility?: 'everyone' | 'own_and_replies' | undefined;
         designSourceArtifactId?: string | undefined;
-        expiresAt?: number | undefined;
+        expiresAt?: null | number | undefined;
         maxUses?: number | undefined;
         isConsentRequired?: boolean | undefined;
     } & {
