@@ -20,6 +20,9 @@ import { ManagedBrokerRentalJobV1Schema } from '@happier-dev/protocol/machines/m
 import { hasActiveTerminalRecoveryKey } from '@/auth/terminal/resolveProvisioningMaterial';
 import { prepareUiBrokerRentalStart } from '@/sync/api/machines/brokerRentalAccountStart';
 import { waitForUiBrokerRentalEnrollment } from '@/sync/api/machines/brokerRentalAccountEnrollment';
+import { deriveBrokerWorkflowRunNowOperationIdV1 } from '@happier-dev/protocol/deployments/privateBrokerOccurrenceIdV1';
+import { MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { createManagedMachineActionClient, ManagedMachineActionError } from '@/sync/api/machines/managedMachineActions';
 import type { ActionExecutorDeps, WorkflowActionExecute, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { ensureHostedTermsOptIn, hostedTermsDeclined } from '@/components/account/auth/ensureHostedTermsOptIn';
 import { isPresentUserHostInvocation, resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -892,21 +895,49 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             if (!signal || accountId !== account.accountId || !bound || bound.pin.brokerId !== brokerId || bound.pin.homeId !== homeId) {
                 return targetUnavailable();
             }
-            const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });
-            account.assertCurrent();
-            if (result.kind !== 'found') throw Object.assign(new Error(result.code), { code: result.code });
-            const operationId = randomUUID();
-            const job = await prepareUiBrokerRentalStart({ account, funding: input.funding, operationId, signal,
-                workflow: { automationId, templateVersion, triggerId },
-                retention: { kind: 'run', endsAt: Date.now() + input.durationMs } });
-            if (!job) return targetUnavailable();
-            const { executeUiManagedAccountAcquire } = await import('@/sync/api/machines/managedMachineAccountAcquire');
-            const { managedId } = await executeUiManagedAccountAcquire({ account, context: {
-                    ...caller, signal, originalActionEnvelope: undefined,
-                }, signal, requestId: operationId, presetSnapshot: result.preset,
-                input: { selection: { kind: 'preset', homeId, id: presetId, revision: result.preset.revision },
-                    homeFunding: input.funding, brokerRental: ManagedBrokerRentalJobV1Schema.parse(job) },
+            const { idempotencyKey } = input;
+            const operationId = idempotencyKey === undefined ? randomUUID() : deriveBrokerWorkflowRunNowOperationIdV1({
+                brokerId, homeId, accountId, automationId, idempotencyKey,
             });
+            const readReceipt = (managedId: string) => current(() => runAutomationDefinitionNow(
+                account.credentials, automationId, { ...account, invocationSignal: signal },
+                { brokerRental: { managedId, operationId }, idempotencyKey },
+            ));
+            let managedId: string | undefined;
+            if (idempotencyKey !== undefined) {
+                const retained = await createManagedMachineActionClient(account).execute(MANAGED_GET_ACTION_ID_V1,
+                    { homeId, creationRequestId: operationId }, { signal }).catch((error: unknown) => {
+                    if (error instanceof ManagedMachineActionError && error.status === 404 && error.code === 'managed_not_found') return undefined;
+                    throw error;
+                });
+                account.assertCurrent();
+                if (retained) {
+                    if (!('machine' in retained)) return targetUnavailable();
+                    managedId = retained.machine.id;
+                    // The receipt exists only after the rented guest admitted this exact Run.
+                    try {
+                        return await readReceipt(managedId);
+                    } catch (error) {
+                        if (!(error instanceof AutomationApiError) || error.status !== 409 || error.code !== 'currentness_conflict') throw error;
+                    }
+                }
+            }
+            if (managedId === undefined) {
+                const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });
+                account.assertCurrent();
+                if (result.kind !== 'found') throw Object.assign(new Error(result.code), { code: result.code });
+                const job = await prepareUiBrokerRentalStart({ account, funding: input.funding, operationId, signal,
+                    workflow: { automationId, templateVersion, triggerId },
+                    retention: { kind: 'run', endsAt: Date.now() + input.durationMs } });
+                if (!job) return targetUnavailable();
+                const { executeUiManagedAccountAcquire } = await import('@/sync/api/machines/managedMachineAccountAcquire');
+                ({ managedId } = await executeUiManagedAccountAcquire({ account, context: {
+                        ...caller, signal, originalActionEnvelope: undefined,
+                    }, signal, requestId: operationId, presetSnapshot: result.preset,
+                    input: { selection: { kind: 'preset', homeId, id: presetId, revision: result.preset.revision },
+                        homeFunding: input.funding, brokerRental: ManagedBrokerRentalJobV1Schema.parse(job) },
+                }));
+            }
             const machineId = await waitForUiBrokerRentalEnrollment({ account, managedId, operationId, signal });
             account.assertCurrent();
             const brokerRental = { managedId, operationId };
@@ -920,8 +951,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const refusal = ActionExecuteFailureAnswerSchema.safeParse(start);
             if (refusal.success) throw createActionExecuteFailureError(refusal.data);
             if (parseWorkflowRunStartActionResultReferenceV1(start, 'answer')?.runId !== operationId) return targetUnavailable();
-            return current(() => runAutomationDefinitionNow(account.credentials, automationId, { ...account, invocationSignal: signal },
-                { brokerRental, idempotencyKey: input.idempotencyKey }));
+            return readReceipt(managedId);
         }),
         prepareArm: createUiWorkflowTriggerPrepareArm({ account, runStorage, observedPreset: params.workflowTriggerArmingPreset,
             readArmedRunContentRoot: async signal => {

@@ -850,6 +850,7 @@ export type LoadedHostedSandboxLeaseForSettlement = Readonly<{
     startedAt: Date | null;
     hibernatedAt: Date | null;
     providerResourceId: string | null;
+    resource: unknown;
 }>;
 
 type SandboxCreditEntryInsert = {
@@ -883,6 +884,12 @@ export async function settleLoadedHostedSandboxLeaseInTx(
     if (lease.fenceToken !== input.fenceToken || !activeStatuses.includes(lease.status as typeof activeStatuses[number]))
         throw new SandboxCreditError('lease_unavailable');
     if (input.status === 'failed' && lease.status !== 'reserved') throw new SandboxCreditError('lease_unavailable');
+    // An unanswered Broker Start can have ordered a computer even when the Home canceled the row.
+    // Keep the reservation visible to the Broker sweep until it confirms absence or records a stopped resource.
+    if (lease.status === 'reserved' && lease.providerResourceId === null && !input.confirmedAbsent
+        && readBrokerRentalLeaseResource(lease.resource)?.start) {
+        return options?.skipReadback ? undefined : await tx.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } });
+    }
     // A failed Wake releases the hold. Confirmed absence also ends retained storage.
     if (input.status === 'failed' && lease.hibernatedAt !== null) {
         const reverted = await tx.hostedSandboxLease.updateMany({

@@ -22,3 +22,15 @@ export function deriveBrokerDataViewDeliverySchedulePressOperationIdV1(input: Re
   const { brokerId, homeId, accountId, idempotencyKey } = input;
   return derivePrivateBrokerId(['happier:broker:data-view-schedule-press:v1', brokerId, homeId, accountId, idempotencyKey]);
 }
+
+/** Names the same paid rental and Run across repeated manual requests. */
+export function deriveBrokerWorkflowRunNowOperationIdV1(input: Readonly<{
+  brokerId: string;
+  homeId: string;
+  accountId: string;
+  automationId: string;
+  idempotencyKey: string;
+}>): string {
+  const { brokerId, homeId, accountId, automationId, idempotencyKey } = input;
+  return derivePrivateBrokerId(['happier:broker:workflow-run-now:v1', brokerId, homeId, accountId, automationId, idempotencyKey]);
+}

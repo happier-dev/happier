@@ -38,10 +38,11 @@ export async function recordHomeBrokerRentalLease(homeId: string, hold: Readonly
             if (wakeRequestId) {
                 const row = await tx.managedMachine.findUnique({ where: { id: hold.managedMachineId } });
                 const admission = row && readManagedAdmissionState(row.admittedInput).currentAdmission;
-                if (row && admission?.kind === 'control' && admission.request.requestId === wakeRequestId) {
+                const observedAt = new Date();
+                // The paid start can be settled even when its answer arrives too late to report running.
+                if (row && observedAt < lease.expiresAt && admission?.kind === 'control' && admission.request.requestId === wakeRequestId) {
                     await updateManagedHostedLifecycleInTx(tx, row, { state: 'running', deleteAt: null }, {
-                        // Use the Home clock for observation ordering. The lease uses the Broker's paid start.
-                        observation: { observedAt: new Date().getTime(), availability: 'present', power: 'running', storage: 'retained' },
+                        observation: { observedAt: observedAt.getTime(), availability: 'present', power: 'running', storage: 'retained' },
                     });
                 }
             }
@@ -164,7 +165,8 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
             // An expired Wake needs the Broker's stopped observation to release its hold.
             const command = pauseNow || (expiredWake && !wakeRequestId && machine?.desired !== 'delete')
                 ? 'pause' : finishNow ? 'run-finished' : 'due';
-            const start = command === 'due' && (recoveringStart || heldUntil <= now) ? firstStart : undefined;
+            const start = command === 'due' && (recoveringStart || heldUntil <= now || machine?.desired === 'delete')
+                ? firstStart : undefined;
             const look = await submitPrivateBrokerRequest(BROKER_RENTAL_HOME_PATH_V1, {
                 homeId: input.homeId, command, managedIds: [lease.managedMachineId],
                 ...(command === 'due' && funded ? { lease: { id: lease.id, endsAt: heldUntil } } : {}),
@@ -189,8 +191,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                 consider(Math.max(now, heldUntil - BROKER_COMPUTER_RENEWAL_LEAD_MS));
                 return;
             }
-            const expiredFirstStart = Boolean(firstStart && heldUntil <= now
-                && (latestEndAt !== undefined || admitted?.brokerRentalAnswer || recoveredAnswer));
+            const expiredFirstStart = Boolean(firstStart && heldUntil <= now);
             const absent = rental.availability === 'absent';
             const pausedAt = 'pausedAt' in rental ? rental.pausedAt : undefined;
             const stopped = pausedAt !== undefined;

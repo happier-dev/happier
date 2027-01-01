@@ -74,7 +74,7 @@ export async function routeHomeBrokerRentalHold(
             const current = await tx.hostedSandboxLease.findUniqueOrThrow({ where: { id: hold.id } });
             if (readTerminalRentalRefusal(current.resource)) return;
             await settleLoadedHostedSandboxLeaseInTx(tx, current, { fenceToken: hold.fenceToken,
-                status: 'failed', endedAt: new Date() }, { skipReadback: true });
+                status: 'failed', endedAt: new Date(), confirmedAbsent: true }, { skipReadback: true });
             if (terminal) {
                 await tx.hostedSandboxLease.update({ where: { id: hold.id },
                     data: { resource: { terminalRefusal: StrictJsonValueSchema.parse(failure) } } });
