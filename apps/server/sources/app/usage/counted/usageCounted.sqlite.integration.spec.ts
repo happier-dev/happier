@@ -547,7 +547,7 @@ it('lets other coherent reads through during a long conversation and stops betwe
     let pages = 0;
     const restore = observeSqliteRequests({ before: request => { if (isPage(request)) pages++; } });
     const pause = pauseSqliteRequest(isPage, 'after');
-    const pageStatements: Array<{ sql: string; args: Parameters<ReturnType<DatabaseSync['prepare']>['all']> }> = [];
+    const pageStatements: Array<{ sql: string; args: unknown[] }> = [];
     const prepare = DatabaseSync.prototype.prepare;
     const spy = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
         const statement = prepare.call(this, sql);
@@ -555,7 +555,7 @@ it('lets other coherent reads through during a long conversation and stops betwe
             const all = statement.all;
             statement.all = function (...args) {
                 pageStatements.push({ sql, args });
-                return all.apply(this, args);
+                return Reflect.apply(all, this, args);
             };
         }
         return statement;

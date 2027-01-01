@@ -143,7 +143,7 @@ describe('W26-O Server usage/analytics/quota SQL cost contracts (SQLite)', () =>
                 if (request.model === 'UsageEvent' && request.action === 'findFirst') singleSearches++;
             },
         });
-        const prepared: Array<{ sql: string; args: Parameters<ReturnType<DatabaseSync['prepare']>['all']> }> = [];
+        const prepared: Array<{ sql: string; args: unknown[] }> = [];
         const prototype = DatabaseSync.prototype;
         const prepare = prototype.prepare;
         const spy = vi.spyOn(prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
@@ -152,7 +152,7 @@ describe('W26-O Server usage/analytics/quota SQL cost contracts (SQLite)', () =>
                 const all = statement.all;
                 statement.all = function (...args) {
                     prepared.push({ sql, args });
-                    return all.apply(this, args);
+                    return Reflect.apply(all, this, args);
                 };
             }
             return statement;
