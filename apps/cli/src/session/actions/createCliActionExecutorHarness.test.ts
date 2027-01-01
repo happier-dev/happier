@@ -1,6 +1,9 @@
 import { AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol';
 import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+import { formatSharedSavedSecretRefV1, SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import type { ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { buildReviewTest, readReviewTestSteps } from '../../../../ui/sources/components/reviews/keepTest/reviewTestDraft';
 import { WorkflowBrowserSecretFillInputV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actions/runtimeActionExecutor';
@@ -383,7 +386,7 @@ it.each([['cancelled', 'canceled'], ['sibling_failed', 'canceled'], ['daemon_res
   }
 });
 
-it.each(['account-one-secret', 'account-two-secret', 'stop'] as const)(
+it.each(['account-one-secret', 'account-two-secret', 'stop', 'shared-selection'] as const)(
   'reopens a saved Browser fill and settles its retained question on %s', async reference => {
   const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
   const credentials = { token, encryption: null };
@@ -427,14 +430,31 @@ it.each(['account-one-secret', 'account-two-secret', 'stop'] as const)(
       },
       observeRun: async () => { throw new Error('Unexpected native Run'); } },
   });
-  const saved = await serializeWorkflowDocumentYamlV1({ kind: 'happier.workflow', version: 1, title: 'Saved fill',
-    definition: { version: 1, inputs: [{ name: 'saved_secret', valueType: 'json', inputType: { hostType: 'savedSecretReference' }, required: true }],
-      defaults: {}, blocks: [{ kind: 'action', id: 'fill', actionId: BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1,
-        input: { locator: { kind: 'literal', value: '#password' }, savedSecretReference: { kind: 'input', name: 'saved_secret' } } }] } });
+  const step = {
+    scenarioId: 'sign-in', stepId: 'enter-password', targetId: 'desktop', occurrence: 1, attempt: 1,
+    title: 'Enter the password', verdict: 'passed', moments: [],
+    actions: [{ requestId: 'recorded-entry', actionId: 'browser.automation.type', status: 'succeeded',
+      withheldOperand: { protection: 'protected', locator: '#password' } }],
+  } satisfies ReviewTryItStepResultV1;
+  const capture = {
+    scenario: { scenarioId: step.scenarioId, targetId: step.targetId, attempt: 1 },
+    name: step.title,
+    definition: { version: 1, inputs: [], defaults: {}, blocks: [] },
+    unresolved: [{ stepId: step.stepId, occurrence: 1, actionIndex: 0, name: step.title,
+      reason: 'protected_operand', suggestedInput: 'saved_secret' }],
+  } satisfies Parameters<typeof readReviewTestSteps>[0];
+  const { definition } = buildReviewTest({ definition: capture.definition, steps: readReviewTestSteps(capture, [step]),
+    decisions: { [step.stepId]: 'secret' }, address: 'https://example.test', agentId: null });
+  const shared = reference === 'shared-selection';
+  const selection = shared
+    ? SharedSavedSecretReferenceSelectionV1Schema.parse({ ref: formatSharedSavedSecretRefV1('team-login'), resourceRevision: 7 })
+    : { ref: reference };
+  const expectedReference = 'resourceRevision' in selection ? { ref: selection.ref, revision: selection.resourceRevision } : selection;
+  const saved = await serializeWorkflowDocumentYamlV1({ kind: 'happier.workflow', version: 1, title: 'Saved fill', definition });
   const reopened = await parseWorkflowDocumentYamlIngressV1(saved);
   if (!reopened.ok) throw new Error(JSON.stringify(reopened));
   const pending = runWithServerHttpBaseUrl(home, () => coordinator.run({ runId, definition: reopened.document.definition,
-    inputs: { saved_secret: { ref: reference } }, executionTarget: { kind: 'detached_run' }, signal: controller.signal,
+    inputs: { saved_secret: selection }, executionTarget: { kind: 'detached_run' }, signal: controller.signal,
     ...(reference === 'account-one-secret' ? { automationCause: AutomationRunCauseSchema.parse({
       kind: 'trigger', triggerId: 'nightly', triggerKind: 'schedule', triggerRevision: 0, occurredAt: 1,
       evidence: { scheduledFor: 1 },
@@ -446,15 +466,16 @@ it.each(['account-one-secret', 'account-two-secret', 'stop'] as const)(
   void pending.catch(() => undefined);
   try {
     await vi.waitFor(() => {
-      const row = store.list().find(row => row.blockId === 'fill');
+      const row = store.list().find(row => row.blockId === 'fill_1_1');
       expect(row?.lifecycle, JSON.stringify(row?.failureCause ?? row?.reason)).toBe('waiting_for_approval');
       expect(ask).toBeDefined();
     });
     const readQuestion = () => runWithServerHttpBaseUrl(home, () => harness.deps.approvalsGet?.({ artifactId: ask!, serverId: 'home' }));
     const question = ApprovalRequestV2Schema.parse(await readQuestion());
     expect(question).toMatchObject({ status: 'open', actionArgs: { executionOrigin: { kind: 'run', runId },
-      savedSecretReference: { ref: reference } } });
-    if (reference === 'stop') {
+    } });
+    expect(question.actionArgs).toHaveProperty('savedSecretReference', expectedReference);
+    if (reference === 'stop' || shared) {
       controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
       await pending.catch(() => undefined);
       expect(await readQuestion()).toMatchObject({ status: 'canceled' });

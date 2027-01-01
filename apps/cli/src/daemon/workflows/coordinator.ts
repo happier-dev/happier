@@ -1,3 +1,4 @@
+import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { RunBrowserSecretFillRequestV1Schema, type RunBrowserSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
@@ -5836,6 +5837,11 @@ async function executeActionBlock(
         if (reading.success && 'nextSample' in reading.data && reading.data.nextSample !== undefined) {
           input.input = { ...operands, [field]: reading.data.nextSample };
         }
+      }
+      if (actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1) {
+        // Workflow pickers pin a shared resource revision. The Browser Action names that pin revision.
+        const selection = SharedSavedSecretReferenceSelectionV1Schema.safeParse(input.savedSecretReference);
+        if (selection.success) input.savedSecretReference = { ref: selection.data.ref, revision: selection.data.resourceRevision };
       }
       input = completeActionSchemaConditionalInput(schema, projectWorkflowReadingReportInputV1(leaf, input));
     }
