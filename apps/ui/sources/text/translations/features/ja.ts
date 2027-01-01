@@ -28027,6 +28027,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         accountRolesUnavailableTitle: 'アカウントのロールを利用できません',
         accountRolesUnavailable: 'Happier はアカウントのロール設定を読み取れませんでした。',
         encryptedSharedMachineReviewUnavailable: '暗号化されたアカウントでは、他の人のマシンでレビューを実行する機能はまだ利用できません。このレビューは自分のマシンで実行してください。',
+        reviewWorkflowNeedsOwnMachine: '暗号化されたアカウントでは、このレビューは自分のコンピューターで実行する必要があります。',
         roleLeftOut: {
             library_document: ({ role }: { role: string }) => `ロール「${role}」はあなたのライブラリのドキュメントを使っており、そのマシンでは読み取れません。指示をテキストで書いてから、新しいセッションまたはワークフローを開始してください。`,
             plugin: ({ role }: { role: string }) => `ロール「${role}」はあなたのプラグインのもので、そのマシンでは使えません。別のロールを選んでください。`,

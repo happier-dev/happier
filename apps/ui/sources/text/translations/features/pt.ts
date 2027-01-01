@@ -28076,6 +28076,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         accountRolesUnavailableTitle: 'Papéis da conta indisponíveis',
         accountRolesUnavailable: 'O Happier não conseguiu ler as configurações dos papéis da sua conta.',
         encryptedSharedMachineReviewUnavailable: 'Com uma conta encriptada, as revisões ainda não estão disponíveis no computador de outra pessoa. Executa esta revisão no teu próprio computador.',
+        reviewWorkflowNeedsOwnMachine: 'Com uma conta encriptada, esta revisão tem de ser feita no teu próprio computador.',
         roleLeftOut: {
             library_document: ({ role }: { role: string }) => `O papel “${role}” usa um documento da sua biblioteca, que esse computador não consegue ler. Escreva as instruções como texto e depois inicie uma nova sessão ou um novo fluxo de trabalho.`,
             plugin: ({ role }: { role: string }) => `O papel “${role}” vem de um dos seus plugins, que esse computador não pode usar. Escolha outro papel.`,

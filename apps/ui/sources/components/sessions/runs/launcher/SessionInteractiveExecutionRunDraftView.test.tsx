@@ -66,7 +66,7 @@ import { SheetDismissProvider } from '@/modal/components/card/sheetDragDismiss';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createServedHomeAccountToken, serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -582,7 +582,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     let runFollowHttp: ((request: ServedHomeRequest) => Response | undefined) | undefined;
     let readBackgroundRunHeader: (() => ReturnType<typeof ExecutionRunGetResponseSchema.parse>) | undefined;
 
-    beforeEach(async () => {
+    beforeEach(async ({ task }) => {
         restorePopoverGlobals = withPopoverWebGlobals();
         resetTeamsDirectoryEngineForTests();
         resetTeamsSnapshotsForTests();
@@ -826,9 +826,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 surface: 'ui', includeOutputSchema: false,
             }) }),
         });
+        const accountMode = task.meta.encryptedAccount ? 'e2ee' : 'plain';
         home = await serveActionHomes({
             homes: [{ key: 'home', serverUrl, serverIdentityId,
-                accountId: 'account_1', currentAccount: true }],
+                accountId: 'account_1', currentAccount: true, accountMode,
+                ...(accountMode === 'e2ee' ? { credentials: { token: createServedHomeAccountToken('account_1', true),
+                    secret: Buffer.alloc(32, 17).toString('base64url') } } : {}) }],
             route: createSessionReadBatchHttpBoundary(async (request) => {
                 if (homeUnreachable) throw new TypeError('Failed to fetch');
                 if (homeOffline) throw new ServerReachabilityOfflineError('server_unreachable');
@@ -923,7 +926,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 if (request.path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
                 if (request.path === '/v1/account/authoring-memory/lastUsedProfile') return Response.json({ status: 'absent' });
                 if (request.path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
-                if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (request.path === '/v1/account/encryption/currentness' && accountMode === 'plain') {
+                    return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                }
                 if (request.path === '/v1/home/governance/get' && record(request.body).projection === 'session_defaults') {
                     return Response.json({ homeDefaults: null });
                 }
@@ -2644,14 +2649,44 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
 
     /** The start sheet of a Review of a folder, with its footer drawn beside it as its host does. */
-    async function mountReviewSheet() {
+    async function mountReviewSheet(reviewers = [{ kind: 'engine', engineId: 'claude' }]) {
         let footer: React.ReactNode = null;
         await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, intent: 'review',
             sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
-            initialActionInput: { target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+            initialActionInput: { target: { kind: 'detached' }, reviewers } });
         const footerScreen = await renderScreen(<>{footer}</>);
         const start = async () => { await footerScreen.update(<>{footer}</>); return footerScreen.findByTestId('review-start-footer-start'); };
         return { footerScreen, start };
+    }
+    for (const encryptedAccount of [true, false]) {
+        it(`checks detached Review placement before Start (encrypted guest: ${encryptedAccount})`,
+            { meta: { encryptedAccount } }, async () => {
+                await publishMachineInventoryForTest({ serverId, accountId: 'account_1' }, [
+                    createMachineFixture({
+                        id: 'machine_1', activeAt: Date.now(), storageMode: 'plain', isShared: true, accessClass: 'restricted',
+                        access: { custodian: { accountId: 'ada', displayName: 'Ada' }, role: 'use',
+                            resourceMode: 'plain', accessState: 'ready' },
+                    }),
+                ]);
+                const { footerScreen, start } = await mountReviewSheet(['claude', 'codex']
+                    .map(engineId => ({ kind: 'engine', engineId })));
+                try {
+                    await vi.waitFor(async () => {
+                        const button = await start();
+                        expect(button?.props.disabled).toBe(encryptedAccount);
+                        const words = screen.getTextContent() + footerScreen.getTextContent();
+                        if (encryptedAccount) expect(words).toContain(t('workflows.problem.reviewWorkflowNeedsOwnMachine'));
+                        else expect(words).not.toContain(t('workflows.problem.reviewWorkflowNeedsOwnMachine'));
+                    });
+                    if (encryptedAccount) {
+                        expect(composer().isSendDisabled).toBe(true);
+                        await footerScreen.pressByTestIdAsync('review-start-footer-start');
+                        expect(relayedReviewStarts).toEqual([]);
+                    }
+                } finally {
+                    await footerScreen.unmount();
+                }
+            });
     }
     it('opened while the network is away, never says the computer offers nothing, and starts by itself once its Home answers', async () => {
         let asked = 0;

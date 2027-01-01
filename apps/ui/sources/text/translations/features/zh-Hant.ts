@@ -27988,6 +27988,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         accountRolesUnavailableTitle: '帳戶角色無法使用',
         accountRolesUnavailable: 'Happier 無法讀取你的帳戶角色設定。',
         encryptedSharedMachineReviewUnavailable: '使用加密帳戶時，暫時無法在他人的機器上進行審查。請在自己的機器上執行這次審查。',
+        reviewWorkflowNeedsOwnMachine: '使用加密帳戶時，這次審查需要在你自己的電腦上執行。',
         roleLeftOut: {
             library_document: ({ role }: { role: string }) => `角色「${role}」使用了你資料庫中的文件，那台機器無法讀取。請將其指示寫成文字，然後啟動新的工作階段或工作流程。`,
             plugin: ({ role }: { role: string }) => `角色「${role}」來自你的某個外掛程式，那台機器無法使用。請選擇其他角色。`,

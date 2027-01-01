@@ -199,7 +199,11 @@ import { canReviewLauncherImprove, compileReviewLauncherInput, readReviewLaunche
 import { buildReviewStartWorkflowDraftSeed } from './reviewStartWorkflowDraft';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
-import { useMachineListForServer } from '@/sync/domains/state/storage';
+import { useMachineListForServer, useStorage } from '@/sync/domains/state/storage';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
+import { isForeignMachineRestricted } from '@/sync/domains/machines/canManageMachine';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 
 type DraftIdentity = Readonly<{ correlationId: string; inputLocalId: string }>;
 
@@ -664,14 +668,33 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         selection: inheritedConnectedAccountModel ?? inheritedModelSelection, label: resolveInheritedModelLabel(inheritedModelSelection),
         connectedServices: inheritedConnectedServicesSelection, teamCredentialModel: inheritedTeamCredentialModel,
     } : undefined, [backendTarget, inheritedConnectedAccountModel, inheritedModelSelection, inheritedConnectedServicesSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel]);
-    const reviewInheritedModel = React.useMemo(() => intent === 'review'
-        ? { ...(reviewSessionRoute ?? { selection: null, label: null }), rolesStartApart: reviewLauncherRolesStartApart(actionInput), inventory: reviewEngineInventory,
-            engineRoles: new Map(roles.flatMap(role => role.agentTargetKey ? [[role.roleId, role.engineLabel] as const] : [])) } : undefined,
-    [actionInput, intent, reviewEngineInventory, reviewSessionRoute, roles]);
     const [tryItServices, setTryItServices] = React.useState<readonly ReviewTryItService[]>(NO_TRY_IT_SERVICES);
     const reviewTryIt = React.useMemo(() => ({ services: tryItServices, onServicesChange: setTryItServices }), [tryItServices]);
     const shownTryItApp = tryItServices[0]?.url ?? null;
     const shownTryItAppName = tryItServices[0]?.name;
+    const reviewStartsApart = React.useMemo(() => intent === 'review'
+        && reviewLauncherRolesStartApart(settleReviewLauncherTryItApp(actionInput, shownTryItApp)),
+    [actionInput, intent, shownTryItApp]);
+    const reviewInheritedModel = React.useMemo(() => intent === 'review'
+        ? { ...(reviewSessionRoute ?? { selection: null, label: null }), rolesStartApart: reviewStartsApart, inventory: reviewEngineInventory,
+            engineRoles: new Map(roles.flatMap(role => role.agentTargetKey ? [[role.roleId, role.engineLabel] as const] : [])) } : undefined,
+    [intent, reviewEngineInventory, reviewSessionRoute, reviewStartsApart, roles]);
+
+    // A folder review that composes a Workflow needs the requester's own computer when the selected one is Restricted.
+    const reviewWorkspaceMachineId = !selectingReviewInput && props.sessionId === null && startsRun && reviewStartsApart
+        ? workspace?.machineId : undefined;
+    const reviewWorkspaceScope = reviewWorkspaceMachineId ? accountLifetime?.scope : undefined;
+    const reviewMachineSubscription = React.useMemo(() => ({
+        machines: reviewWorkspaceMachineId ? [reviewWorkspaceMachineId] : [],
+        machineListByServerId: resolveSessionListHomeSubscriptionKeys(reviewWorkspaceScope?.serverId),
+    }), [reviewWorkspaceMachineId, reviewWorkspaceScope?.serverId]);
+    const reviewOnForeignRestrictedComputer = useStorage(state => Boolean(reviewWorkspaceMachineId && reviewWorkspaceScope
+        && isForeignMachineRestricted(resolveMachineForActiveServerFromState(state, reviewWorkspaceMachineId, reviewWorkspaceScope),
+            reviewWorkspaceScope.accountId)), reviewMachineSubscription);
+    const reviewAccountMode = useAccountEncryptionMode({
+        enabled: reviewOnForeignRestrictedComputer,
+        binding: reviewOnForeignRestrictedComputer ? accountLifetime : null,
+    });
     const reviewKind = intent !== 'review' ? null : reviewLauncherRunsOnlyTryIt(actionInput) ? 'qa' as const
         : readReviewLauncherSteps(actionInput).some(isReviewTryItStep) ? 'reviewAndTry' as const : 'review' as const;
     // What reviewers, or testers alone, are asked when the person writes nothing.
@@ -708,6 +731,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         // A sleeping Machine names no running app either, so its testers need the address typed.
         : automaticFixRounds?.ok === false ? describeUnreadFixedReviewRounds(automaticFixRounds.issue)
         : invalidFixRounds ? t('workflows.editor.wholeNumberRequired')
+        : reviewAccountMode === 'e2ee' ? t('workflows.problem.reviewWorkflowNeedsOwnMachine')
+        : reviewOnForeignRestrictedComputer && reviewAccountMode === null ? reviewRefusalWords ?? t('runPage.launcher.checking')
         : wakesDetachedMachine ? tryItBlock
         : startsRun && reviewInventory.status !== 'ready' && reviewInventory.status !== 'error'
             ? t('runPage.launcher.checking')

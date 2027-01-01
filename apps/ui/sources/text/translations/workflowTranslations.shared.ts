@@ -1462,6 +1462,7 @@ export const en = {
         // The Protocol owns the English copy; localized values use the string type.
         accountRolesUnavailable: ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1['read-failed'] as string,
         encryptedSharedMachineReviewUnavailable: ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1['review-withheld'] as string,
+        reviewWorkflowNeedsOwnMachine: 'With an encrypted account, this review has to run on your own computer.',
         roleLeftOut: {
             library_document: ({ role }: { role: string }) => describeRoleLeftOutV1({ name: role, reason: 'library_document' }),
             plugin: ({ role }: { role: string }) => describeRoleLeftOutV1({ name: role, reason: 'plugin' }),

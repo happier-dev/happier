@@ -28168,6 +28168,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         accountRolesUnavailableTitle: 'Rôles du compte indisponibles',
         accountRolesUnavailable: 'Happier n’a pas pu lire les paramètres des rôles de votre compte.',
         encryptedSharedMachineReviewUnavailable: 'Avec un compte chiffré, les revues ne sont pas encore disponibles sur la machine d’une autre personne. Lancez cette revue sur votre propre machine.',
+        reviewWorkflowNeedsOwnMachine: 'Avec un compte chiffré, cette revue doit se faire sur votre propre ordinateur.',
         roleLeftOut: {
             library_document: ({ role }: { role: string }) => `Le rôle « ${role} » utilise un document de votre bibliothèque, que cette machine ne peut pas lire. Écrivez ses instructions en texte, puis démarrez une nouvelle session ou un nouveau workflow.`,
             plugin: ({ role }: { role: string }) => `Le rôle « ${role} » vient de l’un de vos plugins, que cette machine ne peut pas utiliser. Choisissez un autre rôle.`,

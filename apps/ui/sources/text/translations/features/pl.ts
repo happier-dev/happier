@@ -28119,6 +28119,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         accountRolesUnavailableTitle: 'Role konta są niedostępne',
         accountRolesUnavailable: 'Happier nie mógł odczytać ustawień ról Twojego konta.',
         encryptedSharedMachineReviewUnavailable: 'Korzystając z zaszyfrowanego konta, nie można jeszcze uruchamiać przeglądów na komputerze innej osoby. Uruchom ten przegląd na własnym komputerze.',
+        reviewWorkflowNeedsOwnMachine: 'Na zaszyfrowanym koncie ten przegląd musi działać na twoim własnym komputerze.',
         roleLeftOut: {
             library_document: ({ role }: { role: string }) => `Rola „${role}” korzysta z dokumentu z Twojej biblioteki, którego ten komputer nie może odczytać. Zapisz jej instrukcje jako tekst, a potem uruchom nową sesję lub nowy przepływ pracy.`,
             plugin: ({ role }: { role: string }) => `Rola „${role}” pochodzi z jednej z Twoich wtyczek, z których ten komputer nie może korzystać. Wybierz inną rolę.`,

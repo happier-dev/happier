@@ -27599,6 +27599,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         accountRolesUnavailableTitle: 'Kontorollen nicht verfügbar',
         accountRolesUnavailable: 'Happier konnte die Rolleneinstellungen deines Kontos nicht lesen.',
         encryptedSharedMachineReviewUnavailable: 'Mit einem verschlüsselten Konto sind Reviews auf dem Computer einer anderen Person noch nicht verfügbar. Führe diesen Review auf deinem eigenen Computer aus.',
+        reviewWorkflowNeedsOwnMachine: 'Mit einem verschlüsselten Konto muss dieser Review auf deinem eigenen Computer laufen.',
         roleLeftOut: {
             library_document: ({ role }: { role: string }) => `Die Rolle „${role}“ nutzt ein Dokument aus deiner Bibliothek, das dieser Computer nicht lesen kann. Schreib ihre Anweisungen als Text und starte dann eine neue Session oder einen neuen Workflow.`,
             plugin: ({ role }: { role: string }) => `Die Rolle „${role}“ kommt aus einem deiner Plugins, die dieser Computer nicht nutzen kann. Wähle eine andere Rolle.`,

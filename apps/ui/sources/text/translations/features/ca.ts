@@ -28108,6 +28108,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         accountRolesUnavailableTitle: 'Rols del compte no disponibles',
         accountRolesUnavailable: 'Happier no ha pogut llegir la configuració dels rols del teu compte.',
         encryptedSharedMachineReviewUnavailable: 'Amb un compte encriptat, les revisions encara no estan disponibles a la màquina d’una altra persona. Fes aquesta revisió a la teva pròpia màquina.',
+        reviewWorkflowNeedsOwnMachine: 'Amb un compte encriptat, aquesta revisió s’ha de fer al teu propi ordinador.',
         roleLeftOut: {
             library_document: ({ role }: { role: string }) => `El rol «${role}» fa servir un document de la teva biblioteca que aquella màquina no pot llegir. Escriu les instruccions com a text i després inicia una sessió o un flux de treball nous.`,
             plugin: ({ role }: { role: string }) => `El rol «${role}» ve d’un dels teus plugins, que aquella màquina no pot fer servir. Tria un altre rol.`,

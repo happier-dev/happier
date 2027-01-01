@@ -27967,6 +27967,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         accountRolesUnavailableTitle: '账户角色不可用',
         accountRolesUnavailable: 'Happier 无法读取你的账户角色设置。',
         encryptedSharedMachineReviewUnavailable: '使用加密账户时，暂时无法在他人的机器上进行审查。请在自己的机器上运行此次审查。',
+        reviewWorkflowNeedsOwnMachine: '使用加密账户时，此次审查需要在你自己的电脑上运行。',
         roleLeftOut: {
             library_document: ({ role }: { role: string }) => `角色“${role}”使用了你资料库中的文档，那台机器无法读取。请将其指令写成文本，然后启动新的会话或工作流。`,
             plugin: ({ role }: { role: string }) => `角色“${role}”来自你的某个插件，那台机器无法使用。请选择其他角色。`,

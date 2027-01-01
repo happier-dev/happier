@@ -28130,6 +28130,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         accountRolesUnavailableTitle: 'Роли аккаунта недоступны',
         accountRolesUnavailable: 'Happier не удалось прочитать настройки ролей вашего аккаунта.',
         encryptedSharedMachineReviewUnavailable: 'С зашифрованным аккаунтом пока нельзя запускать проверки на чужом устройстве. Запустите эту проверку на своём устройстве.',
+        reviewWorkflowNeedsOwnMachine: 'С зашифрованным аккаунтом эту проверку нужно запускать на своём компьютере.',
         roleLeftOut: {
             library_document: ({ role }: { role: string }) => `Роль «${role}» использует документ из вашей библиотеки, который это устройство не может прочитать. Запишите её инструкции текстом, затем запустите новую сессию или новый рабочий процесс.`,
             plugin: ({ role }: { role: string }) => `Роль «${role}» взята из одного из ваших плагинов, которыми это устройство не может пользоваться. Выберите другую роль.`,
