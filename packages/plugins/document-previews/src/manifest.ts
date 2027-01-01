@@ -31,7 +31,8 @@ const viewFormats = Object.entries(formats).flatMap(([format, titleKey]) =>
         if (kind === 'app' && !Object.hasOwn(officeMimeTypes, format)) return [];
         const hostedRenderer = format === 'pptx' ? kind === 'app' ? 'office-pptx-kept' : 'office-pptx'
             : format === 'docx' && kind === 'app' ? 'office-kept-word'
-            : kind !== 'app' && (format === 'docx' || format === 'xlsx') ? `office-${format}` : undefined;
+            : format === 'xlsx' && kind === 'app' ? 'office-xlsx-kept'
+            : format === 'docx' || format === 'xlsx' ? `office-${format}` : undefined;
         const detailsTab = {
             id: `${format}-${kind}-file`,
             title: { key: titleKey, fallback: english[titleKey] },
@@ -113,11 +114,11 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             id: 'office-pptx', kind: 'hostedWeb',
             source: { kind: 'artifact', artifact: 'office-pptx' }, mountedRender: true,
             requiredHostMethods: [...officeHostMethods, 'pickWorkspaceFile'],
-        }, {
-            id: 'office-pptx-kept', kind: 'hostedWeb',
-            source: { kind: 'artifact', artifact: 'office-pptx' }, mountedRender: true,
+        }, ...(['pptx', 'xlsx'] as const).map(format => ({
+            id: `office-${format}-kept`, kind: 'hostedWeb' as const,
+            source: { kind: 'artifact' as const, artifact: `office-${format}` }, mountedRender: true,
             requiredHostMethods: officeHostMethods.filter(method => method !== 'watchOpenableContent'),
-        }],
+        }))],
     },
 });
 

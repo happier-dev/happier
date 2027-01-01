@@ -148,6 +148,19 @@ async function prepareWord(
     return { bytes, comparison, notices };
 }
 
+async function prepareWorkbook(
+    context: PluginInvocationContext, bytesBefore: Uint8Array, beforePath: string, afterPath: string,
+    operations: readonly OfficeEditOperation[],
+) {
+    const run = await acquireBetterOffice(context);
+    const sheets = operations.filter(operation => operation.kind === 'setCells');
+    if (sheets.length !== operations.length) throw new PluginError({ code: 'office_format_unsupported' });
+    await editXlsx(run, beforePath, afterPath, sheets);
+    const bytes = await readFile(afterPath);
+    const comparison = await compareXlsx(run, beforePath, afterPath, bytesBefore, bytes, sheets, context.signal);
+    return { bytes, comparison, notices: [] };
+}
+
 function missingChange(error: unknown): boolean {
     return error instanceof PluginError && error.code === 'office_change_not_found';
 }
@@ -249,12 +262,11 @@ async function editKeptArtifact(
     base: string, source: Extract<OfficeSource, { kind: 'artifact' }>,
 ): Promise<OfficeEditResult> {
     const { format } = input.address.place;
-    if (format === 'xlsx') throw new PluginError({ code: 'office_format_unsupported' });
     const { joins } = input;
     const operations = placed(input.operations);
     const opened = await readWordArtifact(context, source.artifactId, source.revision);
     if (sha256(opened.bytes) !== input.address.sha256) throw new PluginError({ code: 'STALE_TARGET' });
-    if (format === 'docx') {
+    if (format !== 'pptx') {
         rejectPassword(opened.bytes);
         await rejectMacros(opened.bytes, context.signal);
     }
@@ -282,6 +294,7 @@ async function editKeptArtifact(
         await writeFile(beforePath, opened.bytes, { mode: 0o600 });
         const prepared = await (async () => {
             if (format === 'docx') return prepareWord(context, opened.bytes, beforePath, afterPath, operations);
+            if (format === 'xlsx') return prepareWorkbook(context, opened.bytes, beforePath, afterPath, operations);
             const openedEdition = openedDeckEdition(
                 previous ? { change: previous } : opened.edition?.previousPictureMayRemain
                     ? await findReview(base, source, input.address.sha256, context.signal, opened.artifact.header.officeWordReview) : {},
@@ -402,6 +415,8 @@ async function artifactReview(
     const state = artifactReviewState(change, source, hash);
     const edition = readArtifactBodyEditionFactsV1(openedDeckEdition({ change }, hash, stored));
     if (state === 'original' || !initial.after.revision && state === 'changed') return { kind: 'no_review', ...edition };
+    // A later change was taken back: the file holds this change again, and what it replaced is in History.
+    if (state === 'changed' && change.after.sha256 === hash) return { kind: 'no_review', ...edition };
     const priorAvailable = change.before.revision
         && await hasWordArtifactRevision(context, source.artifactId, change.before.revision);
     return {
@@ -619,7 +634,6 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
 
     const asked = input.address;
     const { source } = asked;
-    if (source.kind === 'artifact' && asked.place.format === 'xlsx') throw new PluginError({ code: 'office_format_unsupported' });
     const place = asked.place.format === 'pptx' ? asked.place : editablePlace(asked.place);
     const opened = source.kind === 'artifact'
         ? await readWordArtifact(context, source.artifactId, source.revision)
@@ -776,13 +790,7 @@ export async function editOffice(input: OfficeEditInput, context: PluginInvocati
                 }, edition);
             }
             if (format === 'docx') return prepareWord(context, opened.bytes, beforePath, afterPath, operations);
-            const run = await acquireBetterOffice(context);
-            const sheets = operations.filter(operation => operation.kind === 'setCells');
-            if (sheets.length !== operations.length) throw new PluginError({ code: 'office_format_unsupported' });
-            await editXlsx(run, beforePath, afterPath, sheets);
-            const bytes = await readFile(afterPath);
-            const comparison = await compareXlsx(run, beforePath, afterPath, opened.bytes, bytes, sheets, context.signal);
-            return { bytes, comparison, notices: [] };
+            return prepareWorkbook(context, opened.bytes, beforePath, afterPath, operations);
         })();
         const after = { sha256: sha256(prepared.bytes) };
         if (previous && after.sha256 === opened.sha256) return { kind: 'edited', change: previous };

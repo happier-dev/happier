@@ -22,11 +22,12 @@ export function readOfficeFile({ launchInput }: Pick<RenderContext, 'launchInput
     if (!launchInput || typeof launchInput !== 'object' || !('ref' in launchInput)) return null;
     const ref = OpenableContentRefV1Schema.safeParse(launchInput.ref);
     if (!ref.success) return null;
-    if (ref.data.kind === 'artifact' && 'source' in launchInput && 'format' in launchInput && launchInput.format === 'pptx') {
+    if (ref.data.kind === 'artifact' && 'source' in launchInput && 'format' in launchInput
+        && (launchInput.format === 'pptx' || launchInput.format === 'xlsx')) {
         const source = OfficeSourceSchema.safeParse(launchInput.source);
         if (!source.success || source.data.kind !== 'artifact') return null;
         return {
-            ref: ref.data, source: source.data, format: 'pptx' as const,
+            ref: ref.data, source: source.data, format: launchInput.format,
             ...('writable' in launchInput && launchInput.writable === true ? { inspectArtifactReview: true as const } : {}),
             ...('previousPictureMayRemain' in launchInput && launchInput.previousPictureMayRemain === true
                 ? { previousPictureMayRemain: true as const } : {}),

@@ -18,6 +18,35 @@ const samples = new URL('./fixtures/office/', import.meta.url);
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const cli = promisify(execFile);
 
+/** The pinned engine itself; only starting it is replaced. */
+function enginePorts(onLaunch?: () => void) {
+    return {
+        managedServices: { dependencies: { async ensure() {
+            if (!process.env.PRICE_TEST_BETTEROFFICE) throw new Error('Set PRICE_TEST_BETTEROFFICE to the exact BetterOffice CLI 0.2.0 bin with agents 0.6.0.');
+            return { state: 'ready', id: 'betteroffice', version: '0.2.0', sourceId: 'dependency.betteroffice',
+                executable: { kind: 'managedDependency', id: 'betteroffice' } };
+        } } },
+        exec: { async run(request: Parameters<PluginServices['exec']['run']>[0]) {
+            onLaunch?.();
+            const entry = process.env.PRICE_TEST_BETTEROFFICE!;
+            let result;
+            let exitCode = 0;
+            try {
+                const child = cli(process.execPath, [entry, ...request.args ?? []], { encoding: 'buffer' });
+                child.child.stdin?.end(request.stdin);
+                result = await child;
+            } catch (error) {
+                const child = error as { code: unknown; stdout: Buffer; stderr: Buffer };
+                if (typeof child.code !== 'number') throw error;
+                exitCode = child.code;
+                result = child;
+            }
+            return { stdout: result.stdout, stderr: result.stderr, stdoutTruncated: false, stderrTruncated: false,
+                termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } } };
+        } },
+    };
+}
+
 async function fixture(name: string, onCleanup: (callback: () => Promise<void>) => void, sheet = 'Inputs') {
     const root = await mkdtemp(join(tmpdir(), 'happier-price-test-'));
     onCleanup(() => rm(root, { force: true, recursive: true }));
@@ -39,29 +68,7 @@ async function fixture(name: string, onCleanup: (callback: () => Promise<void>) 
             await mkdir(directory, { recursive: true });
             return directory;
         } },
-        managedServices: { dependencies: { async ensure() {
-            if (!process.env.PRICE_TEST_BETTEROFFICE) throw new Error('Set PRICE_TEST_BETTEROFFICE to the exact BetterOffice CLI 0.2.0 bin with agents 0.6.0.');
-            return { state: 'ready', id: 'betteroffice', version: '0.2.0', sourceId: 'dependency.betteroffice',
-                executable: { kind: 'managedDependency', id: 'betteroffice' } };
-        } } },
-        exec: { async run(request: Parameters<PluginServices['exec']['run']>[0]) {
-            launches++;
-            const entry = process.env.PRICE_TEST_BETTEROFFICE!;
-            let result;
-            let exitCode = 0;
-            try {
-                const child = cli(process.execPath, [entry, ...request.args ?? []], { encoding: 'buffer' });
-                child.child.stdin?.end(request.stdin);
-                result = await child;
-            } catch (error) {
-                const child = error as { code: unknown; stdout: Buffer; stderr: Buffer };
-                if (typeof child.code !== 'number') throw error;
-                exitCode = child.code;
-                result = child;
-            }
-            return { stdout: result.stdout, stderr: result.stderr, stdoutTruncated: false, stderrTruncated: false,
-                termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } } };
-        } },
+        ...enginePorts(() => { launches++; }),
         worktreeEnvironment: { async admitCheckout(input: { workspaceId: string; machineId: string; access: 'read' | 'write' }) {
             expect(input).toMatchObject({ workspaceId: source.workspaceId, machineId: source.machineId });
             return {
@@ -331,6 +338,136 @@ test('pivot edits and locked, macro or password refusals preserve the file as re
     expect(await readFile(renamed.path)).toEqual(renamed.original);
     expect(renamed.writes()).toBe(0);
 });
+
+async function keptWorkbook(name: string, sheet: string, onCleanup: (callback: () => Promise<void>) => void) {
+    const root = await mkdtemp(join(tmpdir(), 'happier-price-kept-'));
+    onCleanup(() => rm(root, { force: true, recursive: true }));
+    const original = await readFile(new URL(name, samples));
+    const artifactId = 'kept-prices';
+    const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const editions = new Map<number, Uint8Array>([[3, original]]);
+    let head = 3;
+    let header: unknown = { title: name };
+    let saveMeanwhile: Uint8Array | undefined;
+    const revision = (bodyVersion: number) => ({ bodyVersion, headerVersion: 2 });
+    type Request = { revision?: { bodyVersion: number }; expectedRevision?: ReturnType<typeof revision>;
+        uploadHandle?: string; bodyVersion?: number; header?: unknown };
+    type Transfer = NonNullable<Parameters<PluginServices['actions']['execute']>[2]>['artifactBinaryTransfer'];
+    const services = {
+        fs: { async getPluginDataDirectory(input?: { relativePath?: string }) {
+            const directory = join(root, 'plugin-data', input?.relativePath ?? '');
+            await mkdir(directory, { recursive: true });
+            return directory;
+        } },
+        ...enginePorts(),
+        actions: { async execute(id: string, input: Request, options: { artifactBinaryTransfer?: Transfer }) {
+            if (id === 'artifact.get') {
+                const version = input.revision?.bodyVersion ?? head;
+                options.artifactBinaryTransfer?.opened?.(artifactId, editions.get(version)!, {});
+                return { artifact: { artifactId, revision: revision(version), header, body: { mime } } };
+            }
+            if (saveMeanwhile) editions.set(++head, saveMeanwhile);
+            saveMeanwhile = undefined;
+            if (input.expectedRevision?.bodyVersion !== head) throw new PluginError({ code: 'version_mismatch' });
+            if (id === 'artifact.update') {
+                const staged = options.artifactBinaryTransfer?.consume?.({
+                    artifactId, expectedRevision: input.expectedRevision, uploadHandle: input.uploadHandle!,
+                });
+                if (!staged) throw new Error('Artifact update requires staged bytes');
+                expect(staged.mime).toBe(mime);
+                header = input.header;
+                editions.set(++head, staged.bytes);
+            } else if (id === 'artifact.revisions.restore') editions.set(++head, editions.get(input.bodyVersion!)!);
+            else throw new Error('Unexpected Artifact action: ' + id);
+            return { artifactId, revision: revision(head) };
+        } },
+    // The testkit replaces only the Home's Artifact transport and the OS ports of the engine.
+    } as unknown as Partial<PluginServices>;
+    const person = { requesterAccount: { accountId: 'agent-requester' }, surface: 'ui' } as const;
+    const computer = async () => {
+        const kit = await createPluginTestkit({ manifest, module: { activate }, services });
+        onCleanup(() => kit.dispose());
+        return kit;
+    };
+    let kit = await computer();
+    const source = () => ({ kind: 'artifact', artifactId, revision: String(head) } as const);
+    const address = () => ({ v: 1, source: source(), sha256: sha256(editions.get(head)!),
+        place: { format: 'xlsx', sheet, range: 'B4:B9' }, label: `Sheet ${sheet}, B4:B9` });
+    return {
+        original, head: () => head, bytes: (version = head) => editions.get(version)!,
+        restart: async () => { kit = await computer(); },
+        saveMeanwhile: (bytes: Uint8Array) => { saveMeanwhile = bytes; },
+        saveNow: (bytes: Uint8Array) => { editions.set(++head, bytes); },
+        inspect: () => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: address() }, person),
+        edit: (changeId: string, was: number, value = 19) => kit.invokeAction(OFFICE_ACTION_IDS.edit, { address: address(), changeId,
+            operations: [{ kind: 'setCells', sheet, cells: [{ ref: 'B6', value, was }] }] }, person),
+        reopen: () => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source: source(), observedSha256: sha256(editions.get(head)!) }, person),
+        follow: (changeId: string, kind: 'undo' | 'keep') =>
+            kit.invokeAction(OFFICE_ACTION_IDS.settle, { changeId, operation: { kind } }, person),
+    };
+}
+
+test('a kept workbook is changed, reopened and taken back like the one in a folder', async ({ onTestFinished }) => {
+    const book = await keptWorkbook('workbook-review-before.xlsx', 'Prices', onTestFinished);
+    expect(await book.inspect()).toMatchObject({ kind: 'inspected',
+        cells: expect.arrayContaining([expect.objectContaining({ ref: 'B6', value: 24, name: 'Porcelain' })]) });
+    const id = randomUUID();
+    const change = { changeId: id, before: { sha256: sha256(book.original), revision: '3' }, after: { revision: '4' },
+        changes: [{ place: { sheet: 'Prices', range: 'B6' }, before: 24, after: 19 }],
+        consequences: [
+            { place: { sheet: 'Prices', range: 'D10' }, name: 'Total', before: 224, after: 214, beforeText: '€224', afterText: '€214' },
+            { place: { sheet: 'Delivery', range: 'B2' }, name: 'Order', before: 224, after: 214 },
+            { place: { sheet: 'Prices', range: 'D6' }, name: 'Porcelain', before: 48, after: 38 },
+        ] };
+    expect(await book.edit(id, 24)).toMatchObject({ kind: 'edited', change });
+    expect(book.bytes(3)).toEqual(book.original);
+    expect(book.bytes(4)).not.toEqual(book.original);
+    await book.restart();
+    expect(await book.reopen()).toMatchObject({ kind: 'review', state: 'prepared', change });
+    expect(await book.follow(id, 'undo')).toMatchObject({ kind: 'undone' });
+    expect(book.bytes()).toEqual(book.original);
+    expect(await book.reopen()).toEqual({ kind: 'no_review' });
+
+    const second = randomUUID();
+    await book.edit(second, 24);
+    expect(await book.follow(second, 'keep')).toMatchObject({ kind: 'kept' });
+    expect(await book.reopen()).toEqual({ kind: 'no_review' });
+    expect(await book.inspect()).toMatchObject({ cells: expect.arrayContaining([expect.objectContaining({ ref: 'B6', value: 19 })]) });
+
+    // Two unanswered changes: once the later one is taken back, the earlier one is over and offers no Undo.
+    await book.edit(randomUUID(), 19, 21);
+    const earlier = book.bytes();
+    const later = randomUUID();
+    await book.edit(later, 21, 22);
+    expect(await book.follow(later, 'undo')).toMatchObject({ kind: 'undone' });
+    expect(book.bytes()).toEqual(earlier);
+    expect(await book.reopen()).toEqual({ kind: 'no_review' });
+});
+
+test('a kept workbook somebody else saved meanwhile stays theirs', async ({ onTestFinished }) => {
+    const theirs = await readFile(new URL('workbook-review-after.xlsx', samples));
+    const book = await keptWorkbook('workbook-review-before.xlsx', 'Prices', onTestFinished);
+    book.saveMeanwhile(theirs);
+    await expect(book.edit(randomUUID(), 24)).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(book.head()).toBe(4);
+    expect(book.bytes()).toEqual(theirs);
+    expect(await book.reopen()).toEqual({ kind: 'no_review' });
+
+    const id = randomUUID();
+    await book.edit(id, 19, 21);
+    book.saveNow(theirs);
+    await expect(book.follow(id, 'undo')).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(book.head()).toBe(6);
+    expect(book.bytes()).toEqual(theirs);
+});
+
+test.for([['sheet-macro.xlsm', 'office_macros'], ['word-password.docx', 'office_password'], ['sheet-protected.xlsx', 'locked-target']] as const)(
+    'a kept %s is refused with %s and stays as it was', async ([name, code], { onTestFinished }) => {
+        const book = await keptWorkbook(name, 'Inputs', onTestFinished);
+        await expect(book.edit(randomUUID(), 7)).rejects.toMatchObject({ code });
+        expect(book.head()).toBe(3);
+        expect(book.bytes()).toEqual(book.original);
+    });
 
 test('a press by the present person answers the default confirmation, and an Agent or a saved Ask still asks', () => {
     const [action, settle] = [OFFICE_ACTION_IDS.edit, OFFICE_ACTION_IDS.settle].map(id => manifest.contributes.actions?.find(item => item.id === id));

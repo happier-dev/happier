@@ -113,7 +113,8 @@ it('routes workbooks, Word and PowerPoint to their hosted viewers and preserves 
         for (const format of ['docx', 'pptx', 'xlsx']) {
             const view = PLUGIN_MANIFEST.contributes.ui?.views.find(candidate => candidate.id === `${format}-${kind}-file`);
             const hosted = format === 'pptx' ? kind === 'app' ? 'office-pptx-kept' : 'office-pptx'
-                : kind !== 'app' && (format === 'xlsx' || format === 'docx') ? `office-${format}` : undefined;
+                : format === 'xlsx' && kind === 'app' ? 'office-xlsx-kept'
+                : format === 'xlsx' || kind !== 'app' ? `office-${format}` : undefined;
             expect(view).toMatchObject(hosted ? { renderer: hosted, fallbackRenderers: [format] }
                 : { renderer: kind === 'app' && format === 'docx' ? 'office-kept-word' : format });
         }
@@ -130,6 +131,14 @@ it('carries the exact kept deck warning in the hosted launch', () => {
     expect(readOfficeFile({ launchInput: { ...launchInput, previousPictureMayRemain: false } })).toEqual({
         ref, source, format: 'pptx', inspectArtifactReview: true,
     });
+});
+it('opens a kept workbook on the page that reviews its changes, and only asks about them where it can be changed', () => {
+    const ref = { kind: 'artifact', handle: 'opaque' };
+    const source = { kind: 'artifact', artifactId: 'prices', revision: '3' };
+    expect(readOfficeFile({ launchInput: { ref, source, format: 'xlsx', writable: true } })).toEqual({
+        ref, source, format: 'xlsx', inspectArtifactReview: true,
+    });
+    expect(readOfficeFile({ launchInput: { ref, source, format: 'xlsx', writable: false } })).toEqual({ ref, source, format: 'xlsx' });
 });
 
 const changeId = 'c0d0e0f0-1234-1234-1234-123456789012';

@@ -29,7 +29,7 @@ test('kept Word uses the hosted page and opens the two exact editions with the a
         kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'office-docx' },
     });
     expect(views?.find(view => view.id === 'docx-app-file')).toMatchObject({ renderer: 'office-kept-word', target: { kind: 'app' } });
-    expect(views?.find(view => view.id === 'xlsx-app-file')).toMatchObject({ renderer: 'xlsx' });
+    expect(views?.find(view => view.id === 'xlsx-app-file')).toMatchObject({ renderer: 'office-xlsx-kept', fallbackRenderers: ['xlsx'] });
 
     const ref = { kind: 'artifact', handle: 'after-edition' } as const;
     const beforeRef = { kind: 'artifact', handle: 'before-edition' } as const;

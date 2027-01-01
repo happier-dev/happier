@@ -135,6 +135,26 @@ describe('resolveWorkspaceFileViewer', () => {
         expect(resolveArtifactFileViewer({ ...input, bodyVersion: 6 })?.launch).toEqual({ format: 'pptx', writable: false });
     });
 
+    it('launches a kept workbook on the page that can show and take back a change', () => {
+        const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+        const { entry, placement: destination } = candidate({
+            pluginId: 'happier.document-previews', targetKind: 'app',
+            viewer: { id: 'xlsx-app-viewer', destination: 'xlsx-app-file', contentClasses: ['binary'],
+                mimeTypes: [mime], defaultForExtensions: true },
+        });
+        const placement: PluginUiSurfacePlacementProjection = {
+            ...destination, renderer: { kind: 'hostedWeb', contributionId: 'office-xlsx-kept' },
+        };
+        const input = {
+            ...keptArtifactViewerInput('Prices', mime, { ...EMPTY_PLUGIN_UI_PROJECTION,
+                openableContentViewersById: { [entry.id]: entry }, surfacePlacementsById: { [placement.id]: placement } }),
+            platform: 'web', bodyVersion: 3,
+        } as const;
+        expect(resolveArtifactFileViewer(input)?.launch).toEqual({ format: 'xlsx', writable: false });
+        expect(resolveArtifactFileViewer({ ...input, writableRevision: { headerVersion: 1, bodyVersion: 3 } })?.launch)
+            .toEqual({ format: 'xlsx', writable: true });
+    });
+
     it.each(['ios', 'android', 'desktop'] as const)('opens the Office quick previews from Files on %s without hosted engines', async platform => {
         const { manifest: sourceManifest } = await import('../../../../../../../../packages/plugins/document-previews/src/manifest');
         const manifest = PluginPortableReleaseManifestV1Schema.parse(sourceManifest);

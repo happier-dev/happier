@@ -230,6 +230,16 @@ it.each(formats.flatMap(format => (['plain', 'e2ee'] as const).map(mode => ({ fo
         seq: 3, createdAt: 1, updatedAt: 3_000, provenance: current.provenance, provenanceDataEncryptionKey,
     };
     const excludedArtifacts: Artifact[] = [];
+    if (format === 'xlsx' && mode === 'plain') {
+        const macrosId = 'returned-macros';
+        excludedArtifacts.push({ ...artifact, id: macrosId, header: encodePlainArtifactStoredContent({ ...header, title: 'Prices.xlsx' }),
+            body: encodePlainArtifactStoredContent({ body: { blobId: current.blobId, sizeBytes: current.bytes.length,
+                sha256: hashArtifactBinaryContent(current.bytes), mime: 'application/vnd.ms-excel.sheet.macroEnabled.12' } }),
+            provenance: await sealArtifactPrivateRevisionMetadata({ mode, artifactId: macrosId, bodyVersion: current.bodyVersion, dataKey: null,
+                provenance: { savedBy: { kind: 'person', accountId: ownerAccountId }, source: { machineId: originalMachineId,
+                    rootPath: '/work', path: '/work/Prices.xlsx', sha: hashArtifactBinaryContent(current.bytes) } } }),
+        });
+    }
     if (format === 'docx' && mode === 'plain') {
         const notesId = 'returned-notes';
         const notesTitle = 'Kept notes.txt';
@@ -260,7 +270,7 @@ it.each(formats.flatMap(format => (['plain', 'e2ee'] as const).map(mode => ({ fo
         'POST /v1/artifacts/content/upload': { select: writeRequests },
         [`GET ${path}`]: { body: artifact },
         ...Object.fromEntries(excludedArtifacts.map(row => [`GET /v1/artifacts/${row.id}`, { body: row }])),
-        ...Object.fromEntries(excludedArtifacts.filter(row => row.access === 'view').map(row =>
+        ...Object.fromEntries(excludedArtifacts.map(row =>
             [`GET /v1/artifacts/${row.id}/blobs/${current.blobId}`, { body: { blobId: current.blobId, content: current.content } }])),
         'POST /v1/artifacts/read': {
             select: async input => ({ body: await createArtifactReadBatchHttpResponse(input, id => id === artifactId
@@ -299,7 +309,7 @@ it.each(formats.flatMap(format => (['plain', 'e2ee'] as const).map(mode => ({ fo
         const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ModalProvider><ArtifactDetailScreen /></ModalProvider></AppShellPluginUiProjectionProvider>);
         try {
             await waitForHomeGovernance(() => {
-                if (row.access === 'view') expect(screen.findByTestId('document-preview-page')).not.toBeNull();
+                if (row.id !== 'returned-notes') expect(screen.findByTestId('document-preview-page')).not.toBeNull();
                 else expect(screen.getTextContent()).toContain('Retained plain text');
             });
             expect(screen.findByTestId('office-computer-off')).toBeNull();

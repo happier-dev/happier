@@ -1,3 +1,4 @@
+import { DOCUMENT_PREVIEWS_PLUGIN_ID } from '@happier-dev/plugins-document-previews/action-ids';
 import { act } from 'react-test-renderer';
 import { expect, it, onTestFinished } from 'vitest';
 
@@ -7,6 +8,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
+import { replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 
 import { useOfficeComputerChoice } from './useOfficeComputerChoice';
 
@@ -52,5 +54,31 @@ it('offers a computer that comes on, or answers again, while the file is open', 
         expect(offered()).toEqual([]);
         await act(async () => recordMachineRequestSucceeded({ ...scope, machineId: 'later' }));
         expect(offered()).toEqual(['later']);
+    } finally { await hook.unmount(); }
+});
+
+it('leaves out a computer where Office files are switched off, and offers it once they are on', async () => {
+    const network = await installSessionOpsNetworkBoundary();
+    onTestFinished(() => network.dispose());
+    const { id: serverId } = await network.addHome('https://office-choice-off.test', 'account-a');
+    const scope = { serverId, accountId: 'account-a' };
+    const activeAt = Date.now();
+    await publishMachineInventoryForTest(scope, ['away', 'laptop', 'desktop'].map(id => createMachineFixture({ id, activeAt })));
+    // The desktop has reported nothing about this plugin, so it stays a choice.
+    const report = (enabled: boolean) => {
+        const materializations = [{ serverIdentityId: 'home', machineId: 'laptop', materializationId: 'previews', pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID,
+            version: '1.0.0', sourceClass: 'bundledFirstParty' as const, portableRelease: false, uiArtifacts: [], enabled,
+            trustState: enabled ? 'trusted' as const : 'untrusted' as const, observedAt: activeAt }];
+        const revision = enabled ? 2 : 1;
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: revision, intentReads: [], materializations,
+            snapshots: [{ serverIdentityId: 'home', machineId: 'laptop', revision, materializations }] } });
+    };
+    await act(async () => report(false));
+    const hook = await renderHook(() => useOfficeComputerChoice({ scope, away: 'away' }));
+    const offered = () => hook.getCurrent().map(computer => computer.machineId).sort();
+    try {
+        await waitForHomeGovernance(() => expect(offered()).toEqual(['desktop']));
+        await act(async () => report(true));
+        expect(offered()).toEqual(['desktop', 'laptop']);
     } finally { await hook.unmount(); }
 });

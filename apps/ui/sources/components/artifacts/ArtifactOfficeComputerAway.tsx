@@ -20,6 +20,8 @@ function isOfficeFile(artifact: DecryptedArtifact): boolean {
     const { body } = artifact;
     if (!body || typeof body !== 'object') return false;
     const { extension, mimeType } = deriveWorkspaceFileOpenableContentKind(artifact.title ?? '', undefined, true, body.mime);
+    // Nobody can change a file with macros, so there is no computer to choose for it.
+    if (/macroenabled/iu.test(body.mime)) return false;
     // A result can be named without the file's ending; its kept type still says what it is.
     return OFFICE_EDITOR_FORMATS.some(format => extension === `.${format}`
         || mimeType === deriveWorkspaceFileOpenableContentKind(`file.${format}`).mimeType);
