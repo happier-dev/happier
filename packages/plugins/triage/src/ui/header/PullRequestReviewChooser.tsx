@@ -80,14 +80,14 @@ export function TriagePullRequestReviewChooser(
     if (mustOnlyOpen) recoveryFocus.focus();
   }, [mustOnlyOpen, recoveryFocus]);
 
-  const openSession = async (): Promise<void> => {
+  const openSession = async (holderSessionId?: typeof pending.sessionId): Promise<void> => {
     setPhase({ kind: 'settled' });
-    const result = await linkedSession.open(pending.sessionId, pending.review.workspace.serverId);
+    const result = await linkedSession.open(holderSessionId ?? pending.sessionId, pending.review.workspace.serverId);
     if (result?.status === 'opened') {
       props.onFinished(pending);
       return;
     }
-    setPhase({ kind: 'failed', failure: 'open' });
+    setPhase(holderSessionId !== undefined && failed !== null ? failed : { kind: 'failed', failure: 'open' });
   };
 
   /** The person asked for a Review, so its page is where they land; its Session stays one press away there. */
@@ -187,7 +187,9 @@ export function TriagePullRequestReviewChooser(
 
   const refusalDetails = failed?.failure === 'reviewRefused' && failed.hostFailure?.effectAttempted === false
     ? readPluginActionFailureAuthorPayload(failed.hostFailure.details).details : undefined;
-  const takeResult = TodoOutsideTakeFailureV1ProtocolSchema.safeParse(refusalDetails);
+  const openHolder = typeof refusalDetails === 'object' && refusalDetails !== null
+    && 'openHolder' in refusalDetails && refusalDetails.openHolder === true && 'take' in refusalDetails;
+  const takeResult = TodoOutsideTakeFailureV1ProtocolSchema.safeParse(openHolder ? refusalDetails.take : refusalDetails);
   const sourceResult = TriageSourceFailureV1Schema.safeParse(
     typeof refusalDetails === 'object' && refusalDetails !== null && 'source' in refusalDetails
       ? refusalDetails.source : refusalDetails);
@@ -238,7 +240,9 @@ export function TriagePullRequestReviewChooser(
         )}
         <Button titleKey="plugins.triage.surface.reviewChooser.open" title="Open session"
           variant={mustOnlyOpen ? 'primary' : 'secondary'}
-          focusTarget={recoveryFocus} onPress={() => { void openSession(); }} />
+          focusTarget={recoveryFocus} onPress={() => {
+            void openSession(openHolder && take?.status === 'task_claimed' ? take.holder.sessionId : undefined);
+          }} />
       </Row>
     </Stack>
   );

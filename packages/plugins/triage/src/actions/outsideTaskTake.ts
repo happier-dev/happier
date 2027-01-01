@@ -140,7 +140,7 @@ async function takeOrdinaryOutsideTask(
         ...('claimOwnedByCall' in answer && answer.claimOwnedByCall === true ? { claimOwnedByCall: true } : {}) } as const;
 }
 
-/** Improve can work on a returned result or continue the requester's work without moving the Task. */
+/** Improve can work on a returned result or continue work in the Session that took the Task. */
 export async function admitTriageOutsideTaskForImprove(
     input: OutsideTaskTake,
     context: TaskTakeContext & Pick<PluginInvocationContext, 'requestId' | 'invocationId'>,
@@ -149,6 +149,9 @@ export async function admitTriageOutsideTaskForImprove(
     const take = await takeOrdinaryOutsideTask({ ...input, takeKey }, context);
     if (take.status === 'taken') return take;
     if (take.status === 'refused' && take.reason === 'task_review_pending') return;
-    if (take.status === 'task_claimed' && await readTriageOwnedSession(take.holder.sessionId, context) !== null) return;
+    if (take.status === 'task_claimed' && await readTriageOwnedSession(take.holder.sessionId, context) !== null) {
+        if (take.holder.sessionId === input.sessionId) return;
+        return { status: 'held_by_owned_session' as const, take };
+    }
     return take;
 }

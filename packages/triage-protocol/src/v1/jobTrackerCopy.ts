@@ -94,8 +94,20 @@ export type SavedJobTrackerTask = Readonly<{
     url?: string;
 }>;
 
+type TrackerSource = Pick<SavedJobTrackerDestination, 'source' | 'kindId'> &
+    Partial<Pick<SavedJobTrackerDestination, 'sourceInstanceId'>>;
+
+export function isSavedJobTrackerCopyDestination(
+    attempt: NonNullable<SavedJobTrackerTask['trackerCopyAttempt']>,
+    destination: TrackerSource,
+): boolean {
+    return attempt.sourceInstanceId === destination.sourceInstanceId && attempt.kindId === destination.kindId
+        && attempt.source.pluginId === destination.source.pluginId && attempt.source.localId === destination.source.localId;
+}
+
 export function readSavedJobTrackerSource(tasks: readonly SavedJobTrackerTask[]) {
-    const attempt = tasks.find(task => task.trackerCopyAttempt)?.trackerCopyAttempt;
+    const attempt = tasks.find(task => task.about === undefined && task.trackerCopyAttempt)?.trackerCopyAttempt
+        ?? tasks.find(task => task.trackerCopyAttempt)?.trackerCopyAttempt;
     const link = tasks.find(task => task.creationIntent === 'tracker_copy' && task.about)?.about;
     return { attempt, source: attempt ?? link };
 }
@@ -125,7 +137,7 @@ function readIssueUrl(value: string | undefined) {
 }
 
 export function projectSavedJobTrackerCopy(input: Readonly<{
-    destination: Pick<SavedJobTrackerDestination, 'source' | 'kindId'>;
+    destination: TrackerSource;
     job: string;
     place: string;
     tasks: readonly SavedJobTrackerTask[];
@@ -151,8 +163,13 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
         const targeted = targets?.has(task.taskId) === true;
         const sending = inFlight && targeted;
         const lostReply = press?.kind === 'unknown' && targeted;
-        const outcome = lostReply && previous?.kind !== 'made'
-            ? undefined : previous;
+        const { about, trackerCopyAttempt: attempt } = task;
+        const copiedHere = about !== undefined && (destination.sourceInstanceId === undefined
+            ? about.source.pluginId === destination.source.pluginId && about.source.localId === destination.source.localId
+                && about.kindId === destination.kindId
+            : attempt !== undefined && !attempt.refused && isSavedJobTrackerCopyDestination(attempt, destination));
+        const outcome = (lostReply && previous?.kind !== 'made')
+            || (previous?.kind === 'made' && about && attempt && !copiedHere) ? undefined : previous;
         if (outcome?.kind === 'alreadyCopying') {
             const titles = otherPlaces.get(outcome.place);
             if (titles) titles.push(task.title);
@@ -160,9 +177,7 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
             issues.set(task.taskId, { kind: sending && press.kind === 'making' ? 'making' : 'unknown' });
             continue;
         }
-        if (outcome?.kind === 'made' || (!(sending && keepProgress && outcome)
-            && task.about?.source.pluginId === destination.source.pluginId
-            && task.about.source.localId === destination.source.localId && task.about.kindId === destination.kindId)) {
+        if (outcome?.kind === 'made' || (copiedHere && !(sending && keepProgress && outcome))) {
             made++;
             const number = task.designation ?? (outcome?.kind === 'made' ? outcome.number : undefined);
             url ??= readIssueUrl(task.url) ?? (outcome?.kind === 'made' ? readIssueUrl(outcome.url) : undefined);
@@ -173,9 +188,9 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
             if (press.kind === 'making') issues.set(task.taskId, { kind: 'making' });
             continue;
         }
-        const pending = task.trackerCopyAttempt && !task.trackerCopyAttempt.refused;
+        const pending = about === undefined && attempt !== undefined && !attempt.refused;
         if ((outcome?.kind === 'refused' && (!pending || sending))
-            || (!outcome && !lostReply && task.trackerCopyAttempt?.refused)) {
+            || (!outcome && !lostReply && about === undefined && attempt?.refused)) {
             const why = outcome?.kind === 'refused' ? outcome.failure?.class : undefined;
             if (outcome?.kind === 'refused' && outcome.reason === 'plugin_action_machine_required') reason ??= 'computer';
             else if (why === 'authentication' || why === 'permission' || why === 'rateLimit') reason ??= why;

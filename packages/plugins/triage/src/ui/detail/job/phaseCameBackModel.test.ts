@@ -86,8 +86,12 @@ describe('phaseCameBackModel', () => {
 
   it('shows only a confirmed phase’s visible finishes to a limited reader and never extrapolates', () => {
     expect(phase([done('Shared Task')], {}, {}, 'reader')).toBeNull();
-    const back = phase([done('Shared Task', { completedAt: 8 })], { state: 'completed' }, { state: 'started' }, 'reader');
-    expect(back?.returned).toMatchObject([{ task: { title: 'Shared Task' } }]);
+    const back = phase([
+      task('Shared group', { group: true, parentId: 'Build', state: 'completed' }),
+      done('Shared Task', { parentId: 'Shared group', completedAt: 8 }),
+    ], { state: 'completed' }, { state: 'started' }, 'reader');
+    expect(back?.returned.map(({ task }) => task.title)).toContain('Shared Task');
+    expect(back?.finished).toEqual([{ key: expect.any(String), title: 'Shared group', names: ['Shared Task'] }]);
     expect(back?.completion).toBeUndefined();
     expect(back?.next).toBeUndefined();
   });

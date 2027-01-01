@@ -473,12 +473,22 @@ describe('the mounted selected-PR review chooser', () => {
     ]);
   });
 
-  it.each([false, true])('shows the Improve Task holder only when the page can read its title (%s)', async canReadTitle => {
-    const { fixture } = await mountChooser(async () => {
-      throw new PluginError({ code: 'task_claimed', effectAttempted: false, details: {
+  it.each([
+    { owned: true, canReadTitle: true, target: 'old-worker' },
+    { owned: true, canReadTitle: false, target: 'old-worker' },
+    { owned: false, canReadTitle: true, target: PENDING.sessionId },
+  ])('offers the right Session when Improve finds a holder ($owned, $canReadTitle)', async ({ owned, canReadTitle, target }) => {
+    const opens: unknown[] = [];
+    const { fixture } = await mountChooser(async (action, input) => {
+      if (action === 'session.open') {
+        opens.push(input);
+        return null;
+      }
+      const take = {
         status: 'task_claimed', task: { ownerAccountId: 'owner', taskId: 'issue-task' },
         holder: { sessionId: 'old-worker' },
-      } });
+      };
+      throw new PluginError({ code: 'task_claimed', effectAttempted: false, details: owned ? { take, openHolder: true } : take });
     }, undefined, undefined, undefined, PENDING, undefined, undefined, {
       linkedSessionTitle: sessionId => canReadTitle && sessionId === 'old-worker' ? 'Fixing the issue' : undefined,
     });
@@ -487,7 +497,9 @@ describe('the mounted selected-PR review chooser', () => {
     expect(page).toContain('nothing was sent');
     expect(page?.includes('Fixing the issue')).toBe(canReadTitle);
     expect(page).not.toContain('old-worker');
-    await expect(fixture.getByRole('button', { name: 'Open session' })).resolves.toBeDefined();
+    await fixture.press(await fixture.getByRole('button', { name: 'Open session' }));
+    await settle();
+    expect(opens).toEqual([expect.objectContaining({ sessionId: target })]);
   });
 
   it.each([

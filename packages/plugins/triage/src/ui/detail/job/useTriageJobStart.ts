@@ -19,7 +19,7 @@ import {
   runTriageConfiguredBulkStartV1, useTriageBulkEntrySessions, type TriageBulkSessionsRequestV1,
 } from '../../list/useBulkEntrySessions.js';
 import { projectTriageSourceWorkflowSubjectV1 } from '../sourceSurface.js';
-import type { TriageJobModel } from './jobModel.js';
+import type { TriageJobModel, TriageJobPiece } from './jobModel.js';
 
 type JobStartResult = Readonly<{
   status: 'started' | 'takenFirst' | 'unconfirmed' | 'notStarted' | 'incomplete';
@@ -32,6 +32,7 @@ type JobStartPress = Readonly<{
 }>;
 type JobStartMachine = NonNullable<TriageBulkSessionsRequestV1['selectedMachine']>;
 const DESTINATION = 'oneSessionPerEntry';
+const NO_READY_TASKS: ReadonlySet<string> = new Set();
 
 export function useTriageJobStart(input: Readonly<{
   model: TriageJobModel | null;
@@ -56,6 +57,7 @@ export function useTriageJobStart(input: Readonly<{
     if (!canStart || model === null || disabledReason !== undefined) return [];
     return buildStartEntries(model, sourceInstanceId, canRefresh);
   }, [canStart, model, sourceInstanceId, disabledReason, canRefresh]);
+  const entryKeys = React.useMemo(() => new Set(entries.map(entry => entry.key)), [entries]);
   const actions = React.useMemo(() => entries.length === 0 ? []
     : planTriageBulkOfferedActionsV1(configuredActions.actions, readTriageBulkWorkflowSubjectsV1(entries))
       .filter(action => readTriageBulkDestinationUnavailableReasonV1({ action, destination: DESTINATION, entries }) === null),
@@ -124,8 +126,10 @@ export function useTriageJobStart(input: Readonly<{
     && (code === 'secret_requirement_unsatisfied' || code === 'saved_secret_selection_unavailable'));
   const readActionBlock = keyBlock === undefined ? undefined
     : (action: TriageActionV1) => action.profileId === profileId ? keyBlock.reason : undefined;
+  const readyKeys = keyBlock === undefined ? entryKeys : NO_READY_TASKS;
   return {
     actions,
+    ...(startsHere && actions.length > 0 ? { readyKeys } : {}),
     ...(readActionBlock === undefined ? {} : { readActionBlock }),
     ...(keyBlock === undefined ? {} : { heldCount: entries.length }),
     ...(missingSetup === undefined ? {} : { missingSetup }),
@@ -142,7 +146,7 @@ export function useTriageJobStart(input: Readonly<{
       }
     },
     /** What this person can start now. */
-    count: keyBlock === undefined ? entries.length : 0,
+    count: readyKeys.size,
     start(action: TriageActionV1) {
       if (configuring.current !== null || isTriageBulkSessionsPhaseRunningV1(phase)
         || readActionBlock?.(action) !== undefined || !actions.some(offered => offered.actionId === action.actionId)) return;
@@ -187,6 +191,11 @@ export function useTriageJobStart(input: Readonly<{
       return bulk.cancel();
     },
   };
+}
+
+export function presentTriageJobStartPiece(piece: TriageJobPiece, readyKeys?: ReadonlySet<string>): TriageJobPiece {
+  return piece.group === 'can_start' && readyKeys !== undefined && !readyKeys.has(piece.key)
+    ? { ...piece, group: 'waiting' } : piece;
 }
 
 // A projected Task can still be offered while its deletion rewrite is waiting for a new version.

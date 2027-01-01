@@ -172,14 +172,16 @@ it.each<Fault>(['none', 'lost reply', 'cancel after commit'])(
     },
 );
 
-it('saves two same-titled steps, reopens one from another device and undoes only that Task', async () => {
+it.each([false, true])('saves two same-titled steps, reopens one and only undoes that Task (stable IDs: %s)', async stable => {
     const home = taskHome();
     const open = vi.fn();
-    const second = { ...step, id: 'step-2', summary: 'Save the attachment' };
-    const press = (selected: typeof step) => makeSessionStepTask({
-        scope, sessionId, step: selected, plan: [step, second].map(item => ({ ...item })), open, isCurrent: home.isCurrent, execute: home.execute,
+    const first = { ...step, ...(stable ? { vendorRef: 'source-step-1' } : {}) };
+    const second = { ...step, id: 'step-2', summary: 'Save the attachment', ...(stable ? { vendorRef: 'source-step-2' } : {}) };
+    let plan = [first, second];
+    const press = (selected: typeof first) => makeSessionStepTask({
+        scope, sessionId, step: selected, plan: plan.map(item => ({ ...item })), open, isCurrent: home.isCurrent, execute: home.execute,
     });
-    await press(step);
+    await press(first);
     await press(second);
     expect(home.todos().map(todo => todo.notes)).toEqual([step.summary, second.summary]);
     const [firstTask, secondTask] = home.todos();
@@ -187,7 +189,13 @@ it('saves two same-titled steps, reopens one from another device and undoes only
         .toEqual([[{ ...scope, sessionId }], [{ ...scope, sessionId }]]);
 
     retirePresentationNotice();
-    await press({ ...second });
+    if (stable) {
+        plan = [{ ...first, id: 'inserted', vendorRef: 'source-step-new' }, second, first];
+        await press(first);
+        expect(home.todos()).toEqual([firstTask, secondTask]);
+        retirePresentationNotice();
+    }
+    await press(second);
     expect(home.todos()).toEqual([firstTask, secondTask]);
     const notice = readPresentationNotice();
     notice?.action?.run();
@@ -196,6 +204,34 @@ it('saves two same-titled steps, reopens one from another device and undoes only
     })));
     notice?.undo?.run();
     await vi.waitFor(() => expect(home.todos()).toEqual([firstTask]));
+});
+
+it('saves a replacement checklist step with a reused step ID and undoes only the new Task', async () => {
+    const home = taskHome();
+    const open = vi.fn();
+    const first = { id: '1', vendorRef: '1', title: 'Read the report' };
+    const replacement = { ...first, title: 'Write the tests' };
+    const press = (selected: typeof first) => makeSessionStepTask({
+        scope, sessionId, step: selected, plan: [selected], open, isCurrent: home.isCurrent, execute: home.execute,
+    });
+
+    await press(first);
+    const [original] = home.todos();
+    expect(original?.title).toBe(first.title);
+    retirePresentationNotice();
+
+    await press(replacement);
+    const [kept, made] = home.todos();
+    expect(kept).toEqual(original);
+    expect(made?.title).toBe(replacement.title);
+
+    await press({ ...replacement });
+    expect(home.todos()).toEqual([original, made]);
+    const undo = readPresentationNotice()?.undo;
+    expect(undo).toBeDefined();
+    undo?.run();
+    await vi.waitFor(() => expect(home.deletes).toEqual([made?.id]));
+    expect(home.todos()).toEqual([original]);
 });
 
 it('opens a Task somebody has worked with and offers no Undo for it', async () => {

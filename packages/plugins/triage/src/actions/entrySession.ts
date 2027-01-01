@@ -488,6 +488,10 @@ async function takeLinkedIssueForPullRequestImprove(
     const take = await admitTriageOutsideTaskForImprove({ entryRef: issue.entryRef, title: source.title, sessionId }, context);
     if (take === undefined) return;
     if (take.status === 'taken') return take.claimOwnedByCall === true ? take.receipt : undefined;
+    if (take.status === 'held_by_owned_session') {
+        throw new PluginError({ code: take.take.status, effectAttempted: false,
+            details: projectNativeJsonValueForTransport({ take: take.take, openHolder: true }) });
+    }
     throw new PluginError({ code: 'reason' in take ? take.reason : take.status,
         ...('message' in take && take.message !== undefined ? { message: take.message } : {}),
         ...(take.status === 'uncertain' ? {} : { effectAttempted: false }),

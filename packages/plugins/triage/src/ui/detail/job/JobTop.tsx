@@ -14,7 +14,7 @@ import { PhaseCameBack } from './PhaseCameBack.js';
 import type { PhaseCameBackModel } from './phaseCameBackModel.js';
 import { TriageJobMissing } from './JobMissing.js';
 import { TriageJobStartResults } from './JobStart.js';
-import type { useTriageJobStart } from './useTriageJobStart.js';
+import { presentTriageJobStartPiece, type useTriageJobStart } from './useTriageJobStart.js';
 import { triageJobPhaseTally, type TriageJobDoer, type TriageJobWords } from './jobWords.js';
 
 export const TRIAGE_JOB_TOP_TEST_ID_V1 = 'triage-job-top';
@@ -140,10 +140,12 @@ function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
     if (piece.group === 'working' && piece.takenBySessionId !== undefined && !atWork.has(piece.takenBySessionId)) atWork.set(piece.takenBySessionId, piece);
   }
   const additionalQuestions = model.phases.reduce((count, phase) => count + Number(phase.questionWaiting === true), Number(props.leadNeedsYou === true));
+  const readyKeys = props.start?.readyKeys;
   const progress = readTriageJobProgressPieces(model);
-  const now = words.now(progress, additionalQuestions);
+  const pieces = readyKeys === undefined ? progress : progress.map(piece => presentTriageJobStartPiece(piece, readyKeys));
+  const now = words.now(pieces, additionalQuestions);
   const empty = model.complete && total === 0;
-  const byHeld = (group: TriageJobPiece['group']) => model.pieces.filter(piece => piece.group === group)
+  const byHeld = (group: TriageJobPiece['group']) => pieces.filter(piece => piece.group === group)
     .sort((left, right) => right.heldCount - left.heldCount);
   const [asked, setAsked] = React.useState(false);
   const viewer = useSurfaceContext().accountScope?.accountId;
@@ -183,7 +185,7 @@ function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
   const phase = around != null;
   const returned = phase ? [] : byHeld('ready_for_review');
   const shown = asked ? SHOWN - 1 : SHOWN;
-  const nothingFree = free.length === 0 && model.counts.working > 0;
+  const nothingFree = props.start?.heldCount === undefined && free.length === 0 && model.counts.working > 0;
   // A phase's Tasks stand right below, grouped the same way: only the one that waits for a yes is lifted out of them.
   const back = phase ? selectTriagePhaseTopReturn(model) : undefined;
   const next = phase || isShortTriageJob(model) || (free.length === 0 && returned.length === 0 && !nothingFree) ? null : (

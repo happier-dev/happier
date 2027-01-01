@@ -12,6 +12,7 @@ import { testkitTriageActionId } from '../../../sessions/testkit/entrySessionTes
 import { appendMissingTriageDefaultActionsV1 } from '../../../settings/actions.js';
 import { TriageJobLead, TriageJobStartButton, TriageJobStartResults, TriageJobStartScope, useTriageJobLead, useTriageJobStartHere } from './JobStart.js';
 import { TriageJobTop } from './JobTop.js';
+import { TriageJobSubTasks } from './JobSubTasks.js';
 import { buildTriageJob } from './jobModel.js';
 import { useTriageJobWords } from './jobWords.js';
 import { useTriageJobStart } from './useTriageJobStart.js';
@@ -285,6 +286,9 @@ it.each([true, false])('says what the Launch Profile lacks and holds that Action
         <TriageJobLead model={model} isPhase={isPhase} />
         <TriageJobTop model={model} words={words} start={start} onOpen={() => undefined}
           onSeeCanStart={() => undefined} renderWho={() => null} {...(isPhase ? { around: model } : {})} />
+        <TriageJobSubTasks model={model} words={words} view="list" filter="all" isPhase={isPhase}
+          viewerAccountId="owner" nameOf={() => undefined} onOpen={() => undefined} renderWho={() => null}
+          onViewChange={() => undefined} onFilterChange={() => undefined} editing={null} />
       </>;
     }
   }, {}, undefined, {
@@ -301,12 +305,17 @@ it.each([true, false])('says what the Launch Profile lacks and holds that Action
   expect(missing?.textContent).toContain(isPhase ? '2 Tasks need it.' : '“Fix” needs it.');
   expect(startButton().textContent).toBe('Start 0 of 2 Tasks');
   expect(startButton().getAttribute('aria-disabled')).toBe('true');
+  expect(document.body.textContent).not.toContain('2 can start');
+  expect(document.querySelector('[data-testid="triage-job-sub-tasks"]')?.textContent).toContain('Waiting');
+  expect(document.querySelector('[data-testid="triage-job-sub-tasks"]')?.textContent).not.toContain('Can start');
   await pressButton('Edit profile');
   expect(repair).toHaveBeenCalledOnce();
   expect(resolveForExecution).not.toHaveBeenCalled();
   await act(async () => { resolved = true; pushChange(); });
   expect(document.querySelector('[data-testid="triage-job-missing"]')).toBeNull();
   expect(startButton().textContent).toBe('Start 2 Tasks');
+  expect(document.body.textContent).toContain('2 can start');
+  expect(document.querySelector('[data-testid="triage-job-sub-tasks"]')?.textContent).toContain('Can start');
   expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
 });
 

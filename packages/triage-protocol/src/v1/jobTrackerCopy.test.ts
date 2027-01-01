@@ -9,17 +9,19 @@ const destination = {
 };
 const entryRef = { source: destination.source, kindId: 'issue', collisionScope: 'workspace', entryId: 'opaque' };
 const tasks = [
-    { taskId: 'job', title: 'The job', about: entryRef, designation: 'SHOP-44' },
+    { taskId: 'job', title: 'The job', about: entryRef, trackerCopyAttempt: destination, designation: 'SHOP-44' },
     { taskId: 'part-a', title: 'A', version: 3, trackerCopyAttempt: { ...destination, refused: true as const } },
     { taskId: 'part-b', title: 'B', version: 8, trackerCopyAttempt: destination },
 ];
 
 describe('saved job tracker copy', () => {
     it('recovers the tracker from Tasks after their offer was replaced', () => {
-        const root = tasks[0];
+        const { trackerCopyAttempt: _, ...root } = tasks[0];
         expect(readSavedJobTrackerSource([{ ...root, creationIntent: 'adopted' }]).source).toBeUndefined();
         expect(readSavedJobTrackerSource([{ ...root, creationIntent: 'tracker_copy' }]).source).toBe(entryRef);
         expect(readSavedJobTrackerSource(tasks).source).toMatchObject(destination);
+        const second = { ...destination, sourceInstanceId: '23beeb3e-d5db-45c5-ab66-1915f6462011' };
+        expect(readSavedJobTrackerSource([tasks[0], { ...tasks[2], trackerCopyAttempt: second }]).source).toMatchObject(second);
     });
 
     it('uses the displayed number, carries a refusal, and only confirms the unresolved version', () => {

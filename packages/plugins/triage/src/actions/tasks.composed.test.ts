@@ -1313,7 +1313,7 @@ describe('Tasks through a separately authored source and registered aggregate Ac
                 expect(current.state).toBe('started');
                 if (outcome === 'made') {
                     expect(current.about).toBeDefined();
-                    expect(current.trackerCopyAttempt).toBeUndefined();
+                    expect(current.trackerCopyAttempt).toMatchObject(destination);
                     const projection = projectSavedJobTrackerCopy({
                         destination, job: 'The job', place: 'Forge', tasks: [{ ...current, taskId: part }], press: { kind: 'settled', result },
                     });
@@ -1510,7 +1510,7 @@ describe('Tasks through a separately authored source and registered aggregate Ac
         }
     });
 
-    it('reports the original place when another connection is pressed during a pending copy', async () => {
+    it('keeps a recovered copy attributed to the connection that made it', async () => {
         const storage = await taskStoreFixture(undefined, new Map());
         try {
             const saved = await storage.execute('tasks.internal.create', { plan: {
@@ -1550,6 +1550,21 @@ describe('Tasks through a separately authored source and registered aggregate Ac
                         entryId: attemptId,
                     } } }],
                 });
+                await expect(push(instanceId, [partA])).resolves.toMatchObject({
+                    kind: 'copied', items: [{ taskId: partA, outcome: { kind: 'made', entryRef: { entryId: attemptId } } }],
+                });
+                const stored = await storage.execute('tasks.internal.read', { taskId: partA });
+                if (stored.status !== 'applied' || !('todo' in stored)) throw new Error('Expected the copied Task');
+                const tasks = [{ ...stored.todo, taskId: partA }];
+                const view = (sourceInstanceId: string) => projectSavedJobTrackerCopy({
+                    destination: { source, sourceInstanceId, kindId: 'issue' }, job: 'The job', place: 'Forge', tasks,
+                });
+                expect(view(instanceId).copy.made).toBe(1);
+                expect.soft(view(secondInstanceId).copy.made).toBe(0);
+                await expect(push(secondInstanceId, [partA])).resolves.toMatchObject({
+                    kind: 'copied', items: [{ taskId: partA, outcome: { kind: 'refused', reason: 'task_already_linked' } }],
+                });
+                expect(stored.todo.about).toMatchObject({ entryId: attemptId });
                 expect(readRequests).toEqual([attemptId]);
                 expect(writes).toHaveLength(2);
             }, {

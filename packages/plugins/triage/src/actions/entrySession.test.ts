@@ -859,6 +859,70 @@ describe('the Session-start Action a mounted header can actually press', () => {
         }
     });
 
+    it.each(['accepted', 'rejected'] as const)('settles both Tasks in one %s message', async status => {
+        const scope = { serverId: 'home', accountId: 'requester' };
+        const attempt = { sessionId: 'session-a' };
+        const rows = new Map<string, AccountJsonKvRow>();
+        const port = {
+            read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
+            list: async () => [...rows.values()],
+            mutate: async (mutations: readonly Readonly<{ key: string; value: unknown; version: number }>[]) => ({
+                success: true as const, results: mutations.map(({ key, value, version }) => {
+                    expect(rows.get(key)?.version ?? -1).toBe(version);
+                    rows.set(key, { key, value, version: version + 1 });
+                    return { key, version: version + 1 };
+                }),
+            }),
+        };
+        const { collections } = createTestkitCorpusCollections();
+        const invoker = createTestkitActionInvoker({ send: [
+            status === 'accepted' ? { status, localId: 'bulk-input' } : { status, code: 'session_input_archived' },
+        ] });
+        const selected = ['Fix the parser', 'Extract the reducer'].map((title, index) => ({
+            entryRef: testkitEntryRef({ kindId: 'issue', entryId: String(17 + index) }),
+            display: TESTKIT_LINK_DISPLAY, sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID, title,
+            take: { kind: 'outside', title } as const,
+        }));
+        const taskIds = ['issue-task-1', 'issue-task-2'];
+        const expectTasks = (state: 'started' | 'unstarted') => {
+            for (const [index, taskId] of taskIds.entries()) {
+                const task = rows.get(`todo.${taskId}`)?.value;
+                expect(task).toMatchObject({ title: selected[index]!.title, about: selected[index]!.entryRef, state });
+                if (state === 'started') expect(task).toMatchObject({ attemptBinding: attempt });
+                else expect(task).not.toHaveProperty('attemptBinding');
+            }
+        };
+        let minted = 0;
+        const context = await createContext(collections, invoker, async (id, input) => {
+            if (id === 'tasks.internal.create' || id === 'tasks.internal.transition') {
+                return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent() {},
+                    createId: () => `issue-task-${++minted}` });
+            }
+            if (id === 'session.message.send') expectTasks('started');
+            return (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, input);
+        }, true, true);
+        const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
+        const result = await handler(TriageStartEntrySessionInputV1Schema.parse({
+            ...START_INPUT_BASE, entryRef: selected[0]!.entryRef, sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
+            destination: { kind: 'existing', sessionId: attempt.sessionId }, workspaceMode: 'reference_only',
+            finalOpen: 'suppressed',
+            delivery: { kind: 'send', text: 'Work on these issues.', attachments: selected, idempotencyKey: 'bulk-take' },
+        }), context);
+
+        expect(result).toMatchObject({ delivery: status, ...(status === 'rejected' ? { retryDelivery: true } : {}) });
+        expectTasks(status === 'accepted' ? 'started' : 'unstarted');
+        const messages = invoker.callsFor('session.message.send');
+        expect(messages).toHaveLength(1);
+        expect(messages[0]?.input).toMatchObject({
+            sessionId: attempt.sessionId,
+            attachments: expect.arrayContaining([...selected.map(({ entryRef }) => entryRef),
+                ...taskIds.map(taskId => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, scope.accountId) })),
+            ].map(entryRef => expect.objectContaining({
+                value: expect.objectContaining({ value: expect.objectContaining({ entryRef }) }),
+            }))),
+        });
+    });
+
     /**
      * `PLAN.md` §0a A4a's whole delivery half, through the registered Action.
      *
@@ -3164,7 +3228,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
 
 describe('the registered formal Review transition', () => {
     it.each([
-        'improve', 'review', 'refused', 'standalone', 'explicit', 'unrelated', 'at work',
+        'improve', 'review', 'refused', 'standalone', 'explicit', 'unrelated', 'at work', 'in the chosen Session',
         'ready for review', 'colleague', 'unreadable', 'multiple links', 'incomplete links', 'task choices',
         'refusal before launch', 'no Review run', 'unknown Review launch', 'failed give back',
         'dismissed link', 'unreadable issue', 'incomplete explicit link', 'uncertain Take',
@@ -3176,7 +3240,8 @@ describe('the registered formal Review transition', () => {
         const request = formalReviewInput(then === undefined ? {} : { then });
         const issue = { ...request.review.entryRef, kindId: 'issue', entryId: 'linked-issue' };
         const otherIssue = { ...issue, entryId: 'other-issue' };
-        const worker = { sessionId: 'fixing-session' };
+        const worker = { sessionId: mode === 'in the chosen Session' || mode === 'my Session on a shared Task'
+            ? request.sessionId : 'fixing-session' };
         const events: string[] = [];
         const scope = { serverId: 'home', accountId: 'requester' };
         const rows = new Map<string, AccountJsonKvRow>();
@@ -3197,7 +3262,7 @@ describe('the registered formal Review transition', () => {
         const firstUnknown = mode === 'unknown then refused in the same Session';
         const failsLaunch = cleanRefusal || mode === 'unknown Review launch' || firstUnknown;
         const incomplete = mode === 'incomplete links' || mode === 'incomplete explicit link';
-        const explicit = mode === 'explicit' || mode === 'incomplete explicit link';
+        const explicit = mode === 'explicit' || mode === 'incomplete explicit link' || mode === 'at work';
         let visibleResource: unknown;
         const resources: TaskResourceClientOptionsV1 | undefined = shared ? {
             accountId: scope.accountId, requireCurrent() {},
@@ -3293,7 +3358,7 @@ describe('the registered formal Review transition', () => {
                 throw new PluginError({ code: 'workspace_unavailable', effectAttempted: false });
             } } : {}),
         });
-        const occupied = mode === 'at work' || mode === 'ready for review' || mode === 'colleague' || mode === 'unreadable';
+        const occupied = mode === 'at work' || mode === 'in the chosen Session' || mode === 'ready for review' || mode === 'colleague' || mode === 'unreadable';
         if (occupied || mode === 'task choices' || shared || child || mode === 'finished Task') {
             const first = await take('first-task', { fields: { title: 'The issue', about: issue },
                 claim: { kind: 'take', attemptBinding: worker, takeKey: 'first' } });
@@ -3361,12 +3426,14 @@ describe('the registered formal Review transition', () => {
             expect(rows.get('todo.improved-task')).toEqual(claimed);
             return;
         }
-        const held = colleague || mode === 'unreadable';
+        const held = colleague || mode === 'unreadable' || mode === 'at work';
         if (paused) {
             await expect(result).rejects.toMatchObject({ code: 'on_hold', data: { effectAttempted: false } });
         } else if (held) {
             await expect(result).rejects.toMatchObject({ code: 'task_claimed', data: { effectAttempted: false,
-                details: { status: 'task_claimed', holder: worker } } });
+                details: mode === 'at work'
+                    ? { take: { status: 'task_claimed', holder: worker }, openHolder: true }
+                    : { status: 'task_claimed', holder: worker } } });
         } else if (failsLaunch) {
             const code = mode === 'unknown Review launch' ? 'action_outcome_unknown'
                 : mode === 'no Review run' ? 'review_engine_unavailable' : 'workspace_unavailable';
@@ -3399,7 +3466,7 @@ describe('the registered formal Review transition', () => {
         expect(events.filter(event => event === 'tasks.internal.create' || event === 'session.status.get' || event === 'review.start'))
             .toEqual([
                 ...(taking ? ['tasks.internal.create'] : []),
-                ...(held || mode === 'at work' || mode === 'my Session on a shared Task' ? ['session.status.get'] : []),
+                ...(held ? ['session.status.get'] : []),
                 ...(sends ? ['review.start'] : []),
             ]);
         if (cleanRefusal && mode !== 'failed give back') {

@@ -58,7 +58,8 @@ export function phaseCameBackModel(model: TriageJobModel, around: TriageJobModel
     const done = pieces.filter(piece => piece.state === 'completed').sort(comparePhaseFinishTime);
     if (task === null) return done.map(({ key, title }) => ({ key, title, say: said.get(key), names: [] }));
     if (done.length === 0 && task.state !== 'completed') return [];
-    return [{ key: task.key, title: task.title, say: said.get(task.key), names: done.slice(0, 2).map(piece => piece.title), count: done.length }];
+    return [{ key: task.key, title: task.title, say: said.get(task.key), names: done.slice(0, 2).map(piece => piece.title),
+      ...(model.complete ? { count: done.length } : {}) }];
   });
   if (!model.complete) return { say, finished, returned };
 

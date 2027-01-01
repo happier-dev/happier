@@ -29,10 +29,14 @@ it('reads tracked and untracked saved jobs from the same existing Work subscript
     const rows = new Map<string, PluginWorkItemV1>([
         ['ordinary', workTask('ordinary', 'Untracked job', { group: true })],
         ['ordinary-part', workTask('ordinary-part', 'Ordinary part', { parent: { itemId: 'ordinary', title: 'Untracked job' } })],
-        ['tracked', workTask('tracked', 'Tracked job', { group: true, sourceItemId: issueId, creationIntent: 'tracker_copy', savedPlanJobTaskId: 'tracked' })],
+        ['tracked', workTask('tracked', 'Tracked job', {
+            group: true, sourceItemId: issueId, creationIntent: 'tracker_copy', savedPlanJobTaskId: 'tracked',
+            trackerCopyAttempt: { ...destination, id: '39b209ca-cb55-4619-b89b-da329c057ad6' },
+        })],
         ['tracked-part', {
             ...workTask('tracked-part', 'Tracked part', {
-                state: 'completed', savedPlanJobTaskId: 'tracked', trackerCopyAttempt: destination,
+                state: 'completed', savedPlanJobTaskId: 'tracked',
+                trackerCopyAttempt: { ...destination, id: 'f04b0748-cc47-4a2d-b5a3-030b12300fd7' },
                 parent: { itemId: 'tracked', title: 'Tracked job' },
             }),
             categoryLabel: 'Done', page: { pageId: 'tasks', subPath: 'selected-task' },

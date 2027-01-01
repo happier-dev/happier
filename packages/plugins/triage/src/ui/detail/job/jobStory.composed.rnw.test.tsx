@@ -1595,22 +1595,24 @@ it('dismisses and reopens the reuse sheet without abandoning a pending Workflow 
   } finally { await answer(); await ui.dispose(); }
 });
 
-it('offers a reader the reuse sheet for a finished shared phase', async () => {
-  const grant = { access: 'view' as const, ownerAccountId: 'owner' };
-  const sharedJob = { ...job, ...grant };
-  const sharedPiece = { ...review, ...grant };
-  const blocker = task('shared-blocker', 'Write the checks', {
-    ...grant, parentId: build.id, state: 'completed', done: true,
-  });
-  const address = internalTaskRef(build.id, 'owner', 'reader');
+it.each(['owner', 'reader'] as const)('offers phase reuse only with complete membership (viewer: %s)', async viewer => {
+  const grant = viewer === 'reader' ? { access: 'view' as const, ownerAccountId: 'owner' } : {};
+  const root = { ...job, ...grant };
+  const phaseTask = { ...build, ...grant };
+  const phasePiece = { ...review, ...grant };
+  const nested = task('nested-phase', 'Checks', { group: true, parentId: build.id, state: 'completed', done: true });
+  const blocker = task('nested-blocker', 'Write the checks', { parentId: nested.id, state: 'completed', done: true });
+  const outside = task('outside-blocker', 'Publish the report', { parentId: job.id });
+  const address = internalTaskRef(build.id, 'owner', viewer);
   for (const finished of [false, true]) {
-    const sharedPhase: Task = finished ? { ...build, ...grant, state: 'completed', done: true } : { ...build, ...grant };
-    const piece: Task = finished ? { ...sharedPiece, state: 'completed', done: true,
-      blockedBy: [internalTaskRef(blocker.id, 'owner', 'reader')] } : sharedPiece;
-    const ui = await openStory(sharedPhase, [sharedJob, sharedPhase, piece, blocker], 'reader', address);
+    const phase: Task = finished ? { ...phaseTask, state: 'completed', done: true } : phaseTask;
+    const piece: Task = finished ? { ...phasePiece, state: 'completed', done: true,
+      blockedBy: [internalTaskRef(nested.id, 'owner', viewer), internalTaskRef(outside.id, 'owner', viewer)] } : phasePiece;
+    const inventory = viewer === 'owner' ? [root, phase, piece, nested, blocker, outside] : [root, phase, piece];
+    const ui = await openStory(phase, inventory, viewer, address);
     try {
       const reuse = ui.getMenu().find(item => item.id === 'reuse');
-      if (!finished) {
+      if (!finished || viewer === 'reader') {
         expect(reuse).toBeUndefined();
         continue;
       }

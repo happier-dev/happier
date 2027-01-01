@@ -18,6 +18,7 @@ import { TodoLabelColorV1Schema, TodoLabelColorTokenV1Schema } from '../todos/to
 import { PlanOutputMilestonesV1Schema, PlanOutputTasksV1Schema, PlanStepAgentV1Schema, validPlanMilestoneReferences } from '../messages/structured/planOutputV1.js';
 import { BackendTargetRefV2Schema } from '../backends/targets/backendTargetRefV2.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
+import { SessionWorkStateIdentifierV1Schema } from '../sessions/work/state/sessionWorkStateV1.js';
 import {
   InternalTaskBaseUnavailableV1Schema, InternalTaskScopeSchema, InternalTaskStartAdmissionV1Schema,
   InternalTaskStartBaseV1Schema, InternalTaskStartChoiceV1Schema,
@@ -71,7 +72,11 @@ const taskParent = z.union([z.string().check(z.minLength(1)), asProtocolZod(Tria
 const singleTaskCreate = lazyZodSchema(() => z.strictObject({
   fields: z.extend(z.omit(TodoCreateInputV1Schema, { id: true }), { parentId: z.optional(taskParent) }),
   claim: z.optional(asProtocolZod(TodoOutsideTakeClaimV1ProtocolSchema)),
-  sessionStep: z.optional(z.strictObject({ sessionId: asProtocolZod(SessionIdSchema), sameTitleBefore: z.optional(z.int().check(z.positive())) })),
+  sessionStep: z.optional(z.strictObject({
+    sessionId: asProtocolZod(SessionIdSchema),
+    sameTitleBefore: z.optional(z.int().check(z.positive())),
+    stepId: z.optional(SessionWorkStateIdentifierV1Schema),
+  })),
   useTask: z.optional(TaskResourceAddressV1Schema),
 }).check(z.refine(({ fields, claim, sessionStep, useTask }) => claim === undefined
   ? fields.about === undefined ? useTask === undefined : sessionStep === undefined && fields.parentId !== undefined && fields.group !== true

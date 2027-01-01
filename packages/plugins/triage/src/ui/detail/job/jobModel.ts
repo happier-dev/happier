@@ -517,15 +517,17 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
     ...(root.group === true && root.parent !== undefined
       ? {
         readPhaseMembers: () => Array.from(jobDescendants(root), row => projectRoot(row, viewer)),
-        canReadPhaseBlocker: ref => rows.has(localRefKey(ref, viewer)),
-        readPhaseRecipe: key => {
-          const task = rows.get(key)!.task;
-          const actor = task.state === 'completed' && task.completedBy?.kind === 'person' ? task.completedBy.accountId : undefined;
-          const name = actor === viewer ? null : actor === (task.ownerAccountId ?? viewer) ? task.ownerDisplayName ?? undefined : undefined;
-          return { title: task.title, howTested: task.howTested, agent: readBundledPlanAgentKindV1(task.planWorker?.agent),
-            ...(actor === undefined ? {} : { completedBy: { accountId: actor, name } }),
-          };
-        },
+        ...(complete ? {
+          canReadPhaseBlocker: (ref: TriageEntryRefV1) => rows.has(localRefKey(ref, viewer)),
+          readPhaseRecipe: (key: string) => {
+            const task = rows.get(key)!.task;
+            const actor = task.state === 'completed' && task.completedBy?.kind === 'person' ? task.completedBy.accountId : undefined;
+            const name = actor === viewer ? null : actor === (task.ownerAccountId ?? viewer) ? task.ownerDisplayName ?? undefined : undefined;
+            return { title: task.title, howTested: task.howTested, agent: readBundledPlanAgentKindV1(task.planWorker?.agent),
+              ...(actor === undefined ? {} : { completedBy: { accountId: actor, name } }),
+            };
+          },
+        } : {}),
       }
       : {}),
   };

@@ -803,11 +803,16 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     if (scoped?.scope && (scoped.scope.serverId !== args.scope.serverId || scoped.scope.accountId !== args.scope.accountId)) return { status: 'refused', reason: 'task_scope_mismatch' };
     const sessionStep = create?.sessionStep;
     const taskId = addressed?.taskId ?? (sessionStep && create
-      ? `step-${computeCanonicalDomainSeparatedDigest('happier.task.session-step.v1', [
-        sessionStep.sessionId, create.fields.title, String(stepCopy),
-        // The first occurrence retains the address already used for this title.
-        ...(sessionStep.sameTitleBefore === undefined ? [] : [String(sessionStep.sameTitleBefore)]),
-      ])}`
+      ? `step-${sessionStep.stepId === undefined
+        ? computeCanonicalDomainSeparatedDigest('happier.task.session-step.v1', [
+          sessionStep.sessionId, create.fields.title, String(stepCopy),
+          // The first occurrence retains the address already used for this title.
+          ...(sessionStep.sameTitleBefore === undefined ? [] : [String(sessionStep.sameTitleBefore)]),
+        ])
+        : computeCanonicalDomainSeparatedDigest('happier.task.session-step-id.v1', [
+          // A replacement checklist can reuse the provider's step IDs.
+          sessionStep.sessionId, sessionStep.stepId, create.fields.title, String(stepCopy),
+        ])}`
       : args.createId());
     if (taskId === 'index') return { status: 'refused', reason: 'invalid_task_id' };
     const key = `todo.${taskId}`;
@@ -1070,7 +1075,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           || (attempt.recoveryScope !== undefined && (entryRef.collisionScope !== attempt.recoveryScope || entryRef.entryId !== attempt.id))) {
           return { ok: false as const, reason: 'task_tracker_copy_reference_mismatch' };
         }
-        return { ok: true as const, todo: { ...todo, about: entryRef, updatedAt: now } };
+        return { ok: true as const, todo: { ...existing, about: entryRef, updatedAt: now } };
       }
       if (editFields) {
         if (holdEdit === null && args.scope.accountId !== ownerAccountId

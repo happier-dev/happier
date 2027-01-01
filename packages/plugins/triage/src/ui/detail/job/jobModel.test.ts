@@ -218,16 +218,33 @@ describe('using a phase again', () => {
         howTested: 'Check the response', report: 'Secret result' }),
       task('second-private-id', { title: 'Second task', parentId: 'finished', state: 'completed', done: true,
         blockedBy: ['first-private-id', 'elsewhere', 'not-readable', 'inside-group'] }),
-      task('inside-group', { group: true, parentId: 'finished' }),
+      task('inside-group', { group: true, parentId: 'finished', state: 'completed', done: true }),
+      task('deeper', { group: true, parentId: 'inside-group', state: 'completed', done: true }),
+      task('nested-task', { parentId: 'deeper', state: 'completed', done: true }),
       task('cancelled', { parentId: 'finished', state: 'canceled' }),
       task('unfinished', { group: true, parentId: 'job' }), task('elsewhere', { parentId: 'unfinished' }),
     ]);
     const model = readPhaseReuse(buildTriageJob(list, ref('finished'))!);
-    expect(model).toEqual({ title: 'finished', waiting: 1, waitsLeftOut: 2, agentCounts: [{ count: 2 }],
-      tasks: [{ id: 'task-1', title: 'First task', howTested: 'Check the response' },
-        { id: 'task-2', title: 'Second task', blockedBy: ['task-1'] }] });
+    expect(model?.waitsLeftOut).toBe(1);
+    const first = model?.tasks.find(task => task.title === 'First task');
+    const nested = model?.tasks.find(task => task.title === 'nested-task');
+    expect(first?.howTested).toBe('Check the response');
+    expect(nested).toBeDefined();
+    expect(model?.tasks.find(task => task.title === 'Second task')?.blockedBy).toEqual([first?.id, nested?.id]);
     expect(readPhaseReuse(buildTriageJob(list, ref('unfinished'))!)).toBeNull();
     expect(readPhaseReuse(buildTriageJob(list, ref('job'))!)).toBeNull();
+  });
+
+  it('cannot reuse a finished phase from a partial inventory', () => {
+    const list = inventory([
+      task('job', { group: true }), task('phase', { group: true, parentId: 'job', state: 'completed', done: true }),
+      task('visible', { parentId: 'phase', state: 'completed', done: true }),
+    ]);
+    const partial: typeof list = { ...list, unavailableTasks: [{
+      ownerAccountId: 'owner', taskId: 'unreadable', error: 'task_content_unavailable', reason: 'task_content_invalid',
+    }] };
+    expect(readPhaseReuse(buildTriageJob(list, ref('phase'))!)?.tasks).toHaveLength(1);
+    expect(readPhaseReuse(buildTriageJob(partial, ref('phase'))!)).toBeNull();
   });
 
   it('shows only named completion actors and published linked issues, and brands the copied agent kind', () => {

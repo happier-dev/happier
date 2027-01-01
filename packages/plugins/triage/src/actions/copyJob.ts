@@ -2,6 +2,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated, type PluginActionInputById, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import { INTERNAL_TASK_SOURCE_V1, type TriageEntryRefV1 } from '@happier-dev/plugin-sdk/protocol';
+import { isSavedJobTrackerCopyDestination } from '@happier-dev/triage-protocol/v1';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { configuredSourceInstanceIsOwnedBy, findConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 import { sameTriageEntryReference, sameTriageSourceIdentity } from '../corpus/identity/components.js';
@@ -36,11 +37,6 @@ async function readCopyAttemptPlace(attempt: CopyAttempt, context: TriageDataAct
     return name && connection && name !== connection ? `${name} (${connection})` : name ?? connection;
 }
 
-function isCopyDestination(attempt: CopyAttempt, destination: TriageCopyJobInputV1['destination']): boolean {
-    return attempt.sourceInstanceId === destination.sourceInstanceId && attempt.kindId === destination.kindId
-        && sameTriageSourceIdentity(attempt.source, destination.source);
-}
-
 async function copyItem(
     item: ReviewedItem,
     destination: TriageCopyJobInputV1['destination'],
@@ -55,11 +51,10 @@ async function copyItem(
         taskId, outcome: { kind: 'made', entryRef, ...(number === undefined ? {} : { number }), ...(url === undefined ? {} : { url }) },
     });
     const refused = (reason: string): CopyItem => ({ taskId, outcome: { kind: 'refused', reason } });
-    const linked = (about: TriageEntryRefV1): CopyItem => {
-        return sameTriageSourceIdentity(about.source, destination.source) && about.kindId === destination.kindId
+    const linked = (about: TriageEntryRefV1, attempt: Task['trackerCopyAttempt']): CopyItem =>
+        attempt && !attempt.refused && isSavedJobTrackerCopyDestination(attempt, destination)
             ? made(about) : refused('task_already_linked');
-    };
-    if (task.about !== undefined) return linked(task.about);
+    if (task.about !== undefined) return linked(task.about, task.trackerCopyAttempt);
     if (task.version === undefined) return refused('task_version_unavailable');
 
     let version = task.version;
@@ -73,9 +68,9 @@ async function copyItem(
 
     async function automaticOutcome(current: Task): Promise<CopyItem | undefined> {
         if (!automatic) return undefined;
-        if (current.about !== undefined) return linked(current.about);
         const attempt = current.trackerCopyAttempt;
-        if (attempt && !isCopyDestination(attempt, destination)) {
+        if (current.about !== undefined) return linked(current.about, attempt);
+        if (attempt && !isSavedJobTrackerCopyDestination(attempt, destination)) {
             return attempt.refused ? refused('task_job_changed') : alreadyCopying(attempt);
         }
         if (current.creationIntent !== 'tracker_copy' || current.title !== automatic.title || current.notes !== automatic.notes) {
@@ -129,7 +124,7 @@ async function copyItem(
 
     const earlier = task.trackerCopyAttempt;
     const pending = earlier?.refused === true ? undefined : earlier;
-    const sameDestination = earlier !== undefined && isCopyDestination(earlier, destination);
+    const sameDestination = earlier !== undefined && isSavedJobTrackerCopyDestination(earlier, destination);
     if (automatic) {
         const outcome = await automaticOutcome(task);
         if (outcome) return outcome;

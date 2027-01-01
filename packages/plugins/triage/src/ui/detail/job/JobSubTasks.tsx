@@ -7,6 +7,8 @@ import { HappierFilterChip, isFinishedTaskFlowState, PIECE_GROUP_ORDER, PieceMar
 import { isShortTriageJob, readTriageJobProgressPieces, phaseNeighbours, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
 import { TriageJobFlow } from './JobFlow.js';
+import { useTriageJobStartHere } from './JobStart.js';
+import { presentTriageJobStartPiece } from './useTriageJobStart.js';
 import { TRIAGE_JOB_ROW_MARK, TRIAGE_JOB_ROW_MARK_PX, TriageJobPieceStep, TriageJobQuietRow, useTriageJobPieceAnatomy, useTriageJobPieceRow, type TriageJobPieceRow } from './JobRows.js';
 import { TriageJobTrackerNotices, type TriageJobTracker } from './JobTracker.js';
 import { triageJobPhaseMark, triageJobPhaseMarks, triageJobPhaseStatus, type TriageJobDoer, type TriageJobWords } from './jobWords.js';
@@ -90,20 +92,24 @@ const keyOf = (item: Readonly<{ key: string }>) => item.key;
 export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactElement {
   const { model, words, view, filter, viewerAccountId, editing, narrow = false } = props;
   const { text } = words;
+  const readyKeys = useTriageJobStartHere()?.readyKeys;
   const [find, setFind] = React.useState('');
   const query = find.trim().toLocaleLowerCase();
   const visible = React.useCallback((piece: TriageJobPiece) => {
     if (query !== '' && !piece.title.toLocaleLowerCase().includes(query)) return false;
     switch (filter) {
-      case 'can_start': return piece.group === 'can_start';
+      case 'can_start': return presentTriageJobStartPiece(piece, readyKeys).group === 'can_start';
       case 'mine': return piece.assignee?.kind === 'person' && piece.assignee.accountId === viewerAccountId;
       case 'agents': return piece.assignee !== undefined && piece.assignee.kind !== 'person';
       case 'all': return true;
       default: return piece.assignee?.kind === 'person' && filter === `person:${piece.assignee.accountId}`;
     }
-  }, [filter, query, viewerAccountId]);
+  }, [filter, query, readyKeys, viewerAccountId]);
   const short = isShortTriageJob(model);
-  const pieces = React.useMemo(() => model.pieces.filter(visible), [model, visible]);
+  const pieces = React.useMemo(() => {
+    const visiblePieces = model.pieces.filter(visible);
+    return readyKeys === undefined ? visiblePieces : visiblePieces.map(piece => presentTriageJobStartPiece(piece, readyKeys));
+  }, [model, readyKeys, visible]);
   const byPhase = model.childPhases.length > 1 || model.childPhases[0]?.task != null;
   const narrowed = query !== '' || filter !== 'all';
   const phasesShown = view === 'list' && byPhase && !narrowed;
