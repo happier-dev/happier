@@ -819,11 +819,15 @@ run_there() {
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   stopped=$id/direct-tests/stopped-at-8GB known=''
   size=large brief=''; [ -z "$base" ] || size=small
-  case "$folder $*" in
+  # A script around the types of a few files that only sorts their output needs no more than they do: at 19:05 UTC on
+  # 1 January 2027 seven of the 65 runs that waited for a large place were such scripts.
+  what="$folder $*"; rest=${what//node apps\/cli\/scripts\/typesOfFiles.mjs /}
+  [ "$rest" = "$what" ] || [[ "$rest" =~ (^|[^A-Za-z0-9_./-])(node|pnpm|npx|npm|bun|docker)\  ]] || what='types of files'
+  case "$what" in
     # 193 builds and type checks of the protocol package took 5.9 GB at most in two days, and those of a plugin less.
-    "$folder pnpm --dir packages/protocol run build"*|"$folder pnpm --dir packages/protocol run typecheck"*|"$folder pnpm --dir packages/plugins/"*" run typecheck"*|"$folder pnpm --dir packages/plugin-sdk run check:action-type-map"*) size=small large='' ;;
+    "$folder pnpm --dir packages/protocol run build"*|"$folder pnpm --dir packages/protocol run typecheck"*|"$folder pnpm --dir packages/protocol exec node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs "*|"$folder pnpm --dir packages/plugins/"*" run typecheck"*|"$folder pnpm --dir packages/plugin-sdk run check:action-type-map"*) size=small large='' ;;
     # Take 5 GB at most, whatever files they name.
-    "$folder node apps/cli/scripts/typesOfFiles.mjs "*|"$folder pnpm exec oxlint "*|"$folder node_modules/.bin/oxlint "*) size=small large='' ;;
+    'types of files'|"$folder pnpm exec oxlint "*|"$folder node_modules/.bin/oxlint "*) size=small large='' ;;
     *.test.[cmjt]*|*.spec.[cmjt]*)
       size=small
       files=$(grep -oE '[^ /]+\.(test|spec)\.[cmjt]+sx?' <<<"$*" | sort -u); named=$(grep -c . <<<"$files")
