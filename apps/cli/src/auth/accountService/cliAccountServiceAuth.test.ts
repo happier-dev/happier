@@ -371,9 +371,10 @@ describe('CLI Account Service authentication', () => {
         expect(proof).toMatchObject({
           challengeId: 'directory-challenge-1', proofSuite: 'ml-dsa-65', signature: expect.stringMatching(/^.{4412}$/),
         });
+        expect(proof).not.toHaveProperty('contentPublicKeySig');
         return new Response(JSON.stringify({ error: 'Invalid signature' }), { status: 401 });
       }
-      expect(proof).toMatchObject({ challengeId: 'directory-challenge-2', proofSuite: 'ed25519' });
+      expect(proof).toMatchObject({ challengeId: 'directory-challenge-2', proofSuite: 'ed25519', contentPublicKeySig: expect.any(String) });
       return new Response(JSON.stringify({ token: 'restricted-directory-token' }), { status: 200 });
     });
 
@@ -623,10 +624,12 @@ describe('CLI Account Service authentication', () => {
       method: { kind: 'provider', providerId: 'github', action: input.action, mode: 'keyed' },
     }, {
       randomBytes: () => new Uint8Array(32).fill(11),
-      request: async (path) => {
+      request: async (path, init) => {
         paths.push(path);
         if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) return Response.json(directoryAccount('directory-github', input.encryptionMode));
         if (path === '/v1/auth/challenge') return Response.json(keyChallenge('github-challenge'));
+        const proof: Record<string, unknown> = JSON.parse(String(init?.body));
+        expect('contentPublicKeySig' in proof).toBe(proof.proofSuite === 'ed25519');
         return input.finalize();
       },
       runBrowserCallback: async ({ expected }) => ({ pending: 'pending_github', ...expected }),

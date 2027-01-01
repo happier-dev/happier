@@ -144,7 +144,7 @@ function deriveDirectoryContentKeys(recoverySecret: Uint8Array) {
   };
 }
 
-/** A Home that makes this key's Account encrypted needs its content key, vouched for by the key itself. */
+/** A Home that makes this key's Account encrypted needs its content key, vouched for by the key itself. One with an ML-DSA-65 key has it already. */
 function createContentKeyBinding(recoverySecret: Uint8Array, accountSigningSecretKey: Uint8Array) {
   const { publicKey: contentPublicKey } = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret));
   return {
@@ -379,7 +379,6 @@ export async function authenticateCliAccountService(
       const keyPair = rotatedKey ? null : tweetnacl.sign.keyPair.fromSeed(key);
       const locator = rotatedKey?.locator ?? keyPair?.publicKey;
       if (!locator) return { kind: 'key_required' };
-      const contentBinding = keyPair ? createContentKeyBinding(key, keyPair.secretKey) : {};
       let signUpSent = false;
       const redeem = async (proofSuite: KeyChallengeProofSuite) => {
         input.signal?.throwIfAborted();
@@ -401,7 +400,7 @@ export async function authenticateCliAccountService(
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: input.signal,
-          body: JSON.stringify({ ...proof, ...contentBinding }),
+          body: JSON.stringify({ ...proof, ...(keyPair && proofSuite === 'ed25519' ? createContentKeyBinding(key, keyPair.secretKey) : {}) }),
         });
         return { kind: 'response' as const, response };
       };
@@ -603,7 +602,6 @@ export async function executeCliOAuthSignIn(input: Readonly<{
   let finalizeResponse: Response;
   if (recoveryKey) {
     const keyPair = tweetnacl.sign.keyPair.fromSeed(recoveryKey);
-    const contentBinding = createContentKeyBinding(recoveryKey, keyPair.secretKey);
     const operation = createExternalOAuthFinalizeContinuationV1({ providerId, pending: callback.pending });
     const provisions = input.method.action === 'provision';
     let signUpSent = false;
@@ -623,7 +621,8 @@ export async function executeCliOAuthSignIn(input: Readonly<{
       });
       input.signal?.throwIfAborted();
       signUpSent = provisions;
-      return await finalize({ pending: callback.pending, ...signedProof, ...contentBinding, ...consent,
+      return await finalize({ pending: callback.pending, ...signedProof, ...consent,
+        ...(proofSuite === 'ed25519' ? createContentKeyBinding(recoveryKey, keyPair.secretKey) : {}),
         ...(!directory && proof ? { proof } : {}),
       });
     };

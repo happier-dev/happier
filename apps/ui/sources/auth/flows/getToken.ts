@@ -237,23 +237,20 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
             ...(params.admission ? { admission: params.admission } : {}),
             ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),
             ...(params.requireExistingAccount ? { requireExistingAccount: true } : {}),
+            ...(proofSuite === 'ed25519' ? await createFirstContentBinding() : {}),
         };
     };
 
-    // The Home can repair a proven 0.2 Account's missing content-key binding
-    // during ordinary secret-key sign-in, even without content-key sharing.
-    let contentBinding: Pick<KeyChallengeV2AuthRequest, 'contentPublicKey' | 'contentPublicKeySig'> = {};
-    if (params.locator === undefined) {
+    // A new Account registers its content key, and the Home can repair a proven 0.2 Account that lacks one.
+    // An Account with an ML-DSA-65 key has both keys stored already.
+    const createFirstContentBinding = async (): Promise<Pick<KeyChallengeV2AuthRequest, 'contentPublicKey' | 'contentPublicKeySig'>> => {
         const contentPublicKey = await deriveContentPublicKey(params.secret);
-
-        const signingKeyPair = sodium.crypto_sign_seed_keypair(params.secret);
         const contentPublicKeySig = signAccountContentKeyBindingV1({
-            accountSigningSecretKey: signingKeyPair.privateKey,
+            accountSigningSecretKey: sodium.crypto_sign_seed_keypair(params.secret).privateKey,
             contentPublicKey,
         });
-
-        contentBinding = { contentPublicKey: encodeBase64(contentPublicKey), contentPublicKeySig: encodeBase64(contentPublicKeySig) };
-    }
+        return { contentPublicKey: encodeBase64(contentPublicKey), contentPublicKeySig: encodeBase64(contentPublicKeySig) };
+    };
 
     const redeem = async (body: KeyChallengeV2AuthRequest) => await params.request(authPaths.redeem, {
         method: 'POST',
@@ -261,7 +258,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
             'Content-Type': 'application/json',
             ...(replacesBearer ? { Authorization: `Bearer ${replacesBearer}` } : {}),
         },
-        body: JSON.stringify({ ...body, ...contentBinding }),
+        body: JSON.stringify(body),
     }, { includeAuth: false, ...(params.onProofSent ? { onIssued: params.onProofSent } : {}) });
     const redeemProof = async (proofSuite: KeyChallengeProofSuite) => await redeem(await prepareBody(proofSuite));
     const isProofRefusal = async (answer: Response): Promise<boolean> => {

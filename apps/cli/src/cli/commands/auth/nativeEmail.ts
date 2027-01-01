@@ -371,7 +371,8 @@ async function redeemNativeAccountKeyChallenge(input: Readonly<{
             signingInput, input.secret, randomBytes)
         : tweetnacl.sign.detached(signingInput, keyPair!.secretKey);
       let legacyBinding: Readonly<{ contentPublicKey: string; contentPublicKeySig: string }> | undefined;
-      if (keyPair) {
+      // An Account with an ML-DSA-65 key has its content key stored already.
+      if (keyPair && proofSuite === 'ed25519') {
         const contentPrivateKey = deriveAccountMachineKeyFromRecoverySecret(input.secret);
         try {
           const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey;

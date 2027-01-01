@@ -152,7 +152,8 @@ describe('explicit endpoint authentication foundations', () => {
         const initial = { proofSuite: 'ml-dsa-65', challengeId: 'pq-challenge-0', signature: expect.stringMatching(/^.{4412}$/) };
         if (shouldRetry) {
             await expect(credentials).resolves.toEqual({ token: 'bootstrap-token' });
-            expect(proofs).toMatchObject([initial, { proofSuite: 'ed25519', challengeId: 'pq-challenge-1' }]);
+            expect(proofs).toMatchObject([initial, { proofSuite: 'ed25519', challengeId: 'pq-challenge-1', contentPublicKeySig: expect.any(String) }]);
+            expect(proofs[0]).not.toHaveProperty('contentPublicKeySig');
         } else {
             await expect(credentials).rejects.toMatchObject({ kind: 'auth', status: 401, code: refusal });
             expect(proofs).toMatchObject([initial]);
@@ -495,10 +496,9 @@ describe('explicit endpoint authentication foundations', () => {
             publicKey: expect.any(String),
             signature: expect.any(String),
             requireExistingAccount: true,
-            contentPublicKey: expect.any(String),
-            contentPublicKeySig: expect.any(String),
         });
         expect(authBody).not.toHaveProperty('challenge');
+        expect(authBody).not.toHaveProperty('contentPublicKeySig');
         expect(getActiveServerSnapshot()).toEqual(focusedSnapshot);
     });
 
@@ -938,11 +938,12 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
             expectedAccountId: 'account-expected',
             challengeId: 'challenge-srv_selected',
             publicKey: expect.any(String),
-            signature: expect.any(String),
-            contentPublicKey: expect.any(String),
-            contentPublicKeySig: expect.any(String),
+            signature: expect.stringMatching(/^.{4412}$/),
+            proofSuite: 'ml-dsa-65',
         });
         expect(body).not.toHaveProperty('challenge');
+        expect(body).not.toHaveProperty('contentPublicKey');
+        expect(body).not.toHaveProperty('contentPublicKeySig');
     });
 
     it.each([
