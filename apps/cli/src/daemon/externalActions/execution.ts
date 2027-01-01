@@ -1488,10 +1488,21 @@ resolveServerFeaturesSnapshot?: () =>
             const serverHttpBaseUrl = requesterAccountContext?.serverHttpBaseUrl
               ?? requesterRuntime?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl;
             if (!invocationApprovalCurrentness) return { v: 1, ok: false, error: 'discussion_post_denied' };
+            const authorization = executionContext?.externalActionExecutionAuthorization ?? requesterAccountContext?.authorization;
+            const binding = authorization?.binding;
+            const decision = binding?.approvalDecisionAdmission;
+            const requesterAuthorizationToken = binding?.accountEncryptionMode === 'plain'
+              && binding.accountId !== binding.custodianAccountId
+              && decision?.artifactId === options.approvedActionReplay.artifactId && decision?.decision === 'approve'
+              ? authorization?.token : undefined;
             return await createApprovedDiscussionAgentPublisher({ credentials,
               machineId: params.machineId, serverId: params.serverId, serverUrl: serverHttpBaseUrl,
               isApprovalExecutionOriginCurrent: invocationApprovalCurrentness,
-              publish: (publication, publicationOptions) => params.getApiMachineForSessions()?.postAgentDiscussionMessage(publication, publicationOptions)
+              publish: (publication, publicationOptions) => params.getApiMachineForSessions()?.postAgentDiscussionMessage(publication, {
+                ...publicationOptions,
+                ...(requesterAuthorizationToken && publication.terminalReturn && publication.replyReturn && !publication.replyReturn.workflow
+                  ? { requesterAuthorizationToken } : {}),
+              })
                 ?? Promise.resolve({ v: 1, ok: false, error: 'discussions_unavailable' }),
               executeSourceAction: (sourceActionId, sourceInput, sourceContext) => executor.execute(sourceActionId, sourceInput, sourceContext),
             })(request, { ...options, approvedActionReplay: options.approvedActionReplay,

@@ -16,7 +16,8 @@ import { isDiscussionNobodyLocalId } from '@happier-dev/protocol/discussions/ref
 import { DiscussionAnchorV1Schema, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { computeSessionMutationEqualityPlainDigestV1, SessionMutationEqualityEvidenceV1Schema, type SessionMutationEqualityEvidenceV1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
 import type { PublicShareReviewCommentInputV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
-import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { isTranscriptAssistantReply, projectTranscriptBodySemanticContent } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
+import { StrictSessionStoredMessageContentEnvelopeSchema, type StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { backgroundDeliveryAuthentication, teamReachAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { allowsReviewedDiscussionAudienceInTx, allowsReviewedFirstTaskDiscussionAudienceInTx } from './reviewedAudience';
 import { evaluateCurrentResourceContextForSessionsInTx, type ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
@@ -710,6 +711,7 @@ export async function createDiscussion(input: Parameters<typeof createDiscussion
 async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
     ownerAccountId: string;
     producer?: DiscussionProducerV1; draftReview?: DiscussionDraftReviewV1;
+    requesterApprovalArtifactId?: string;
     /** Its person posts this answer themselves. */
     postedByItsPerson?: boolean;
     anchorArtifactId: string | null;
@@ -735,8 +737,9 @@ async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
         // installed host validates the private decision and exact input/body;
         // its full-input signature includes the Discussion identity.
         const artifact = await tx.artifact.findUnique({ where: { id: input.draftReview.artifactId },
-            select: { accountId: true, kind: true, approvalSessionId: true, deletedAt: true } });
+            select: { accountId: true, kind: true, approvalSessionId: true, approvalState: true, deletedAt: true } });
         if (!artifact || artifact.deletedAt || artifact.accountId !== input.actorAccountId
+            || (input.requesterApprovalArtifactId && artifact.approvalState !== 'executing')
             || decodeArtifactKindV1(artifact.kind).kindHint !== APPROVAL_ARTIFACT_KINDS_V1.builtIn
             || artifact.approvalSessionId !== parsed.data.sessionId) return discussionFailure('discussion_post_denied');
         // Only the trusted publisher transport can assert the private V2
@@ -913,6 +916,8 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, received: ExactD
     preparedAttachments?: readonly PreparedDiscussionAttachmentWrite[];
     draftReview?: DiscussionDraftReviewV1;
     terminalReturn?: true;
+    /** Verified requester decision carried by the installed Machine. */
+    requesterApprovalArtifactId?: string;
     /** Protected installed-Machine custody, never accepted from public authored requests. */
     workflowReturn?: Readonly<{ machineId: string; origin: WorkflowDiscussionOriginV1; expectedParentRevision?: number }>;
 }>): Promise<DiscussionResult<DiscussionPostDefaultResponderResponseV1>> {
@@ -935,6 +940,27 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, received: ExactD
         ? await readSessionInputDiscussionReplyReturnInTx(tx, { accountId: input.actorAccountId, sessionId: candidateProducer.sessionId,
             ...returned.data, discussionId: input.discussionId, parentMessageId: parsed.data.replyTarget.messageId, localId: parsed.data.localId }) : null;
     if (returned && !returnProgress) return discussionFailure('discussion_post_denied');
+    if (input.requesterApprovalArtifactId) {
+        const original = returnProgress?.returnPublication;
+        const outcome = returnProgress?.outcome;
+        const request = parsed.data;
+        if (!input.terminalReturn || returnProgress?.workflow || original?.kind !== 'approval_pending'
+            || original.artifactId !== input.requesterApprovalArtifactId || input.draftReview?.taskReturn
+            || outcome?.kind !== 'answer' || !('result' in outcome) || request.content.t !== 'plain'
+            || candidateProducer?.kind !== 'agent' || outcome.result.sessionId !== candidateProducer.sessionId
+            || candidateProducer.runId || (candidateProducer.toolCallId && candidateProducer.toolCallId !== request.localId)
+            || request.mentionedAccountIds.length || request.mentionedSessionIds?.length || request.attachments?.length
+            || request.docEditProposal || request.canvasComment
+            || request.reviewedAudience || request.returnedEdition || request.guestPassOnSource) return discussionFailure('discussion_post_denied');
+        const row = await tx.sessionMessage.findFirst({
+            where: { id: outcome.result.messageId, sessionId: outcome.result.sessionId }, select: { content: true },
+        });
+        const content = StrictSessionStoredMessageContentEnvelopeSchema.safeParse(row?.content);
+        const answer = content.success && content.data.t === 'plain' ? projectTranscriptBodySemanticContent(content.data.v) : null;
+        if (!isTranscriptAssistantReply(answer) || !isDeepStrictEqual(request.content.v, {
+            v: 1, parts: [{ t: 'text', text: answer.text }],
+        })) return discussionFailure('discussion_post_denied');
+    }
     if (candidateProducer?.kind === 'workflow') {
         const custody = input.workflowReturn;
         const identity = candidateProducer;

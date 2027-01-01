@@ -8,6 +8,7 @@ import { discussionFailure, discussionSuccess, type DiscussionResult } from './s
 /** Socket and signed-upload carriers share installed publisher custody and currentness. */
 export async function admitInstalledDiscussionPublisherInTx(tx: Tx, input: Readonly<{
     accountId: string; machineId: string; installationId: string;
+    custodianAccountId?: string;
     source?: Readonly<{ sessionId: string; sourceSession?: SessionInputSourceSessionV1;
         /** The Workflow Run whose accepted step this Session answered. */
         workflowRunId?: string }>;
@@ -28,7 +29,7 @@ export async function admitInstalledDiscussionPublisherInTx(tx: Tx, input: Reado
     })) return discussionFailure('discussion_post_denied');
     const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: input.accountId, machineId: input.machineId });
     if (admission.kind !== 'admitted') return discussionFailure(admission.code);
-    if (admission.custodianAccountId !== input.accountId) return discussionFailure('discussion_machine_custodian_mismatch');
+    if (admission.custodianAccountId !== (input.custodianAccountId ?? input.accountId)) return discussionFailure('discussion_machine_custodian_mismatch');
     if (admission.installationId !== input.installationId) return discussionFailure('discussion_machine_installation_mismatch');
     if (input.source) {
         const session = await tx.session.findUnique({ where: { id: input.source.sessionId }, select: { archivedAt: true } });

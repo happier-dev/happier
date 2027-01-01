@@ -437,6 +437,7 @@ const DiscussionAgentReviewedReplayPublicationV1Schema = lazyZodSchema(() => z.s
   v: z.literal(1),
   operation: z.literal('approved_replay'),
   machineId: z.string().check(z.minLength(1)),
+  requesterAuthorizationToken: z.optional(z.string().check(z.minLength(1))),
   publication: z.extend(DiscussionAgentPostPublicationV1Schema, { draftReview: DiscussionDraftReviewV1Schema }).check(z.refine(
     publication => publication.sourceSession !== undefined || publication.replyReturn !== undefined,
     { message: 'Reviewed replay requires its durable Session source or protected original return' },

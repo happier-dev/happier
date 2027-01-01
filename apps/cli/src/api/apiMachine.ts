@@ -6814,7 +6814,7 @@ export class ApiMachineClient {
     /** The same trusted publisher for reviewed bodies and accepted Workflow returns after runner exit. */
     async postAgentDiscussionMessage(
         publication: DiscussionAgentPostPublicationV1 | DiscussionWorkflowPostPublicationV1,
-        options?: Readonly<{ signal?: AbortSignal }>,
+        options?: Readonly<{ signal?: AbortSignal; requesterAuthorizationToken?: string }>,
     ): Promise<DiscussionAgentPostResponseV1> {
         options?.signal?.throwIfAborted();
         const socket = this.socket;
@@ -6826,6 +6826,8 @@ export class ApiMachineClient {
         const request = DiscussionMachinePublicationV2Schema.safeParse({
             v: operation === 'terminal_return' ? 2 : 1, operation,
             machineId: this.machine.id, publication,
+            ...(operation === 'approved_replay' && options?.requesterAuthorizationToken
+                ? { requesterAuthorizationToken: options.requesterAuthorizationToken } : {}),
         });
         if (!request.success) return { v: 1 as const, ok: false as const, error: 'discussion_machine_publication_invalid' as const };
         const raw = await emitSocketWithAck({ socket, event: DISCUSSION_AGENT_POST_EVENT_V1,

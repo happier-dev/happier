@@ -8686,6 +8686,7 @@ export async function verifyExternalActionMachinePublicationRequester(input: Rea
     requestId?: string;
     /** A purpose-specific publisher consumes only a signed effect it can serve. */
     allowsAdmittedAction?: (actionId: string) => boolean;
+    approvedDiscussionReplayArtifactId?: string;
     previewCreate?: Readonly<{ templateEnvironmentId: string; pullRequestId?: string }>;
     onVerifiedRequesterAuthentication?: (authentication: import('@/app/session/access/sessionAccessAuthentication').SessionAccessAuthentication) => void;
     /** AM3: the Event source owner's proof that the caller's Event completes this admitted root Action. */
@@ -8698,6 +8699,16 @@ export async function verifyExternalActionMachinePublicationRequester(input: Rea
         || binding.custodianAccountId !== input.custodianAccountId
         || binding.machineId !== input.machineId || binding.installationId !== input.installationId
         || input.requestId !== undefined && binding.requestId !== input.requestId) return null;
+    if (input.approvedDiscussionReplayArtifactId !== undefined
+        && (binding.actionId !== APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+            || binding.target.kind !== 'machine' || binding.target.machineId !== input.machineId
+            || binding.accountEncryptionMode !== 'plain' || binding.restrictedTarget
+            || binding.accountId === binding.custodianAccountId
+            || binding.sessionActionOrigin || binding.workflowActionOrigin
+            || !('authentication' in binding) || binding.authentication.kind !== 'account'
+            || readExternalActionBindingAuthority(binding) !== 'present_user'
+            || binding.approvalDecisionAdmission?.decision !== 'approve'
+            || binding.approvalDecisionAdmission.artifactId !== input.approvedDiscussionReplayArtifactId)) return null;
     if (!await readAdmittedExternalActionMachineInTx(db, binding, input.machineId, input.installationId)) return null;
     // Settlement and a finite read bound to the exact preview Create consume
     // the admitted Machine role. Other publications still need the current role.
@@ -8715,7 +8726,8 @@ export async function verifyExternalActionMachinePublicationRequester(input: Rea
     }
     if (!input.previewCreate && input.completesAdmittedAction && admittedEffectActionId !== null
         && await input.completesAdmittedAction(admittedEffectActionId)) return binding.accountId;
-    if (!input.previewCreate
+    // Discussion publication consumes current Session and Machine custody in its append transaction.
+    if (!input.previewCreate && input.approvedDiscussionReplayArtifactId === undefined
         && !await resolveEffectiveMachineRoleInTx(db, { machineId: input.machineId, actorAccountId: binding.accountId })) return null;
     if (input.onVerifiedRequesterAuthentication) {
         const principal = projectAcceptedDeploymentPrincipal(binding);

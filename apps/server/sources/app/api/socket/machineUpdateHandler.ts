@@ -57,7 +57,7 @@ import { enqueuePendingMessageByAuthenticatedMachine, readAcceptedRunHandoverByA
 import { accessPendingRequesterBootstrap } from '@/app/session/pending/pendingRequesterBootstrap';
 import { listWaitingGuestStarts, refuseGuestStart } from '@/app/session/pending/guestStartRefusal';
 import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, PendingResetStartReleaseRequestV1Schema, TimedPendingResetStartsReadRequestV1Schema, type PendingResetStartReleaseResponseV1, type TimedPendingResetStartsReadResponseV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { readEmbedVisitorSender, readSessionAccessAuthenticationFromSocket } from '@/app/session/access/sessionAccessAuthentication';
+import { readEmbedVisitorSender, readSessionAccessAuthenticationFromSocket, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import { executeExternalSessionHistoricalImportCommand } from "@/app/session/externalSessionHistoricalImportCommand";
 import type { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
@@ -580,7 +580,27 @@ export function machineUpdateHandler(
                 return;
             }
             const reviewedPublication = parsed.data.publication;
-            const append = { actorAccountId: userId, authentication: readSessionAccessAuthenticationFromSocket(socket),
+            let actorAccountId = userId;
+            let authentication = readSessionAccessAuthenticationFromSocket(socket);
+            let requesterApprovalArtifactId: string | undefined;
+            if (parsed.data.operation === 'approved_replay' && parsed.data.requesterAuthorizationToken) {
+                const { draftReview } = parsed.data.publication;
+                let requesterAuthentication: SessionAccessAuthentication | undefined;
+                const requesterAccountId = await verifyExternalActionMachinePublicationRequester({
+                    authorizationToken: parsed.data.requesterAuthorizationToken, custodianAccountId: userId, machineId, installationId,
+                    approvedDiscussionReplayArtifactId: draftReview.artifactId,
+                    onVerifiedRequesterAuthentication: verified => { requesterAuthentication = verified; },
+                });
+                if (!requesterAccountId || !requesterAuthentication || !socket.connected
+                    || draftReview.decidingAccountId !== requesterAccountId) {
+                    respond({ v: 1, ok: false, error: 'discussion_post_denied' });
+                    return;
+                }
+                actorAccountId = requesterAccountId;
+                authentication = { ...requesterAuthentication, externalActionExecutionAuthorized: true };
+                requesterApprovalArtifactId = draftReview.artifactId;
+            }
+            const append = { actorAccountId, authentication, requesterApprovalArtifactId,
                 discussionId: reviewedPublication.discussionId, request: reviewedPublication.request, draftReview: reviewedPublication.draftReview,
                 ...(reviewedPublication.terminalReturn ? { terminalReturn: reviewedPublication.terminalReturn } : {}),
                 ...(reviewedPublication.replyReturn ? { replyReturn: reviewedPublication.replyReturn } : {}),
@@ -589,9 +609,8 @@ export function machineUpdateHandler(
                     ...(reviewedPublication.runId ? { runId: reviewedPublication.runId } : {}),
                     ...(reviewedPublication.toolCallId ? { toolCallId: reviewedPublication.toolCallId } : {}) } };
             const result = await inTx(async tx => {
-                // The installed owner replays a reviewed body or an accepted
-                // Workflow original; neither impersonates a live Session publisher.
-                const admission = await admitInstalledDiscussionPublisherInTx(tx, { accountId: userId, machineId, installationId,
+                const admission = await admitInstalledDiscussionPublisherInTx(tx, {
+                    accountId: actorAccountId, custodianAccountId: userId, machineId, installationId,
                     source: { sessionId: reviewedPublication.sessionId, sourceSession: reviewedPublication.sourceSession,
                         workflowRunId: reviewedPublication.replyReturn?.workflow?.runId },
                     lockAuthority: true });
