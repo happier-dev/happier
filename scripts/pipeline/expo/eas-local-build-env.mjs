@@ -1,5 +1,7 @@
 // @ts-check
 
+import { upsertMaxOldSpaceSize } from '../../../apps/ui/scripts/withNodeHeapLimit.mjs';
+
 function parseNonNegativeInt(raw) {
   const parsed = Number.parseInt(String(raw ?? '').trim(), 10);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
@@ -25,6 +27,9 @@ function ensureFlag(parts, flag, predicate = (candidate) => candidate === flag) 
  */
 export function createEasLocalBuildEnv(opts) {
   const env = { ...opts.baseEnv };
+  // Both mobile release maps exhausted 4 GiB and peaked at about 8.3 GiB RSS during composition.
+  env.NODE_OPTIONS = upsertMaxOldSpaceSize(env.NODE_OPTIONS, 9216, { enforceMinimum: true });
+
   // EAS CLI/build-tools 18.0.1 expose these optional metadata/eager-bundle phases.
   // The pipeline owns the native fingerprint; Gradle and Fastlane still produce the release JS bundle.
   if (!Object.prototype.hasOwnProperty.call(env, 'EAS_SKIP_AUTO_FINGERPRINT')) {

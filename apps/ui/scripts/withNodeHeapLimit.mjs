@@ -3,19 +3,23 @@ import { pathToFileURL } from 'node:url';
 
 import { resolveSignalExitCode, runManagedChildCommand } from '../../../scripts/testing/process/managedChildLifecycle.mjs';
 
-const HEAP_LIMIT_REGEX = /(^|\s)--max-old-space-size(=|\s)\d+(\s|$)/;
+const HEAP_LIMIT_REGEX = /(^|\s)--max[-_]old[-_]space[-_]size(?:=|\s+)(\d+)(?=\s|$)/g;
 
 export function hasMaxOldSpaceSize(nodeOptions) {
-  return HEAP_LIMIT_REGEX.test(String(nodeOptions ?? ''));
+  return String(nodeOptions ?? '').search(HEAP_LIMIT_REGEX) !== -1;
 }
 
-export function upsertMaxOldSpaceSize(nodeOptions, sizeMb) {
+export function upsertMaxOldSpaceSize(nodeOptions, sizeMb, { enforceMinimum = false } = {}) {
   const base = String(nodeOptions ?? '').trim();
   if (sizeMb === undefined) return base;
+
   const desired = `--max-old-space-size=${sizeMb}`;
-  if (!base) return desired;
-  if (hasMaxOldSpaceSize(base)) return base;
-  return `${base} ${desired}`.trim();
+  const inherited = [...base.matchAll(HEAP_LIMIT_REGEX)].at(-1);
+  if (!inherited) return base ? `${base} ${desired}` : desired;
+  if (!enforceMinimum || Number(inherited[2]) >= sizeMb) return base;
+
+  const end = inherited.index + inherited[0].length;
+  return `${base.slice(0, inherited.index)}${inherited[1]}${desired}${base.slice(end)}`;
 }
 
 // Node owns the default heap allocation. Only an explicit UI override adds a flag;
