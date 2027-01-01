@@ -3268,6 +3268,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const hasHostedScroller = useOptionalPluginUiPresentationHost()?.renderPageScroller !== undefined;
   const containedSplit = pageScroll && !pageVirtualized && !onBodyEdge && !hasHostedScroller && !pane && target === 'split';
   const listOnPage = pageScroll && !containedSplit;
+  const pageBoard = listOnPage && presentation === 'board';
   const discloseDetail = useMemo(() => layoutMode === 'stacked' && composition === 'list' && detail === 'auto' &&
     props.renderDetail !== undefined && singleChoice === undefined
     ? (item: Item) => props.selection?.isItemActivatable?.(item) !== false : undefined,
@@ -4571,11 +4572,11 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {/* Page sections sit in the page's content column, on the edge of the page header and sections around them. */}
         <PageColumn maxWidthPx={pageColumnMaxWidthPx} fill={!listOnPage}>
         <View ref={stageRef} testID={props.testID === undefined ? undefined : `${props.testID}:stage`} onLayout={onLayout}
-          style={[listOnPage ? pageStageStyle : rootStyle,
+          style={[listOnPage ? pageStageStyle : rootStyle, pageBoard ? pageBoardGrowStyle : null,
             stageOnSheetEdge ? { marginHorizontal: stageEdgeInsetPx } : null,
             flatSectionTableInsetPx > 0 ? { marginHorizontal: flatSectionTableInsetPx } : null,
             stageLeadPx > 0 ? { paddingTop: stageLeadPx } : null]}>
-        <driver.AnimatedView value={progress} tracks={fadeTracks} style={listOnPage ? pageStageRowStyle : stageStyle}>
+        <driver.AnimatedView value={progress} tracks={fadeTracks} style={pageBoard ? [pageStageRowStyle, pageBoardGrowStyle] : listOnPage ? pageStageRowStyle : stageStyle}>
             <View
               testID={props.listTestID}
               aria-hidden={!listVisible || undefined}
@@ -5162,6 +5163,8 @@ const headerSearchStyle: HappierPortableStyle = { maxWidth: '100%', minWidth: 0,
 const fillSearchStyle: HappierPortableStyle = { width: '100%' };
 /** Inside the page's scroller the stage sizes to its rows instead of filling a fixed height. */
 const pageStageStyle: HappierPortableStyle = { minWidth: 0 };
+/** A Board's columns go down to the end of a page that is taller than its cards. */
+const pageBoardGrowStyle: HappierPortableStyle = { flexGrow: 1 };
 // No `overflow` here: an inline `hidden` would override the scroller's own overflow and stop it scrolling on the web.
 /**
  * Mounted only while a `whenVisible` continuation's control is in the viewport: reads the next

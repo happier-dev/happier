@@ -801,6 +801,8 @@ const groupLabelDisclosureMarkStyle: ViewStyle = { ...groupLabelMarkStyle, margi
 // The free space after the fold control: what its hit area may take on that side.
 const GROUP_LABEL_SPACER_MIN_PX = 8;
 const groupLabelSpacerStyle: ViewStyle = { flex: 1, minWidth: GROUP_LABEL_SPACER_MIN_PX };
+/** Under the label: the chip an open row takes, on the rows' gutter whatever the label's indent. */
+const groupLabelOpenFillStyle: ViewStyle = { position: 'absolute', top: 0, bottom: 0, left: M.rowInset, right: M.rowInset, borderRadius: M.rowRadius, pointerEvents: 'none' };
 const groupLabelEndCountStyle: ViewStyle = { marginRight: M.contentInset - M.rowInset };
 // The hover actions keep the label's line: taller action targets overhang it rather than grow the block.
 const groupLabelActionsStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center', gap: M.groupLabelActionGap, height: GROUP_LABEL_LINE_PX };
@@ -1158,6 +1160,8 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   }>;
   /** A nested group's indent, added to the content inset. */
   indentPx?: number;
+  /** What the group stands for is open beside the list (`disclosure.onOpen`): the chip its open rows take, in the host's fill. */
+  openFill?: ViewStyle;
   /** What the folded rows hold (their strongest state, how many need the person): shown only while collapsed. */
   rollup?: ReactNode;
   /**
@@ -1257,8 +1261,10 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
         }}
         {...(props.testID === undefined ? {} : { testID: props.testID })}
       >
+        {props.openFill === undefined ? null : <View style={[groupLabelOpenFillStyle, props.openFill]} />}
         <HappierPressable
           accessibilityRole="button"
+          {...(props.openFill === undefined ? {} : { selected: true })}
           accessibilityLabel={opens ? disclosure.openAccessibilityLabel ?? props.title : toggleLabel}
           {...(opens ? {} : { expanded: disclosure.expanded })}
           onPress={opens ? disclosure.onOpen! : disclosure.onToggle}

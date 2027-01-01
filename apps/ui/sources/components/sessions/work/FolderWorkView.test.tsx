@@ -31,12 +31,12 @@ installSessionSubagentCommonModuleMocks({
     },
     storage: () => vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage'),
 });
-const { params, push, readRow } = vi.hoisted(() => ({
-    params: {} as { serverId?: string; folderId?: string }, push: vi.fn(), readRow: vi.fn(),
+const { back, params, push, readRow } = vi.hoisted(() => ({
+    params: {} as { serverId?: string; folderId?: string }, push: vi.fn(), back: vi.fn(), readRow: vi.fn(),
 }));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ params: () => params, router: { push } }).module;
+    return createExpoRouterMock({ pathname: () => `/session-folder/${params.folderId}`, params: () => params, router: { push, back } }).module;
 });
 vi.mock('@/components/ui/popover/Popover', async (importOriginal) => {
     const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
@@ -195,6 +195,9 @@ it.each([
                 });
                 return;
             }
+            // The page heads itself, so its head is the way back to the list.
+            await first.pressByTestIdAsync('folder-work-back');
+            expect(back).toHaveBeenCalled();
             await first.pressByTestIdAsync('folder-work-view:board');
             // Supply native measurements so the renderer can mount the Board's visible cards.
             const measure = (node: ReturnType<typeof first.findHostByTestId> | undefined, width: number) => {

@@ -637,10 +637,12 @@ export const CollectionPageToolsInsetContext = React.createContext<number | unde
  * A group heading inside a collection list: what the rows share, and how many there are. A navigation
  * column's groups may fold (`disclosure`), carry their own hover actions and a collapsed rollup.
  */
-export function CollectionListGroupLabel(props: Omit<React.ComponentProps<typeof HappierCollectionListGroupLabel>, 'host'>) {
+export function CollectionListGroupLabel({ open = false, ...props }: Omit<React.ComponentProps<typeof HappierCollectionListGroupLabel>, 'host' | 'openFill'>
+    & Readonly<{ /** What the group stands for is the open page (a folder's Work): it takes an open row's chip. */ open?: boolean }>) {
+    const openFill = useCollectionRowSelectedOnPlaneFill();
     // The touch-compact decision is the one the list's rows take, so labels and rows recompose together.
     const touch = useTouchCompactRow(true);
-    return <HappierCollectionListGroupLabel host={touch ? collectionListTouchHost : collectionListHost} {...props}
+    return <HappierCollectionListGroupLabel host={touch ? collectionListTouchHost : collectionListHost} {...props} {...(open ? { openFill } : {})}
         {...(props.mark === undefined ? {} : { mark: <IconsBesideLabel>{props.mark}</IconsBesideLabel> })} />;
 }
 

@@ -44,7 +44,8 @@ import {
     resolveSessionListViewOptionsPresentation,
     type SessionListViewOptionDescriptor,
 } from './sessionListViewOptionsPresentation';
-import { buildSessionFolderWorkHref } from '@/components/sessions/work/sessionFolderWorkRoute';
+import { useWorkspaceFocusedRouteSelector, type WorkspaceFocusedRoute } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { buildSessionFolderWorkHref, SESSION_FOLDER_WORK_DESTINATION_ID } from '@/components/sessions/work/sessionFolderWorkRoute';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import type { RegisterSessionFolderDropTarget } from './useSessionListViewState';
@@ -706,6 +707,8 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     const folderId = props.item.folderId;
     const openWork = isFolder && folderServerId && folderId && !actionsDisabled
         ? () => router.push(buildSessionFolderWorkHref(folderServerId, folderId)) : undefined;
+    const workOpen = useWorkspaceFocusedRouteSelector(React.useCallback((route: WorkspaceFocusedRoute | null) => isFolder && folderId !== undefined
+        && route?.target.kind === SESSION_FOLDER_WORK_DESTINATION_ID && route.target.params.folderId === folderId, [folderId, isFolder]));
     const sectionIcon = resolveSessionSectionIcon(props.icon, { folder: isFolder });
     const dropTarget = React.useMemo(() => {
         if (!props.item.workspace || !props.item.folderId) return null;
@@ -759,11 +762,13 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     const headerTestId = `session-folder-header-${sectionKey}`;
     const touchPrimary = useHappierTouchPrimaryPointer(Platform.OS);
     const treeIndentPx = treeLevel * resolveHappierCollectionTreeChildIndentPx();
+    const hintIndent = treeIndentPx > 0 ? { marginLeft: treeIndentPx } : null;
     return (
-        <View ref={dropRegistration.ref} onLayout={dropRegistration.onLayout} collapsable={false}
-            style={treeIndentPx > 0 ? { paddingLeft: treeIndentPx } : undefined}>
+        <View ref={dropRegistration.ref} onLayout={dropRegistration.onLayout} collapsable={false}>
             <CollectionListGroupLabel
                 testID={headerTestId}
+                indentPx={treeIndentPx}
+                open={workOpen}
                 title={displayTitle}
                 count={props.hasVisibleRun || props.memberCount === 0 ? undefined : props.memberCount}
                 // A folder is one block with its rows; a person's section heads its rows like every section label.
@@ -841,7 +846,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                 && !props.collapsed && !displayLocked ? (
                 // Under a finger the place is a destination you move to (Organize, the move sheet); the hint
                 // is a note, not a control, so it keeps the list row's own height.
-                <View style={styles.sectionQuietHint}
+                <View style={[styles.sectionQuietHint, hintIndent]}
                     testID={`${headerTestId}:drop-hint`}>
                     <Text variant="meta" style={styles.sectionDropHintText} numberOfLines={1}>
                         {touchPrimary ? t('sessionsList.sectionDropHintTouch') : t('sessionsList.sectionDropHint')}
@@ -849,7 +854,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                 </View>
             ) : null}
             {props.outsideViewCount != null && !props.collapsed && !displayLocked ? (
-                <View style={styles.sectionQuietHint} testID={`${headerTestId}:outside-view`}>
+                <View style={[styles.sectionQuietHint, hintIndent]} testID={`${headerTestId}:outside-view`}>
                     <Text variant="meta" style={styles.sectionDropHintText} numberOfLines={1}>
                         {t('sessionsList.sectionMembersOutsideView', { count: props.outsideViewCount })}
                     </Text>

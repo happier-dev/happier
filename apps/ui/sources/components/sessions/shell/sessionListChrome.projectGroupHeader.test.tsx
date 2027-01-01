@@ -835,6 +835,27 @@ describe('ProjectGroupHeader menu items', () => {
         }
     });
 
+    it('marks the folder whose Work is the open tab, and no other', async () => {
+        const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
+        const { createWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+        const state = createWorkspaceState({ id: 'tab', target: { kind: 'sessions.folder', params: { folderId: 'folder_open', serverId: 'server_a' } }, pinned: false, preview: false });
+        const folder = (folderId: string) => (
+            <SessionSectionHeader title={folderId} icon={null} collapsed onToggleCollapse={() => {}} onRename={() => {}} onChangeIcon={() => {}} onRemove={() => {}}
+                item={{ type: 'header', title: folderId, headerKind: 'folder', folderId, serverId: 'server_a',
+                    workspace: { t: 'workspaceRef', serverId: 'server_a', workspaceRefId: 'workspace_a' } }} />
+        );
+        const value: React.ComponentProps<typeof WorkspaceNavigationProvider>['value'] = {
+            active: true, state, catalog: [], canGoBack: false, canGoForward: false, openHref: () => false,
+            activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {},
+            navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+            registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+        };
+        const screen = await renderScreen(<WorkspaceNavigationProvider value={value}>{folder('folder_open')}{folder('folder_other')}</WorkspaceNavigationProvider>);
+        const selected = (id: string) => screen.findByProps({ testID: `session-folder-header-${id}:open` }).props.selected === true;
+        expect(selected('folder_open')).toBe(true);
+        expect(selected('folder_other')).toBe(false);
+    });
+
     it('gives the folder disclosure a full touch target in a 390 point column', async () => {
         platformOs = 'web';
         vi.stubGlobal('matchMedia', (query: string) => ({

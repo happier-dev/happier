@@ -85,7 +85,8 @@ function FolderWorkRoute({ serverId, folderId }: Readonly<{ serverId: string; fo
         return <Text>{t('sessionsList.unavailableSection')}</Text>;
     }
     return <>
-        <Stack.Screen options={{ title: display.value.name }} />
+        {/* The page heads itself: on a phone its own head carries the way back. */}
+        <Stack.Screen options={{ title: display.value.name, headerShown: false }} />
         <SessionWorkView key={sources.operationBinding.scope.accountId} folder={{ folderId, name: display.value.name, sources, onOpenSession: openSession }} />
     </>;
 }

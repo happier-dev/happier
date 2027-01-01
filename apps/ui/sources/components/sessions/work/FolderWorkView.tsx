@@ -6,9 +6,12 @@ import { executeSessionLifecycleAction } from '@/components/sessions/actions/ses
 import { describeBulkRowReason, describeBulkRowState, formatBulkSummary, summarizeBulkRows } from '@/components/sessions/bulkCompose/bulkSessionComposePresentation';
 import { OneLineMessageBox } from '@/components/sessions/composer/OneLineMessageBox';
 import { bulkChangeTargetKey, isBulkSessionRetryable, type BulkSessionChangeRow } from '@/components/sessions/authoring/bulk/executeBulkSessionChanges';
+import { BACK_INK_ON_EDGE_STYLE } from '@/components/navigation/Header';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
@@ -47,6 +50,8 @@ function FolderWorkBody({ folderId, name, sources, onOpenSession }: FolderWorkVi
     const serverId = scope?.serverId ?? null;
     const phone = useDeviceType() === 'phone';
     const { theme } = useUnistyles();
+    const Back = usePhoneDestinationBack('folder-work-back');
+    const topInset = useChromeSafeAreaInsets().top;
     const [storedView, setView] = useWorkViewPreference(scope, folderId, selectWorkPieces(projection, 'everything').defaultView === 'board' ? 'board' : 'list', 'folder');
     const view = storedView === 'board' ? 'board' : 'list';
     const groups = React.useMemo(() => groupWorkByState(projection), [projection]);
@@ -146,8 +151,9 @@ function FolderWorkBody({ folderId, name, sources, onOpenSession }: FolderWorkVi
     return (
         <FolderWorkRowActionsContext.Provider value={rowActions}>
             <View style={styles.page} testID="folder-work">
-                <View style={[styles.header, phone ? styles.phoneHeader : null]}>
+                <View style={[styles.header, phone ? [styles.phoneHeader, { paddingTop: topInset + theme.space.s12 }] : null]}>
                     <View style={styles.name}>
+                        {Back ? <Back style={BACK_INK_ON_EDGE_STYLE} /> : null}
                         <Icon name="folder-open" size={18} color={theme.colors.text.primary} />
                         <View style={styles.words}>
                             <Text variant="label" emphasis="semiBold" accessibilityRole="header" numberOfLines={1}>{name}</Text>
@@ -228,8 +234,8 @@ const styles = StyleSheet.create(theme => ({
     field: { borderWidth: 0, backgroundColor: 'transparent' },
     said: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s4, gap: theme.space.s4 },
     work: { flex: 1 },
-    content: { paddingHorizontal: theme.space.s24, paddingTop: theme.space.s8, paddingBottom: theme.space.s16 },
+    content: { flexGrow: 1, paddingHorizontal: theme.space.s24, paddingTop: theme.space.s8, paddingBottom: theme.space.s16 },
     phoneContent: { paddingTop: theme.space.s8, paddingBottom: theme.space.s16, gap: 18 },
     // The Board goes out to the page's border; its names and cards stand where the page's text does.
-    board: { marginHorizontal: -theme.space.s8 },
+    board: { flexGrow: 1, marginHorizontal: -theme.space.s8 },
 }));

@@ -363,7 +363,8 @@ const styles = StyleSheet.create((theme) => ({
     unseen: { opacity: 0, position: 'absolute', right: 0, pointerEvents: 'none' },
     tabs: { paddingHorizontal: theme.space.s16 },
     // A Board's cards stand in from its edges: here they start where the page's text does and scroll out to its border.
-    columns: { marginHorizontal: -theme.space.s16 },
+    // On a page that is taller than its cards, the columns go down to its end.
+    columns: { flexGrow: 1, marginHorizontal: -theme.space.s16 },
     ruled: { borderTopWidth: 1, borderTopColor: theme.colors.border.default },
     oneColumn: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 52 },
     quiet: { color: theme.colors.text.secondary },
