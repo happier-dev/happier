@@ -43,6 +43,7 @@ import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { answerPlatformProbe } from '@/app/workers/hostedPlainGuest.testkit';
+import { BROKER_RENTAL_HOME_PATH_V1 } from './privateBrokerRentalWire';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -668,9 +669,15 @@ describe('private provision broker arm route', () => {
                         if (!billingAvailable) return Response.json({}, { status: 503 });
                         return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
                     }
-                    expect(String(url)).toBe(`https://test-broker.invalid${PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1}`);
+                    expect(address.origin).toBe('https://test-broker.invalid');
                     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-home-submission');
                     const payload = JSON.parse(String(init?.body));
+                    if (address.pathname === BROKER_RENTAL_HOME_PATH_V1 && payload.command === 'due' && payload.managedIds.length === 0) {
+                        expect(payload.homeId).toBe(homeId);
+                        return brokerAvailable ? Response.json({ ok: true, result: { standingManagedIds: [] } })
+                            : Response.json({}, { status: 503 });
+                    }
+                    expect(address.pathname).toBe(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1);
                     homeRequests.push(payload);
                     if (!brokerAvailable) {
                         outsideAttempts.push('broker');
