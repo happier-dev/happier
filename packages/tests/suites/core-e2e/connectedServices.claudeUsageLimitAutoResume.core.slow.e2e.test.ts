@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { replaceTestDaemonWithoutStoppingSessions } from '../../src/testkit/daemon/daemon';
 import { WorkflowRunStartResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -82,6 +82,8 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     contentRoot: Uint8Array;
   }>) | null = null;
   let journey: FinJourneyFixture | null = null;
+  /** One Home for the file: each case brings its own Account and computer. Only a case that changes how the Home answers, or cuts it off, starts its own. */
+  let sharedHome: FinJourneyFixture | null = null;
   let tokenServer: ConnectedServiceRecoveryTokenServer | null = null;
   let newerHomeReplacement: Awaited<ReturnType<typeof replaceService>> | undefined;
   /** The five-hour limit the provider reports for the account; null answers that it can't be read. */
@@ -92,7 +94,10 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     rpcSocket?.close();
     rpcSocket = null;
     try {
-      try { await newerHomeReplacement?.stop(); } finally { await journey?.stop(); }
+      try { await newerHomeReplacement?.stop(); } finally {
+        if (journey && journey === sharedHome) await journey.stopDaemons();
+        else await journey?.stop();
+      }
     } finally {
       newerHomeReplacement = undefined;
       await tokenServer?.stop();
@@ -102,6 +107,8 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       fiveHourLimit = null;
     }
   }, 60_000);
+
+  afterAll(async () => { await sharedHome?.stop(); }, 60_000);
 
   type LimitFixtureOptions = { resumePromptMode?: 'standard' | 'custom' | 'off'; resetDelayMs?: number; workflow?: boolean; interruptibleHome?: boolean; newerHome?: boolean };
   async function prepareLimitedDaemon(options: LimitFixtureOptions) {
@@ -124,7 +131,8 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     ] as const;
     let creationCase: typeof creationCases[number] | undefined;
     const observedCreations: Array<{ sessionId: unknown; added: string[]; created: unknown }> = [];
-    journey = await startFinJourneyFixture({
+    const ownHome = options.newerHome === true || options.interruptibleHome === true;
+    journey = (ownHome ? null : sharedHome) ?? await startFinJourneyFixture({
       interruptibleHome: options.interruptibleHome,
       testDir,
       ...(options.newerHome ? { requestObservation: {
@@ -151,13 +159,15 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       serverEnv: {
         // These cases read the Session many times a second while they wait.
         HAPPIER_API_RATE_LIMITS_ENABLED: '0',
-        ...(options.workflow ? { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } : {}),
+        HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
+        HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
         HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED: '1',
         HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_GROUPS__ENABLED: '1',
         HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_FALLBACK__ENABLED: '1',
       },
     });
-    const account = await journey.createAccount('claude', { enrollPqRecovery: true });
+    if (!ownHome) sharedHome = journey;
+    const account = await journey.createAccount(`claude-${randomUUID().slice(0, 8)}`, { enrollPqRecovery: true });
     const credentials = decodeStoredCredentials(account.uiCredentials);
     if (credentials?.encryption?.type !== 'dataKey' || !credentials.encryption.contentRoot) {
       throw new Error('Expected the enrolled Account content root');
@@ -378,7 +388,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     const address = { sessionId, runId };
     async function readRunReply(localInputId: string) {
       const read = await execute(EXECUTION_RUN_GET_ACTION_ID_V1, { ...address, waitForInputId: localInputId });
-      if (!read.ok) throw new Error(`Run input wait refused (${read.errorCode})`);
+      if (!read.ok) throw new Error(`Run input wait refused: ${JSON.stringify(read)}`);
       expect(read.result).toMatchObject({
         run: { runId, status: 'running', inputTurns: { last: { state: 'completed', inputIds: [localInputId] } } },
       });

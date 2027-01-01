@@ -2,15 +2,20 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { readStoredMachineRegistration, resolveMachineRegistrationPath, resolveRegisteredMachineId } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { HOME_OWNER_CLAIM_COMMAND_ARGUMENT_V1, HomeOwnerClaimCommandOutputV1Schema } from '@happier-dev/protocol/home/governance/claim';
+import { handleAuthEmailNativeCommand } from '../../../../apps/cli/src/cli/commands/auth/nativeEmail';
+import { configuration, reloadConfiguration } from '../../../../apps/cli/src/configuration';
 import { resolveCliHomeStoragePaths } from '../../../../apps/cli/src/configuration/homeStoragePaths';
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createPqEnrolledTestAccount, createTestAuth, createTestTerminalAuth, type TestSigningAuth } from './auth';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from './cliAuth';
+import { withEnvOverrides } from './env';
 import { startTestDaemon, type StartedDaemon } from './daemon/daemon';
 import { enrollProjectDaemonHome } from './daemon/projectDaemon';
 import { fakeClaudeFixturePath } from './fakeClaude';
@@ -22,7 +27,31 @@ import { withWorkspaceSourceRuntime } from './process/tsxImportHook';
 import { startServerLight, resolveServerStartLaunchSpec, type TestDbProvider } from './process/serverLight';
 import { runLoggedCommand } from './process/spawnProcess';
 import { pairRecoveryMachineFixture } from './recoveryMachinePairing';
-import { runCliJson } from './uiE2e/cliJson';
+import { sanitizeCliTestEnv } from './process/cliTestEnv';
+
+/** The command line's own recovery sign-in, without loading the whole command line again for each computer. */
+async function signInWithRecoveryKeyHere(params: Readonly<{ homeDir: string; serverUrl: string; accountId: string; recoveryKey: string }>) {
+  const kept = sanitizeCliTestEnv(process.env);
+  const removed = Object.fromEntries(Object.keys(process.env).filter(name => !(name in kept)).map(name => [name, undefined]));
+  try {
+    return await withEnvOverrides({ ...removed, CI: '1', HAPPIER_SESSION_AUTOSTART_DAEMON: '0', HAPPIER_DISABLE_CAFFEINATE: '1',
+      HAPPIER_VARIANT: 'dev', HAPPIER_HOME_DIR: params.homeDir, HAPPIER_SERVER_URL: params.serverUrl, HAPPIER_WEBAPP_URL: params.serverUrl,
+      // The sign-in selects its Home by these; the next case has another one.
+      HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined,
+    }, async () => {
+      reloadConfiguration();
+      const refused = await handleAuthEmailNativeCommand(['recovery-key', 'login', `--key=${params.recoveryKey}`]);
+      if (refused) throw new Error(`FIN recovery pairing refused: ${JSON.stringify(refused)}`);
+      const serverId = configuration.activeServerId;
+      const registration = await readStoredMachineRegistration(
+        resolveMachineRegistrationPath(resolveCliHomeStoragePaths(params.homeDir).serversDir, serverId));
+      return { accountId: params.accountId, serverId,
+        machineId: registration ? resolveRegisteredMachineId(registration, params.accountId) : undefined };
+    });
+  } finally {
+    reloadConfiguration();
+  }
+}
 
 /** FIN composition of committed server/auth/daemon fixtures, with its own database.
  * Provider executables are the only substituted boundary. Account B is a real
@@ -118,15 +147,8 @@ export async function startFinJourneyFixture(params: Readonly<{
         if (!accountId) throw new Error('FIN recovery pairing requires an Account ID');
         return pairRecoveryMachineFixture({ homeUrl: server.baseUrl, cliHome: homeDir, accountId,
           recoverySeed: account.auth.accountSigningSeed,
-          login: async (args, stdin) => {
-            const login = await runCliJson({ testDir: directory, cliHomeDir: homeDir, serverUrl: server.baseUrl, webappUrl: server.baseUrl,
-              env: { ...process.env, NODE_OPTIONS: sourceOptions }, label: 'recovery-pair',
-              launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1],
-              args: [...args, '--json'], stdin,
-            });
-            if (!login.ok) throw new Error(`FIN recovery pairing refused: ${JSON.stringify(login.error)}`);
-            return login.data;
-          },
+          login: () => signInWithRecoveryKeyHere({ homeDir, serverUrl: server.baseUrl, accountId,
+            recoveryKey: formatRecoveryKey(account.auth.accountSigningSeed) }),
           observeProducerStatus: path => requestProxy?.entries().filter(entry => entry.method === 'POST' && entry.path === path).at(-1)?.statusCode ?? undefined,
         });
       })();
@@ -143,6 +165,10 @@ export async function startFinJourneyFixture(params: Readonly<{
       return { daemon, homeDir, workspaceDir, cliServerId: enrollment.serverId,
         target: { serverId, machineId: enrollment.machineId } };
     }
+    /** Ends the computers of one case while its Home goes on for the next one. */
+    async function stopDaemons() {
+      await Promise.all(daemons.splice(0).map(daemon => daemon.stop()));
+    }
     async function claimHomeOwner(account: Pick<Awaited<ReturnType<typeof createAccount>>, 'auth'>) {
       const launch = resolveServerStartLaunchSpec({ provider: dbProvider, env: { ...process.env, ...serverEnv } });
       const stdoutPath = join(server.dataDir, 'fin-claim.stdout.log');
@@ -158,9 +184,9 @@ export async function startFinJourneyFixture(params: Readonly<{
       if (!output) throw new Error('FIN Home owner claim did not return its structured result');
     }
     return { server, serverId, sourceOptions, actionServerApiUrl: server.baseUrl, requestProxy, homeConnection,
-      createAccount, enrollDaemon, claimHomeOwner,
+      createAccount, enrollDaemon, claimHomeOwner, stopDaemons,
       async stop() {
-        try { await Promise.all(daemons.map(daemon => daemon.stop())); } finally {
+        try { await stopDaemons(); } finally {
           try { await server.stop(); } finally { await stopIngress(); }
         }
       },
