@@ -6,6 +6,10 @@ import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionError
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isRpcError } from '@happier-dev/protocol/rpcErrors';
 
+import { cacheUploadedAttachmentPreview } from '@/components/ui/media/imagePreviewCache';
+import { resolveSessionMediaInlineRenderableImageMimeType } from '@/components/sessions/media/presentation';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { omitCoveredWords } from '@/components/ui/media/annotation/imageMarkDisclosure';
 import type { AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
 import { sessionAttachmentsUploadFile } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
@@ -229,6 +233,10 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
 }>> {
     const messageLocalId = args.messageLocalId ?? randomUUID();
     const uploaded: IssuedUploadedAttachment[] = [];
+    // A caller-supplied transfer context owns its target and does not expose its Account.
+    const lifetime = args.sessionTarget && !args.transferContext && args.drafts.some(draft => draft.source.kind === 'web')
+        ? captureActiveServerAccountScopeLifetime() : null;
+    const previewLifetime = lifetime && areServerAccountScopesEqual(lifetime.scope, args.sessionTarget) ? lifetime : null;
 
     assertAttachmentDraftSourcesAvailable(args.drafts);
 
@@ -309,6 +317,14 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
             ...(uploadRes.sha256 ? { sha256: uploadRes.sha256 } : {}),
             attachmentHandle: uploadRes.attachmentHandle,
         };
+        if (stillPresent.source.kind === 'web' && previewLifetime
+            && uploadRes.sha256 && uploadRes.sizeBytes === stillPresent.source.file.size) {
+            const mimeType = resolveSessionMediaInlineRenderableImageMimeType(uploadedAttachment);
+            if (mimeType) {
+                await cacheUploadedAttachmentPreview({ lifetime: previewLifetime, handle: uploadRes.attachmentHandle, path: uploadRes.path,
+                    sha256: uploadRes.sha256, file: stillPresent.source.file, mimeType });
+            }
+        }
         uploaded.push(projectUploadedDraft(stillPresent, uploadedAttachment));
     }
 

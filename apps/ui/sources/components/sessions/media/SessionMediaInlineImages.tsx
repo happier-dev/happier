@@ -47,7 +47,7 @@ function inlinePreviewInput(
         source: inlineUri
             ? { kind: 'uri', uri: inlineUri }
             : media.attachmentHandle
-                ? { kind: 'attachment', handle: media.attachmentHandle, fileName: media.path }
+                ? { kind: 'attachment', handle: media.attachmentHandle, fileName: media.path, serverId: workspaceScope?.serverId ?? serverId ?? null }
                 : workspaceScope
                     ? { kind: 'workspace', scope: workspaceScope, filePath: media.path }
                     : { kind: 'session', sessionId, ...(serverId ? { serverId } : {}), filePath: media.path },

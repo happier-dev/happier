@@ -1,3 +1,8 @@
+import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
+
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { resolveWebFileBufferMaxBytes } from '@/sync/runtime/files/webFileBufferBudget';
+
 export type ImagePreviewCacheKey = Readonly<{
     sessionId: string;
     signature: string;
@@ -278,10 +283,51 @@ export class ImagePreviewCache {
         }
     }
 }
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 type PreviewLifetime = Pick<ServerAccountScopeLifetime, 'isCurrent' | 'onRetire'>;
 type Retirement = ReturnType<PreviewLifetime['onRetire']>;
 
 
 export const FILE_PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
+
+/** The bytes are the resource; the count only ends very long lists of very small pictures. */
+const PREVIEW_CACHE_LIMITS = { maxEntries: 256, maxTotalBytes: 96 * 1024 * 1024 } as const;
+export const imagePreviewCache = new ImagePreviewCache({ ...PREVIEW_CACHE_LIMITS, now: () => Date.now() });
+// Process-global: the test setup empties it before each test, like other module state.
+(globalThis as unknown as { [key: symbol]: Map<string, () => void> | undefined })[Symbol.for('happier.vitest.testResets')]
+    ?.set('filePreviewCache', () => {
+        imagePreviewCache.setLimits({ maxEntries: 0, maxTotalBytes: 0 });
+        imagePreviewCache.setLimits(PREVIEW_CACHE_LIMITS);
+    });
+
+export function resolveAttachmentPreviewCacheScopeId(
+    handle: SessionAttachmentHandleV1,
+    scope: ServerAccountScope | null,
+    serverId?: string | null,
+): string {
+    return JSON.stringify(['session-attachment', scope?.serverId ?? serverId ?? null, scope?.accountId ?? null, handle.sessionId, handle.id]);
+}
+
+export async function cacheUploadedAttachmentPreview(input: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    handle: SessionAttachmentHandleV1;
+    path: string;
+    sha256: string;
+    file: File;
+    mimeType: string;
+}>): Promise<void> {
+    const { lifetime, handle, path, sha256, file, mimeType } = input;
+    if (!path || file.size > Math.min(FILE_PREVIEW_MAX_BYTES, resolveWebFileBufferMaxBytes())) return;
+    const key = resolveImagePreviewCacheKey({
+        cacheScopeId: resolveAttachmentPreviewCacheScopeId(handle, lifetime.scope),
+        cacheKey: sha256,
+        filePath: path,
+    });
+    if (!key) return;
+    // Copied: a URL of the File itself fails once the person changes or deletes that file. An unreadable file leaves a
+    // miss, and the preview downloads. The cache owns the URL through eviction or Account retirement.
+    await imagePreviewCache.load(key, async () => {
+        const uri = URL.createObjectURL(new Blob([await file.arrayBuffer()], { type: mimeType }));
+        return { status: 'loaded', uri, byteLength: file.size, mimeType, cleanup: () => URL.revokeObjectURL(uri) };
+    }, lifetime).catch(() => undefined);
+}
