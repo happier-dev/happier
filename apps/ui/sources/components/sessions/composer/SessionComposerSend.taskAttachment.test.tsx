@@ -23,7 +23,7 @@ import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_ENTRY_ATTACHMEN
 
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -279,7 +279,7 @@ describe('Task attachments sent from the open Session composer', () => {
                 active: target !== 'away', activeAt: Date.now(), presenceProtocolVersion: 1,
                 operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } },
                 operationProtocolCapabilitiesRevision: 1,
-            },
+            } satisfies Parameters<typeof createMachineFixture>[0],
             ...(target === 'own' ? {} : { custodian: { accountId: 'lender', displayName: 'Lender' }, sharedMachineRole: 'use' as const }),
             ...(scoped ? { sessionStart: 'scoped' as const } : {}),
         };
@@ -316,7 +316,7 @@ describe('Task attachments sent from the open Session composer', () => {
         writeExistingSessionDraft({ scope, sessionId, patch: { text } });
         if (target === 'retry') {
             projectSettledNewSessionFirstTurn({ authorScope: scope, sessionId, localId: firstTurnLocalId, text }, null, {
-                text, structuredInput: { composerAttachments: [attachment] },
+                text, structuredInput: { v: 1, composerAttachments: [attachment] },
             });
         } else {
             writeSessionDraftValue(scope, sessionId, 'structuredInput.composerAttachments', [attachment]);

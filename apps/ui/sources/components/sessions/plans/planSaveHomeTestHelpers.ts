@@ -1,4 +1,5 @@
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { TaskAccessGrantSetRequestV1Schema, TaskPlanBatchRequestV1Schema, TaskResourceMutateRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { onTestFinished } from 'vitest';
 
@@ -129,7 +130,7 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
                 }
                 const row = { ...exactRow, version: exactRow.version + 1, value: encodePlain(content) };
                 rows.set(row.key, row);
-                if (loseTakeReply && content.t === 'plain' && 'state' in content.v && content.v.state === 'started') {
+                if (loseTakeReply && content.t === 'plain' && readRecord(content.v).state === 'started') {
                     loseTakeReply = false;
                     unreadableTakeId = taskId;
                     throw new TypeError('Connection lost after the take committed');

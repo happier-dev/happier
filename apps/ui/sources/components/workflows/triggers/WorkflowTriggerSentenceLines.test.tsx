@@ -377,7 +377,10 @@ it.each([
     <WorkflowTriggerBlock testID="event" title="Event" when={{ kind: 'pluginEvent', value: {
       kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'source', sourceContractVersion: 1,
       sourceConfig: {}, displayLabel: 'Releases', filter: null, maximumObservationAgeMs: null,
-      observationTransport: { kind: 'durablePush' }, defaultApprovalProfileId,
+      observationTransport: {
+        kind: 'durablePush', webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
+        webhookRoutingSourceInstanceId: 'source',
+      }, defaultApprovalProfileId,
     } }} enabled incomplete={false} startOptions={[]} onSelectStart={() => {}}
       onChangeWhen={() => {}} onRemove={() => {}} machineId={null} serverId={null} />,
   );

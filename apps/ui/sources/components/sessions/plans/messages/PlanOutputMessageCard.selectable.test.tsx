@@ -289,6 +289,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     });
     const screen = await renderScreen(<PlanOutputMessageCard sessionId="lead" serverId={serverId} canSendMessages payload={{
       runRef: { runId: 'run_1', callId: 'call_1', backendId: 'backend_x' },
+      generatedAtMs: 10,
       summary: 'Plan with a shared Bot', sections: [], tasks: [{ id: 'build', title: 'Build' }],
     }} />);
     const reads = () => homes.requests.filter(request => request.path === '/v2/sessions/shop-bot'
