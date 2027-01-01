@@ -803,13 +803,11 @@ function describeTryItViewCalls(target: TryItBrowserTarget, recording: boolean):
   const open = `- ${JSON.stringify(target.targetId)}, open: ${BROWSER_VIEW_OPEN_ACTION_ID_V1} ${JSON.stringify({
     ...view, commandId: `open-${target.viewId}`, kind: 'openView', platform: 'web', engineOverride: 'managed',
     ...profile, target: { kind: 'externalUrl', targetId: target.targetId, url: target.url },
+    ...(recording && target.emulation ? { emulation: target.emulation } : {}),
   })}`;
-  const size = target.emulation ? [`- ${JSON.stringify(target.targetId)}, size: ${BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1} ${JSON.stringify({
-    ...view, commandId: `size-${target.viewId}`, kind: 'setViewport', emulation: target.emulation,
-  })}`] : [];
   if (recording) {
     return [
-      open, ...size,
+      open,
       `- ${JSON.stringify(target.targetId)}, record before the first step: ${BROWSER_RECORDING_ACTION_IDS_V1.start} ${JSON.stringify({ ...view, ...profile,
         targetKind: 'externalUrl', adapterKind: 'chromiumSidecar', renderEngineKind: 'streamedSurface', captureKind: 'cdpScreencast',
         fidelity: 'cdp', navigationGeneration: 0, mimeType: 'video/mp4', retentionClass: 'preSend' })}`,
@@ -817,6 +815,9 @@ function describeTryItViewCalls(target: TryItBrowserTarget, recording: boolean):
         recordingId: '<recordingId from the start>', expectedView: view, navigationGenerationEnd: 0 })}`,
     ];
   }
+  const size = target.emulation ? [`- ${JSON.stringify(target.targetId)}, size: ${BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1} ${JSON.stringify({
+    ...view, commandId: `size-${target.viewId}`, kind: 'setViewport', emulation: target.emulation,
+  })}`] : [];
   const fields = { ...TRY_IT_AUTOMATION_FIELDS, viewId: target.viewId };
   return [
     open,
@@ -872,7 +873,7 @@ What a step acts on or enters goes inside its payload, never beside it: {"payloa
 A browser.automation.check payload looks like {"locator":"<selector>","expect":{"kind":"text","match":"contains","value":"<text the page shows>"}}. To load the page again use browser.automation.reload with the payload {}.
 A freshly opened page has navigationGeneration 0. Afterwards use the number in the latest answer, also for navigationGenerationEnd.
 Use browser.automation.check for each expectation. If the check is unavailable, use waitFor or queryElements and describe the outcome. Include the automation request IDs for your steps.
-Name each scenario, each step and its target. Use not_run or could_not_do for steps you could not verify. Do not copy secrets into the report. Link a finding using its tryItStep address.
+${targets.length > 1 && !review?.tryItRetry ? 'Try every expectation at every named size. Use the same scenarioId, stepId and titles for the same expectation and step at each size.\n' : ''}Name each scenario, each step and its target. Use not_run or could_not_do for steps you could not verify. Do not copy secrets into the report. Link a finding using its tryItStep address.
 Do not repeat values you entered in the report’s words. In tryIt.howToTry, briefly describe only what you did in this run to start the app, sign in, or fill it with test data. Include a start command only if you ran it. Refer to passwords and keys by name only. Leave out howToTry if you did none of this.` : '';
   const repairGuidance = repairTargets?.length ? `\n\nMake these calls using this Session's own ID. If the open is accepted or in_progress, repeat the snapshot until the page answers. Use the Browser's ordinary sign-in and approval controls. For each automation call set actionKind to the last part of the Action ID, use a new automationRequestId, and use navigationGeneration 0 on open or the generation from the latest answer. Put the locator, values, and expectations inside payload. Use the check after replaying the test and return its request ID. A check waits for what it expects, so don't check the old locator: the snapshot shows what the page has.
 ${repairTargets.flatMap(target => describeTryItViewCalls(target, false)).join('\n')}` : '';

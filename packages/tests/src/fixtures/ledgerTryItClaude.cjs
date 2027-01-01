@@ -69,7 +69,7 @@ async function tryLedger({ prompt, address: { sessionId, serverId, machineId, op
     return { automationRequestId: id, result };
   }
   const ready = await automate('waitFor', { locator: '#filter-summary' });
-  const size = sizeCall?.input.emulation;
+  const size = open.input.emulation ?? sizeCall?.input.emulation;
   const widthCheck = size?.kind === 'custom' ? await automate('check', {
     locator: '#viewport-width', expect: { kind: 'text', match: 'equals', value: String(size.width) },
   }) : undefined;

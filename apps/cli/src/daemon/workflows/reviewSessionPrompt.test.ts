@@ -47,7 +47,7 @@ it.each([['with a sign-in', { signIn: { profileId: 'work' } }], ['without one', 
   const scope = { reviewId: 'review', verify: true as const, tryIt: { browserSessionId: 'tester-session', viewIds: views.map(view => view.viewId),
     origin: 'http://localhost:39430', ...('signIn' in signIn ? { profileId: signIn.signIn.profileId } : {}) } };
   const calls = [...prompt.replaceAll('<this Session ID>', 'tester-session').matchAll(/^- [^\n]*: (browser\.[\w.]+) (\{.*\})$/gm)];
-  expect(calls.map(call => call[1])).toEqual([1, 2].flatMap(() => ['browser.view.open', 'browser.view.setViewport', 'browser.recording.start', 'browser.recording.stop']));
+  expect(calls.map(call => call[1])).toEqual([1, 2].flatMap(() => ['browser.view.open', 'browser.recording.start', 'browser.recording.stop']));
   const step: unknown = JSON.parse(prompt.replaceAll('<viewId>', views[0]!.viewId).match(/^Every browser\.automation call except status and cancelActive also takes (\{.*\}), with/m)![1]!);
   for (const actionKind of ['snapshot', 'navigate'] as const) {
     expect(getActionSpec(`browser.automation.${actionKind}`).inputSchema.safeParse({ ...step as object, actionKind,

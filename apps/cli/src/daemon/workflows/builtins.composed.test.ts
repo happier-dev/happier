@@ -1,3 +1,10 @@
+import { WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BrowserOpenViewCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { projectReviewBeforeAfterV1 } from '@happier-dev/protocol/reviews/reviewBeforeAfterV1';
+import { projectReviewTryItExpectationsV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { WorkflowReviewCaptureResultV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionCaptureV1';
+import { captureReviewComparisonWorkflowV1, selectReviewComparisonScenariosV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { parseWorkflowReadingReportV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
 import { GITHUB_COMMENT_CREATE_ACTION_REF_V1 } from '@happier-dev/plugins-scm-github/connected-account-service';
 import { readSpawnOutgoingAllowed } from '@/api/machine/rpcHandlers.mcpServers';
@@ -982,6 +989,9 @@ function harness(fixtures: Fixtures = {}) {
         || args.actionId === 'workflow.run.invocations.get'
         || args.actionId === 'workflow.run.invocations.list') {
         return workflowActionIngress ? workflowActionIngress(args) : runOwner.execute(args);
+      }
+      if (args.actionId === WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 && workflowActionIngress) {
+        return workflowActionIngress(args);
       }
       if (fixtures.workflowAction) return fixtures.workflowAction(args);
       const { actionId, input } = args;
@@ -6332,6 +6342,157 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     await expect(h.runRetained(empty)).resolves.toMatchObject({ state: 'interrupted', reason: 'review_reviewer_retry_unavailable' });
     expect((await h.readReview(binding.reviewId))!.rounds).toEqual(after);
     expect(inputs).toHaveLength(6);
+  });
+
+  it('tries and reopens the same expectations at two Browser sizes for one tester', async () => {
+    const targetSizes = {
+      phone: { width: 390, height: 844 },
+      desktop: { width: 1360, height: 840 },
+    };
+    const targets = Object.entries(targetSizes).map(([targetId, viewport]) => ({ targetId, kind: 'browser' as const, viewport }));
+    const turns: Array<{ text: string; opens: Array<ReturnType<typeof BrowserOpenViewCommandV1Schema.parse>> }> = [];
+    let repaired = false;
+    let sessionNumber = 0;
+    const stepsFor = (targetId: string) => ['filters', 'invoices'].map(scenarioId => ({
+      scenarioId, targetId, stepId: 'check', requestId: `${targetId}-${scenarioId}`,
+      title: scenarioId === 'filters' ? 'Saved filters survive reopening' : 'Invoices remain visible',
+    }));
+    const h = harness({
+      useWorkflowActionIngress: true,
+      freshSessionId: () => `size-tester-${++sessionNumber}`,
+      sessionInputEnqueue: async request => {
+        const opens = targets.flatMap(({ targetId }) => {
+          const prefix = `- "${targetId}", open: browser.view.open `;
+          const line = request.text.split('\n').find(value => value.startsWith(prefix));
+          return line ? [BrowserOpenViewCommandV1Schema.parse({
+            ...JSON.parse(line.slice(prefix.length)), browserSessionId: request.sessionId,
+          })] : [];
+        });
+        turns.push({ text: request.text, opens });
+        expect(request.reviewVerification?.tryIt?.viewIds).toEqual(opens.map(({ viewId }) => viewId));
+        return { status: 'accepted', localId: `size-input-${turns.length}` };
+      },
+      readTryItView: async ({ browserSessionId, viewId }) => {
+        const open = turns.at(-1)?.opens.find(item => item.viewId === viewId && item.browserSessionId === browserSessionId);
+        if (!open || open.target.kind !== 'externalUrl') throw new Error('Try it did not open the addressed Browser test view');
+        const { targetId } = open.target;
+        const viewport = open.emulation?.kind === 'custom'
+          ? { width: open.emulation.width, height: open.emulation.height } : undefined;
+        const actions = stepsFor(targetId).map(({ requestId, scenarioId, title }) => ({
+          requestId, actionId: BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, status: 'succeeded' as const,
+          input: { v: 1, browserSessionId, viewId, navigationGeneration: 0, automationRequestId: requestId,
+            actionKind: 'check', requestedBy: 'agent', requesterRef: { kind: 'session', id: browserSessionId },
+            timeoutMs: 2000, payload: { locator: `#${scenarioId}`, expect: { kind: 'count', value: 1 } } },
+          timelineEntryId: requestId,
+          check: { met: repaired || targetId !== 'phone' || scenarioId !== 'filters', expected: title },
+        }));
+        const end = targetId === 'phone' ? 100 : 200;
+        return { viewport, actions, recordings: [{
+          recordingId: viewId, sessionId: browserSessionId, coverage: 'complete',
+          mediaRef: { refKind: 'sessionMedia', mediaId: viewId, mediaKind: 'video', mimeType: 'video/webm', sizeBytes: 500 },
+          chapters: actions.map(({ requestId }, index) => ({ v: 1, chapterId: requestId, actionKind: 'check',
+            requesterClass: 'agent', status: 'succeeded', diagnosticsRefs: [],
+            startOffsetMs: index * 100 + end - 20, endOffsetMs: index * 100 + end, stillOffsetMs: index * 100 + end - 5,
+          })),
+        }] };
+      },
+      session: () => ({
+        reviewOutcome: 'complete', summary: 'Tried saved filters', findings: [], questions: [], assumptions: [],
+        tryIt: { scenarios: ['filters', 'invoices'].flatMap(scenarioId => {
+          if (repaired && scenarioId !== 'filters') return [];
+          const tried = (repaired ? ['phone'] : ['phone', 'desktop']).flatMap(stepsFor).filter(step => step.scenarioId === scenarioId);
+          return [{ scenarioId, title: tried[0]!.title, steps: tried.map(({ targetId, stepId, title, requestId }) =>
+            ({ stepId, title, targetId, verdict: 'passed', requestIds: [requestId] })) }];
+        }), notCovered: [] },
+      }),
+    });
+    const tester = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
+      directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode: 'read-only' } };
+    const context = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'read-only',
+      defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+      externalActionTarget: { kind: 'session', sessionId: 'origin' },
+    } as const;
+    const start = await h.executeAction('review.start', ReviewStartInputSchema.parse({
+      sessionId: 'origin', cwd: workspace.directory, scope: 'repository', reviewers: [tester], instructions: 'Try Ledger',
+      steps: [{ kind: 'try', instructions: 'Check saved filters and visible invoices at both sizes', reviewers: [tester],
+        tryIt: { app: { url: 'https://ledger.example.test' }, targets } }],
+    }), context);
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    if (!start.ok) throw new Error('Try it start declined');
+    const { run, reviewRound } = start.result as { run: { id: string }; reviewRound: unknown };
+    const binding = ReviewRoundBindingV1Schema.parse(reviewRound);
+    await expect(h.runRetained(run.id)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(turns).toHaveLength(1);
+    const [phone, desktop] = turns[0]!.opens;
+    const outcome = (await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes?.[0];
+    const report = outcome?.tryIt;
+    expect(report?.targets).toMatchObject(targets);
+    if (!outcome || !report || !phone || !desktop) throw new Error('Try it did not retain both targets in one tester report');
+    expect(phone.viewId).not.toBe(desktop.viewId);
+    expect(projectReviewTryItExpectationsV1(report).filter(item => item.scenarioId === 'filters')).toMatchObject([
+      { title: 'Saved filters survive reopening', targetId: 'phone', verdict: 'failed',
+        steps: [{ moments: [{ recordingId: phone.viewId, chapterId: 'phone-filters' }] }] },
+      { title: 'Saved filters survive reopening', targetId: 'desktop', verdict: 'passed',
+        steps: [{ moments: [{ recordingId: desktop.viewId, chapterId: 'desktop-filters' }] }] },
+    ]);
+
+    const filters = selectReviewComparisonScenariosV1(report).filter(item => item.scenarioId === 'filters');
+    const capture = await h.executeAction(WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, {
+      kind: 'review', ...binding, reviewerId: outcome.reviewerId, scenarios: filters,
+    }, context);
+    expect(capture, JSON.stringify(capture)).toMatchObject({ ok: true });
+    if (!capture.ok) throw new Error('Try it Save as test capture declined');
+    const [phoneDraft, desktopDraft] = WorkflowReviewCaptureResultV1Schema.parse(capture.result).drafts;
+    const browserOpenBody = (viewport: (typeof targets)[number]['viewport']) => [
+      expect.objectContaining({ input: expect.objectContaining({ emulation: { kind: 'literal', value: { kind: 'custom', ...viewport } } }) }),
+    ];
+    expect(phoneDraft?.definition).toMatchObject({ purpose: 'test', blocks: [expect.objectContaining({ body: browserOpenBody(targetSizes.phone) }),
+      expect.objectContaining({ actionId: BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 })] });
+    expect(desktopDraft?.definition).toMatchObject({ purpose: 'test', blocks: [expect.objectContaining({ body: browserOpenBody(targetSizes.desktop) }),
+      expect.objectContaining({ actionId: BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 })] });
+    expect(captureReviewComparisonWorkflowV1(report, new Map(), 'https://base.ledger.example.test', filters)?.definition.blocks[0])
+      .toMatchObject({ kind: 'parallel', branches: [
+        { blocks: expect.arrayContaining([expect.objectContaining({ body: browserOpenBody(targetSizes.phone) })]) },
+        { blocks: expect.arrayContaining([expect.objectContaining({ body: browserOpenBody(targetSizes.desktop) })]) },
+      ] });
+    const comparison = projectReviewBeforeAfterV1(report, { kind: 'unavailable', reason: 'run_not_found' });
+    expect(comparison.steps.filter(({ address }) => address.scenarioId === 'filters')).toMatchObject([
+      { address: { targetId: 'phone' }, after: { recordingId: phone.viewId, atMs: 95 } },
+      { address: { targetId: 'desktop' }, after: { recordingId: desktop.viewId, atMs: 195 } },
+    ]);
+
+    repaired = true;
+    const again = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId: binding.reviewId, tryItScope: 'failed_only' },
+      { ...context, externalActionTarget: { kind: 'machine', machineId: workspace.machineId } });
+    expect(again, JSON.stringify(again)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    if (!again.ok) throw new Error('Try it retry declined');
+    await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+    await expect(h.runRetained((again.result as { run: { id: string } }).run.id)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(turns).toHaveLength(2);
+    expect(turns[1]!.opens.map(open => open.target)).toMatchObject([{ targetId: 'phone' }]);
+    const guidance = turns[1]!.text.split('\n').find(line => line.startsWith('Try only these expectations on this retry.'));
+    expect(JSON.parse(guidance!.slice(guidance!.indexOf('[{')))).toMatchObject([{ scenarioId: 'filters', targetId: 'phone',
+      steps: [{ stepId: 'check' }] }]);
+    const reopened = (await h.readReview(binding.reviewId))?.rounds;
+    expect(reopened?.[0]?.reviewerOutcomes?.[0]?.tryIt).toEqual(report);
+    const retried = reopened?.[1]?.reviewerOutcomes?.[0]?.tryIt;
+    expect(retried?.recordings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ targetId: 'phone', recordingId: turns[1]!.opens[0]!.viewId,
+        mediaRef: expect.objectContaining({ mediaId: turns[1]!.opens[0]!.viewId }) }),
+      expect.objectContaining({ targetId: 'desktop', recordingId: desktop.viewId,
+        mediaRef: expect.objectContaining({ mediaId: desktop.viewId }) }),
+    ]));
+    expect(retried?.steps).toHaveLength(4);
+    expect(retried?.steps).toEqual(expect.arrayContaining([
+      expect.objectContaining({ scenarioId: 'filters', targetId: 'phone', verdict: 'passed',
+        moments: [{ recordingId: turns[1]!.opens[0]!.viewId, chapterId: 'phone-filters' }] }),
+      expect.objectContaining({ scenarioId: 'filters', targetId: 'desktop', verdict: 'passed',
+        carriedFrom: expect.objectContaining({ ...binding, targetId: 'desktop' }),
+        moments: [{ recordingId: desktop.viewId, chapterId: 'desktop-filters' }] }),
+      expect.objectContaining({ scenarioId: 'invoices', targetId: 'phone', verdict: 'passed',
+        carriedFrom: expect.objectContaining({ ...binding, targetId: 'phone' }),
+        moments: [{ recordingId: phone.viewId, chapterId: 'phone-invoices' }] }),
+    ]));
   });
 
   it.each(['failed_only', 'everything'] as const)('starts %s through the signed Review root after the only Try it step was blocked', async tryItScope => {
