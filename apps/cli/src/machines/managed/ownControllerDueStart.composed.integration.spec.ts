@@ -1198,13 +1198,28 @@ describe('own-controller cold Restricted enrollment', () => {
       } });
       return outcome;
     };
+    const discussionsBefore = await db.discussion.count();
     const startResults = [];
     for (const probe of startProbes) startResults.push(await runSavedAction(probe));
     expect(startResults, JSON.stringify(startResults)).toEqual([
       ...['detached-run', 'detached-plan'].map(blockId => expect.objectContaining({ state: 'failed', blockId,
         reason: 'target_unavailable', targetUnavailableReason: 'detached_execution_unavailable' })),
-      expect.objectContaining({ state: 'failed', reason: 'target_unavailable' }),
+      expect.objectContaining({ state: 'succeeded' }),
     ]);
+    // With Home Discussions off, the direct ask records the refusal without starting anything.
+    const action = await db.workflowRunInvocation.findFirstOrThrow({
+      where: { runId: placement.runId, parentRecordId: { not: null }, lifecycle: 'completed' },
+    });
+    const openedAction = openWorkflowProgressStoredEnvelopeV1({
+      mode: 'e2ee', runDataKey: heldStart.runDataKey,
+      binding: { v: 1, purpose: 'invocation_progress', accountId: account.id, runId: placement.runId,
+        recordId: action.id, parentRecordId: action.parentRecordId, sequence: String(action.sequence),
+        memberOrdinal: String(action.memberOrdinal), attempt: String(action.attempt) },
+      envelope: parseWorkflowStoredContentEnvelopeV1(action.contentEnvelope),
+    });
+    expect(openedAction).toMatchObject({ kind: 'available',
+      content: { result: { status: 'pending', errorCode: 'unsupported_action' } } });
+    expect(await db.discussion.count()).toBe(discussionsBefore);
     expect(await db.session.count({ where: { accountId: account.id } })).toBe(0);
     omitAcceptedProject = true;
     try {
