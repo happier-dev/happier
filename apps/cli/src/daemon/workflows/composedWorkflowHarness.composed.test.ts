@@ -5728,6 +5728,76 @@ it.each([
   if (source === 'secret') expect(backgroundStarts[0]?.secretEnvironment).toEqual({ [secretName]: secretValue });
 });
 
+it.each(['direct', 'child', 'bound engines', 'existing Session'] as const)(
+  'checks where the Role will run at Workflow Start (%s)', async shape => {
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const definitionId = randomUUID();
+    const childId = randomUUID();
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const serverId = 'server-1';
+    const address = { serverId, sessionId };
+    const writesIntoSession = shape === 'existing Session';
+    const execution = { roleId: writesIntoSession ? 'scout' : 'assistant',
+      executionTarget: { kind: writesIntoSession ? 'session' as const : 'detached_run' as const },
+      conversation: writesIntoSession ? retainedConversationDefaults().conversation : { kind: 'fresh' as const } };
+    const check = step('check', { execution });
+    const child: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [check] };
+    const definition: WorkflowDefinitionV1 = shape === 'child' ? { ...child, blocks: [
+      { kind: 'workflow', id: 'member', workflowRef: childId, input: {} },
+    ] } : shape === 'bound engines' ? {
+      ...child, inputs: [{ name: 'engines', valueType: 'json', required: true }], blocks: [{
+        kind: 'loop', id: 'panel', repetition: { kind: 'items', items: { kind: 'input', name: 'engines' },
+          execution: 'parallel', failurePolicy: 'collect_outcomes' },
+        body: [step('check', { execution: { executionTarget: { kind: 'detached_run' }, conversation: { kind: 'fresh' },
+          engine: { kind: 'item', field: 'value' } } })],
+      }],
+    } : child;
+    const { encryption, admissionCensus } = await createDirectRunKeyFixture('plain');
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, keyCensus: admissionCensus(runId) });
+    const externalActionTarget = { kind: 'machine', machineId, project: { machineId, directory } } as const;
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, storage,
+      definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Role launch check' } }) },
+      resolveEncryption: async () => encryption,
+      resolveMaterializationContext: async () => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readScheduledRoleManagedDefaults: async () => ({}),
+        readRoleSelection: async () => ({ defaultEngine: { agentTargetKey } }),
+        readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childId
+          ? { definition: child, sourceKey: childId, definitionId: childId, revision } : null,
+        resolveSessionTarget: async target => target === sessionId ? { address, machineId } : null,
+        admitSessionAuthority: async target => target.address.sessionId === sessionId,
+      } }),
+      admitProjectWorkspace: async () => ({ ok: true, prepareWorkspace: async () => ({ ok: true,
+        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }) }),
+    });
+    const admit = () => owner.execute({
+      actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+      input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'saved', definitionId, revision },
+        ...(shape === 'bound engines' ? { inputs: { engines: [{ role: 'scout' }, { role: 'assistant' }] } } : {}) }),
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+        runtimeAccountId: accountId, serverId, serverIdentityId: serverId, externalActionTarget },
+    });
+    if (writesIntoSession) {
+      await expect(admit()).resolves.toMatchObject({ admission: 'created' });
+      const sessionInput = sessionInputBoundary();
+      await expect(workflowDaemonProcess({ directory, storage, encryption, sessionInput })({
+        runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: encryption.witness,
+        acceptedEnvelope: storage.acceptedEnvelope()!,
+      })).resolves.toMatchObject({ state: 'succeeded' });
+      expect(sessionInput.enqueue).toHaveBeenCalledOnce();
+      expect(sessionInput.enqueue.mock.calls[0]?.[0].text).toContain('role_id="scout"');
+      expect(sessionInput.enqueue.mock.calls[0]?.[0].text).toContain('check');
+      return;
+    }
+    await expect(admit()).rejects.toMatchObject({ code: 'role_runs_as_mismatch', effectAttempted: false,
+      details: { blockId: 'check', roleId: 'assistant' } });
+    expect(storage.acceptedEnvelope()).toBeNull();
+  },
+);
+
 it.each([
   ['retained failures', undefined, ['setup-step', 'first', 'cleanup']],
   // The App sends the reviewed steps themselves, bound to the saved suite they come from.

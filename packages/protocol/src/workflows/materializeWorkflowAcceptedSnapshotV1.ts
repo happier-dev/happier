@@ -423,10 +423,15 @@ function startsAgentInWorkflow(actionId: string, actionInput: WorkflowMaterializ
     && (actionId !== 'review.start' || !requiresReviewWorkflowCompositionV1(actionInput ?? {}));
 }
 
+function workflowConversationStartsAgent(conversation: WorkflowResolvedStepSelectionV1['conversation'], firstIteration = false): boolean {
+  if (conversation?.kind === 'from_step') return conversation.producer.scope.kind === 'previous_iteration' && firstIteration;
+  return conversation?.kind !== 'existing_session' && conversation?.kind !== 'origin_session';
+}
+
 /** Whether a step starts an Agent instead of continuing one, for any of the engines or people it may run with. */
 export function workflowStepStartsAgentV1(leaf: WorkflowMaterializedLeafV1): boolean {
   return leaf.kind === 'step' && listWorkflowAcceptedLeafSelectionsV1(leaf).some(({ selection: { conversation } }) =>
-    conversation?.kind !== 'existing_session' && conversation?.kind !== 'origin_session' && conversation?.kind !== 'from_step');
+    workflowConversationStartsAgent(conversation));
 }
 
 /** A parent-turn Keep going Run continues its Session. Its detached checks have their own budget. */
@@ -1266,7 +1271,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     const fallback = role.ok && !role.selection.engine ? await readDefaultSessionAgent() : undefined;
     return fallback ? { ...roleSelection, defaultEngine: { agentTargetKey: fallback.key } } : roleSelection;
   };
-  /** Opens the Preset a step names, once per admission, with the Role it starts as. */
+  /** Opens a Preset and resolves the Role it supplies when no explicit Role was selected. */
   const openPreset = async (profileId: string | undefined, target: WorkflowRunExecutionTargetV1, blockId: string,
     workflowRoles: WorkflowDefinitionV1['roles'], existingRole?: ResolvedRoleV1, secretReferenceOverlay?: SecretReferenceOverlayV1,
   ): Promise<WorkflowMaterializationFailure | { ok: true; profile?: AiLaunchProfile; role?: ResolvedRoleV1;
@@ -1290,10 +1295,21 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       if (!result.ok) return { ok: false, error: { ...result.refusal, blockId } };
       role = result.selection;
     }
-    const kindRefusal = role && readRoleStartKindRefusalV1(role, target.kind === 'session' ? 'session' : 'background_run');
-    if (kindRefusal) return { ok: false, error: { ...kindRefusal, blockId } };
-    if (profile && !profileAllowsWorkflowExecutionTarget(profile, target)) return unavailable(blockId);
     return { ok: true, profile, role, admittedPresetSecretBindingsV1: captured?.admitted };
+  };
+  /** Admits the resolved Role at the chosen launch target, whether or not a Preset supplied it. */
+  const admitLaunchSelection = async (profileId: string | undefined, target: WorkflowRunExecutionTargetV1, blockId: string,
+    workflowRoles: WorkflowDefinitionV1['roles'], role: ResolvedRoleV1 | undefined,
+    options: { admitRoleStart: boolean; secretReferenceOverlay?: SecretReferenceOverlayV1 },
+  ) => {
+    const opened = await openPreset(profileId, target, blockId, workflowRoles, role, options.secretReferenceOverlay);
+    if (!opened.ok) return opened;
+    if (options.admitRoleStart && opened.role) {
+      const refusal = readRoleStartKindRefusalV1(opened.role, target.kind === 'session' ? 'session' : 'background_run');
+      if (refusal) return { ok: false as const, error: { ...refusal, blockId } };
+    }
+    if (opened.profile && !profileAllowsWorkflowExecutionTarget(opened.profile, target)) return unavailable(blockId);
+    return opened;
   };
   /** Completes a Session start Action with the Preset its own input names, as a direct start does. */
   const completeActionPreset = async (actionInput: Record<string, unknown>, blockId: string,
@@ -1316,7 +1332,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       if (!result.ok) return { ok: false, error: { ...result.refusal, blockId } };
       role = result.selection;
     }
-    const opened = await openPreset(start.profileId ?? undefined, { kind: 'session' }, blockId, workflowRoles, role, start.secretReferenceOverlay);
+    const opened = await admitLaunchSelection(start.profileId ?? undefined, { kind: 'session' }, blockId, workflowRoles, role,
+      { admitRoleStart: true, secretReferenceOverlay: start.secretReferenceOverlay });
     if (!opened.ok) return opened;
     const documents = { preset: opened.profile, role: opened.role };
     start = resolveWorkflowAgentDefaultV1(start, fallback, documents);
@@ -1340,6 +1357,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     target: WorkflowRunExecutionTargetV1, blockId: string, workflowRoles: WorkflowDefinitionV1['roles'],
     existingRole?: ResolvedRoleV1, options?: {
       roleSuppliedEngine?: boolean; completeParticipant?: boolean; agentStep?: boolean; suppressInheritedAutomations?: boolean;
+      admitRoleStart?: boolean;
       secretReferenceOverlay?: SecretReferenceOverlayV1;
       presetEngineFallback?: AuthoredAgentParticipantSelectionV1['presetEngineFallback'];
       birthSettings?: Readonly<{ scope: WorkflowBirthSettingsScope; nearer: readonly LeveledSettingNearerLayerV1[];
@@ -1348,7 +1366,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   ): Promise<WorkflowMaterializationFailure | { ok: true; selection: WorkflowResolvedStepSelectionV1; role?: ResolvedRoleV1;
     configuration?: SessionSpawnNewSelectionV2['configuration'];
     admittedPresetSecretBindingsV1?: AdmittedPresetSecretBindingsV1; initialTriggers?: WorkflowMaterializedLeafV1['initialTriggers'] }> => {
-    const opened = await openPreset(profileId, target, blockId, workflowRoles, existingRole, options?.secretReferenceOverlay);
+    const opened = await admitLaunchSelection(profileId, target, blockId, workflowRoles, existingRole,
+      { admitRoleStart: options?.admitRoleStart ?? true, secretReferenceOverlay: options?.secretReferenceOverlay });
     if (!opened.ok) return opened;
     const { role, admittedPresetSecretBindingsV1 } = opened;
     const profileRevision = purpose === 'run' && opened.profile
@@ -1642,6 +1661,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       let boundEngines: WorkflowMaterializedLeafV1['engineBindings'];
       let boundSessions: WorkflowMaterializedLeafV1['sessionBindings'];
       let boundParticipants: WorkflowMaterializedLeafV1['participantBindings'];
+      let continuingEngineChoices: Set<number> | undefined;
       try {
         const participantBinding = leaf.execution?.participant ?? definition.defaults.participant ?? frozen?.participantBindings?.reference;
         const roleSelection = !participantBinding && leaf.kind === 'step' && (!frozen || agentOverride)
@@ -1728,8 +1748,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                   if (!roleResult.ok) return { ok: false, error: { ...roleResult.refusal, blockId: leaf.id } };
                   role = roleResult.selection;
                   const authoredEffort = chosenLaunch.configuration?.options[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
-                  if (role.runsAs.kind !== (detachedParticipant ? 'background_run' : 'session')
-                    || role.engine?.agentTargetKey !== buildBackendTargetKeyV2(chosenLaunch.agentTarget)
+                  if (role.engine?.agentTargetKey !== buildBackendTargetKeyV2(chosenLaunch.agentTarget)
                     || authoredModel && role.engine.modelId !== authoredModel.ref.modelId
                     || chosenLaunch.configuration?.model.value && role.engine.modelId !== chosenLaunch.configuration.model.value
                     || authoredEffort && role.engine.effort !== authoredEffort) return unavailable(leaf.id);
@@ -1814,6 +1833,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                         ? { transcriptStorage: effective.transcriptStorage } : {}),
                       ...(effective.capabilitySelection != null ? { capabilitySelection: effective.capabilitySelection } : {}) };
                   } else {
+                    if (role) {
+                      const admitted = await admitLaunchSelection(undefined, participantTarget, leaf.id, definition.roles, role, { admitRoleStart: true });
+                      if (!admitted.ok) return admitted;
+                    }
                     initialTriggers = mergeSessionStartAutomationsV1(undefined, undefined, role?.automations);
                   }
                 }
@@ -1956,6 +1979,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
               const value = parseWorkflowLiteralEngineSelectionV1(raw === undefined ? undefined : readWorkflowValuePathV1(raw, binding.path ?? []));
               if (!value.success) return invalidInput(leaf.id);
               const selected = await resolveSelection(item, inputs);
+              if (previousLoopId !== undefined && (readWorkflowBoundLoopItem(item, previousLoopId)?.index ?? 0) > 0) {
+                (continuingEngineChoices ??= new Set()).add(boundEngines.selections.length);
+              }
               boundEngines.selections.push({ value: value.data, selection: selected.selection,
                 executionTarget: selected.executionTarget ?? input.context.executionTarget,
                 ...(selected.role ? { role: selected.role } : {}) });
@@ -2083,17 +2109,32 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       // Choosing a role's engine does not also choose that role's profile.
       if (frozen && agentOverride && frozen.selection.profileId === undefined) delete selection.profileId;
       if (purpose === 'run' && selection.conversation?.kind === 'origin_session' && !input.context.origin?.originSessionId) return invalidInput(leaf.id);
-      // An existing Session already applied its launch Profile at startup.
-      const completesStart = (choice: WorkflowResolvedStepSelectionV1, target: WorkflowRunExecutionTargetV1) =>
-        !frozen && !writesIntoExistingSession(choice) && (choice.profileId != null
+      const prepareChoice = async (choice: WorkflowResolvedStepSelectionV1, target: WorkflowRunExecutionTargetV1,
+        role: ResolvedRoleV1 | undefined, firstIteration = true) => {
+        const admitRoleStart = leaf.kind !== 'step' || purpose === 'run'
+          && workflowConversationStartsAgent(choice.conversation, firstIteration);
+        // An existing Session already applied its launch Profile at startup.
+        const completesStart = !writesIntoExistingSession(choice) && (choice.profileId != null
           || (purpose === 'run' && readWorkspaceDefaults !== undefined && leaf.kind === 'step'
             && target.kind === 'session' && choice.agentTarget !== undefined));
+        if (completesStart) {
+          return resolveProfileSelection(choice.profileId ?? undefined, choice, target, leaf.id, definition.roles, role, {
+            roleSuppliedEngine: role !== undefined, agentStep: leaf.kind === 'step', admitRoleStart,
+            birthSettings: await readRoutedBirthSettings(choice, target),
+          });
+        }
+        if (admitRoleStart && role) {
+          const admitted = await admitLaunchSelection(undefined, target, leaf.id, definition.roles, role, { admitRoleStart });
+          if (!admitted.ok) return admitted;
+        }
+        return { ok: true as const, selection: choice, role, admittedPresetSecretBindingsV1: undefined,
+          initialTriggers: mergeSessionStartAutomationsV1(undefined, undefined, role?.automations) };
+      };
       if (boundEngines) {
-        for (const bound of boundEngines.selections) {
-          if (completesStart(bound.selection, bound.executionTarget)) {
-            const portable = await resolveProfileSelection(bound.selection.profileId ?? undefined, bound.selection, bound.executionTarget,
-              leaf.id, definition.roles, bound.role, { roleSuppliedEngine: bound.role !== undefined, agentStep: leaf.kind === 'step',
-                birthSettings: await readRoutedBirthSettings(bound.selection, bound.executionTarget) });
+        for (const [index, bound] of boundEngines.selections.entries()) {
+          if (!frozen) {
+            // The first iteration starts its own conversation when there is no previous iteration.
+            const portable = await prepareChoice(bound.selection, bound.executionTarget, bound.role, !continuingEngineChoices?.has(index));
             if (!portable.ok) return portable;
             bound.selection = portable.selection;
             if (portable.role) bound.role = portable.role;
@@ -2101,9 +2142,6 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             if (startsStandingSession(bound.selection, bound.executionTarget) && portable.initialTriggers?.length) {
               bound.initialTriggers = portable.initialTriggers;
             }
-          } else if (!frozen && startsStandingSession(bound.selection, bound.executionTarget)) {
-            const roleAutomations = mergeSessionStartAutomationsV1(undefined, undefined, bound.role?.automations);
-            if (roleAutomations?.length) bound.initialTriggers = roleAutomations;
           }
           const admittedBirth = await chooseBirthSettingsForLaunch(bound.selection, bound.executionTarget);
           if (!admittedBirth.ok) return admittedBirth;
@@ -2116,17 +2154,13 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         selectedRole = boundEngines.selections[0]?.role ?? selectedRole;
         admittedPresetSecretBindingsV1 = boundEngines.selections[0]?.admittedPresetSecretBindingsV1;
         initialTriggers = boundEngines.selections[0]?.initialTriggers;
-      } else if (!boundParticipants && completesStart(selection, executionTarget)) {
-        const portable = await resolveProfileSelection(selection.profileId ?? undefined, selection, executionTarget,
-          leaf.id, definition.roles, selectedRole, { roleSuppliedEngine: selectedRole !== undefined, agentStep: leaf.kind === 'step',
-            birthSettings: await readRoutedBirthSettings(selection, executionTarget) });
+      } else if (!boundParticipants && !frozen) {
+        const portable = await prepareChoice(selection, executionTarget, selectedRole);
         if (!portable.ok) return portable;
         selection = portable.selection;
         selectedRole = portable.role;
         admittedPresetSecretBindingsV1 = portable.admittedPresetSecretBindingsV1;
         if (startsStandingSession(selection, executionTarget)) initialTriggers = portable.initialTriggers;
-      } else if (!boundParticipants && !frozen && startsStandingSession(selection, executionTarget)) {
-        initialTriggers = mergeSessionStartAutomationsV1(undefined, undefined, selectedRole?.automations);
       }
       if (boundParticipants) {
         admittedPresetSecretBindingsV1 = boundParticipants.selections[0]?.admittedPresetSecretBindingsV1;

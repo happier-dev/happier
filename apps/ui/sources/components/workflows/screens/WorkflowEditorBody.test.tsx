@@ -3769,6 +3769,70 @@ describe('workflow editor body', () => {
         expect(options.findHostByTestId(timeLimit)).toBeNull();
     });
 
+    /** What Start answers for the saved document: the run's own admission, with every Agent installed. */
+    async function startAnswer(harness: Harness, draft: WorkflowEditorDraft) {
+        const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+        const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+        const definition = harness.validateWorkflowEditorDraft(draft).normalizedDefinition;
+        if (!definition) throw new Error('Expected a complete Workflow');
+        const answer = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+            effects: {
+                resolveTargetAvailability: async () => true,
+                readScheduledRoleManagedDefaults: async () => ({}),
+                readRoleSelection: async () => ({ defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(AGENT_TARGET) } }),
+            },
+            context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'session' },
+                workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+                origin: { kind: 'direct' }, metadata: { title: 'Review' }, authorization: { principal: { kind: 'host' } } } });
+        return answer.ok ? answer.snapshot.materializedLeaves[0]?.executionTarget?.kind : answer.error.code;
+    }
+
+    it.each([
+        { roleId: 'scout', refused: 'session', allowed: 'detached_run', why: 'roles.settings.runsAsBackgroundDescription' },
+        { roleId: 'assistant', refused: 'detached_run', allowed: 'session', why: 'roles.settings.runsAsSessionDescription' },
+    ] as const)('keeps where the Role $roleId can’t run visible with its reason, and says it where the Role is chosen', async ({ roleId, refused, allowed, why }) => {
+        const harness = await loadHarness();
+        const base = buildDraft(harness);
+        let draft: WorkflowEditorDraft = { ...base, blocks: base.blocks.map(block => block.kind !== 'step' ? block
+            : { ...block, execution: { roleId, executionTarget: { kind: refused } } }) };
+        expect(await startAnswer(harness, draft)).toBe('role_runs_as_mismatch');
+        function Controlled(): React.ReactElement {
+            const [current, setCurrent] = React.useState(draft);
+            draft = current;
+            return React.createElement(harness.WorkflowEditorBody, {
+                draft: current, onChange: setCurrent, machineName: 'Mac Studio', composerScope: MACHINE_COMPOSER_SCOPE,
+                selectedBlockId: 'analyze', onSelectBlock: () => {}, onCustomizeBlock: () => {}, view: 'steps', onChangeView: () => {},
+                executionTarget: 'session', runAsTargets: [{ kind: 'session', available: true }, { kind: 'detached_run', available: true }],
+            } as never);
+        }
+        const screen = await renderScreen(<Controlled />);
+        await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
+        await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:step');
+        const problem = 'workflow-editor-step-io-step-analyze-role-refused';
+        expect(screen.findByTestId(problem)).not.toBeNull();
+
+        await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:settings');
+        const choice = (kind: string) => screen.findHostByTestId(`workflow-editor-inspector-runs-in:${kind}`)?.props.accessibilityState;
+        expect(choice(refused)).toMatchObject({ checked: true, disabled: true });
+        expect(choice(allowed)).toMatchObject({ checked: false, disabled: false });
+        expect(screen.getTextContent()).toContain(why);
+
+        await screen.pressByTestIdAsync(`workflow-editor-inspector-runs-in:${allowed}`);
+        expect(await startAnswer(harness, draft)).toBe(allowed);
+        expect(choice(refused)).toMatchObject({ checked: false, disabled: true });
+        await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:step');
+        expect(screen.findByTestId(problem)).toBeNull();
+    });
+
+    it('leaves the workflow’s own Runs in open with a background Role, whose steps start in the background all the same', async () => {
+        const harness = await loadHarness();
+        const draft: WorkflowEditorDraft = { ...buildDraft(harness), defaults: { roleId: 'scout' } };
+        expect(await startAnswer(harness, draft)).toBe('detached_run');
+        const screen = await renderBody(harness, { draft, executionTarget: 'session', onChangeExecutionTarget: () => {},
+            runAsTargets: [{ kind: 'session', available: true }, { kind: 'detached_run', available: true }] });
+        expect(screen.findHostByTestId('workflow-editor-run-as:session')?.props.accessibilityState).toMatchObject({ checked: true, disabled: false });
+    });
+
     /**
      * 04 §5.2 (block subject): each Step options row writes the step's own
      * property and its "Workflow default" or off state deletes it, so the step

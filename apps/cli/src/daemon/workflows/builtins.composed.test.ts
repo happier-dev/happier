@@ -4993,7 +4993,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           return [{ ...block, onlyWhen: { kind: 'not', condition: isRound(2) }, input: [literal(address)] }];
         case 'visitor-check':
           if (block.kind !== 'step') throw new Error('Missing visitor checker');
-          return [{ ...block, input: [literal(address)], execution: { ...block.execution, executionTarget: { kind: 'session' } } }];
+          // The test answers as a Session, which the starter's background Role can't be.
+          return [{ ...block, input: [literal(address)], execution: { ...block.execution, roleId: 'builder', executionTarget: { kind: 'session' } } }];
         case 'visitor-switch':
           if (block.kind !== 'action') throw new Error('Missing visitor switch');
           return [{ ...block, onlyWhen: exists('visitor-check', 'commit'), input: {

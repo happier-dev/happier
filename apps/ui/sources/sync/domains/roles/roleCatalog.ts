@@ -7,7 +7,7 @@ import { resolveRoleDefinitionV1, resolveRoleSelectionV1 } from '@happier-dev/pr
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ResolvedRoleV1, RoleInstructionsOverrideV1, WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
-import type { RoleArtifactV1, RoleRunsAsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { readRoleStartKindRefusalV1, type RoleArtifactV1, type RoleRunsAsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 
 /** One `roles.list` item (the Action's result contract): a role document and, for Artifacts, its revision. */
 const RolesListItemSchema = RoleActionEntryV1Schema;
@@ -206,6 +206,13 @@ function resolveNamedRole(roleId: string, workflowRoles: readonly WorkflowRoleV1
 export function findRoleRunsAsKind(roleId: string, workflowRoles?: readonly WorkflowRoleV1[], entry?: RoleCatalogEntry | null): RoleRunsAsV1['kind'] | null {
     const resolved = resolveNamedRole(roleId, workflowRoles, entry);
     return resolved.ok ? resolved.selection.runsAs.kind : null;
+}
+
+/** Why a role can't start this way, as its name and how it runs; `null` when it can, or while no layer says how it runs. */
+export function describeRoleStartKindRefusal(kind: RoleRunsAsV1['kind'], roleId: string, workflowRoles?: readonly WorkflowRoleV1[], entry?: RoleCatalogEntry | null): string | null {
+    const resolved = resolveNamedRole(roleId, workflowRoles, entry);
+    if (!resolved.ok || !readRoleStartKindRefusalV1(resolved.selection, kind)) return null;
+    return `${roleDisplayName(resolved.selection)} · ${t(kind === 'session' ? 'roles.settings.runsAsBackgroundDescription' : 'roles.settings.runsAsSessionDescription')}`;
 }
 
 /**

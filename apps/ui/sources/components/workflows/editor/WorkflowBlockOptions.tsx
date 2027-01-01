@@ -92,7 +92,7 @@ import { workflowEditorStyles } from './workflowEditorStyles';
 import { NO_DISCLOSURE, WorkflowInspectorGroup } from './workflowInspectorGroup';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import { WorkflowStepWorkspaceField } from './WorkflowProjectTargetControl';
-import { useStepWorkSettings, useWorkflowStepTarget } from './useWorkflowWorkSettings';
+import { useStepWorkSettings, useWorkflowStepRoleRefusals, useWorkflowStepTarget } from './useWorkflowWorkSettings';
 import { useInheritedWorkflowStepApproval } from './useInheritedWorkflowStepApproval';
 import { buildWorkflowStepWorkspace } from './workflowStepWorkspace';
 import { hasWorkflowStepFailureOptions, WorkflowStepFailureOptions } from './WorkflowStepFailureOptions';
@@ -858,6 +858,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
     const sessionBound = effectiveExecution.conversation?.kind === 'existing_session'
         || effectiveExecution.conversation?.kind === 'origin_session';
     const activeTarget = useWorkflowStepTarget(readWorkflowStepRunsIn(draft, step), props.executionTarget);
+    const roleRefusals = useWorkflowStepRoleRefusals(draft, step);
     const continuedSessionLabel = useWorkflowContinuedSessionLabel(effectiveExecution.conversation);
     const workspace = React.useMemo(() => buildWorkflowStepWorkspace({ draft, step,
         write: (next) => onChange(setWorkflowStepExecutionField(draft, step.id, 'workspace', next)) }), [draft, onChange, step]);
@@ -891,6 +892,11 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
     </>;
 
     const detachedUnavailable = props.runAsTargets?.find((target) => target.kind === 'detached_run' && !target.available);
+    // The Role's own refusal comes first: another machine would not change it.
+    const detachedReason = roleRefusals.detached_run ?? (detachedUnavailable === undefined || detachedUnavailable.available ? null
+        : t(`workflows.page.unavailable.${detachedUnavailable.unavailableReason}`));
+    const runsInNotes = [...(sessionBound ? [t('workflows.page.inspector.runsInBoundBySession')] : []), roleRefusals.session,
+        sessionBound ? null : detachedReason].filter((note) => note !== null);
     const insideEvaluator = isLoopEvaluator(draft.blocks, step.id);
 
     // The step's options (owner-approved round 1116b A): the Session settings as one compact chip set (each
@@ -913,22 +919,18 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                     {/* Where the value comes from reads in the control, as the chips do: the bar is quiet while it follows the
                         workflow, set once the step chooses, and the way back stands beside it then. */}
                     <StepOptionRow trackKey="runs-in" label={t('workflows.page.inspector.runsIn')} testID={`${testIDPrefix}-runs-in`}
-                        note={sessionBound ? (
-                            <Text style={workflowEditorStyles.actionFieldNote}>{t('workflows.page.inspector.runsInBoundBySession')}</Text>
-                        ) : detachedUnavailable !== undefined && !detachedUnavailable.available ? (
-                            <Text style={workflowEditorStyles.actionFieldNote}>{t(`workflows.page.unavailable.${detachedUnavailable.unavailableReason}`)}</Text>
-                        ) : null}>
+                        note={runsInNotes.length === 0 ? null : runsInNotes.map((note) => (
+                            <Text key={note} style={workflowEditorStyles.actionFieldNote}>{note}</Text>
+                        ))}>
                         <SegmentedTabBar<WorkflowLeafExecutionTargetV1['kind']>
                             tabs={[
-                                { id: 'session', label: runsInLabel('session') },
+                                // An unavailable class stays visible with its reason; never downgraded.
+                                { id: 'session', label: runsInLabel('session'),
+                                    ...(roleRefusals.session === null ? {} : { disabled: true, unavailableReason: roleRefusals.session }) },
                                 ...(sessionBound ? [] : [{
                                     id: 'detached_run' as const,
                                     label: runsInLabel('detached_run'),
-                                    // An unavailable class stays visible with its reason; never downgraded.
-                                    ...(detachedUnavailable === undefined || detachedUnavailable.available ? {} : {
-                                        disabled: true,
-                                        unavailableReason: t(`workflows.page.unavailable.${detachedUnavailable.unavailableReason}`),
-                                    }),
+                                    ...(detachedReason === null ? {} : { disabled: true, unavailableReason: detachedReason }),
                                 }]),
                             ]}
                             activeTabId={activeTarget}
@@ -998,7 +1000,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                     summary={`${props.place?.machineName ? `${props.place.machineName} · ` : ''}${runsInLabel(activeTarget)} · ${formatWorkflowContinuitySummary({ draft,
                         conversation: effectiveExecution.conversation, workspace: draft.defaults.workspace ?? { kind: 'project_checkout' }, existingSessions: props.existingSessions,
                         sessionLabel: continuedSessionLabel })}`}
-                    attention={false}
+                    attention={roleRefusals[activeTarget] !== null}
                     valueSet={false}
                     testID={`${testIDPrefix}-group-where`}
                 >{whereRows}</WorkflowInspectorGroup></BareSectionContent></ItemGroup></>

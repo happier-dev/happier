@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { LeveledSettingNearerLayerV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowStep, WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
@@ -12,8 +13,9 @@ import { leveledSettingCandidates } from '@/hooks/settings/useLeveledSetting';
 import { useLeveledSettingGroupNames } from '@/hooks/settings/useLeveledSettingGroupNames';
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { findRoleRunsAsKind } from '@/sync/domains/roles/roleCatalog';
+import { describeRoleStartKindRefusal, findRoleRunsAsKind } from '@/sync/domains/roles/roleCatalog';
 import type { WorkflowStepRunsIn } from '@/sync/domains/workflows/workflowAuthoring';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 
 import type { WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
@@ -60,6 +62,18 @@ export function useWorkflowStepTarget(runsIn: WorkflowStepRunsIn, workflowTarget
     const { entry } = useRoleCatalogEntry(role?.roleId ?? null);
     const said = typeof runsIn === 'string' ? runsIn : role && findRoleRunsAsKind(role.roleId, role.workflowRoles, entry);
     return (said === 'background_run' ? 'detached_run' : said) ?? workflowTarget ?? 'session';
+}
+
+/** Why the Role a step works as refuses to run there, per target; `null` where it agrees or another choice runs the step. */
+export function useWorkflowStepRoleRefusals(draft: Pick<WorkflowEditorDraft, 'defaults' | 'roles'>, step: WorkflowStep): Readonly<Record<WorkflowRunAsTargetKind, string | null>> {
+    const participant = step.execution?.participant ?? draft.defaults.participant;
+    const engine = participant === undefined ? readWorkflowEngineChoiceV1(draft.defaults, step.execution) : undefined;
+    const roleId = engine && 'roleId' in engine ? engine.roleId : null;
+    const { entry } = useRoleCatalogEntry(roleId);
+    return {
+        session: roleId === null ? null : describeRoleStartKindRefusal('session', roleId, draft.roles, entry),
+        detached_run: roleId === null ? null : describeRoleStartKindRefusal('background_run', roleId, draft.roles, entry),
+    };
 }
 
 /**

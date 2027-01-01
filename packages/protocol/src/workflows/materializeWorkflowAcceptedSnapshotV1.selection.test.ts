@@ -682,6 +682,48 @@ describe('accepted Workflow selection bindings', () => {
       .toEqual([[items[0], 'detached_run'], [items[1], 'detached_run'], [items[2], 'session']]);
   });
 
+  it('checks the Role that starts the first iteration of a previous-step conversation', async () => {
+    const produce = { ...definition.blocks[0], id: 'produce', execution: {
+      roleId: 'scout', conversation: { kind: 'fresh' },
+    } };
+    const consume = { ...definition.blocks[0], id: 'consume', execution: {
+      engine: { kind: 'item', field: 'value' }, conversation: { kind: 'from_step',
+        producer: { blockId: 'produce', scope: { kind: 'previous_iteration', loopBlockId: 'rounds' } } },
+    } };
+    const start = (roles: readonly string[]) => materialize({ definition: { ...definition, blocks: [{ kind: 'loop', id: 'rounds',
+      repetition: { kind: 'items', items: { kind: 'literal', value: roles.map(role => ({ role })) },
+        execution: 'sequential', failurePolicy: 'fail_stop' },
+      body: [produce, consume],
+    }] }, effects: { resolveTargetAvailability: available,
+      readRoleSelection: async () => ({ defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } }),
+    } });
+    expect(await start(['assistant', 'scout'])).toEqual({ ok: false,
+      error: { code: 'role_runs_as_mismatch', roleId: 'assistant', blockId: 'consume' } });
+    expect(await start(['scout', 'assistant'])).toMatchObject({ ok: true });
+  });
+
+  it.each([false, true])('carries a historical incompatible Role through replay (another round: %s)', async anotherRound => {
+    const authored = { ...definition, blocks: [{ ...definition.blocks[0], execution: {
+      roleId: 'scout', executionTarget: { kind: 'detached_run' }, conversation: { kind: 'fresh' },
+    } }] };
+    const effects = { resolveTargetAvailability: available,
+      readRoleSelection: async () => ({ defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } }),
+    };
+    const accepted = await materialize({ definition: authored, effects });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    // Older admission could freeze a Session Role for a Preset-less detached step.
+    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse({ ...accepted.snapshot,
+      materializedLeaves: accepted.snapshot.materializedLeaves.map(leaf => ({ ...leaf,
+        role: { ...leaf.role, roleId: 'assistant', runsAs: { kind: 'session' } },
+      })),
+    });
+    expect(await materialize({ replay: { snapshot, anotherRound }, effects: { resolveTargetAvailability: available,
+      readRoleSelection: async () => { throw new Error('Replay must use the frozen Role'); },
+    } })).toMatchObject({ ok: true, snapshot: { materializedLeaves: [
+      { role: { roleId: 'assistant', runsAs: { kind: 'session' } }, executionTarget: { kind: 'detached_run' } },
+    ] } });
+  });
+
   it('admits a chain of previous item conversations for the original target', async () => {
     const engine = { kind: 'item', field: 'value' };
     const previous = (blockId: string) => ({ kind: 'from_step',

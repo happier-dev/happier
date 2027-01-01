@@ -43,7 +43,7 @@ import {
 } from '../WorkflowStepInspector';
 import { approvalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 import { useInheritedWorkflowStepApproval } from '../useInheritedWorkflowStepApproval';
-import { useStepWorkSettings, useWorkflowStepTarget } from '../useWorkflowWorkSettings';
+import { useStepWorkSettings, useWorkflowStepRoleRefusals, useWorkflowStepTarget } from '../useWorkflowWorkSettings';
 import { WorkflowStepPlaceContext } from '../WorkflowProjectTargetControl';
 import { listWorkflowStepSessionChanges, WorkflowStepEngineChip } from '../WorkflowStepCardChips';
 import { NO_DISCLOSURE, WorkflowInspectorGroup } from '../workflowInspectorGroup';
@@ -138,6 +138,9 @@ function StepTabBody(
     : [];
   // Each message stands under what repairs it: a missing or unusable Agent under its picker, the rest under the prompt.
   const agentIssues = issues.filter((issue) => issue.path.endsWith('/execution/agentTarget'));
+  // A Role that can't work where the step runs is said at once: Start refuses it, and the choice stands on the Settings tab.
+  const target = useWorkflowStepTarget(readWorkflowStepRunsIn(draft, step), props.inspector.executionTarget);
+  const roleRefused = useWorkflowStepRoleRefusals(draft, step)[target] !== null;
   const promptIssues = issues.filter((issue) => !agentIssues.includes(issue));
   const referenceStates = resolveWorkflowPromptReferenceStates(step, issues);
   const readCurrentDraft = React.useCallback(
@@ -220,7 +223,7 @@ function StepTabBody(
             label={t('workflows.run.stepIo.agent')}
             trackKey="agent"
             labelAlign="control"
-            note={!engineEditable || agentIssues.length === 0 ? null : agentIssues.map((issue) => (
+            note={!engineEditable || (agentIssues.length === 0 && !roleRefused) ? null : <>{agentIssues.map((issue) => (
               <Text
                 key={`${issue.code}:${issue.path}`}
                 testID={`${testIDPrefix}-step-${step.id}-agent-issue`}
@@ -229,6 +232,11 @@ function StepTabBody(
                 {formatWorkflowIssueText(issue, draft)}
               </Text>
             ))}
+            {roleRefused ? (
+              <Text testID={`${testIDPrefix}-step-${step.id}-role-refused`} style={workflowEditorStyles.issueText}>
+                {t('workflows.problem.roleRunsAsMismatch')}
+              </Text>
+            ) : null}</>}
           >
             <WorkflowStepEngineChip
               presentation="selects"
