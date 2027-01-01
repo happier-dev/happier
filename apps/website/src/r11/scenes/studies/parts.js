@@ -28,13 +28,11 @@ const SHORT = {
 export const ref = (id) => { const [who, ...size] = SHORT[id]; return `<p class="sy-ref"><a href="#s-${id}">${who}</a><span>${[...size, BY[id][3].replace(/ \(v\d+\)$/, '')].join(' · ')}</span></p>`; };
 const part = (cls, name, text) => `<div class="sy-p ${cls}"><b>${name}</b><p>${text}</p></div>`;
 const BULB = '<svg viewBox="0 0 30 30" aria-hidden="true"><path d="M11 24h8M12.500 27.500h5" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"/><path d="M11 20.500q0-3-2.600-5.200-2.400-2.600-1.200-6.300Q9 3.500 15 3.500T22.800 9q1.200 3.700-1.200 6.300-2.600 2.200-2.600 5.200z" fill="#ffd34d" stroke="currentColor" stroke-width="1.800"/></svg>';
-/** An experiment as a story (stories.js): the question, the job in a picture, what came out, why, and what to take from it. */
-const story = (key, result, source) => { const [q, art, job, why, take] = STORIES[key]; return `<h4>${q}</h4><div class="sy-j">${art}</div>${part('sy-p1', 'The job', job)}<div class="sy-o">${result}</div>${part('sy-p2', 'Why is that?', why)}<div class="sy-e"><p class="sy-take">${BULB}<span><b>Take this with you</b>${take}</span></p>${source}</div>`; };
-/** An experiment played again, or one told in two or three sentences. `k`: the second or third one from the same study. */
+/** An experiment as a story (stories.js): the question, the job in a picture, what came out and who ran it, why, and what to take from it. */
+const story = (key, result, source) => { const [q, art, job, why, take] = STORIES[key]; return `<h4>${q}</h4><div class="sy-j">${art}</div>${part('sy-p1', 'The job', job)}<div class="sy-o">${result}${source}</div>${part('sy-p2', 'Why is that?', why)}<p class="sy-take">${BULB}<span><b>Take this with you</b>${take}</span></p>`; };
+/** An experiment played again. `k`: the second or third one from the same study. */
 export const shown = (id, experiment, k = 1) =>
   `<div class="sy-x">${story(k > 1 ? `${id}:${k}` : id, replay(experiment), ref(id))}</div>`;
-export const told = (id, title, text) =>
-  `<div class="sy-x sy-x--t">${story(id, `<h5>${title}</h5><p>${text}</p>`, ref(id))}</div>`;
 /** The story of an experiment that you play yourself (`html`: puzzles.js, yes.js). */
 export const played = (id, html) =>
   `<div class="sy-row"><div class="sy-x sy-x--p">${story(id, html, ref(id))}</div></div>`;

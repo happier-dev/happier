@@ -56,7 +56,7 @@ export default {
       type: 'custom',
       id: 'how-to-read',
       title: 'Same toast.<br>Three&nbsp;answers.',
-      lede: 'In 2001, more than 1,000 British children sent toast off plates, <a href="https://www.telegraph.co.uk/news/uknews/1331810/Breakfast-at-Murphys-or-why-the-toast-lands-butter-side-down.html" target="_blank" rel="noopener">over 21,000 times</a>. They weren’t wrong, and the TV show that tossed it wasn’t either. They had tried different things. That’s why studies about agents disagree, too. So look at four&nbsp;things.',
+      lede: 'Does toast really land on the buttered side? In 2001, more than 1,000 British children wanted to know, and dropped it <a href="https://www.telegraph.co.uk/news/uknews/1331810/Breakfast-at-Murphys-or-why-the-toast-lands-butter-side-down.html" target="_blank" rel="noopener">over 21,000 times</a>. Off a plate, 62% landed on the butter. A TV show had tossed it into the air before, and got about half. Both were right: the same question, tried in different ways. That’s why studies about agents disagree, too. So look at four&nbsp;things.',
       html: facts([
         [
           'What they tried',

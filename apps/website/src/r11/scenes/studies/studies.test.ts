@@ -30,7 +30,7 @@ it('fills in every chapter and leads every experiment to its study', () => {
 it('tells every experiment from the question to what you can take from it, and gives every study a lesson', () => {
     const experiments = all('.sy-x');
     expect(experiments.length).toBeGreaterThan(80);
-    for (const x of experiments) expect([all('h4', x).length, all('.sy-j > svg', x).length, all('.sy-p p', x).length, all('.sy-take', x).length], x.textContent!.slice(0, 60)).toEqual([1, 1, 2, 1]);
+    for (const x of experiments) expect([all('h4', x).length, all('.sy-j > svg', x).length, all('.sy-p p', x).length, all('.sy-take', x).length, all('.rp-a, .pz-g, .ys-c', x).length > 0], x.textContent!.slice(0, 60)).toEqual([1, 1, 2, 1, true]);
     for (const study of all('.sh-i')) expect(study.querySelector('.sh-t')!.textContent!.length, study.id).toBeGreaterThan(30);
     for (const list of all('.sy-tip, .sy-ch')) for (const li of all('li', list)) expect(all('svg.mi', li), li.textContent!).toHaveLength(1);
 });
