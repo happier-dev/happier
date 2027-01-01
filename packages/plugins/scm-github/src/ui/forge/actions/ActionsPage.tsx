@@ -58,6 +58,7 @@ import {
 import { WorkflowsCollection } from './WorkflowsCollection.js';
 import { GithubRunDeploymentReview } from '../deployments/GithubRunDeploymentReview.js';
 import { GithubDeploymentBanner } from '../deployments/GithubDeploymentBanner.js';
+import { GithubLocalRunButton } from './LocalRunButton.js';
 import { useGithubLocalRunOpenV1, type GithubLocalRunOpenV1 } from './localRun.js';
 import { githubRunCollectionKeyV1, useGithubRunsCollectionV1 } from './runsCollectionModel.js';
 import { GITHUB_ACTIONS_PAGE_ID_V1 } from '../surfaceIds.js';
@@ -651,12 +652,12 @@ function RunsCollection({
   );
   // 08's Reproduce locally beside the selected job, seeded with this run's admitted workflow and commit only.
   const renderJobAction = localRun === null ? undefined : ({ run }: Readonly<{ run: ForgeCiRunV1 }>) => (
-    <Button variant="secondary" size="small"
+    <GithubLocalRunButton open={localRun} size="small"
       title={translate('plugins.github.actions.reproduceLocally', 'Reproduce locally')}
-      onPress={() => localRun({
+      facts={{
         ...(run.workflow?.path === undefined ? {} : { workflowPath: run.workflow.path }),
         ...(run.headSha === undefined ? {} : { sourceHeadSha: run.headSha }),
-      })} />
+      }} />
   );
 
   if (location.kind === 'run' && location.presentation === 'page') {

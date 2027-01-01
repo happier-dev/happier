@@ -7,7 +7,7 @@ import { defineUiSurface, formatHappierAsOfTime, Text } from '@happier-dev/plugi
 import { useForgeCiQueryV1, useForgeCiQueryValueV1 } from '@happier-dev/forge-ci/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import type { JsonValue, PluginClientApi, PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue, type PluginClientApi, type PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 import type { PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiContextEnrichmentV1, PluginUiPageNavigationV1 } from '@happier-dev/plugin-sdk/ui';
 import { ForgeCiMountedIntentInputV1Schema } from '@happier-dev/triage-protocol/ci/v1';
@@ -424,6 +424,7 @@ describe('the mounted Actions page through public Action transport', () => {
     const calls: string[] = [];
     const navigation: Array<PluginUiPageNavigationV1 | null> = [];
     const opened: unknown[] = [];
+    let refuses = false;
     let fixture!: PluginUiTestkit;
     await act(async () => {
       fixture = await createPluginUiTestkit({
@@ -437,6 +438,7 @@ describe('the mounted Actions page through public Action transport', () => {
           const id = typeof action === 'string' ? action : action.localId;
           calls.push(id);
           if (id === LOCAL_ACT_ACTION_IDS.form) {
+            if (refuses) throw new PluginError({ code: 'unavailable', retryable: false, message: 'No place for the form here.' });
             opened.push(LocalActRunFormInputV1Schema.parse(input));
             return { kind: 'opened', mountId: 'local-form' };
           }
@@ -467,6 +469,10 @@ describe('the mounted Actions page through public Action transport', () => {
     expect(calls.filter(id => id !== LOCAL_ACT_ACTION_IDS.form)).toEqual(readsBeforeOpen);
     expect(calls).not.toContain(LOCAL_ACT_ACTION_IDS.run);
     expect(calls).not.toContain('projects.compute.exec');
+    refuses = true;
+    const again = await fixture.getByRole('button', { name: 'Reproduce locally' });
+    await act(async () => { await fixture.press(again); });
+    await fixture.getByText('No place for the form here.');
   });
 
   it('hands the selected failed run through the offered configured Fix without acquiring evidence on mount', async () => {
