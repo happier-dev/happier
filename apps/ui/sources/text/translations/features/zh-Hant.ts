@@ -25295,6 +25295,8 @@ const zhHant: WorkflowEditorPageTranslations = {
         groupWho: '由誰執行',
         groupEachStep: '每個步驟',
         moreSettings: '更多設定',
+        moreDefaults: '更多預設值',
+        roleUsedBy: ({ count }: { count: number }) => `${count} 個步驟使用`,
         priorityRow: "優先順序",
         priorityNormal: "一般",
         priorityHigh: "高",

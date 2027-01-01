@@ -7,7 +7,7 @@ import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { FieldValueText } from '@/components/ui/forms/FieldValueText';
+import { FieldValueInsetContext, FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
@@ -26,6 +26,15 @@ import { renderWorkflowDescriptionRow, renderWorkflowLastRunRow, WorkflowRolesEd
 import { WorkflowResultFoot } from './WorkflowResultFoot';
 import { WORKFLOW_SETTINGS_PART_TAB, WORKFLOW_SETTINGS_TAB_IDS, type WorkflowSettingsReveal, type WorkflowSettingsTabId } from './workflowSettingsReveal';
 import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
+
+/** A link as a row's value: level with the row's name, as its other values are. */
+function SettingsLinkValue(props: Readonly<{ label: string; onPress: () => void; testID: string }>): React.ReactElement {
+  return (
+    <View style={{ alignItems: 'flex-start', paddingVertical: React.useContext(FieldValueInsetContext) }}>
+      <TextLinkButton presentation="inline" size="label" {...props} />
+    </View>
+  );
+}
 
 const readName = (draft: WorkflowEditorDraft) => draft.name;
 
@@ -97,7 +106,7 @@ export function WorkflowSettingsPanel(props: Readonly<{
           <WorkflowHowAndWhereCard {...settings} gutter={false} flat reveal={reveal} testIDPrefix={id} />
         </>;
       case 'roles':
-        return <View style={styles.roles}><WorkflowRolesEditorHost draftStore={settings.draftStore} onChange={settings.onChange}
+        return <View style={styles.inset}><WorkflowRolesEditorHost draftStore={settings.draftStore} onChange={settings.onChange}
           editable={editable} prefix={`${id}-roles`} /></View>;
       case 'details':
         return (
@@ -112,7 +121,8 @@ export function WorkflowSettingsPanel(props: Readonly<{
               presentation="settings" reveal={reveal} testIDPrefix={id} />
             {renderWorkflowLastRunRow({ ...settings, testIDPrefix: `${id}-details` })}
             {props.onOpenRuns === undefined ? null
-              : <TextLinkButton label={t('workflows.destination.allRuns')} onPress={props.onOpenRuns} testID={`${id}-details-runs`} />}
+              : renderWorkflowCardFieldRow('runs', t('workflows.page.inspector.recentRuns'),
+                <SettingsLinkValue label={t('workflows.destination.allRuns')} onPress={props.onOpenRuns} testID={`${id}-details-runs`} />)}
           </WorkflowKindCard>
         );
     }
@@ -172,5 +182,4 @@ const styles = StyleSheet.create((theme) => ({
   // The panel's text edge, shared with its header: the flat card keeps its own padding, so the list gives the rest.
   list: { paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx - HAPPIER_PAGE_METRICS.cardPaddingPx },
   inset: { paddingHorizontal: HAPPIER_PAGE_METRICS.cardPaddingPx, paddingTop: theme.space.s8 },
-  roles: { paddingVertical: theme.space.s8 },
 }));

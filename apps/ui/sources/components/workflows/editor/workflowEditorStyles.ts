@@ -551,6 +551,17 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         gap: theme.space.s8,
     },
+    /** One thing with fields of its own in Workflow settings (an input, a role; lab `io-wfset`). */
+    settingsCards: { gap: theme.space.s12 },
+    settingsCard: {
+        gap: theme.space.s8,
+        padding: theme.space.s12,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.border.default,
+        borderRadius: theme.borderRadius.md,
+    },
+    settingsCardLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    settingsCardField: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
     metaText: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,

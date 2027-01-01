@@ -25426,6 +25426,8 @@ const pl: WorkflowEditorPageTranslations = {
         groupWho: 'Kto go uruchamia',
         groupEachStep: 'Każdy krok',
         moreSettings: 'Więcej ustawień',
+        moreDefaults: 'Więcej wartości domyślnych',
+        roleUsedBy: ({ count }: { count: number }) => `używana w krokach: ${count}`,
         priorityRow: "Priorytet",
         priorityNormal: "Normalny",
         priorityHigh: "Wysoki",

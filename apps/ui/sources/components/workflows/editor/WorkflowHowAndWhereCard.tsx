@@ -73,6 +73,8 @@ const styles = StyleSheet.create((theme) => ({
   whereRows: {
     gap: theme.space.s8,
   },
+  /** In Workflow settings every row keeps one step from the next, a select or a segmented choice. */
+  whereRowsFlat: { gap: theme.space.s4 },
   groupRule: {
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.default,
@@ -82,6 +84,8 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.primary,
     paddingBottom: theme.space.s4,
   },
+  /** In Workflow settings only the second group is named, in its rows' own quiet ink (lab io-wfset). */
+  groupTitleQuiet: { color: theme.colors.text.secondary },
   note: {
     ...Typography.variant('meta'),
     color: theme.colors.text.tertiary,
@@ -287,7 +291,7 @@ export function WorkflowHowAndWhereCard(
         {props.whereSaveReason}
       </Text>
     )}
-    <View testID={`${props.testIDPrefix}-where-chips`} style={styles.whereRows}>
+    <View testID={`${props.testIDPrefix}-where-chips`} style={props.flat === true ? styles.whereRowsFlat : styles.whereRows}>
     <WorkflowMachinePresetReviewProvider draftStore={props.draftStore}>
     <WorkflowProjectTargetControl
       accountLifetime={props.accountLifetime}
@@ -309,27 +313,6 @@ export function WorkflowHowAndWhereCard(
     />
     </WorkflowMachinePresetReviewProvider>
     </View>
-  </>;
-  const whoFieldsShown = props.showsWorkflowAgent || props.usesApprovalProfile === true;
-  const whoControls = !whoFieldsShown ? null : <>
-    <SessionAuthoringControls
-      // What can't be changed here reads as name and value, like Runs in below (M7).
-      {...(readOnly ? { presentation: 'values' as const, renderFieldRow: renderWorkflowCardFieldRow } : { presentation: 'selects' as const })}
-      // The workflow's unset fields follow the Machine's defaults when a step runs (lab round 1116b bhow-card).
-      inheritsUnsetValues
-      {...(unsetApproval === null ? {} : { inheritedApprovalLabel: unsetApproval.label })}
-      disabled={readOnly}
-      fields={props.showsWorkflowAgent ? SESSION_FIELDS_WITH_ENGINE : SESSION_FIELDS_WITHOUT_ENGINE}
-      values={values}
-      engine={readWorkflowEngineChoiceV1(defaults)}
-      workflowRoles={roles}
-      onChangeEngine={changeEngine}
-      onChangeFields={changeFields}
-      onChangeField={changeField}
-      {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
-      testIDPrefix={`${props.testIDPrefix}-header-engine`}
-    />
-    {unsetApproval?.note ? <Text testID={`${id}-approval-note`} style={workflowEditorStyles.actionFieldNote}>{unsetApproval.note}</Text> : null}
   </>;
   const runsInRow = runsInTabs.length === 0 ||
   props.onChangeExecutionTarget === undefined ? null : (
@@ -358,10 +341,38 @@ export function WorkflowHowAndWhereCard(
         {/* An unavailable class stays visible with its reason; never downgraded. */}
         {props.documentEditable && runsInReasons.length > 0 ? (
           <Text style={styles.note}>{runsInReasons.join(' ')}</Text>
+        ) : props.flat === true ? (
+          <Text style={styles.note}>{t(background ? 'workflows.page.sections.eachStepBackground' : 'workflows.page.sections.eachStepSession')}</Text>
         ) : null}
       </WorkflowFieldPair>
     </View>
   );
+  // Workflow settings: where an Agent runs follows the Agent (lab io-wfset).
+  const runsInBesideAgent = props.flat === true && props.showsWorkflowAgent;
+  const whoFieldsShown = props.showsWorkflowAgent || props.usesApprovalProfile === true;
+  const whoControls = !whoFieldsShown ? null : <>
+    <SessionAuthoringControls
+      // What can't be changed here reads as name and value, like Runs in below (M7).
+      presentation={readOnly ? 'values' : 'selects'}
+      // Workflow settings names each one on its label track (lab io-wfset).
+      {...(readOnly || props.flat === true ? { renderFieldRow: renderWorkflowCardFieldRow } : {})}
+      {...(runsInBesideAgent ? { trailingAfter: { field: 'agentTarget' as const, options: runsInRow } } : {})}
+      // The workflow's unset fields follow the Machine's defaults when a step runs (lab round 1116b bhow-card).
+      inheritsUnsetValues
+      {...(unsetApproval === null ? {} : { inheritedApprovalLabel: unsetApproval.label })}
+      disabled={readOnly}
+      fields={props.showsWorkflowAgent ? SESSION_FIELDS_WITH_ENGINE : SESSION_FIELDS_WITHOUT_ENGINE}
+      values={values}
+      engine={readWorkflowEngineChoiceV1(defaults)}
+      workflowRoles={roles}
+      onChangeEngine={changeEngine}
+      onChangeFields={changeFields}
+      onChangeField={changeField}
+      {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
+      testIDPrefix={`${props.testIDPrefix}-header-engine`}
+    />
+    {unsetApproval?.note ? <Text testID={`${id}-approval-note`} style={workflowEditorStyles.actionFieldNote}>{unsetApproval.note}</Text> : null}
+  </>;
   const conversationField = readOnly ? null : (
     <WorkflowDefaultsConversation
       draftStore={props.draftStore}
@@ -417,16 +428,13 @@ export function WorkflowHowAndWhereCard(
         {props.flat === true ? <>
           {/* Workflow settings' Defaults: what runs every step, then where. */}
           <View ref={agentGroupRef} collapsable={false} style={styles.group} testID={`${id}-who`}>
-            <Text style={styles.groupTitle}>
-              {props.showsWorkflowAgent ? t('workflows.page.sections.agentRow') : t('workflows.page.sections.groupEachStep')}
-            </Text>
             {whoControls}
-            {runsInRow}
+            {runsInBesideAgent ? null : runsInRow}
             {workSettingRows}
             {moreSettings}
           </View>
           <View ref={whereGroupRef} collapsable={false} style={[styles.group, styles.groupRule]} testID={`${id}-where`}>
-            <Text style={styles.groupTitle}>{t('workflows.page.sections.groupWhere')}</Text>
+            <Text style={[styles.groupTitle, styles.groupTitleQuiet]}>{t('workflows.page.sections.groupWhere')}</Text>
             {whereFields}
             {conversationField}
           </View>

@@ -165,6 +165,8 @@ export const en = {
         groupWho: 'Who runs it',
         groupEachStep: 'Each step',
         moreSettings: 'More settings',
+        moreDefaults: 'More defaults',
+        roleUsedBy: ({ count }: { count: number }) => (count === 1 ? 'used by 1 step' : `used by ${count} steps`),
         priorityRow: "Priority",
         priorityNormal: "Normal",
         priorityHigh: "High",

@@ -34,11 +34,16 @@ const styles = StyleSheet.create((theme) => ({
 export type WorkflowRoleDefinition = Pick<WorkflowDefinitionV1, 'purpose' | 'blocks' | 'defaults' | 'roles' | 'onRunFailure' | 'alwaysAtEnd'>;
 
 export function workflowUsedRoleIds(definition: WorkflowRoleDefinition): readonly string[] {
-    return [...new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).flatMap((block) => {
+    return [...new Set(workflowStepRoleIds(definition))];
+}
+
+/** The Role of each step that runs as one, a Role once per step. */
+export function workflowStepRoleIds(definition: WorkflowRoleDefinition): readonly string[] {
+    return walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).flatMap((block) => {
         if (block.kind !== 'step') return [];
         const engine = readWorkflowEngineChoiceV1(definition.defaults, block.execution);
         return engine && 'roleId' in engine ? [engine.roleId] : [];
-    }))];
+    });
 }
 
 function readOriginAgentTargetKey(session: Session | null): string | null {

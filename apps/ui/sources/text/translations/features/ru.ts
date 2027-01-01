@@ -25437,6 +25437,8 @@ const ru: WorkflowEditorPageTranslations = {
         groupWho: 'Кто запускает',
         groupEachStep: 'Каждый шаг',
         moreSettings: 'Другие настройки',
+        moreDefaults: 'Другие значения по умолчанию',
+        roleUsedBy: ({ count }: { count: number }) => `используется в шагах: ${count}`,
         priorityRow: "Приоритет",
         priorityNormal: "Обычный",
         priorityHigh: "Высокий",

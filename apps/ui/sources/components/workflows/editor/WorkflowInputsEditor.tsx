@@ -15,8 +15,9 @@ import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/wo
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
+import { FIELD_BOX_METRICS, resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Switch } from '@/components/ui/forms/Switch';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -33,7 +34,7 @@ import { isWorkflowBrowserSizeInput } from '@/components/workflows/presentation/
 import { WorkflowBrowserSizeField } from '@/components/workflows/run/WorkflowBrowserSizeField';
 
 import { WorkflowQuietAction } from './WorkflowStepInspector';
-import { WorkflowDocumentGridContext } from './workflowEditorStyles';
+import { WorkflowDocumentGridContext, workflowEditorStyles } from './workflowEditorStyles';
 
 /**
  * Workflow inputs as one compact table (WF-REDESIGN-1116 change d): Name, Type, Default, Description
@@ -68,16 +69,6 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s8,
         paddingVertical: theme.space.s6,
     },
-    cards: { gap: theme.space.s12 },
-    card: {
-        gap: theme.space.s8,
-        padding: theme.space.s12,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: theme.colors.border.default,
-        borderRadius: theme.borderRadius.md,
-    },
-    cardLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
-    cardField: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
     cardRequired: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     cardRequiredLabel: { ...Typography.variant('label'), color: theme.colors.text.secondary },
     cardsNote: { ...Typography.variant('meta'), color: theme.colors.text.tertiary },
@@ -110,6 +101,7 @@ const styles = StyleSheet.create((theme) => ({
     fixed: { ...Typography.variant('body'), color: theme.colors.text.primary, paddingHorizontal: theme.space.s6 },
     quiet: { ...Typography.variant('body'), color: theme.colors.text.tertiary, paddingHorizontal: theme.space.s6 },
     typeTrigger: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s2, paddingHorizontal: theme.space.s6, alignSelf: 'flex-start', maxWidth: '100%' },
+    typeField: { flexShrink: 0, borderRadius: FIELD_BOX_METRICS.radiusPx },
     // In the row's own sheet the choice stands on its label's edge.
     sheetTrigger: { marginLeft: -theme.space.s6 },
     defaultCell: { flexDirection: 'row', alignItems: 'center' },
@@ -344,11 +336,17 @@ function WorkflowInputRow(props: Readonly<{
                 hasPopup="menu"
                 expanded={typeOpen}
                 onPress={toggle}
-                style={(state) => [styles.typeTrigger, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
+                style={(state) => [props.card ? styles.typeField : styles.typeTrigger, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
                     focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
             >
-                <Text numberOfLines={1} style={styles.typeText}>{typeLabel(selectedItem?.title)}</Text>
-                <Icon name={typeOpen ? 'caret-up' : 'caret-down'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+                {/* In a card the type is a field beside the name's; in the table it is a cell. */}
+                {props.card ? renderDropdownItemTriggerRightElement({
+                    detail: typeLabel(selectedItem?.title), open: typeOpen, detailColor: theme.colors.text.primary,
+                    chevronColor: theme.colors.text.secondary, field: resolveFieldBoxColors(theme), fieldSpan: 'intrinsic',
+                }) : <>
+                    <Text numberOfLines={1} style={styles.typeText}>{typeLabel(selectedItem?.title)}</Text>
+                    <Icon name={typeOpen ? 'caret-up' : 'caret-down'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+                </>}
             </HappierPressable>
         )}
     />;
@@ -367,9 +365,9 @@ function WorkflowInputRow(props: Readonly<{
     if (props.card) {
         const plainDefault = !size && !previousMonth && !input.required;
         return (
-            <View testID={rowId} style={styles.card} accessibilityRole="summary">
-                <View style={styles.cardLine}>
-                    <View style={styles.cardField}>
+            <View testID={rowId} style={workflowEditorStyles.settingsCard} accessibilityRole="summary">
+                <View style={workflowEditorStyles.settingsCardLine}>
+                    <View style={workflowEditorStyles.settingsCardField}>
                         {size ? <Text testID={`${rowId}-name`} numberOfLines={1} style={styles.fixed}>{t('workflowSuites.sizes.size')}</Text>
                             : <FieldTextInput testID={`${rowId}-name`} value={input.name} monospace autoCapitalize="none"
                                 onChangeText={(name) => props.onChange({ ...input, name })}
@@ -379,16 +377,16 @@ function WorkflowInputRow(props: Readonly<{
                     <IconButton testID={`${rowId}-remove`} iconName="x" variant="plain" accessibilityLabel={t('workflows.editor.remove')}
                         accessibilityHint={size ? t('workflowSuites.sizes.size') : input.name} onPress={props.onRemove} />
                 </View>
-                <View style={styles.cardLine}>
+                <View style={workflowEditorStyles.settingsCardLine}>
                     <View style={styles.cardRequired}>
                         {requiredSwitch}
                         <Text aria-hidden style={styles.cardRequiredLabel}>{t('workflows.inputs.required')}</Text>
                     </View>
-                    {plainDefault ? <View style={styles.cardField}>
+                    {plainDefault ? <View style={workflowEditorStyles.settingsCardField}>
                         <FieldTextInput testID={`${rowId}-default`} value={defaultText} onChangeText={changeDefault}
                             placeholder={t('workflows.inputs.defaultValue')} accessibilityLabel={t('workflows.inputs.defaultValue')}
                             error={defaultRepair} />
-                    </View> : size ? <View style={styles.cardField}>{typedDefaultCell}</View> : null}
+                    </View> : size ? <View style={workflowEditorStyles.settingsCardField}>{typedDefaultCell}</View> : null}
                     {defaultMenu}
                 </View>
                 <FieldTextInput testID={`${rowId}-description`} value={input.description ?? ''} onChangeText={changeDescription}
@@ -512,7 +510,7 @@ export function WorkflowInputsEditor(props: Readonly<{
         />
     ));
     if (cards) return (
-        <View testID={`${props.testIDPrefix}-inputs`} style={styles.cards} accessibilityRole="list">
+        <View testID={`${props.testIDPrefix}-inputs`} style={workflowEditorStyles.settingsCards} accessibilityRole="list">
             {rows}
             <WorkflowQuietAction place="plain" leadingPlus label={t('workflows.inputs.addInput')} onPress={addInput}
                 testID={`${props.testIDPrefix}-inputs-add`} />

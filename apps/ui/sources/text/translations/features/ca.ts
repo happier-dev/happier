@@ -25413,6 +25413,8 @@ const ca: WorkflowEditorPageTranslations = {
         groupWho: 'Qui l’executa',
         groupEachStep: 'Cada pas',
         moreSettings: 'Més opcions',
+        moreDefaults: 'Més valors predeterminats',
+        roleUsedBy: ({ count }: { count: number }) => (count === 1 ? 'usat en 1 pas' : `usat en ${count} passos`),
         priorityRow: "Prioritat",
         priorityNormal: "Normal",
         priorityHigh: "Alta",

@@ -917,7 +917,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                         onSelect={enginePicker.onSelect} testID={`${testIDPrefix}-${engineField}`}
                         openDemand={<>{enginePicker.readinessDemand}{props.engineOpenDemand}</>}
                     />;
-                    if (presentation === 'values' && renderFieldRow !== undefined) {
+                    if ((presentation === 'values' || presentation === 'selects') && renderFieldRow !== undefined) {
                         return <React.Fragment key={field}>{renderFieldRow(field, t('workflows.page.sections.agentTitle'), rendered)}</React.Fragment>;
                     }
                     return presentation !== 'fields' || props.engineFieldTitle === null ? <React.Fragment key={field}>{rendered}</React.Fragment>

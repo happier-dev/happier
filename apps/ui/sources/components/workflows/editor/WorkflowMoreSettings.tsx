@@ -99,7 +99,7 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('label'),
     color: theme.colors.text.primary,
   },
-  rolesSheet: { paddingVertical: theme.space.s8 },
+  rolesSheet: { padding: theme.space.s12 },
   note: {
     ...Typography.variant('meta'),
     color: theme.colors.text.tertiary,
@@ -278,7 +278,7 @@ export function WorkflowMoreSettings(
 
   return (
     <View style={styles.root} testID={id}>
-      <WorkflowSettingsFoldHead title={t('workflows.page.sections.moreSettings')} summary={summary}
+      <WorkflowSettingsFoldHead title={t(props.inSettingsPanel === true ? 'workflows.page.sections.moreDefaults' : 'workflows.page.sections.moreSettings')} summary={summary}
         open={open} onToggle={() => setOpen((current) => !current)} testID={id} />
       {!open ? null : (
         <View style={styles.body}>

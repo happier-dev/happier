@@ -25334,6 +25334,8 @@ const ja: WorkflowEditorPageTranslations = {
         groupWho: '実行者',
         groupEachStep: '各ステップ',
         moreSettings: 'その他の設定',
+        moreDefaults: 'その他の既定値',
+        roleUsedBy: ({ count }: { count: number }) => `${count} ステップで使用`,
         priorityRow: "優先度",
         priorityNormal: "通常",
         priorityHigh: "高",
