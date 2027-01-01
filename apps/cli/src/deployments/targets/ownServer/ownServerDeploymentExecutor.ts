@@ -30,7 +30,8 @@ import { createDeploymentPhaseGrantCustodyForHost, prepareEnvironmentSecretBindi
 import { attachDeploymentServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
 import { createDeploymentSettlementNotices, createBackupSettlementNotices, readEnvironmentAlertDeliveryForHost } from '@/deployments/deploymentSettlementNotices';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1,
-    DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
+    DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import type { NativeComposeRouteSwitchResult } from '@/daemon/local/services/launch/nativeComposeStartFirst';
 import { createNativeComposeLifecycle, type NativeComposeActivatedProject, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
@@ -1490,11 +1491,28 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         // controller. Each receiving member owns its local native placement.
         const current = await readEnvironmentSnapshot(request, request.input.expectedRevision, request.environment);
         admitOwnServerDeploymentTargetSource(current.link);
-        const reviews = await Promise.all(current.link.members.map(member =>
-            host.reviewMember!({ request: { ...request, environment: current.environment },
-                machineId: member.machineId, installationId: member.installationId })));
+        const checkFleetServing = request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && current.link.members.length > 1;
+        const activeDeploymentId = current.link.activeDeploymentId;
+        const [reviews, servingVersions] = await Promise.all([
+            Promise.all(current.link.members.map(member => host.reviewMember!({ request: { ...request, environment: current.environment },
+                machineId: member.machineId, installationId: member.installationId }))),
+            checkFleetServing && activeDeploymentId ? host.readMemberVersions?.({ environmentId: request.input.environmentId,
+                targetLinkId: current.link.id, context: request.context, confirmedServingOnly: true }, current.environment) : undefined,
+        ]);
         if (!reviews.length) refuse('target_mismatch');
-        const firstEffect = reviews[0].reviewedEffect;
+        // Keep partial leaves the last uniform pointer in place. A fleet review may say what it replaces only
+        // when the member receipts confirm that release on every reviewed installation.
+        const servingInstallations = new Map((servingVersions ?? [])
+            .filter(member => member.currentDeploymentId === activeDeploymentId)
+            .map(member => [member.machineId, member.installationId]));
+        const reportReplacedRelease = !checkFleetServing || current.link.members.every(member =>
+            servingInstallations.get(member.machineId) === member.installationId);
+        const effects = reviews.map(({ reviewedEffect }) => {
+            if (reportReplacedRelease || !isJsonObject(reviewedEffect)) return reviewedEffect;
+            const { replaces: _unconfirmed, ...effect } = reviewedEffect;
+            return effect;
+        });
+        const firstEffect = effects[0];
         return { runtimePlatform: reviews[0].runtimePlatform,
             ...(current.link.members.length === 1 && current.link.members[0].machineId === host.machineId
                 && reviews[0].defaultUiConfirmation === false ? { defaultUiConfirmation: false } : {}),
@@ -1502,7 +1520,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             runtimeProjections: current.link.members.map((member, index) => projection(member.machineId, member.installationId, reviews[index])) }),
             reviewedEffect: projectNativeJsonValueForTransport({ ...(firstEffect !== null && typeof firstEffect === 'object'
                 && !Array.isArray(firstEffect) ? firstEffect : {}),
-                runtimeMachines: current.link.members.map((member, index) => ({ machineId: member.machineId, review: reviews[index].reviewedEffect })) }) };
+                runtimeMachines: current.link.members.map((member, index) => ({ machineId: member.machineId, review: effects[index] })) }) };
     }
     async function stageMember(request: OwnServerDeploymentRequest, row: DeploymentMachineResultV1,
         output?: StageOutput, failureFact?: NonNullable<OwnServerDeploymentReceipt['content']['failure']>,

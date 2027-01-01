@@ -281,7 +281,11 @@ export type OwnServerDeploymentTargetHostInput = Readonly<{
     dispatchRetention?(request: OwnServerDeploymentRetentionRequest): Promise<OwnServerDeploymentResult>;
     dispatchBuild?(request: OwnServerDeploymentRequest, receiptHeader: DeploymentReceiptHeaderV1): Promise<OwnServerDeploymentResult>;
     reviewMember?(request: OwnServerDeploymentMemberReviewRequest): Promise<OwnServerDeploymentReview>;
-    readMemberVersions?(request: OwnServerDeploymentReadContext & Readonly<{ targetLinkId: string }>,
+    readMemberVersions?(request: OwnServerDeploymentReadContext & Readonly<{
+        targetLinkId: string;
+        /** A review can claim a serving version only with positive member evidence. */
+        confirmedServingOnly?: true;
+    }>,
         environment: DeploymentEnvironmentDetailV1): Promise<readonly DeploymentMachineResultV1[]>;
     readStartFirstRoutes?(request: Pick<OwnServerDeploymentRequest, 'context'> & Readonly<{
         input: Pick<OwnServerDeploymentRequest['input'], 'environmentId' | 'targetLinkId'>;

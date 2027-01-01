@@ -521,6 +521,33 @@ describe('DeploymentReviewApprovalFacts', () => {
     expect(older.getTextContent()).toContain('projects.deployments.review.replacesNote');
   });
 
+  it('names both Machines in a mixed-version rollback confirmation without a serving-version claim', async () => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const machines = [
+      createMachineFixture({ id: 'machine-a', metadata: createMachineMetadataFixture({ displayName: 'Server A' }) }),
+      createMachineFixture({ id: 'machine-b', metadata: createMachineMetadataFixture({ displayName: 'Server B' }) }),
+    ];
+    storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
+      machineListByServerId: { [serverId]: machines }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    const revision = { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` };
+    const deploymentReview = { ...machineReview, risks: [], revision, rollbackData: 'keep',
+      environment: { id: 'release-env', name: 'Production' },
+      runtimeMachines: machines.map(machine => ({ machineId: machine.id, review: { ...machineReview, risks: [] } })) };
+    const approval = readDeploymentReviewApproval({ preview: { deploymentReview } });
+    if (!approval) throw new Error('Expected a typed rollback review');
+    expect(describeDeploymentReviewDecision(approval, 'deployments.rollback', null, null, { deploymentId: 'v1' })?.title)
+      .toBe('projects.deployments.review.decisionRollback');
+    const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
+    const screen = await renderScreen(<ActionConfirmationReviewFacts actionId="deployments.rollback"
+      actionArgs={{ deploymentId: 'v1' }} preview={{ deploymentReview }} serverId={serverId} testID="rollback" />);
+    const text = screen.getTextContent();
+    expect(text).toContain('Server A');
+    expect(text).toContain('Server B');
+    expect(text).not.toContain('projects.deployments.review.replacesSame');
+    expect(text).not.toContain('projects.deployments.review.replacesNote');
+    expect(text).not.toContain('projects.deployments.review.replacesNothing');
+  });
+
   it('stops asking to check once the request is decided, and keeps what it flagged (PAGE-ACCEPT-100 D10)', async () => {
     const screen = await renderScreen(
       <DeploymentReviewApprovalFacts approval={{ review: machineReview, promotion: null }} decided

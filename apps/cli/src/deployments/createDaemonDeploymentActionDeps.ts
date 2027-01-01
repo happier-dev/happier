@@ -983,8 +983,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         }
         const versions = projection.getVersions();
         return link.members.map(member => {
-            const deploymentId = versions[member.machineId]?.deploymentId;
-            return { ...pendingMemberResult(member), ...(deploymentId ? { currentDeploymentId: deploymentId } : {}) };
+            const version = versions[member.machineId];
+            const deploymentId = version?.deploymentId;
+            const confirmedServing = version && !version.uncertain && (version.health === 'healthy' || version.health === 'unverified');
+            return { ...pendingMemberResult(member),
+                ...(deploymentId && (!request.confirmedServingOnly || confirmedServing) ? { currentDeploymentId: deploymentId } : {}) };
         });
     };
     const targetHost: Omit<OwnServerDeploymentTargetHostInput, 'writeTransition'> & Readonly<{

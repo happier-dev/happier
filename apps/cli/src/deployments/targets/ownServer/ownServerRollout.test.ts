@@ -26,6 +26,7 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol';
+import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectSettledApprovalExecution } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -500,6 +501,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
     'manual recovery after an earlier rollback', 'manual recovery with one kept release',
     'manual recovery without an earlier rollback', 'replacement route refusal', 'one of two Machines cut over before Home lost contact',
     'a failed loopback bind and Deploy again', 'a failed loopback bind and Deploy again with an anonymous volume',
+    'a second Machine failing its port bind before rollback',
     'a running container without its published port', 'published port on an internal network'] as const)(
     'restores native members to U after %s', { timeout: 300_000 }, async (scenario, testContext) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-own-server-rollout-'));
@@ -515,7 +517,8 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
     const replacementMove = scenario === 'replacement route refusal';
     const interruptedHome = scenario === 'one of two Machines cut over before Home lost contact';
     const retryAnonymous = scenario === 'a failed loopback bind and Deploy again with an anonymous volume';
-    const retryPortBind = retryAnonymous || scenario === 'a failed loopback bind and Deploy again';
+    const splitRollback = scenario === 'a second Machine failing its port bind before rollback';
+    const retryPortBind = retryAnonymous || scenario === 'a failed loopback bind and Deploy again' || splitRollback;
     const unboundPort = scenario === 'a running container without its published port';
     const internalPort = scenario === 'published port on an internal network';
     const withoutEarlierRollback = scenario === 'manual recovery without an earlier rollback';
@@ -548,7 +551,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
     if (manualRecovery || replacementMove) environment.content.ownServer = { rollout: 'recreate', autoRestorePreviousRelease: false };
     if (interruptedHome) environment.content.ownServer = { rollout: 'startFirst', autoRestorePreviousRelease: false };
     environment.content.retainPreviousDeployments = scenario === 'manual recovery with one kept release' ? 1
-        : scenario === 'retained rollback without build' || manualRecovery || unverified || replacementMove || interruptedHome ? 2 : 0;
+        : scenario === 'retained rollback without build' || manualRecovery || unverified || replacementMove || interruptedHome || splitRollback ? 2 : 0;
     environment.environment.protection = 'production';
     environment.environment.owner = { kind: 'team', teamId: 'shared-source-team' };
     const link = environment.targetLinks[0].targetLink;
@@ -717,14 +720,15 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
                         readCurrent: read, open: header => read(header.id),
                     });
                 },
-                ...(manualRecovery || replacementMove || interruptedHome ? {
-                    async readMemberVersions() {
+                ...(manualRecovery || replacementMove || interruptedHome || splitRollback ? {
+                    async readMemberVersions({ confirmedServingOnly }) {
                         const versions = deriveDeploymentMemberVersionsV1(link, [...receipts.values()],
                             environment.targetLinks.map(item => item.targetLink));
-                        return link.members.map(({ machineId, installationId }) => ({
-                            machineId, installationId, activation: 'pending' as const, health: 'unknown' as const, steps: [],
-                            currentDeploymentId: versions[machineId]?.deploymentId ?? undefined,
-                        }));
+                        return link.members.map(({ machineId, installationId }) => {
+                            const version = versions[machineId];
+                            return { machineId, installationId, activation: 'pending' as const, health: 'unknown' as const, steps: [],
+                                currentDeploymentId: confirmedServingOnly && version?.uncertain ? undefined : version?.deploymentId ?? undefined };
+                        });
                     },
                 } : {}),
                 async dispatchBuild(request) {
@@ -854,11 +858,48 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
                 }
                 return;
             }
-            await a.setActivationPortFault(retryPortBind ? 'occupied' : 'unbound');
+            await (splitRollback ? b : a).setActivationPortFault(retryPortBind ? 'occupied' : 'unbound');
             const failure = await deploy(next.request);
             expect(failure, JSON.stringify({ failure, dispatchErrors })).toMatchObject({ ok: false, errorCode: 'native_failed' });
             expect(next.receipt.content.failure).toMatchObject({ phase: 'activate',
                 ...(retryPortBind ? { effectAttempted: true, failureCause: { errorCode: 'deployment_port_in_use' } } : {}) });
+            if (splitRollback) {
+                expect(link.activeDeploymentId).toBe(initial.receipt.deployment.id);
+                expect(await a.readRunningImageConfig('app')).toBe(next.image.configDigest);
+                expect(next.receipt.content.machineResults.find(row => row.machineId === 'machine-b'))
+                    .toMatchObject({ activation: 'failed' });
+                const rollback = createDeploymentReceiptDetailV1();
+                rollback.deployment = { ...next.receipt.deployment, id: 'port-rollback', operation: 'rollback',
+                    rollbackOfDeploymentId: initial.receipt.deployment.id, requestKey: 'port-rollback',
+                    actionOperationId: 'operation-port-rollback', state: 'queued', revision: 1,
+                    requestedAtMs: ++requestedAtMs, predecessorDeploymentId: link.activeDeploymentId,
+                    startedAtMs: undefined, settledAtMs: undefined };
+                const prepared = await prepareRollbackForHost({ input: { serverId: 'home', environmentId: environment.environment.id,
+                    deploymentId: initial.receipt.deployment.id, requestKey: rollback.deployment.requestKey }, context: {} }, {
+                    ...hosts.get('machine-a')!, async createCandidate(_environment, content) {
+                        rollback.content = DeploymentOwnServerContentV1Schema.parse(content);
+                        return { contentArtifactId: rollback.deployment.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 };
+                    },
+                });
+                receipts.set(rollback.deployment.id, rollback);
+                const request: OwnServerDeploymentRequest = { actionId: 'deployments.rollback', input: prepared.input,
+                    receipt: { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+                        deploymentId: rollback.deployment.id, deploymentRevision: 1, state: 'queued' },
+                    context: { signal: testContext.signal, operationAcceptance: { operationId: rollback.deployment.actionOperationId, accept() {} } } };
+                const review = await onMachine('machine-a', () => targets.get('machine-a')!.review({
+                    ...request, content: rollback.content, environment: prepared.environment,
+                    retainedRollbackReceipt: { ...prepared.retained, content: DeploymentOwnServerContentV1Schema.parse(prepared.retained.content) },
+                }));
+                const effect = DeploymentReviewV1Schema.parse(review.reviewedEffect);
+                expect(effect.runtimeMachines?.map(member => member.machineId)).toEqual(machineIds);
+                expect(effect).not.toHaveProperty('replaces');
+                for (const member of effect.runtimeMachines ?? []) expect(member.review).not.toHaveProperty('replaces');
+                rollback.content.ownServer = { approvedInputBasis: review.inputBasis };
+                await b.setActivationPortFault(null);
+                expect(await deploy(request)).toMatchObject({ ok: true, state: 'succeeded' });
+                for (const docker of [a, b]) expect(await docker.readRunningImageConfig('app')).toBe(initial.image.configDigest);
+                return;
+            }
             if (b) expect(await b.readRunningImageConfig('app')).toBe(initial.image.configDigest);
             if (unboundPort) return;
 
@@ -1121,6 +1162,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
                         deploymentId: recovery.deployment.id, deploymentRevision: 1, state: 'queued' },
                     context: { signal: testContext.signal, operationAcceptance: { operationId: recovery.deployment.actionOperationId, accept() {} } } };
                 const review = await onMachine('machine-a', () => targets.get('machine-a')!.review({ ...request, content: recovery.content }));
+                expect(DeploymentReviewV1Schema.parse(review.reviewedEffect).replaces?.deploymentId).toBe('v2');
                 recovery.content.ownServer = { approvedInputBasis: review.inputBasis };
                 expect(recovery.content.ownServer.buildSecretRevisions).toBeUndefined();
                 const beforeCommands = (await tools.get('machine-a')!.readInvocations()).length;
