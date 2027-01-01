@@ -6656,6 +6656,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.mutations.mergeMethod.squash'
     | 'plugins.github.ui.mutations.noRoute'
     | 'plugins.github.ui.mutations.noRoute.description'
+    | 'plugins.github.ui.mutations.notAccepted'
     | 'plugins.github.ui.mutations.notCarriedOut'
     | 'plugins.github.ui.mutations.oneLabelPerLine'
     | 'plugins.github.ui.mutations.pending'
@@ -19660,6 +19661,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.mutations.mergeMethod.squash",
   "plugins.github.ui.mutations.noRoute",
   "plugins.github.ui.mutations.noRoute.description",
+  "plugins.github.ui.mutations.notAccepted",
   "plugins.github.ui.mutations.notCarriedOut",
   "plugins.github.ui.mutations.oneLabelPerLine",
   "plugins.github.ui.mutations.pending",

@@ -5295,7 +5295,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `computer.capture`
 
-**Capture computer target** — Capture the selected native target as a Session image reference with its exact image and native input geometry.
+**Capture computer target** — Take a screenshot of the selected computer window or display. Return a Session image reference with the exact native input geometry.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -26959,7 +26959,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.turn.cancel`
 
-**Stop current turn** — Request cancellation of the current turn while keeping the session process available.
+**Stop current turn** — Stop the Agent in a Session by canceling its current turn. The Session stays open.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
