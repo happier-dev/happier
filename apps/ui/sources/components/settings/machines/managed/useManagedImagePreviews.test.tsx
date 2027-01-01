@@ -23,9 +23,10 @@ describe('managed image previews', () => {
             const payload = DaemonPluginUiResourceReadRequestSchema.parse(request.payload);
             if (!('callerPluginId' in payload)) throw new Error('Expected a declared preview Resource');
             const common = { ok: true, resource: payload.resource, kind: 'asset', digest: `sha256:${'a'.repeat(64)}` };
-            return DaemonPluginUiResourceReadResponseSchema.parse(payload.resource.localId === 'ubuntu-preview'
+            const reply = DaemonPluginUiResourceReadResponseSchema.parse(payload.resource.localId === 'ubuntu-preview'
                 ? { ...common, contentType: 'image/png', bytesBase64: PNG }
                 : { ...common, contentType: 'text/plain', bytesBase64: 'aGk=' });
+            return { ...reply, futureField: true };
         });
         let seen: ReadonlyMap<string, { uri: string }> = new Map();
         function Probe() {
@@ -77,9 +78,9 @@ describe('managed image previews', () => {
         await hook.unmount();
     });
 
-    it('keeps malformed Resource replies out of image previews through the real strict transport reader', async () => {
+    it('keeps malformed Resource replies out of image previews through the real transport reader', async () => {
         read.mockResolvedValue({ ok: true, resource: { pluginId: 'happier.machine.lume', localId: 'preview' },
-            kind: 'asset', contentType: 'image/png', digest: `sha256:${'a'.repeat(64)}`, bytesBase64: PNG, unexpected: true });
+            kind: 'asset', contentType: 'image/png', digest: 123, bytesBase64: PNG });
         const { renderHook, flushHookEffects } = await import('@/dev/testkit');
         const hook = await renderHook(() => useManagedImagePreviews({ serverId: 'server', controllerMachineId: 'controller',
             pluginId: 'happier.machine.lume', occurrenceId: 'occ-1',
