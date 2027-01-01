@@ -30,6 +30,7 @@ export type CleanupAndShutdownParams = Readonly<{
     connectedServiceQuotasLoopHandle: ConnectedServiceQuotasLoopHandle | null;
     publicProfileRefreshHandle?: Pick<SingleFlightIntervalLoopHandle, 'stop'> | null;
     beforeShutdown?: () => Promise<void>;
+    joinWorkflowStopFacts?: (shutdownBudget: AbortSignal) => Promise<void>;
     apiMachine: ApiMachineClient | null;
     closeDaemonMutationCustody?: () => Promise<void>;
     machineConnectionStateCleanup: (() => void) | null;
@@ -163,6 +164,8 @@ export async function cleanupAndShutdown(params: CleanupAndShutdownParams): Prom
     await params.stopSshTunnelsOnShutdown?.();
     await params.stopControlServer();
     await params.stopKeepAwake();
+    // Stop already dispatched the fact writes. A silent Home must not delay resource cleanup.
+    await params.joinWorkflowStopFacts?.(shutdownBudget.signal);
     // Keep the exact owner publication through cleanup so a stop caller can
     // still verify this process if graceful shutdown outlasts its wait.
     // A self-restart predecessor must preserve its successor's publication.

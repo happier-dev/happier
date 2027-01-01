@@ -142,7 +142,7 @@ import { isWorkflowInlineAccountReadAction, isWorkflowInlineAccountReadWithoutRe
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { readFailedWorkflowSessionStartup, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
-import { decodeWorkflowStepResultObservation, isWorkflowAgentFailureTerminal, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact, workflowPersonStoppedStepOutcome, WORKFLOW_INPUT_NOT_SENT } from './stepExecution';
+import { decodeWorkflowStepResultObservation, isWorkflowAgentFailureTerminal, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact, workflowPersonStoppedStepOutcome, WORKFLOW_INPUT_NOT_SENT, WORKFLOW_STEP_STOPPED_WITH_DAEMON } from './stepExecution';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { isAuthoritativeAutomationRunCancellation } from '@/daemon/automation/automationRunCancellation';
@@ -7004,10 +7004,14 @@ async function executeStepBlock(
   }
   const heldBeforeOriginInput = conversationBinding.kind === 'origin_session' && existing?.lifecycle === 'needs_attention'
     && existing.reason === 'held_by_person' && !existing.execution;
+  const restartBeforeSpawn = existing?.reason === WORKFLOW_STEP_STOPPED_WITH_DAEMON
+    && (!existing.execution
+      || existing.execution.kind === 'action' && existing.execution.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1);
   const rejoining = existing !== undefined
     && existing.lifecycle !== 'pending'
     && existing.lifecycle !== 'waiting_for_capacity'
-    && !heldBeforeOriginInput;
+    && !heldBeforeOriginInput
+    && !restartBeforeSpawn;
   const existingSessionId = conversationBinding.kind === 'existing_session' ? conversationBinding.sessionId
     : conversationBinding.kind === 'origin_session' ? context.originSessionId : undefined;
   const preparation = existingSessionId ? selectBrowserPreparation(context.browserPreparationScope, existingSessionId) : undefined;
@@ -7155,8 +7159,9 @@ async function executeStepBlock(
     attempt: String(admitted.attempt),
     logicalInvocationRecordId: admitted.logicalInvocationRecordId ?? admitted.recordId,
     resultContract: step.result,
-    ...(admitted.execution && !(isOriginInput && !rejoining) ? { execution: admitted.execution } : {}),
+    ...(admitted.execution && !restartBeforeSpawn && !(isOriginInput && !rejoining) ? { execution: admitted.execution } : {}),
     ...(admitted.recovery ? { recovery: admitted.recovery } : {}),
+    ...(restartBeforeSpawn ? { reason: { code: WORKFLOW_STEP_STOPPED_WITH_DAEMON } } : {}),
     ...(admitted.workspace ? { workspace: admitted.workspace } : {}),
     ...(admitted.poolCapacityWait ? { poolCapacityWait: admitted.poolCapacityWait } : {}),
     ...(admitted.previousAttemptRecordId ? { previousAttemptRecordId: admitted.previousAttemptRecordId } : {}),
@@ -7164,7 +7169,7 @@ async function executeStepBlock(
   };
   const executionInput: MaterializedWorkflowStepInput = { ...input,
     ...(replyParent ? { discussionReplyTo: replyParent } : {}) };
-  let durableExecution = admitted.execution;
+  let durableExecution = restartBeforeSpawn ? undefined : admitted.execution;
   let waitingAfterStartupRefusal = false;
   const onPoolCapacityWait: NonNullable<Parameters<WorkflowStepExecutor>[0]['onPoolCapacityWait']> = async (poolCapacityWait, observe) => {
     // The receiver refused before creating a Session. Stop can settle the leaf

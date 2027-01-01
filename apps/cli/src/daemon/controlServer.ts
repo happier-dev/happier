@@ -5351,10 +5351,14 @@ export function createDaemonControlApp({
       stopSessions,
     });
 
+    const stopChildren = stopSessions ? getChildren() : [];
+    admissionDrain.prepareWorkflowStop(new Set(stopChildren.map(child => child.happySessionId?.trim()).filter(
+      (id): id is string => Boolean(id),
+    )), stopSessions);
     if (stopSessions) {
       let cleanupComplete = true;
       const seen = new Set<TrackedSession['trackingKey']>();
-      let pending = getChildren();
+      let pending = stopChildren;
       while (pending.length > 0) {
         const bySession = new Map<string, TrackedSession[]>();
         for (const child of pending) {

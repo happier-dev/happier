@@ -460,8 +460,8 @@ describe('workflowProblemPresentation', () => {
         });
     });
 
-    it('says that a step was cut off when its computer or Session was lost', () => {
-        expect(resolveWorkflowRunProblemPresentation({ state: 'interrupted', errorCode: 'session_host_lost' })).toMatchObject({
+    it.each(['session_host_lost', 'workflow_step_stopped_with_daemon'])('says that a step was cut off when its computer or Session was lost (%s)', errorCode => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'interrupted', errorCode })).toMatchObject({
             message: 'session.transcriptTurnEnd.cutOff', repair: 'none', accessibilitySemantics: 'alert',
         });
     });

@@ -13,6 +13,8 @@ import { startPublicProfileRefresh } from '../account/publicProfileRefresh';
 import { createNativePublicProfileRefreshFixture } from '../account/publicProfileRefresh.testkit';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '../serverWork';
 import { refreshQualifiedConnectedAccount } from '../connectedServices/refresh/refreshQualifiedConnectedAccount';
+import { createDaemonAdmissionDrain } from './admissionDrain';
+import { getDaemonShutdownWatchdogTimeoutMs } from '../shutdownPolicy';
 import { cleanupAndShutdown as cleanupNativeAccount } from './cleanupAndShutdown';
 import { disposeLanguageServerHost } from '@/lsp/languageServerHost';
 
@@ -95,6 +97,88 @@ describe('cleanupAndShutdown', () => {
         await cleanup;
         expect(stopDirectPeerServer).toHaveBeenCalledOnce();
         exitSpy.mockRestore();
+    });
+
+    it.each(['Home stays silent', 'Home answers during cleanup'] as const)(
+        'finishes other shutdown work before waiting for a Workflow Stop fact when %s', async mode => {
+        await disposeLanguageServerHost();
+        vi.useFakeTimers();
+        const calls: string[] = [];
+        const admittedWork = createDeferred<void>();
+        const joinStarted = createDeferred<void>();
+        const homeReply = createDeferred<void>();
+        const seal = createDeferred<never>();
+        const renewalStarted = createDeferred<void>();
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const account = { service, accountId: 'work' };
+        const renewal = refreshQualifiedConnectedAccount({
+            account, token: 'token', ownerId: 'machine', leaseMs: 60_000, operationId: 'renewal-with-stop',
+            resolveV4Support: () => 'advertised',
+            expectedCredential: { ref: account, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+                credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, content: { t: 'plain', v: {} }, metadata: { scopes: [] } },
+            establishedRuntimeOwner: {
+                admitCredentialSeal: () => { renewalStarted.resolve(); return seal.promise; },
+                invokeWithReceipt: () => seal.promise,
+            },
+        }).catch(() => { calls.push('renewal settled'); });
+        const drain = createDaemonAdmissionDrain();
+        drain.registerWorkflowStop(async () => { await homeReply.promise; calls.push('fact stored'); });
+        drain.beginTemporaryDrain(true);
+        drain.prepareWorkflowStop(new Set(['session']), true);
+        drain.beginShutdown();
+        const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+        await renewalStarted.promise;
+        const cleanup = cleanupNativeAccount({
+            source: 'happier-cli', processEnv: {}, resolvePositiveIntEnv: (_raw, fallback) => fallback,
+            restartOnStaleVersionAndHeartbeat: null, connectedServiceRefreshLoopHandle: null,
+            connectedServiceQuotasLoopHandle: null, apiMachine: null, machineConnectionStateCleanup: null,
+            automationWorker: null, roleActivations: null, trackedSessionCount: 0,
+            beforeShutdown: async () => { calls.push('admitted work'); admittedWork.resolve(); },
+            stopDirectPeerServer: async () => { calls.push('direct peer'); },
+            stopTailscaleTransferServeLifecycle: async () => { calls.push('transfer'); },
+            closeDaemonMutationCustody: async () => { calls.push('mutation custody'); },
+            stopSshTunnelsOnShutdown: async () => { calls.push('SSH tunnels'); },
+            stopControlServer: async () => {
+                calls.push('control server');
+                if (mode === 'Home answers during cleanup') homeReply.resolve();
+            },
+            stopKeepAwake: async () => { calls.push('keep awake'); },
+            joinWorkflowStopFacts: signal => {
+                calls.push('join fact');
+                joinStarted.resolve();
+                return drain.joinWorkflowStopFacts(signal);
+            },
+            daemonLockHandle: null, releaseDaemonLock: async () => {},
+        });
+        try {
+            expect(await Promise.race([admittedWork.promise.then(() => 'cleanup'), joinStarted.promise.then(() => 'join')]))
+                .toBe('cleanup');
+            expect(calls).toEqual(['admitted work']);
+            seal.reject(new Error('renewal ended'));
+            await renewal;
+            await joinStarted.promise;
+            expect(calls.filter(call => call !== 'fact stored')).toEqual([
+                'admitted work', 'renewal settled', 'direct peer', 'transfer', 'mutation custody', 'SSH tunnels',
+                'control server', 'keep awake', 'join fact',
+            ]);
+            if (mode === 'Home stays silent') {
+                const watchdog = getDaemonShutdownWatchdogTimeoutMs();
+                await vi.advanceTimersByTimeAsync(watchdog - 1);
+                expect(exit).not.toHaveBeenCalled();
+                expect(calls).not.toContain('fact stored');
+                await vi.advanceTimersByTimeAsync(1);
+            }
+            await cleanup;
+            expect(exit).toHaveBeenCalledExactlyOnceWith(0);
+            expect(calls.includes('fact stored')).toBe(mode === 'Home answers during cleanup');
+        } finally {
+            seal.reject(new Error('renewal ended'));
+            homeReply.resolve();
+            await renewal;
+            await cleanup;
+            vi.useRealTimers();
+            exit.mockRestore();
+        }
     });
 
     it('retires a pending native language-server query before draining admitted work', async () => {

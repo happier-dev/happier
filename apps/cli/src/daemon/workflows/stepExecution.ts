@@ -47,6 +47,7 @@ import type { MentionRefV1, PortableComposerAttachmentV1, ExecutionRunResultCont
 
 /** The computer stopped before it sent this step's input: Home knows nothing of its id. */
 export const WORKFLOW_INPUT_NOT_SENT = 'workflow_input_not_sent';
+export const WORKFLOW_STEP_STOPPED_WITH_DAEMON = 'workflow_step_stopped_with_daemon';
 
 export function workflowPersonStoppedStepOutcome(step: WorkflowStep | undefined, workflowStopping: boolean) {
   if (workflowStopping) return { kind: 'cancelled', code: 'session_input_cancelled' } as const;
@@ -636,6 +637,8 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   originalInputLocalId?: string;
   /** Read current state for recovery without expiring the reply obligation. */
   snapshotAtMs?: number;
+  /** Opt a snapshot into the same Home publisher-loss observation as a live wait. */
+  observePublisherLoss?: true;
   deadlineMs?: number;
   timeoutAfterInputMs?: number;
   workingDeadline?: import('./workflowDeadline').WorkflowObservationClock;
@@ -683,7 +686,8 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     idOrPrefix: params.sessionId,
     localId: params.localId,
     observeReply: params.observeReply !== false,
-    observePublisherLoss: params.observeReply !== false,
+    observePublisherLoss: params.observeReply !== false
+      && (params.snapshotAtMs === undefined || params.observePublisherLoss === true),
     includeFirstAssistantText: true,
     includeStartupFailureMessage: true,
     ...(params.observeThroughHomeReplyWait ? { observeThroughHomeReplyWait: true,

@@ -254,6 +254,20 @@ describe('managed workflow Run presentation', () => {
         expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(t('askSomebody.needsPerson.action'));
     });
 
+    it('says that a step was cut off when its computer stopped working, on the step and on its waiting Run', () => {
+        const code = 'workflow_step_stopped_with_daemon';
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'needs_attention' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'step', attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'draft', scope: [] }, reason: { code } });
+        const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+        const sentence = t('session.transcriptTurnEnd.cutOff');
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, headline: sentence });
+        expect(describeWorkflowStepStop(progress.reason!, null)).toBe(sentence);
+        expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(sentence);
+    });
+
     it('says that a person stopped the step, on the step and on its waiting Run', () => {
         const code = WORKFLOW_STEP_STOPPED_BY_PERSON;
         const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code });

@@ -1,3 +1,4 @@
+import { WORKFLOW_STEP_STOPPED_WITH_DAEMON } from './stepExecution';
 import type { WorkflowRunReviewEntry } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
@@ -53,8 +54,13 @@ function hasActiveWorkflowRunCustody(run: WorkflowRunSummaryV1): boolean {
 }
 
 type Storage = Readonly<{
-  execute: (operation: WorkflowRunStorageOperation, options?: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>;
+  execute: (operation: WorkflowRunStorageOperation, options?: Readonly<{
+    signal?: AbortSignal;
+    onTransportIssued?: () => void;
+  }>) => Promise<unknown>;
 }>;
+type OwnsPreparedWorkflowStop = (recordId: string, parentAttempt: number | undefined) => boolean;
+const workflowStopWriteSuppressed = Symbol('workflowStopWriteSuppressed');
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -191,6 +197,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
   onInvocationSettled?: RecoveredInvocationPublisher;
   prepareStepReport?: PrepareWorkflowStepReport;
   retryFailedPublications?: boolean;
+  ownsPreparedWorkflowStop?: OwnsPreparedWorkflowStop;
 } & WorkflowSessionReviewRecoveryContext & (
   | Readonly<{ parentAttempt: number; expectedRevision?: never }>
   | Readonly<{ expectedRevision: number; parentAttempt?: number }>
@@ -502,8 +509,16 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     lifecycle: WorkflowInvocationLifecycleV1,
     contentEnvelope: string,
     resolution?: 'observed_terminal_execution',
+    supersedesDaemonStop = false,
   ): Promise<WorkflowRunInvocationIndexV1 | null> => {
+    const checkStop = () => {
+      if (!supersedesDaemonStop && params.ownsPreparedWorkflowStop?.(index.id, params.parentAttempt)) {
+        throw workflowStopWriteSuppressed;
+      }
+    };
+
     try {
+      checkStop();
       const result = await params.storage.execute({
         operation: 'invocations.fact',
         runId: params.run.id,
@@ -518,7 +533,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         lifecycle,
         contentEnvelope,
         ...(resolution ? { resolution } : {}),
-      }, params.signal ? { signal: params.signal } : {});
+      }, { ...(params.signal ? { signal: params.signal } : {}), onTransportIssued: checkStop });
       const parsed = WorkflowInvocationFactResultV1Reader.safeParse(result);
       invocationCache.delete(index.id);
       if (index.parentRecordId === null && isTerminalWorkflowInvocationLifecycleV1(lifecycle)) {
@@ -538,7 +553,8 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         return updated;
       }
       return { ...index, lifecycle, contentRevision: (BigInt(index.contentRevision) + 1n).toString() };
-    } catch {
+    } catch (error) {
+      if (error === workflowStopWriteSuppressed) return null;
       const rejoinBody = record(await params.storage.execute({
         operation: 'invocations.get', runId: params.run.id, invocationId: index.id,
       }, params.signal ? { signal: params.signal } : {}));
@@ -567,6 +583,11 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       && (currentLifecycle === 'completed' || currentLifecycle === 'failed'
         || currentLifecycle === 'cancelled' || currentLifecycle === 'skipped')) return null;
     if (currentLifecycle === 'waiting_for_review' || currentLifecycle === 'superseded') return null;
+    const daemonStopped = progress.reason?.code === WORKFLOW_STEP_STOPPED_WITH_DAEMON;
+    const personStopped = observed.kind === 'cancelled' && observed.code === WORKFLOW_STEP_STOPPED_BY_PERSON;
+    const supersedesDaemonStop = currentLifecycle === 'cancel_requested'
+      || observed.kind === 'completed' || personStopped;
+    if (!supersedesDaemonStop && (daemonStopped || params.ownsPreparedWorkflowStop?.(exactIndex.id, params.parentAttempt))) return null;
     // This retires custody only. It cannot resolve an interrupted Run's input
     // outcome or make a new attempt eligible from unknown historical effects,
     // except where nothing of the input can still work and nobody can stop it.
@@ -585,7 +606,6 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const reviewer = (observed.execution ?? progress.execution)?.kind === 'session'
       && isWorkflowJsonObject(authored) && Array.isArray(authored.input)
       && readWorkflowSessionReviewStep({ values: authored.input });
-    const personStopped = observed.kind === 'cancelled' && observed.code === WORKFLOW_STEP_STOPPED_BY_PERSON;
     if (personStopped && currentLifecycle === 'needs_attention' && progress.reason?.code === WORKFLOW_STEP_STOPPED_BY_PERSON) {
       return { id: exactIndex.id, expectedLifecycle: currentLifecycle, lifecycle: currentLifecycle,
         expectedContentRevision: exactIndex.contentRevision };
@@ -689,8 +709,9 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const lifecycle: WorkflowInvocationLifecycleV1 = workingDeadline ? currentLifecycle : quotaWait || observationDeadline ? 'running'
       : setupConsent ? 'needs_attention' : reviewRequired ? 'waiting_for_review'
       : offerRecovery || observation.kind === 'unresolved' ? 'needs_attention' : observation.kind;
+    const { reason: _stopReason, ...progressWithoutStop } = progress;
     const nextProgress: WorkflowProgressEnvelopeV1 = {
-      ...applyWorkflowInvocationFactV1(progress, {
+      ...applyWorkflowInvocationFactV1(daemonStopped ? progressWithoutStop : progress, {
         ...quotaWait,
         ...(observed.execution ? { execution: observed.execution } : {}),
         ...(observed.replyOutcome ? { replyOutcome: observed.replyOutcome } : {}),
@@ -740,7 +761,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       progress: storedProgress,
     }));
     const updatedIndex = await commitFact(exactIndex, lifecycle, contentEnvelope,
-      resolvingUncertain ? 'observed_terminal_execution' : undefined).catch((error: unknown) => {
+      resolvingUncertain ? 'observed_terminal_execution' : undefined, supersedesDaemonStop).catch((error: unknown) => {
       params.signal?.throwIfAborted();
       if (params.expectedRevision === undefined) throw error;
       throw Object.assign(new Error('workflow_outcome_unresolved'), { code: 'workflow_outcome_unresolved' });
@@ -879,6 +900,7 @@ async function recoverInvocationCustody(params: Readonly<{
       recordWorkingDeadline: (deadline: NonNullable<WorkflowProgressEnvelopeV1['observationDeadline']>) => Promise<ReconciledInvocationTransition | null>;
     }>, kind?: 'report') => void;
   completedObservation?: CompletedRecoveryObservation;
+  ownsPreparedWorkflowStop?: OwnsPreparedWorkflowStop;
   cleanupTerminalRun?: TerminalRunCleanup;
 }> & WorkflowSessionReviewRecoveryContext): Promise<ReconciledInvocationCustody | WorkflowReviewSettlementFailure | null> {
   const reconciled: ReconciledInvocationTransition[] = [];
@@ -1318,6 +1340,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   prepareStepReport?: PrepareWorkflowStepReport;
   cleanupTerminalRun?: TerminalRunCleanup;
   stopExecutingTerminalRun?: (runId: string, parentAttempt: number) => boolean;
+  ownsPreparedWorkflowStop?: OwnsPreparedWorkflowStop;
 }> & WorkflowSessionReviewRecoveryContext): (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void> {
   let inFlight: Promise<ReadonlyMap<string, WorkflowReviewSettlementFailure>> | null = null;
   const requestedRecovery = new Map<string | undefined, Readonly<{ trigger: WorkflowRecoveryTrigger; signal?: AbortSignal }>>();
@@ -1359,6 +1382,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
     const reconciledCustody = await recoverInvocationCustody({
       accountId: params.accountId, machineId: params.machineId, run, parentAttempt: candidate.parentAttempt, trigger, encryption, storage: params.storage,
       reconcileInvocation: params.reconcileInvocation, ...(signal ? { signal } : {}),
+      ...(params.ownsPreparedWorkflowStop ? { ownsPreparedWorkflowStop: params.ownsPreparedWorkflowStop } : {}),
       ...(params.paidWorkActionExecutor ? { paidWorkActionExecutor: params.paidWorkActionExecutor } : {}),
       resolveReviewServices: params.resolveReviewServices, requesterWorkAttributionV1: params.requesterWorkAttributionV1,
       ...(params.sessionReview ? { sessionReview: params.sessionReview } : {}),

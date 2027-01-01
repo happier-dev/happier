@@ -1085,7 +1085,7 @@ export function describeKnownWorkflowRunFailure(
     if (code === 'session_reply_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.sessionReplyTimedOut',
     });
-    if (code === SESSION_HOST_LOST_TURN_ISSUE_CODE) return present(null, {
+    if (code === SESSION_HOST_LOST_TURN_ISSUE_CODE || code === 'workflow_step_stopped_with_daemon') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'session.transcriptTurnEnd.cutOff',
     });
     if (code === 'socket_connect_timeout') return present(null, {

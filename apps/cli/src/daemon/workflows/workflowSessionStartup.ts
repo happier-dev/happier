@@ -127,9 +127,15 @@ type CachedRoleResolverEntry = Readonly<{
   resolveAgentStartContext: NonNullable<ReturnType<typeof createCliActionDeps>['resolveAgentStartContext']>;
 }>;
 
+type WorkflowSessionStartupDispatch = Readonly<{
+  beforeDispatch(): void;
+  isBeforeDispatch(): boolean;
+}>;
+
 type WorkflowRunSessionStartupScopeState = {
   disposed: boolean;
   readonly signal?: AbortSignal;
+  registerStart?: (creationKey: string) => WorkflowSessionStartupDispatch;
   readonly features: CachedFeaturesEntry[];
   readonly harnesses: CachedHarnessEntry[];
   readonly teamSummaries: CachedTeamSummaryEntry[];
@@ -147,10 +153,12 @@ const startupScopeStates = new WeakMap<WorkflowRunSessionStartupScope, WorkflowR
 
 export function createWorkflowRunSessionStartupScope(params: Readonly<{
   signal?: AbortSignal;
+  registerStart?: (creationKey: string) => WorkflowSessionStartupDispatch;
 }> = {}): WorkflowRunSessionStartupScope {
   const state: WorkflowRunSessionStartupScopeState = {
     disposed: params.signal?.aborted === true,
     ...(params.signal ? { signal: params.signal } : {}),
+    registerStart: params.registerStart,
     features: [],
     harnesses: [],
     teamSummaries: [],
@@ -747,6 +755,9 @@ export async function runObservedWorkflowSessionStartup(
   host: WorkflowSessionStartupHost,
 ): ReturnType<WorkflowSessionStartup> {
   const signal = input.request.signal;
+  const dispatch = !input.retainedOperation && input.runStartupScope
+    ? startupScopeStates.get(input.runStartupScope)?.registerStart?.(input.creationKey)
+    : undefined;
   const [
     { classifyWorkflowAbort, WorkflowRuntimeInterruption },
     {
@@ -800,7 +811,9 @@ export async function runObservedWorkflowSessionStartup(
     throw readWorkflowSessionStartupError(operation);
   };
   const abort = () => {
-    if (address && classifyWorkflowAbort(signal) !== 'interrupted') void cancelStartup().catch(() => undefined);
+    if (address && (classifyWorkflowAbort(signal) !== 'interrupted' || dispatch?.isBeforeDispatch())) {
+      void cancelStartup().catch(() => undefined);
+    }
     observation.abort();
   };
   signal?.addEventListener('abort', abort, { once: true });
@@ -1007,6 +1020,7 @@ export async function runObservedWorkflowSessionStartup(
             const workflowRequesterCustody = requester && actionInput.initialTriggers?.length
               ? (await import('./requesterCustody')).createWorkflowSessionRequesterCustody(configuration.happyHomeDir, requester)
               : undefined;
+            const spawnedSession = host.transport(operation);
             const binding: WorkflowSessionStartupInvocationBinding = {
               operationId,
               operationSignal: operation.signal,
@@ -1031,7 +1045,13 @@ export async function runObservedWorkflowSessionStartup(
                 },
               },
               readMachineMetadataSnapshot: host.readMachineMetadataSnapshot,
-              spawnedSession: host.transport(operation),
+              spawnedSession: dispatch ? {
+                ...spawnedSession,
+                spawn: (request, options) => {
+                  dispatch.beforeDispatch();
+                  return spawnedSession.spawn(request, options);
+                },
+              } : spawnedSession,
               ...(observedFeaturesSnapshot?.status === 'ready' ? { featuresSnapshot: observedFeaturesSnapshot } : {}),
             };
             const scopedSettingsSnapshot = readLocalSettings

@@ -796,7 +796,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         onReviewEntered: createWorkflowRunReviewEntryNotificationHandler(notices),
         resolveAccountEncryption: resolveRunEncryption,
         isAcceptedAuthorizationCurrent,
-        ...(admissionDrain ? { waitForNewWorkAdmission: (signal?: AbortSignal) =>
+        ...(admissionDrain ? { admissionDrain, waitForNewWorkAdmission: (signal?: AbortSignal) =>
           waitForDaemonAdmission(admissionDrain, signal) } : {}),
         resolveControllerContext: async ({ runId, accepted, automation, signal }) => {
           const context = await resolveWorkflowActionContext({
@@ -1132,6 +1132,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         accountId: params.accountId,
         machineId: input.machineId,
         stopExecutingTerminalRun: input.stopExecutingTerminalRun,
+        ...(admissionDrain ? { ownsPreparedWorkflowStop: admissionDrain.ownsPreparedWorkflowStop } : {}),
         serverIdentityId: input.serverIdentityId,
         storage,
         paidWorkActionExecutor: actionExecutor,

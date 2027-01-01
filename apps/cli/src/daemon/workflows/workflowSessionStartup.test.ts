@@ -47,7 +47,9 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { WorkflowRuntimeInterruption } from './coordinator';
 import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
-import { createProductionFreshWorkflowSessionConversation } from './sessionStepExecutor';
+import { createProductionFreshWorkflowSessionConversation, createProductionWorkflowSessionStepExecutor } from './sessionStepExecutor';
+import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { WORKFLOW_STEP_STOPPED_WITH_DAEMON } from './stepExecution';
 import { createAdmittedFreshWorkflowSessionConversation, runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
@@ -401,7 +403,9 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
     const credentials = { token: makeToken(accountId), encryption: null };
     const machineId = 'machine-1';
     const serverId = 'server-1';
-    const creationKeys = ['workflow:builders:one', 'workflow:builders:two', 'workflow:builders:three'];
+    const runId = 'builders-run';
+    const invocationIds = ['one', 'two', 'three'];
+    const creationKeys = invocationIds.map(id => readWorkflowStepSessionCreationKey(runId, id));
     const births: unknown[] = [];
     installFreshStartupSuccessBoundaries(credentials, async request => {
       births.push(request.sessionCreationTag);
@@ -464,10 +468,12 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
     const operations = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => accountId,
       supportsCoreCancellation: () => true });
     const { deriveWorkflowSessionCreationTag } = await import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1');
-    const creationTags = creationKeys.map(key => deriveWorkflowSessionCreationTag(serverId, 'builders-run', key));
+    const creationTags = creationKeys.map(key => deriveWorkflowSessionCreationTag(serverId, runId, key));
+    const retainedStarts = new Map<string, ActionOperationSnapshotV1>();
     const hostShutdown = scenario === 'service shutdown' ? { shutdownSignal: drain.shutdownSignal } : {};
     const results = await Promise.allSettled(creationKeys.map((creationKey, index) => runAdmittedObservedWorkflowSessionStartup({
       creationKey, homeReadConnection,
+      onObservation: async operation => { retainedStarts.set(creationKey, operation); },
       request: {
         credentials, serverId, machineId, directory: process.cwd(), spawnNonce: creationKey,
         signal: stop.signal,
@@ -516,6 +522,85 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
         if (scenario === 'plain 500' || scenario === 'named 503') {
           expect(result.reason).toMatchObject({ code: 'project_requester_home_unavailable' });
         }
+      }
+      if (scenario === 'service shutdown') {
+        const creationKey = creationKeys[0];
+        const retained = retainedStarts.get(creationKey);
+        expect(retained?.state).toBe('running');
+        const capacity = { kind: 'waiting_for_capacity' as const, poolId: '12345678-4321-4123-a987-123456789abc',
+          blockers: [{ machineId, reason: 'machine_busy' as const }] };
+        let waitedForRoom = false;
+        const restarted = createAdmittedFreshWorkflowSessionConversation({ credentials, serverId, machineId,
+          machineAdmissionTransport: vi.fn(), workDepth: 0, originRunId: runId,
+          waitForPoolCapacity: async wait => {
+            expect(wait).toEqual(capacity);
+            expect(births).toEqual([]);
+            waitedForRoom = true;
+          } }, { installationId, privateKey: encodeBase64(installationKeys.secretKey, 'base64url') });
+        const post = vi.mocked(axios.post).getMockImplementation()!;
+        let lookupFailed = true;
+        vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+          if (new URL(String(url)).pathname === '/v2/sessions/lookup-by-tags') {
+            expect(body).toMatchObject({ tags: [creationTags[0]] });
+            if (lookupFailed) throw Object.assign(new Error('Home stopped'), { code: 'ECONNRESET' });
+            return { status: 200, data: { sessions: [] } };
+          }
+          return post(url, body, config);
+        });
+        const restart = {
+          creationKey, retainedStartupOperationSnapshot: retained,
+          retainedStartupOperation: { key: 'startup', operationId: retained!.operationId, serverId, machineId },
+          selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+          workspace: { machineId, directory: process.cwd(), checkoutRootPath: process.cwd() },
+          signal: new AbortController().signal,
+        } as const;
+        await expect(restarted({ ...restart, restartBeforeSpawn: true }))
+          .rejects.toMatchObject({ code: 'workflow_startup_discovery_unavailable' });
+        expect(births).toEqual([]);
+        lookupFailed = false;
+        await expect(restarted(restart)).rejects.toMatchObject({ code: 'workflow_startup_owner_absent' });
+        expect(births).toEqual([]);
+        const inputs: { sessionId: string; text: string }[] = [];
+        const execute = createProductionWorkflowSessionStepExecutor({
+          credentials, machineId, machineAdmissionTransport: vi.fn(), createFreshConversation: restarted,
+          resolveSharedRunConversation: async () => null,
+          resolveProducerConversation: async () => null,
+          resolveExistingSessionConversation: async () => null,
+          sessionInput: {
+            enqueue: async ({ sessionId, text }) => {
+              inputs.push({ sessionId, text });
+              return { status: 'accepted', localId: 'first-builder-input' };
+            },
+            observe: async ({ sessionId, localId }) => ({
+              ok: true, sessionId, localId, result: { kind: 'final_text', text: 'built' },
+            }),
+          },
+        });
+        const input = { text: 'Build the project', references: [], attachments: [] };
+        await expect(execute({
+          runId, step: { kind: 'step', id: 'build', document: input, input: [], result: { kind: 'text' } },
+          invocation: {
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'build', scope: [] },
+            attempt: '0', logicalInvocationRecordId: invocationIds[0], reason: { code: WORKFLOW_STEP_STOPPED_WITH_DAEMON },
+            execution: { kind: 'action', actionId: 'session.spawn_new', actionRequestId: creationKey,
+              localInputId: creationKey, input: { creationKey },
+              awaitedOperations: [restart.retainedStartupOperation] },
+            workspace: { descriptor: restart.workspace, sessionCreationKey: creationKey,
+              poolWorkerStart: { startOrigin: 'automatic', poolId: capacity.poolId, minimumFreeMemoryPercent: 40 } },
+            poolCapacityWait: capacity,
+          },
+          input: { ...input, values: [] }, execution: restart.selection, executionTarget: { kind: 'session' },
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'yolo' },
+          workspace: restart.workspace, signal: restart.signal,
+          beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
+          onPoolCapacityWait: async (wait, observe) => {
+            expect(wait).toEqual(capacity);
+            await observe?.();
+          },
+        })).resolves.toEqual({ kind: 'completed', result: 'built' });
+        expect(waitedForRoom).toBe(true);
+        expect(births).toEqual([creationTags[0]]);
+        expect(inputs).toEqual([{ sessionId: 'builder-session-1', text: expect.stringContaining(input.text) }]);
       }
       if (scenario === 'stop') {
         expect(state.phase).toBe('offline');

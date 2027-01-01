@@ -90,6 +90,7 @@ import {
   enqueueWorkflowSessionInput,
   followWorkflowSessionInputContinuation,
   observeWorkflowSessionInputResult,
+  WORKFLOW_STEP_STOPPED_WITH_DAEMON,
   readWorkflowStepUsageLimitRecoveryPreference,
   type ReadWorkflowSessionInputContinuation,
   type WorkflowSessionInputObservation,
@@ -215,6 +216,7 @@ export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
   initialTriggers?: Parameters<WorkflowStepExecutor>[0]['initialTriggers'];
   observationOnly?: boolean;
   retainedStartupOperation?: ActionCompletionOperation;
+  restartBeforeSpawn?: true;
   retainedStartupOperationSnapshot?: unknown;
   startupAuthorization?: Parameters<WorkflowStepExecutor>[0]['authorization'];
   origin?: WorkflowAcceptedOriginV1;
@@ -310,7 +312,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
 }>): CreateFreshWorkflowSessionConversation {
   const isCurrentHome = (serverId: string) => serverId === deps.serverId || serverId === deps.serverIdentityId
     || isServerProfileHomeIdentity(deps.serverId, serverId);
-  return async ({ selection: authoredSelection, directory: authoredDirectory, launch, workspace, sessionStartBaseProvenance, poolWorkerStart, pendingPoolCapacityWait: retainedPoolCapacityWait, onPoolCapacityWait, creationKey, invocationRecordId, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startedBy, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
+  return async ({ selection: authoredSelection, directory: authoredDirectory, launch, workspace, sessionStartBaseProvenance, poolWorkerStart, pendingPoolCapacityWait: retainedPoolCapacityWait, onPoolCapacityWait, creationKey, invocationRecordId, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, restartBeforeSpawn, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startedBy, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     const remoteStart = workspace.machineId !== deps.machineId;
     if (remoteStart && (!deps.remoteSessionStartup || !invocationRecordId)) {
@@ -539,7 +541,15 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       throw new WorkflowSessionCompositionError('workflow_startup_discovery_unavailable');
     });
     let localResumeOnly = observationOnly;
-    if (retainedStartupOperation) {
+    if (restartBeforeSpawn) {
+      const sessionId = await discoverLocalStartup();
+      if (sessionId) {
+        await confirmDiscussionBinding(sessionId);
+        return { sessionId, machineId: deps.machineId, directory: workspace.directory, origin, workDepth: deps.workDepth + 1 };
+      }
+      if (pendingPoolCapacityWait && waitForPoolCapacity) await waitForPoolCapacity(pendingPoolCapacityWait);
+      localResumeOnly = false;
+    } else if (retainedStartupOperation) {
       const sessionStartup = deps.sessionStartup;
       if (!sessionStartup) throw new WorkflowSessionCompositionError('workflow_session_startup_observation_unavailable');
       const sessionId = await retryWorkflowSessionStartupForCapacity(async retry => {
@@ -2117,6 +2127,8 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         invocationRecordId: params.invocationRecordId ?? params.invocation.logicalInvocationRecordId,
         creationKey: readWorkflowStepSessionCreationKey(params.runId, params.invocationRecordId ?? params.invocation.logicalInvocationRecordId),
         startupAuthorization: params.authorization,
+        ...(params.invocation.reason?.code === WORKFLOW_STEP_STOPPED_WITH_DAEMON
+          && params.invocation.execution?.kind !== 'session' ? { restartBeforeSpawn: true } : {}),
         ...(params.source ? { source: params.source } : {}),
         ...(params.sourceKey ? { sourceKey: params.sourceKey } : {}),
         ...(params.frozenChildrenSavedBy ? { frozenChildrenSavedBy: params.frozenChildrenSavedBy } : {}),

@@ -1605,7 +1605,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
 
     params.onResolvedSessionTarget?.(sessionTarget);
     const usesHomeReplyWait = params.observeThroughHomeReplyWait || params.throughSignedStart;
-    const observePublisherLoss = params.observePublisherLoss === true && observation?.kind !== 'snapshot';
+    const observePublisherLoss = params.observePublisherLoss === true;
     let heldReply: OriginalReplyRead | undefined;
     const readReply = () => heldReply ? Promise.resolve(heldReply) : readOriginalReply({ credentials: params.credentials,
       sessionId: sessionTarget.sessionId, localId, signal, resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,

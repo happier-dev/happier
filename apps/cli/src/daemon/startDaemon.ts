@@ -6008,6 +6008,7 @@ export async function startDaemon(
     const shutdownRequest = await resolvesWhenShutdownRequested;
     const cleanupAndShutdown = createDaemonCleanupAndShutdown({
       stopKeepAwake: async () => { await daemonGuard?.stop(); daemonGuard = null; await daemonKeepAwake?.stop(); daemonKeepAwake = null; },
+      joinWorkflowStopFacts: admissionDrain.joinWorkflowStopFacts,
       markShutdownInitiated: () => {
         admissionDrain.beginShutdown();
       },

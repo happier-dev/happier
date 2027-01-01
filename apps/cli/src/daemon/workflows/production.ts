@@ -1,8 +1,11 @@
 import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { WorkflowBrowserSecretFillInputV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
+import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
+import { WORKFLOW_STEP_STOPPED_BY_PERSON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
@@ -270,6 +273,9 @@ import {
   type WorkflowSessionConversation,
 } from './sessionStepExecutor';
 import { isSessionNamedByHeldWorkflowStart, readAcceptedWorkflowStep } from './heldWorkflowStepSession';
+import {
+  classifyWorkflowSessionInputResult, observeWorkflowSessionInputResult, WORKFLOW_STEP_STOPPED_WITH_DAEMON,
+} from './stepExecution';
 import { createWorkflowRunSessionStartupScope } from './workflowSessionStartup';
 import {
   createWorkflowDetachedExecutionRunStepExecutor,
@@ -1239,6 +1245,95 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     });
   };
 
+  async resumeDaemonStoppedSessions(
+    credentials: Parameters<typeof observeWorkflowSessionInputResult>[0]['credentials'],
+    signal?: AbortSignal,
+    drain?: DaemonAdmissionDrain,
+  ): Promise<WorkflowCoordinatorResult | undefined> {
+    const rows = (await this.listByLifecycle({ runId: this.params.runId,
+      lifecycles: ['admitting', 'running', 'waiting_for_approval', 'needs_attention'] }))
+      .filter(row => row.blockKind === 'step' && row.reason === WORKFLOW_STEP_STOPPED_WITH_DAEMON
+        && row.execution?.kind === 'session' && !drain?.wasPreparedWorkflowStop(row.recordId));
+    if (rows.length === 0 || await this.readControl() !== 'running') return;
+    let interrupted = false;
+    for (const row of rows) {
+      if (row.execution?.kind !== 'session') continue;
+      const observed = await observeWorkflowSessionInputResult({
+        credentials, sessionId: row.execution.sessionId,
+        localId: row.execution.localInputId, snapshotAtMs: Date.now(), observePublisherLoss: true,
+        ...(signal ? { signal } : {}),
+      });
+      if (!observed.ok) throw new WorkflowRuntimeInterruption();
+      const outcome = classifyWorkflowSessionInputResult(observed.result, observed.replyOutcome);
+      const hostLost = outcome.kind === 'failed' && outcome.code === SESSION_HOST_LOST_TURN_ISSUE_CODE;
+      const hostCancelled = outcome.kind === 'cancelled' && outcome.code !== WORKFLOW_STEP_STOPPED_BY_PERSON;
+      if (!hostLost && !hostCancelled) continue;
+      await this.commitFact({ key: row.key, lifecycle: 'needs_attention', reason: WORKFLOW_STEP_STOPPED_WITH_DAEMON });
+      interrupted = true;
+    }
+    return interrupted ? { state: 'interrupted', reason: WORKFLOW_STEP_STOPPED_WITH_DAEMON } : undefined;
+  }
+
+  writeDaemonStopFacts(
+    sessionIds: ReadonlySet<string>,
+    starts: ReadonlyMap<string, { dispatched: boolean }>,
+    storage: Pick<StorageClient, 'execute'>,
+    signal: AbortSignal,
+    onSelected: (recordId: string, parentAttempt: number) => void,
+  ): Promise<void> | undefined {
+    const open = (lifecycle: WorkflowRunInvocationIndexV1['lifecycle']) =>
+      lifecycle === 'admitting' || lifecycle === 'running' || lifecycle === 'waiting_for_approval';
+    const stopped = [...this.persisted].filter(([, { index, progress }]) => {
+      if (progress.blockKind !== 'step') return false;
+      const execution = progress.execution;
+      if (execution?.kind === 'session') return open(index.lifecycle) && sessionIds.has(execution.sessionId);
+      const start = starts.get(readWorkflowStepSessionCreationKey(this.params.runId, index.id));
+      return start !== undefined && !start.dispatched
+        && (open(index.lifecycle) || index.lifecycle === 'pending' || index.lifecycle === 'waiting_for_capacity');
+    });
+    if (stopped.length === 0) return undefined;
+    for (const [, { index }] of stopped) onSelected(index.id, this.params.parentAttempt);
+    return Promise.allSettled(stopped.map(async ([key, selected]) => {
+      // Only a mutation already admitted before the drain can still finish
+      // here. Use its acknowledged revision if this is still the same turn.
+      const pending = this.invocationMutationTails.get(key);
+      if (pending) await pending;
+      const item = this.persisted.get(key);
+      if (!item || item.index.id !== selected.index.id || item.index.attempt !== selected.index.attempt
+        || !(open(item.index.lifecycle) || item.index.lifecycle === selected.index.lifecycle)) return;
+      const before = selected.progress.execution;
+      const after = item.progress.execution;
+      if (before?.kind === 'session') {
+        if (after?.kind !== 'session' || after.sessionId !== before.sessionId || after.localInputId !== before.localInputId
+          || before.turnId !== undefined && before.turnId !== after.turnId) return;
+      } else {
+        const creationKey = readWorkflowStepSessionCreationKey(this.params.runId, item.index.id);
+        if (after && (after.kind !== 'action' || after.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1
+          || after.actionRequestId !== creationKey)) return;
+      }
+      signal.throwIfAborted();
+      const { index, progress } = item;
+      const contentEnvelope = this.trySerializeProgress({
+        v: 1, purpose: 'invocation_progress', accountId: this.params.accountId, runId: this.params.runId,
+        recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+        memberOrdinal: index.memberOrdinal, attempt: index.attempt,
+      }, { ...progress, reason: { code: WORKFLOW_STEP_STOPPED_WITH_DAEMON } });
+      if (contentEnvelope === undefined) return;
+      await storage.execute({
+        operation: 'invocations.fact', runId: this.params.runId, parentAttempt: this.params.parentAttempt,
+        accountCurrentness: this.params.encryption.witness,
+        invocationId: index.id, invocationAttempt: index.attempt, expectedLifecycle: index.lifecycle,
+        expectedContentRevision: index.contentRevision, lifecycle: index.lifecycle, contentEnvelope,
+      }, { signal });
+    })).then(results => {
+      for (const result of results) {
+        if (result.status === 'rejected' && !signal.aborted) {
+          logger.debug('[WORKFLOW] Orderly stop fact was not acknowledged', result.reason);
+        }
+      }
+    });
+  }
+
   private async commitFactNow(
     fact: Parameters<WorkflowCoordinatorStore['commitFact']>[0],
     stepProgress?: WorkflowRunStepProgressV1,
@@ -1300,13 +1395,20 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     const updatesRootReason = current.recordId === this.params.rootRecordId && !preservesRootLifecycle
       && (fact.reason !== undefined || (fact.lifecycle === 'running' && !stepProgress && !loopProgress));
     const { reason: _previousRootReason, ...withoutRootReason } = persisted.progress;
-    const priorProgress = updatesRootReason ? withoutRootReason : persisted.progress;
+    const retiresDaemonStop = _previousRootReason?.code === WORKFLOW_STEP_STOPPED_WITH_DAEMON
+      && fact.reason !== WORKFLOW_STEP_STOPPED_WITH_DAEMON
+      && (fact.reason !== undefined || fact.lifecycle === 'completed' || fact.lifecycle === 'waiting_for_review'
+        || (fact.execution?.kind === 'session' && (fact.lifecycle === 'running' || fact.lifecycle === 'waiting_for_approval'))
+        || (fact.execution !== undefined && !sameStrictJsonValue(persisted.progress.execution, fact.execution)));
+    const priorProgress = updatesRootReason || retiresDaemonStop ? withoutRootReason : persisted.progress;
     let progress = WorkflowProgressEnvelopeV1Schema.parse({ ...applyWorkflowInvocationFactV1(priorProgress,
       WorkflowInvocationFactV1Schema.parse(publishedResultWins ? withoutInvalidResultReason : ownedFact),
       { previousLifecycle: current.lifecycle, lifecycle: fact.lifecycle, observedAtMs: Date.now() }),
       ...(review ? { review: { ...review, ...(persisted.progress.review?.resultSource ? { resultSource: persisted.progress.review.resultSource } : {}) } } : {}),
       ...(definitionRevision && definitionRevision !== WORKFLOW_RUN_BASE_DEFINITION_REVISION_V1 ? { definitionRevision } : {}),
-      ...(stepProgress ? { stepProgress } : {}) });
+      ...(stepProgress ? { stepProgress } : {}),
+      ...(fact.lifecycle === 'needs_attention' && fact.reason === WORKFLOW_STEP_STOPPED_WITH_DAEMON
+        ? { uncertainPriorEffects: { activity: 'stopped' as const } } : {}) });
     if (loopProgress) progress = WorkflowProgressEnvelopeV1Schema.parse({ ...progress, loopProgress });
     // A native answer is applied before its durable completion write, so the
     // turn can settle this row first. The server refuses later content writes
@@ -1554,7 +1656,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         && (fact.reasonDetails === undefined || sameStrictJsonValue(refreshed.reasonDetails, fact.reasonDetails))
         && (fact.failureCause === undefined || sameStrictJsonValue(refreshed.failureCause, fact.failureCause))
         && (fact.runtimeIssueV1 === undefined || sameStrictJsonValue(refreshed.runtimeIssueV1, fact.runtimeIssueV1))
-        && (!updatesRootReason || sameStrictJsonValue(this.persisted.get(fact.key)?.progress.reason, progress.reason))
+        && (!(updatesRootReason || retiresDaemonStop) || sameStrictJsonValue(this.persisted.get(fact.key)?.progress.reason, progress.reason))
         && (effectiveFact.reading === undefined || sameStrictJsonValue(refreshed.reading, effectiveFact.reading))
         && (effectiveFact.checkReading === undefined || sameStrictJsonValue(refreshed.checkReading, effectiveFact.checkReading))
         && (effectiveFact.execution === undefined || sameStrictJsonValue(refreshed.execution, effectiveFact.execution))
@@ -3204,6 +3306,41 @@ export async function editLiveWorkflowWorkCapacityShare(
   return await owner.retainWorkCapacityShare(share, { decreaseOnly: true, canLift, stageDecrease });
 }
 
+/** The incumbent may finish observing after Stop, but cannot publish its observation. */
+export function createWorkflowClaimStopBoundary(
+  storage: Pick<StorageClient, 'execute'>,
+  drain: DaemonAdmissionDrain | undefined,
+  parentSignal: AbortSignal | undefined,
+  getStore: () => DurableWorkflowCoordinatorStore | undefined,
+) {
+  const detachForStop = new AbortController();
+  const starts = new Map<string, { dispatched: boolean }>();
+  const unregisterStop = drain?.registerWorkflowStop((sessionIds, signal, endsSessions) => {
+    if (detachForStop.signal.aborted || parentSignal?.aborted) return;
+    const write = getStore()?.writeDaemonStopFacts(sessionIds, starts, storage, signal, drain.registerPreparedWorkflowStop);
+    if (endsSessions || write) detachForStop.abort(new WorkflowRuntimeInterruption());
+    return write;
+  });
+  const unregisterOnAbort = () => unregisterStop?.();
+  parentSignal?.addEventListener('abort', unregisterOnAbort, { once: true });
+  const execute: StorageClient['execute'] = (operation, options = {}) => {
+    detachForStop.signal.throwIfAborted();
+    return storage.execute(operation, { ...options, onTransportIssued: () => {
+      detachForStop.signal.throwIfAborted();
+      options.onTransportIssued?.();
+    } });
+  };
+  return {
+    detachForStop, starts, execute,
+    signal: parentSignal ? AbortSignal.any([parentSignal, detachForStop.signal]) : detachForStop.signal,
+    dispose: () => {
+      parentSignal?.removeEventListener('abort', unregisterOnAbort);
+      unregisterStop?.();
+    },
+  };
+}
+
+
 export function createProductionWorkflowRunCoordinator(params: Readonly<{
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
   token: string;
@@ -3278,6 +3415,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   onReviewEntered?: (entry: WorkflowRunReviewEntry) => Promise<void> | void;
   storage?: StorageClient;
   homeReadConnection?: HomeReadConnection;
+  admissionDrain?: DaemonAdmissionDrain;
 }>): (claim: WorkflowClaimForCoordination) => Promise<WorkflowClaimCoordinationResult> {
   const baseStorage = params.storage ?? createWorkflowRunStorageClient({
     token: params.token, machineId: params.machineId, pressedRunId: params.execution.enrolledRunAdmission?.pressed?.runId,
@@ -3298,10 +3436,16 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   }>): Promise<WorkflowClaimCoordinationResult> => {
     // Stop cancels leaf execution; the worker lifetime keeps storage available
     // until the coordinator has recorded the Run's terminal outcome.
+    let durableStopStore: DurableWorkflowCoordinatorStore | undefined;
+    const drain = params.admissionDrain;
+    const stop = createWorkflowClaimStopBoundary(baseStorage, drain, claim.signal, () => durableStopStore);
+    const { detachForStop } = stop;
+    if (drain) claim = { ...claim, signal: stop.signal };
+    try {
     const storage: StorageClient = { ...baseStorage, execute: (operation, options = {}) => {
       const signal = claim.storageSignal && options.signal
         ? AbortSignal.any([claim.storageSignal, options.signal]) : claim.storageSignal ?? options.signal;
-      const send = () => baseStorage.execute(operation, { ...options, ...(signal ? { signal } : {}) });
+      const send = () => stop.execute(operation, { ...options, ...(signal ? { signal } : {}) });
       // A terminal fact is an exact CAS over the settled outcome. Reconnect
       // resumes publication here, after the Action has returned its answer.
       return operation.operation === 'invocations.fact' && typeof operation.lifecycle === 'string'
@@ -5214,6 +5358,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(createdRoot ? { createdRoot } : {}),
       destinations,
     });
+    durableStopStore = durableStore;
     await durableStore.refreshStepProgress();
     const rootAtStart = durableStore.rootIndex;
     if (!rootAtStart) throw new Error('workflow_root_invocation_missing');
@@ -5291,6 +5436,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         : null;
     };
     const runStartupScope = createWorkflowRunSessionStartupScope({
+      registerStart: creationKey => {
+        detachForStop.signal.throwIfAborted();
+        const start = stop.starts.get(creationKey) ?? { dispatched: false };
+        stop.starts.set(creationKey, start);
+        return {
+          beforeDispatch: () => {
+            detachForStop.signal.throwIfAborted();
+            start.dispatched = true;
+          },
+          isBeforeDispatch: () => detachForStop.signal.aborted && !start.dispatched,
+        };
+      },
       ...(claim.signal ? { signal: claim.signal } : {}),
     });
     const claimSandboxLifetime = new AbortController();
@@ -6457,7 +6614,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return { ...result, state: 'interrupted', reason: readActionErrorCodeV1(error) ?? 'storage_unavailable' } as const;
       }
     };
-    let result = await runWithPaidWorkSettlement();
+    let result = (!createdRoot && !runCancelCleanup
+      ? await durableStore.resumeDaemonStoppedSessions(params.execution.credentials, claim.signal, drain)
+      : undefined) ?? await runWithPaidWorkSettlement();
     while (result.state === 'waiting_for_review') {
       const { parkRevision } = result;
       if (parkRevision === undefined) throw new Error('workflow_review_park_token_missing');
@@ -6561,7 +6720,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         result = { ...result, state: 'failed', reason: 'machine_setup_child_failed' };
       }
       // Nobody could take this Run from here, so what stopped it is its end.
-      if (cannotBeContinued && result.state === 'interrupted') result = { ...result, state: 'failed' };
+      if (cannotBeContinued && result.state === 'interrupted' && result.reason !== WORKFLOW_STEP_STOPPED_WITH_DAEMON) {
+        result = { ...result, state: 'failed' };
+      }
       let terminalState = result.state === 'succeeded' ? 'succeeded' : result.state;
       const skippedErrorCode = terminalState === 'skipped' ? (result.skippedReason ?? result.reason) : undefined;
       const terminalReasonMessage = terminalState === 'skipped' ? result.skippedSummary : result.reasonMessage;
@@ -6731,6 +6892,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
       const published = await handOverFinishedPublication(committed, result, durableStore);
       return settlement.settledTerminalCustody ? { ...published, settledTerminalCustody: true } : published;
+    }
+    } catch (error) {
+      if (!detachForStop.signal.aborted) throw error;
+      return { state: 'interrupted', reason: 'runtime_interrupted' };
+    } finally {
+      stop.dispose();
     }
   };
   return async (claim: WorkflowClaimForCoordination): Promise<WorkflowClaimCoordinationResult> => {

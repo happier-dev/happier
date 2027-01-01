@@ -30,6 +30,8 @@ export const ExecutionRunDaemonAdmissionResponseSchema = z.union([
 type DaemonAdmissionRefusalCode = z.infer<typeof DaemonAdmissionRefusalCodeSchema>;
 type AdmissionDecision = 'wait' | DaemonAdmissionRefusalCode | undefined;
 
+type PrepareWorkflowStop = (sessionIds: ReadonlySet<string>, signal: AbortSignal, endsSessions: boolean) => Promise<void> | undefined;
+
 export type DaemonAdmissionDrain = Readonly<{
     readSessionSpawnAdmission(): AdmissionDecision;
     readDaemonWorkAdmission(neededForSessionEnd?: boolean): AdmissionDecision;
@@ -44,6 +46,12 @@ export type DaemonAdmissionDrain = Readonly<{
     beginUnusedStopDrain(): void;
     resumeUnusedStop(): void;
     beginShutdown(): void;
+    registerWorkflowStop(prepare: PrepareWorkflowStop): () => void;
+    wasPreparedWorkflowStop(recordId: string): boolean;
+    registerPreparedWorkflowStop(recordId: string, parentAttempt: number): void;
+    ownsPreparedWorkflowStop(recordId: string, parentAttempt: number | undefined): boolean;
+    prepareWorkflowStop(sessionIds: ReadonlySet<string>, endsSessions: boolean): void;
+    joinWorkflowStopFacts(shutdownBudget: AbortSignal): Promise<void>;
     notifyPluginHandoffChanged(): void;
     subscribe(listener: () => void): () => void;
 }>;
@@ -54,6 +62,10 @@ export function createDaemonAdmissionDrain(params: Readonly<{
     isShutdownRequested?: () => boolean;
 }> = {}): DaemonAdmissionDrain {
     const shutdown = new AbortController();
+    const preparedWorkflowStops = new Map<string, number>();
+    const workflowStops = new Set<PrepareWorkflowStop>();
+    const workflowStopWrites = new Set<Promise<void>>();
+    const workflowStopLifetime = new AbortController();
     let temporaryDrains = 0;
     let sessionEndDrains = 0;
     let retainedDrain = false;
@@ -108,6 +120,36 @@ export function createDaemonAdmissionDrain(params: Readonly<{
             if (!unusedStop || isFinalShutdown()) return;
             unusedStop = false;
             for (const listener of listeners) listener();
+        },
+        registerWorkflowStop: prepare => {
+            workflowStops.add(prepare);
+            return () => { workflowStops.delete(prepare); };
+        },
+        wasPreparedWorkflowStop: recordId => preparedWorkflowStops.has(recordId),
+        registerPreparedWorkflowStop: (recordId, parentAttempt) => { preparedWorkflowStops.set(recordId, parentAttempt); },
+        ownsPreparedWorkflowStop: (recordId, parentAttempt) => parentAttempt !== undefined
+            && preparedWorkflowStops.get(recordId) === parentAttempt,
+        prepareWorkflowStop: (sessionIds, endsSessions) => {
+            for (const prepare of workflowStops) {
+                const write = prepare(sessionIds, workflowStopLifetime.signal, endsSessions);
+                if (!write) continue;
+                const settled = write.catch(() => {}).finally(() => { workflowStopWrites.delete(settled); });
+                workflowStopWrites.add(settled);
+            }
+        },
+        joinWorkflowStopFacts: async budget => {
+            if (workflowStopWrites.size === 0) return;
+            const onExpiry = () => workflowStopLifetime.abort(budget.reason);
+            budget.addEventListener('abort', onExpiry, { once: true });
+            if (budget.aborted) onExpiry();
+            try {
+                await Promise.race([Promise.all(workflowStopWrites), new Promise<void>(resolve => {
+                    if (workflowStopLifetime.signal.aborted) resolve();
+                    else workflowStopLifetime.signal.addEventListener('abort', () => resolve(), { once: true });
+                })]);
+            } finally {
+                budget.removeEventListener('abort', onExpiry);
+            }
         },
         beginShutdown: () => {
             if (shutdown.signal.aborted) return;
