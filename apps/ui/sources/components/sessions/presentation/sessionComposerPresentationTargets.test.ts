@@ -41,6 +41,8 @@ import { planComposerReferenceInsertion, readRecentComposerReferenceInsertions }
 import { buildComposerRecentReferenceSuggestions } from '@/components/sessions/composer/composerRecentReferences';
 import { ComposerEntityDropTarget } from '@/components/sessions/composer/ComposerEntityDropTarget';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
+import { useMountedEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
+import { Modal } from '@/modal';
 import { formatWidgetInstanceRefKeyV1 } from '@happier-dev/protocol/widgets';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
@@ -1124,6 +1126,49 @@ describe('composer presentation targets', () => {
             expect(await keyboard.release()).toEqual({ status: 'applied' });
         });
         expect(document.readCurrent().text).toBe('[a.ts](happier-ref:file:a.ts) Before [a.ts](happier-ref:file:a.ts) after');
+    });
+
+    it('offers a page the messages that stand on the screen: none is said, one is taken, between two people choose', async () => {
+        activeScopeState.value = null;
+        await prepareSessionFilesViewTestkit();
+        const account = await createSessionFilesViewFixture({ serverIdentityId: 'srv_composer_drop',
+            sessionId: 'session-1', machineId: 'machine-a', rootPath: '/repo' });
+        cleanups.push(() => account.dispose());
+        const scope = { serverId: account.scope.serverId, accountId: 'alice' };
+        const drafts = ['session-1', 'session-2'].map(sessionId => {
+            const document = createDocumentTarget(createSnapshot({ ref: { kind: 'session', sessionId }, text: 'Draft', selection: { start: 5, end: 5 } }));
+            cleanups.push(registerSessionComposerPresentationTarget({ serverId: scope.serverId, sessionId }, { ...document, readScope: () => scope }));
+            return document;
+        });
+        let shown: readonly number[] = [];
+        const mounted = await renderHook(() => ({ runtime: useEntityDragDropRuntime(), mention: useMountedEntityComposerMention() }), {
+            wrapper: ({ children }) => createElement(Fragment, null, children, ...drafts.map((document, index) => createElement(ComposerEntityDropTarget, {
+                key: index, id: `composer-${index}`, scope, refValue: document.readCurrent().ref, bounds: () => ({ x: 0, y: index * 100, width: 200, height: 100 }),
+                presented: shown.includes(index), editable: true, kinds: ['file' as const],
+                fileScope: { serverId: scope.serverId, machineId: 'machine-a', rootPath: '/repo' }, inputRef: { current: null } }))) });
+        cleanups.push(mounted.getCurrent().runtime.registerSource({ id: 'page-selection', scope, isCurrent: () => true, describe: () => ({ title: 'Prices, B4 to B9' }),
+            getItem: () => ({ kind: 'repository-file', scope, machineId: 'machine-a', path: '/repo/prices.xlsx' }) }));
+        const chooser = vi.spyOn(Modal, 'show');
+        cleanups.push(() => chooser.mockRestore());
+        const ask = async (fields: readonly number[], signal = new AbortController().signal) => {
+            shown = fields;
+            await mounted.rerender();
+            return mounted.getCurrent().mention('page-selection', signal);
+        };
+
+        // The Session exists and holds a draft; its chat just isn't on the screen.
+        expect(await ask([])).toMatchObject({ status: 'refused', reason: { code: 'composerUnavailable' } });
+        // With the chat opened beside the file, the next press works at once.
+        expect(await ask([0])).toEqual({ status: 'applied' });
+        expect(chooser).not.toHaveBeenCalled();
+        expect(drafts.map(document => document.readCurrent().text.includes('prices.xlsx'))).toEqual([true, false]);
+
+        const leaving = new AbortController();
+        const choosing = ask([0, 1], leaving.signal);
+        await vi.waitFor(() => expect(chooser).toHaveBeenCalledTimes(1));
+        leaving.abort();
+        expect(await choosing).toBeNull();
+        expect(drafts[1]!.readCurrent().text).toBe('Draft');
     });
 
     it('admits repository references only on the exact current machine and workspace', () => {

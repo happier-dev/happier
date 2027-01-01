@@ -38,7 +38,10 @@ test('uses the chooser from Project Files even while another Session is focused'
     }));
 });
 
-test('uses the chooser when the Session of a file has no message on the screen', async () => {
+test.each([
+    ['lets people choose', { status: 'applied' }, { status: 'applied' }],
+    ['says that none is there', { status: 'refused', reason: { code: 'composerUnavailable', message: 'Unavailable' } }, { status: 'composerUnavailable' }],
+] as const)('asks the App for a message when the Session of a file has none on the screen, and %s', async (_what, outcome, answer) => {
     const ref = { kind: 'session' as const, sessionId: 'session' };
     const selection: OfficeSelectionAttachmentValue = {
         address: { v: 1, source: { kind: 'workspaceFile', workspaceId: 'riverbank', machineId: 'machine', path: 'letter.docx' },
@@ -52,10 +55,10 @@ test('uses the chooser when the Session of a file has no message on the screen',
         applyComposer,
         focusComposer: vi.fn<PluginUiHostApi['focusComposer']>(),
         updateEntityDragDrop: vi.fn<PluginUiHostApi['updateEntityDragDrop']>(async command =>
-            command.kind === 'mentionInComposer' ? { accepted: true, outcome: { status: 'applied' } } : { accepted: true }),
+            command.kind === 'mentionInComposer' ? { accepted: true, outcome } : { accepted: true }),
     };
 
-    await expect(addOfficeSelectionToMessage(host, selection, ref)).resolves.toEqual({ status: 'applied' });
+    await expect(addOfficeSelectionToMessage(host, selection, ref)).resolves.toEqual(answer);
     expect(applyComposer).not.toHaveBeenCalled();
 });
 
