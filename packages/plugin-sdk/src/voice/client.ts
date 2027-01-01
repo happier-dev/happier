@@ -493,7 +493,8 @@ export type PluginVoiceAgentSessionRealtimeService = Readonly<{
         options?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<AgentSessionRealtimeAvailability>;
     start(
-        input: AgentSessionRealtimeStartInput,
+        /** The host prepares the Session's context itself. */
+        input: Pick<AgentSessionRealtimeStartInput, 'transport'>,
         options?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<AgentSessionRealtimeStartResult>;
 }>;

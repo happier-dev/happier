@@ -529,7 +529,7 @@ export function createAgentSessionRealtimeService(input: Readonly<{
       }
     },
     async start(
-      request: AgentSessionRealtimeStartInput,
+      request: Pick<AgentSessionRealtimeStartInput, 'transport'>,
       options: Readonly<{ signal?: AbortSignal }> = {},
     ): Promise<AgentSessionRealtimeStartResult> {
       if (input.signal.aborted || options.signal?.aborted) return { status: 'aborted' };
@@ -537,7 +537,7 @@ export function createAgentSessionRealtimeService(input: Readonly<{
       const parsedRequest = AgentSessionRealtimeStartRequestV1Schema.safeParse({
         ...selection,
         applicationAttemptId: input.applicationAttemptId,
-        ...request,
+        transport: request.transport,
       });
       if (!parsedRequest.success) {
         return {
