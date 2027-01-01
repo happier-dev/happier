@@ -4019,6 +4019,99 @@ describe('Account Action placement through the executable dispatcher', () => {
         } finally { show?.mockRestore(); screen?.unmount(); bound.dispose(); unregister(); await activation.composition.unload(); accountLifetime.retire(); }
     });
 
+    it('sends a native GitHub review from an Account-rendered PR to its mounted source Machine', async () => {
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
+        const { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } = await import('../../../../../../packages/plugins/scm-github/src/triage/contribution');
+        const { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE } =
+            await import('../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts');
+        const { buildTriageDetailSurfaceInputV1 } = await import('../../../../../../packages/plugins/triage/src/ui/detail/input');
+        const { buildGithubPullRequestReviewPublicationInputV1 } =
+            await import('../../../../../../packages/plugins/scm-github/src/ui/detail/mutations');
+        const home = await network.addHome('https://mounted-github-review.test', 'github-reviewer');
+        const machineId = 'repository-source-machine';
+        await setActiveServer({ serverId: home.id });
+        const lifetime = clientAccountLifetime(home.id, home.accountId);
+        await publishManageMachine(lifetime.scope, machineId);
+        const parsed = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
+        publishClientActionAvailabilityFixture(lifetime.scope, parsed.manifest);
+        const availability = readPluginAccountAvailability(lifetime.scope);
+        const selected = availability.readCurrentAccountExecution(parsed.manifest.id);
+        if (selected.kind !== 'available') throw new Error('Expected the Account renderer to be admitted');
+
+        const localId = GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestSubmitReview;
+        const action = { pluginId: parsed.manifest.id, localId };
+        const projection = availability.readAccountUiProjection();
+        const declaration = projection?.actionsById[buildQualifiedPluginContributionKey(action)];
+        if (declaration?.execution.target !== 'account') throw new Error('Expected the Account publication Action');
+        const { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 } =
+            await import('../../../../../../packages/plugins/scm-github/src/triage/contribution');
+        const source = { pluginId: action.pluginId, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
+        const entryRef = { source, kindId: 'pull-request', collisionScope: 'github:1296269', entryId: '1284' };
+        const sourceInstanceId = '9d2a6b1e-6c1a-4b7d-9f31-1d4a6c8b2e70';
+        const baseRevision = 'b'.repeat(40);
+        const headRevision = 'a'.repeat(40);
+        const detail = buildTriageDetailSurfaceInputV1({
+            selection: { entryRef, sourceInstanceId },
+            instance: { v: 1, instance: { source, sourceInstanceId }, localInstanceKey: 'github.com',
+                binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, source: 'native', service: GITHUB_CONNECTED_ACCOUNT_SERVICE },
+                configuration: { v: 1, token: 'github-configuration-token-v1' } },
+            observation: { entryRef, observedAtMs: 1,
+                locator: { v: 1, webUrl: 'https://github.com/acme/repo/pull/1284', displayPath: 'acme/repo#1284', routingToken: 'acme/repo' },
+                snapshot: { v: 1, title: 'Review under test', scopeLabel: 'acme/repo',
+                    state: { presentation: 'active', nativeLabel: 'Open' }, facts: [],
+                    reviewRevision: { baseSha: baseRevision, headSha: headRevision, nativeRevision: headRevision } },
+                viewer: { involvement: ['reviewRequested'] } },
+            linkedSessions: [],
+        });
+        if (detail.kind !== 'admitted') throw new Error('Expected the opened PR input');
+        const { githubReviewPublicationCredential } = await import('../../../../../../packages/plugins/scm-github/src/triage/mutations/contracts');
+        const binding = detail.input.instance.binding;
+        if (!('service' in binding)) throw new Error('Expected the opened PR to use native sign-in');
+        const input = buildGithubPullRequestReviewPublicationInputV1(detail.input, {
+            target: { providerId: 'github', ...githubReviewPublicationCredential(binding), subtarget: null,
+                entryRef: { sourceId: buildQualifiedPluginContributionKey(source), kindId: entryRef.kindId,
+                    collisionScope: entryRef.collisionScope, entryId: entryRef.entryId } },
+            baseRevision, headRevision, verdict: { kind: 'requestChanges', body: 'Please fix the finding.' },
+            entries: [{ happierCommentId: 'finding-1', expectedServerRevision: 1, anchor: { kind: 'file', filePath: 'src/a.ts' },
+                snapshot: { kind: 'none', capturedAt: 1 }, body: 'Compute the total before rendering.' }],
+        });
+        if (!input) throw new Error('Expected a valid GitHub publication input');
+
+        const execute = vi.fn<PluginSurfaceHostActionExecute>().mockResolvedValue({ ok: true, result: null });
+        const controller = createBoundPluginSurfaceController({ facts: {
+            ...surfaceContext(action.pluginId), contributionId: 'entry-detail', machineId, serverId: home.id,
+            occurrenceId: selected.custodyId,
+            accountExecutionOrigin: { ...lifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },
+            accountLifetime: lifetime, interactionEnabled: true, daemonInteractionEnabled: true, daemonReachable: true,
+            pluginUiProjection: projection,
+            resolveContributedAction: createPluginUiProjectedActionResolver(projection?.actionsById),
+        }, binding: { executeHostAction: execute } });
+        onTestFinished(() => {
+            controller.dispose();
+            lifetime.retire();
+            clearPluginAccountAvailabilityProjection(lifetime.scope);
+        });
+        const controls = controller.actionControls;
+        if (!controls) throw new Error('Expected mounted source Action controls');
+        const request = (payload: PluginUiJsonValueV1) => ({
+            ...executeActionRequest(payload), surface: controller.surfaceContext, method: 'actionControl' as const,
+        });
+        await controls.handleRequest(request({
+            kind: 'bind', subscriptionId: 'publication', action, presentation: { title: 'Send review' },
+        }), { actionControlSubscription: { retain: () => {}, publish: event => {
+            if (event.kind === 'prepare') void controls.handleRequest(request({
+                kind: 'prepared', subscriptionId: 'publication', requestId: event.requestId, preparation: { input },
+            }));
+        } } });
+
+        await controls.press('publication');
+
+        expect(execute).toHaveBeenCalledOnce();
+        expect(execute.mock.calls[0]?.[1]).toEqual({ action, input });
+        expect(execute.mock.calls[0]?.[2]?.executionRunTargetMachineId).toBe(machineId);
+    });
+
     it.each(['approved', 'rejected'] as const)('settles UI current intent before an Account Action invokes a nested Machine mutation (%s)', async decision => {
         const accountLifetime = clientAccountLifetime();
         const sourceId = 'acme.provider-source';

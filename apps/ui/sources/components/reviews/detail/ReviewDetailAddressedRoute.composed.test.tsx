@@ -1805,7 +1805,7 @@ it.each(['Can edit', 'Can comment'] as const)('carries exactly the findings chos
     const { createHostApiStub, createSurfaceContext } = await import('../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport');
     const { ReviewRequestChangesPanel } = await import('./ReviewRequestChangesPanel');
     const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
-    const { TriageDetailSurfaceInputV1Schema } = await import('@happier-dev/triage-protocol/v1');
+    const { readTriageResourceSubPathV1, TriageDetailSurfaceInputV1Schema } = await import('@happier-dev/triage-protocol/v1');
     const { TriageDetailPanelNavigationProvider, TriageReviewPublicationStep, useTriageReviewPublicationFormV1,
         useTriageReviewPublicationActionV1, useTriageReviewPublicationOpenV1 } = await import('@happier-dev/triage-sources/ui');
     const { readTriageReviewPublicationLaunch } = await import('@happier-dev/plugins-triage/happier-plugin-ui/triage-list-page-native');
@@ -1839,12 +1839,14 @@ it.each(['Can edit', 'Can comment'] as const)('carries exactly the findings chos
     } });
     const projection = createPluginUiResourceProjection(true, 'app', 'destination');
     const launches: unknown[] = [];
+    const launchPaths: Array<string | undefined> = [];
     // The test stands in for mounting the native destination, after resource routing has resolved it.
     const navigation: PluginSurfaceDestinationNavigationBinding = {
         targetKind: 'app',
         projection,
         openSurface: request => {
             launches.push(request.input);
+            launchPaths.push(request.subPath);
             return { ok: true };
         },
         registerOwner: () => () => {},
@@ -1887,6 +1889,7 @@ it.each(['Can edit', 'Can comment'] as const)('carries exactly the findings chos
         const launch = launches[0];
         const intent = readTriageReviewPublicationLaunch(launch);
         if (!intent) throw new Error('Review publication launch required');
+        expect(readTriageResourceSubPathV1(launchPaths[0])).toEqual(intent.resource);
         expect(launch).toEqual({ resource: { kind: 'pullRequest', url: pullRequestUrl,
             publishReview: { reviewId: id, commentIds: [findings[0]!.id, findings[1]!.id] } } });
 

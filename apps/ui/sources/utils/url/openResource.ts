@@ -1,4 +1,4 @@
-import { TRIAGE_APP_PAGE_DESTINATION_V1 } from '@happier-dev/triage-protocol/v1';
+import { buildTriageResourceSubPathV1, TRIAGE_APP_PAGE_DESTINATION_V1 } from '@happier-dev/triage-protocol/v1';
 import type { PluginUiHostOpenResourceIntentV1 } from '@happier-dev/protocol/plugins/contributions/ui/resourceLinks';
 import * as React from 'react';
 import type { PluginUiResourceIntentV1, PluginUiOpenResourceIntentV1 } from '@happier-dev/protocol/plugins/ui';
@@ -243,7 +243,11 @@ export async function requestOpenResourceOutcome(
   }
   if (resource.kind === 'pullRequest' && 'publishReview' in resource) {
     // The publication form is a specific App destination, independent of the preference for ordinary PR links.
-    const opened = await context?.navigation?.openSurface({ destination: TRIAGE_APP_PAGE_DESTINATION_V1, input: { resource } }, context.accountScope);
+    const opened = await context?.navigation?.openSurface({
+      destination: TRIAGE_APP_PAGE_DESTINATION_V1,
+      subPath: buildTriageResourceSubPathV1({ kind: resource.kind, url: resource.url }),
+      input: { resource },
+    }, context.accountScope);
     return { status: opened?.ok ? 'inApp' : 'unavailable' };
   }
   return openResourceUrl(resource.url, resource.kind, context);

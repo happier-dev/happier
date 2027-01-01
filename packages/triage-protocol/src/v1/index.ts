@@ -49,6 +49,7 @@ export {
     buildTriageEntryPageV1, buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1,
     buildTriageLabelledTaskQueuePageV1, buildTriageScopeUnitRouteSegmentV1, buildTriageLabelRouteSegmentV1,
     buildTriageReadyRouteSegmentV1, TRIAGE_UNSTARTED_READY_ROUTE_VALUE_V1,
+    buildTriageResourceSubPathV1, readTriageResourceSubPathV1,
 } from './entryRoute.js';
 export {
     triageTaskStatusCategoryV1,

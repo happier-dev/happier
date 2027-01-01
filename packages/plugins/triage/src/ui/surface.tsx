@@ -4,12 +4,13 @@ import { defineUiSurface } from '@happier-dev/plugin-ui';
 
 import { buildTriageEntryDetailLaunchInput, parseTriageEntryDetailLaunchInput } from '../composer/entryDetailLaunchInput.js';
 import { TriageListShell } from './shell/root.js';
-import { buildTriageResourceSubPathV1, readTriageResourceSubPathV1 } from './navigation/location.js';
 import { parsePluginUiOpenResourceRequestV1, PluginUiResourceIntentV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import {
   INTERNAL_TASK_SOURCE_INSTANCE_ID_V1,
   readTriageDetailsTabAddressV1,
   readTriageResourceIntent,
+  buildTriageResourceSubPathV1,
+  readTriageResourceSubPathV1,
   TriageActionEditorLaunchInputV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import { TriageEntryDetail, TriageResourceSurface } from './resourceSurface.js';

@@ -9,7 +9,8 @@ import {
 
 import { parseTriageEntryDetailLaunchInput } from '../../composer/entryDetailLaunchInput.js';
 import type { TriageListLaneV1 } from '../../projection/listWindow.js';
-import { parseTriageRouteSubPathV1, readTriageResourceSubPathV1 } from '../navigation/location.js';
+import { readTriageResourceSubPathV1 } from '@happier-dev/triage-protocol/v1';
+import { parseTriageRouteSubPathV1 } from '../navigation/location.js';
 import { sameTriageEntryRefV1 } from '../state/surface.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { useTriageEntryDetail } from './useTriageEntryDetail.js';
