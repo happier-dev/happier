@@ -65,7 +65,7 @@ export type CliAccountServiceHomeEntryOutcome =
       profileId?: string;
       homeCredentialCommitted: boolean;
       recovery: 'retry_stage' | 'use_home_auth';
-      retry?: () => Promise<CliAccountServiceHomeEntryOutcome>;
+      retry?: (signal?: AbortSignal) => Promise<CliAccountServiceHomeEntryOutcome>;
     }>
   | Readonly<{ kind: 'key_required'; service: CliAccountServiceSelection }>
   | Readonly<{ kind: 'account-not-found' }>
@@ -269,10 +269,10 @@ function decorateFailureRetry(
   const originalRetry = failure.retry;
   return {
     ...failure,
-    retry: async (): Promise<CliAccountServiceHomeEntryOutcome> => {
-      if (callerSignal?.aborted) return { kind: 'cancelled' };
-      const retried = await originalRetry();
-      if (callerSignal?.aborted) return { kind: 'cancelled' };
+    retry: async (signal = callerSignal ?? new AbortController().signal): Promise<CliAccountServiceHomeEntryOutcome> => {
+      if (signal.aborted) return { kind: 'cancelled' };
+      const retried = await originalRetry(signal);
+      if (signal.aborted) return { kind: 'cancelled' };
       return await finalizeDeferredOutcome(retried, ports, callerSignal);
     },
   };

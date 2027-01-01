@@ -190,7 +190,7 @@ async function openAccountDirectoryHomes(input: Readonly<{
 
 function readCommittedMaterialStageError(error: unknown): Readonly<{
   profileId: string;
-  retryMaterial: () => Promise<CliHomeEnrollmentCommit>;
+  retryMaterial: (signal?: AbortSignal) => Promise<CliHomeEnrollmentCommit>;
 }> | null {
   if (typeof error !== 'object' || error === null) return null;
   if (!('stage' in error) || error.stage !== 'material') return null;
@@ -199,7 +199,7 @@ function readCommittedMaterialStageError(error: unknown): Readonly<{
   if (!('retryMaterial' in error) || typeof error.retryMaterial !== 'function') return null;
   return {
     profileId: error.profileId,
-    retryMaterial: error.retryMaterial as () => Promise<CliHomeEnrollmentCommit>,
+    retryMaterial: error.retryMaterial as (signal?: AbortSignal) => Promise<CliHomeEnrollmentCommit>,
   };
 }
 
@@ -1054,46 +1054,37 @@ export async function runCliAccountServiceSetupEntry(
           profileId: string;
           credential: CliHomeEnrollmentCredential;
           materialConflict: boolean;
-        }>): Promise<CliHomeEnrollmentCommit> => {
+        }>, retrySignal?: AbortSignal): Promise<CliHomeEnrollmentCommit> => runWithServerProfileSelection(inputValue.profileId, async () => {
           const { target, keptEnrollment: kept } = await resolveCliHomeEnrollmentSelection({
             kind: 'saved_profile', profileRef: inputValue.profileId,
           });
           if (target.homeServerIdentityId !== inputValue.homeServerIdentityId || !target.descriptor) {
             throw new Error('Committed Home target identity is unavailable');
           }
-          const acquired = await acquireDirectoryHomeTransport(target.descriptor, kept, signal, target.preferredTransport);
+          const acquired = await acquireDirectoryHomeTransport(target.descriptor, kept, retrySignal, target.preferredTransport);
           if (!acquired.ok) throw acquired.error;
           try {
+            retrySignal?.throwIfAborted();
             const snapshot = await fetchServerFeaturesSnapshot({
               serverUrl: acquired.runtime.runtimeOrigin,
               token: inputValue.credential.token,
               redirect: acquired.runtime.featuresRedirect,
-              signal,
+              signal: retrySignal,
             });
             verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot });
-            try {
-              return await completeCommittedHomeCredential({
-                homeServerIdentityId: inputValue.homeServerIdentityId,
-                runtimeOrigin: acquired.runtime.runtimeOrigin,
-                profileId: inputValue.profileId,
-                credential: inputValue.credential,
-                materialConflict: inputValue.materialConflict,
-                redirect: acquired.runtime.featuresRedirect,
-                ...(signal ? { signal } : {}),
-              });
-            } catch (cause) {
-              if (typeof cause !== 'object' || cause === null || !('stage' in cause) || cause.stage !== 'material') throw cause;
-              throw Object.assign(new Error('Home encryption mode unavailable', { cause }), {
-                stage: 'material',
-                homeCredentialCommitted: true,
-                profileId: inputValue.profileId,
-                retryMaterial: async () => await retryCommittedHomeMaterial(inputValue),
-              });
-            }
+            return await completeCommittedHomeCredential({
+              homeServerIdentityId: inputValue.homeServerIdentityId,
+              runtimeOrigin: acquired.runtime.runtimeOrigin,
+              profileId: inputValue.profileId,
+              credential: inputValue.credential,
+              materialConflict: inputValue.materialConflict,
+              redirect: acquired.runtime.featuresRedirect,
+              ...(retrySignal ? { signal: retrySignal } : {}),
+            });
           } finally {
             await closeTerminalAuthEnrollmentRuntime(acquired, 'retrying Home setup');
           }
-        };
+        });
         const createEnrollmentAdapters = (
           operationSignal?: AbortSignal,
         ): CliHomeEnrollmentAdapters => ({
@@ -1235,7 +1226,7 @@ export async function runCliAccountServiceSetupEntry(
                   stage: 'material',
                   homeCredentialCommitted: true,
                   profileId,
-                  retryMaterial: async () => await retryCommittedHomeMaterial(retryInput),
+                  retryMaterial: async (retrySignal?: AbortSignal) => await retryCommittedHomeMaterial(retryInput, retrySignal),
                 });
               }
             },
@@ -1298,26 +1289,26 @@ export async function runCliAccountServiceSetupEntry(
         ): Extract<CliAccountServiceHomeEntryOutcome, { kind: 'failure' }> | null => {
           const failure = readCommittedMaterialStageError(error);
           if (!failure) return null;
-          return {
+          const outcome: Extract<CliAccountServiceHomeEntryOutcome, { kind: 'failure' }> = {
             kind: 'failure',
             stage: 'material',
             homeServerIdentityId,
             profileId: failure.profileId,
             homeCredentialCommitted: true,
             recovery: 'retry_stage',
-            retry: async () => {
+            retry: async (retrySignal) => {
               let commit: CliHomeEnrollmentCommit;
               try {
-                commit = await failure.retryMaterial();
+                commit = await failure.retryMaterial(retrySignal);
               } catch (retryError) {
                 if (retryError instanceof CredentialRequestRedirectError
                   || retryError instanceof KeptHomeEnrollmentDestinationError) throw retryError;
-                return mapCommittedMaterialFailure(homeServerIdentityId, retryError, selection, directoryAdoptionFailures)
-                  ?? { kind: 'home_unavailable' };
+                return retrySignal?.aborted ? { kind: 'cancelled' } : outcome;
               }
               return await mapCommit(homeServerIdentityId, commit, selection, directoryAdoptionFailures);
             },
           };
+          return outcome;
         };
         const mapEnrollment = async (
           homeServerIdentityId: string,
@@ -1507,6 +1498,7 @@ export async function runCliAccountServiceSetupEntry(
   } finally {
     setupProgress?.pause();
     freshRecoveryKey?.fill(0);
+    freshRecoveryKey = undefined;
     clearRecoverySelectedResealHistory(recoveredDirectoryHistory?.history);
     if (selfTransport) await selfTransport.close().catch(() => undefined);
   }

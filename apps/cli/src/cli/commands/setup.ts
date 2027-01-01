@@ -37,6 +37,7 @@ import {
     prepareServerSelectionFromArgs,
     resolveServerSelectionFromArgs,
     runWithResolvedServerSelection,
+    runWithServerProfileSelection,
 } from '@/server/serverSelection';
 import { readSavedCliHomeProfile, resolveCliHomeTarget, resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 import {
@@ -936,12 +937,7 @@ export async function handleSetupCommand(
             onPrivateHomeKeySignup,
             onHomeAdvertisedWebappUrl,
             ...(signal ? { signal } : {}),
-            continueMachineAndService: async () => {
-                // `runCliAccountServiceHomeEntry` deliberately crosses a
-                // non-cancellable boundary after it focuses the enrolled Home.
-                // Reload that canonical selection, then reuse the one setup
-                // continuation owner without threading the pre-focus signal.
-                reloadConfiguration();
+            continueMachineAndService: async ({ profileId }) => await runWithServerProfileSelection(profileId, async () => {
                 const selectedServerUrl = normalizeRelayUrl(configuration.serverUrl);
                 const continuation = await continueSetupForSelectedHome({
                     serverUrl: selectedServerUrl,
@@ -967,7 +963,7 @@ export async function handleSetupCommand(
                     return continuation;
                 }
                 return { kind: continuation.kind === 'cancelled' ? 'cancelled' : 'failed' };
-            },
+            }),
         }).catch(async (error: unknown) => {
             const { CliAccountModeDowngradeUnverifiedError } = await import('@/api/client/accountModeAdmission');
             if (!(error instanceof CliAccountModeDowngradeUnverifiedError)) throw error;
@@ -979,7 +975,7 @@ export async function handleSetupCommand(
             out.line(warn(`Setup completed for the selected Home, but ${failedHomes} could not be added from the sign-in service.`));
             console.log(out.render());
         }
-        if (result.kind === 'failure'
+        while (result.kind === 'failure'
             && result.stage === 'material'
             && result.homeCredentialCommitted
             && result.retry) {

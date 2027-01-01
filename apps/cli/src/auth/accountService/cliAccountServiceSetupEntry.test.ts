@@ -696,6 +696,68 @@ describe('production CLI Account Service approval continuation', () => {
     await Promise.all(roots.splice(0).map(async (root) => await rm(root, { recursive: true, force: true })));
   });
 
+  it.each([0, 2])('scopes service guidance to the linked Home after %i material retries', async (retries) => {
+    const harness = await configureProductionJourney({ modeStatus: retries ? 503 : 200, immediateRedemption: true });
+    const prefix = await addServerProfile({
+      name: 'Starting Home', serverUrl: 'https://starting-home.example.test',
+      webappUrl: 'https://starting-home.example.test',
+    });
+    const { runWithServerProfileSelection } = await import('@/server/serverSelection');
+    const { handleSetupCommand } = await import('@/cli/commands/setup');
+    const choices: string[] = [];
+    promptMultipleChoiceMock.mockImplementation(async (message) => {
+      if (message.includes('This Home is connected, but its encryption mode could not be checked.')) {
+        choices.push('retry');
+        if (choices.length === retries) harness.setModeStatus(200);
+        return 'retry';
+      }
+      return choices.length === 0 ? 'find' : 'exit';
+    });
+    const guidance = vi.fn<typeof import('@happier-dev/cli-common/systemTasks').readBackgroundServiceSetupGuidance>(
+      async (input) => ({
+        targetReleaseChannel: 'stable',
+        targetServerUrl: input.targetServerUrl,
+        currentHappierHomeDir: null,
+        currentDefaultReleaseChannel: 'stable',
+        managedReleaseChannels: [],
+        manualRelayOwner: null,
+        exactDefaultServiceExists: false,
+        exactDefaultServiceRunning: false,
+        conflictingServices: [],
+        foreignHomeConflictingServices: [],
+        shouldOfferDefaultReleaseChannelSwitch: false,
+        shouldPromptForManualRelayTakeover: false,
+        shouldPromptForServiceReplacement: false,
+      }),
+    );
+    const previousExitCode = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await runWithServerProfileSelection(prefix.id, async () => {
+        await handleSetupCommand(['--skip-providers'], {
+          isInteractiveTerminalFn: () => true,
+          promptInputFn: async () => '',
+          listInstalledAgentIdsFn: async () => [],
+          readBackgroundServiceSetupGuidanceFn: guidance,
+          isUserServiceManagerAvailableFn: () => false,
+          runHappyCliStepFn: async () => 0,
+        });
+        expect(process.env.HAPPIER_ACTIVE_SERVER_ID).toBe(prefix.id);
+      });
+      const entered = (await listServerProfiles()).find(profile => profile.homeConnectionDescriptor?.homeServerIdentityId === home.homeServerIdentityId);
+      expect(entered?.id).toBeTruthy();
+      expect.soft(choices).toHaveLength(retries);
+      expect.soft(guidance.mock.calls[0]?.[0]).toMatchObject({
+        targetServerUrl: home.canonicalServerUrl,
+        serviceTarget: { targetMode: 'default-following', followedServerId: entered?.id },
+      });
+      expect(harness.redemptionCount()).toBe(1);
+      expect((await readSettings()).activeServerId).toBe(entered?.id);
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
+
   it('polls an approval-required Home to completion before focusing and continuing setup', async () => {
     const harness = await configureProductionJourney();
     const result = runCliAccountServiceSetupEntry({
@@ -1683,7 +1745,10 @@ describe('production CLI Account Service approval continuation', () => {
     { signOut: 'confirmed', answerLost: false },
     { signOut: 'unavailable', answerLost: false },
     { signOut: 'confirmed', answerLost: true },
-  ] as const)('connects the same Home terminal after creating an Account key (old sign-out $signOut, answer lost $answerLost)', async ({ signOut, answerLost }) => {
+    { signOut: 'confirmed', answerLost: false, retryMaterial: true },
+  ] as const)('connects the same Home terminal after creating an Account key ($signOut, lost answer $answerLost, retry $retryMaterial)', async (scenario) => {
+    const { signOut, answerLost } = scenario;
+    const retryMaterial = 'retryMaterial' in scenario;
     const homeToken = createJwtWithSub('account-1', 'restricted-home');
     const accountToken = createJwtWithSub('account-1', 'recovery-account');
     const challenge = {
@@ -1700,6 +1765,7 @@ describe('production CLI Account Service approval continuation', () => {
       ));
     const harness = await configureProductionJourney({
       sameServiceProvision: true, directoryLabel: null, mode: 'e2ee', directoryEncryptionMode: 'e2ee', immediateRedemption: true, homeToken,
+      ...(retryMaterial ? { modeStatus: 503 } : {}),
       directorySignIn(path, init) {
         if (path === '/v1/auth/account-directory/challenge') return Response.json(challenge);
         if (path === '/v1/auth/account-directory') {
@@ -1746,6 +1812,17 @@ describe('production CLI Account Service approval continuation', () => {
         promptInputFn: async (question) => question.startsWith('Check again') ? 'y' : 'n',
         timeoutMs: 10_000, continueMachineAndService: harness.continueMachineAndService,
       });
+      if (retryMaterial) {
+        if (outcome.kind !== 'failure' || !outcome.retry) throw new Error('Expected material retry');
+        harness.setModeStatus(200);
+        const requestsBeforeRetry = post.mock.calls.length;
+        await expect(outcome.retry()).resolves.toMatchObject({
+          kind: 'home_material_required', profileId: outcome.profileId, homeServerIdentityId: home.homeServerIdentityId,
+        });
+        expect(post.mock.calls.slice(requestsBeforeRetry).map(([url]) => url)).not.toContain(`${home.canonicalServerUrl}/v1/auth/challenge`);
+        expect(harness.redemptionCount()).toBe(1);
+        return;
+      }
       expect(outcome).toMatchObject({ kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId });
       if (outcome.kind !== 'home_entered') throw new Error('Expected the Home profile created by setup');
       expect(promptSecretInputFn).not.toHaveBeenCalled();
@@ -1995,6 +2072,44 @@ describe('production CLI Account Service approval continuation', () => {
     });
     expect(harness.redemptionCount()).toBe(2);
     expect(registerMachineWithAuthenticatedHomeRuntimeMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(['unavailable', 'cancelled'] as const)('resumes the committed Home when the next carrier acquisition is %s', async (outage) => {
+    const caller = new AbortController();
+    const harness = await configureProductionJourney({ modeStatus: 503, immediateRedemption: true });
+    const first = await runCliAccountServiceSetupEntry({
+      endpoint: accountService.endpoint,
+      signal: caller.signal,
+      continueMachineAndService: harness.continueMachineAndService,
+    });
+    if (first.kind !== 'failure' || !first.retry) throw new Error('Expected material retry');
+    let retrySignal: AbortSignal | undefined;
+    if (outage === 'cancelled') {
+      acquireTerminalAuthEnrollmentRuntimeMock.mockImplementationOnce(async (_target, _preferred, attemptSignal: AbortSignal) => {
+        caller.abort();
+        retrySignal = attemptSignal;
+        return { ok: false, error: new DOMException('Aborted', 'AbortError') };
+      });
+      await expect(first.retry()).resolves.toEqual({ kind: 'cancelled' });
+      expect(retrySignal?.aborted).toBe(true);
+      expect(harness.modeRequests).toHaveLength(1);
+      expect(harness.continueMachineAndService).not.toHaveBeenCalled();
+      return;
+    }
+    acquireTerminalAuthEnrollmentRuntimeMock.mockResolvedValueOnce({ ok: false, error: new TypeError('Home temporarily unavailable') });
+    const second = await first.retry();
+    expect(second).toMatchObject({
+      kind: 'failure', stage: 'material', profileId: first.profileId,
+      homeServerIdentityId: first.homeServerIdentityId, homeCredentialCommitted: true,
+    });
+    if (second.kind !== 'failure' || !second.retry) throw new Error('Expected another material retry');
+    harness.setModeStatus(200);
+    await expect(second.retry()).resolves.toMatchObject({ kind: 'home_entered', profileId: first.profileId });
+    expect(harness.assertionRequestCount()).toBe(1);
+    expect(harness.redemptionCount()).toBe(1);
+    expect(harness.continueMachineAndService).toHaveBeenCalledExactlyOnceWith({
+      homeServerIdentityId: first.homeServerIdentityId, profileId: first.profileId,
+    });
   });
 
   it('returns the continuation outcome instead of home_entered when material retry continuation fails', async () => {

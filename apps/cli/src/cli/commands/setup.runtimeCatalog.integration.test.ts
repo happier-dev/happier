@@ -81,6 +81,9 @@ async function completeAccountServiceHomeEntry(
     selection: 'preferred',
   },
 ) {
+  const { addServerProfile } = await import('@/server/serverProfiles');
+  await addServerProfile({ name: home.profileId, serverUrl: 'https://entered-home.example.test',
+    webappUrl: 'https://entered-home.example.test', use: true });
   const continuation = await input.continueMachineAndService?.({
     homeServerIdentityId: home.homeServerIdentityId,
     profileId: home.profileId,
@@ -2987,7 +2990,12 @@ function withoutAgentCliPathOverrides(): () => void {
             runDirectoryJourney: async () => ({
               kind: 'home_entered', homeServerIdentityId: 'srv_new_home', profileId: 'new-home', selection: 'sole',
             }),
-            openSelectedHome: async () => ({ kind: 'opened' }),
+            openSelectedHome: async ({ profileId }) => {
+              const { addServerProfile } = await import('@/server/serverProfiles');
+              await addServerProfile({ name: profileId, serverUrl: 'https://new-home.example.test',
+                webappUrl: 'https://new-home.example.test', use: true });
+              return { kind: 'opened' };
+            },
             continueMachineAndService: input.continueMachineAndService!,
           }),
           prepareServerSelectionFromArgsFn: async () => {
@@ -3147,6 +3155,9 @@ function withoutAgentCliPathOverrides(): () => void {
         const { handleSetupCommand } = await importHandleSetupCommand();
         const childCalls: string[][] = [];
         const accountServiceEntry = vi.fn(async (input: Parameters<typeof import('@/auth/accountService/cliAccountServiceSetupEntry').runCliAccountServiceSetupEntry>[0]) => {
+          const { addServerProfile } = await import('@/server/serverProfiles');
+          await addServerProfile({ name: 'new-home', serverUrl: 'https://new-home.example.test',
+            webappUrl: 'https://new-home.example.test', use: true });
           const continued = await input.continueMachineAndService!({
             homeServerIdentityId: 'srv_new_home',
             profileId: 'new-home',
