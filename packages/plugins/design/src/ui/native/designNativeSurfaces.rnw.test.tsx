@@ -29,7 +29,6 @@ import { readOpenedDesignBreakpoints } from '../../actions/designWorkBreakpoints
 import { designWorkDocument } from '../../artifacts/designWorkCreation.js';
 import { DesignWorkV1Schema } from '../../artifacts/designWorkV1.js';
 import { designViewports } from '../editor/designWorkProjection.js';
-import { createDesignSnapshotArtifact } from '../../actions/designActions.js';
 import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../artifacts/designPackageV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import { mountDesignPageFixture } from '../../testkit/mountDesignPageFixture.js';
@@ -256,7 +255,7 @@ const header = (
   title: string,
   extra: Record<string, unknown> = {},
   filing: Record<string, unknown> = {},
-) => ({ artifactId, header: { kind, title, ...extra }, filing, updatedAt: Date.now() });
+) => ({ artifactId, header: { kind, title, ...extra }, filing, seq: 1, updatedAt: Date.now() });
 
 /** What `artifact.get` returns for a Work saved as a Design package: a reference to its bytes. */
 const packagedBody = { blobId: '00000000-0000-4000-8000-000000000000', mime: DESIGN_PACKAGE_MIME_V1, sizeBytes: 2048, sha256: '0'.repeat(64) };
@@ -457,7 +456,7 @@ describe('Design Home (native)', () => {
         return artifactDoc('pricing', DESIGN_WORK_ARTIFACT_KIND_V1, 'Pricing', createPricingWork());
       if (input.artifactId === 'northstar')
         return artifactDoc('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', northstar);
-      // A packaged Work's bytes reach only the Studio; its card stays quiet.
+      // This fixture does not install a carrier for Scratch's package.
       if (input.artifactId === 'scratch')
         return artifactDoc('scratch', DESIGN_WORK_ARTIFACT_KIND_V1, 'Scratch', packagedBody);
       return { artifact: null };
@@ -577,43 +576,153 @@ describe('Design Home (native)', () => {
     expect(reads()).toEqual(['northstar', 'pricing', 'scratch']);
   });
 
-  it('retains the packaged Work card without a cover read this surface cannot use', async () => {
-    const title = 'Packaged pricing';
-    const artifactId = '00000000-0000-4000-8000-000000000022';
-    type CaptureContext = Parameters<typeof createDesignSnapshotArtifact>[0];
-    const stored = Promise.withResolvers<ReturnType<typeof header> & { hasBinaryBody: true }>();
-    const context = {
-      signal: new AbortController().signal,
-      services: { actions: { execute: async (id: string, value: unknown) => {
-        expect(id).toBe('artifact.create');
-        const input = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
-        expect(input).toMatchObject({ artifactId, uploadHandle: expect.any(String) });
-        stored.resolve({ artifactId, header: input.header, updatedAt: 1, hasBinaryBody: true });
-        return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
-      } } },
-    } as unknown as CaptureContext;
-    await createDesignSnapshotArtifact(context, { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title },
-      JSON.stringify(createPricingWork()), { assets: new Map(), fontFaces: [] }, artifactId);
-    const storedRow = await stored.promise;
-    const view = await mount(renderHome, (id, input) => {
+  function withCoverBinary(render: typeof renderHome, read: NonNullable<PluginUiDataClient['artifactBinary']>['read']): typeof renderHome {
+    const unused = () => { throw new Error('This fixture only reads Artifact packages.'); };
+    const dataClient: PluginUiDataClient = {
+      artifactBinary: { read, releaseRead: async () => {}, withStagedUpload: unused },
+      collection: unused, openCollectionQuery: unused, watchAccountData: unused,
+      get accountKv() { return unused(); },
+    };
+    return context => cloneElement(render(context) as unknown as ReactElement<{ dataClient?: PluginUiDataClient }>,
+      { dataClient }) as ReturnType<typeof renderHome>;
+  }
+
+  const photoAsset = createDesignPackageAssetV1('image/png', Uint8Array.from(atob(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZQAAAAASUVORK5CYII=',
+  ), char => char.charCodeAt(0)));
+  const systemPackage = encodeDesignPackageV1({ snapshot: JSON.stringify(northstar), assets: [] });
+  const picturePackage = (alt: string) => {
+    const work = createPricingWork();
+    const first = work.frames['pricing-page']!;
+    return encodeDesignPackageV1({ assets: [photoAsset], snapshot: JSON.stringify({
+      ...work, assets: [photoAsset.assetId], frames: { ...work.frames, 'pricing-page': {
+        ...first, layerTree: { roots: ['photo'], nodes: { photo: {
+          kind: 'element', namespace: 'html', tag: 'img', children: [],
+          assetId: photoAsset.assetId, attributes: { alt }, styles: {},
+        } } },
+      } },
+    }) });
+  };
+  const pictureRow = (seq: number) => ({
+    ...header('packaged', DESIGN_WORK_ARTIFACT_KIND_V1, 'Packaged pricing'), seq, hasBinaryBody: true,
+  });
+  const packageReply = (id: string, kind: string, title: string, bytes: Uint8Array, seq: number) => {
+    const { artifact } = artifactDoc(id, kind, title, packagedBody, seq);
+    return { artifact: { ...artifact, seq, body: {
+      ...packagedBody, sha256: computeSha256HexDigest(bytes), sizeBytes: bytes.length,
+    } } };
+  };
+
+  function coverObjectUrls() {
+    let nextUrl = 0;
+    const createUrl = vi.fn(() => `blob:design-cover-${++nextUrl}`);
+    const revokeUrl = vi.fn();
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = createUrl;
+      static revokeObjectURL = revokeUrl;
+    });
+    return { revokeUrl };
+  }
+
+  it('reads all four visible cards, including a packaged Work and System', async () => {
+    coverObjectUrls();
+    const workPackage = picturePackage('Cover photo');
+    const pending = new Map([
+      ['northstar', Promise.withResolvers<Uint8Array>()],
+      ['packaged', Promise.withResolvers<Uint8Array>()],
+    ]);
+    const read = vi.fn<NonNullable<PluginUiDataClient['artifactBinary']>['read']>(
+      async ({ artifactId }) => pending.get(artifactId)!.promise,
+    );
+    const view = await mount(withCoverBinary(renderHome, read), (id, input) => {
       if (id === 'artifact.list' && input.kind === DESIGN_WORK_ARTIFACT_KIND_V1) {
-        const { hasBinaryBody, ...ordinaryRow } = storedRow;
-        return list([...((catalog(id, input) as ReturnType<typeof list>).items),
-          input.includeBinaryBodyPresence === true ? { ...ordinaryRow, hasBinaryBody } : ordinaryRow]);
+        return list([...((catalog(id, input) as ReturnType<typeof list>).items), pictureRow(1)]);
       }
-      if (id === 'artifact.get' && input.artifactId === artifactId) {
-        return artifactDoc(artifactId, DESIGN_WORK_ARTIFACT_KIND_V1, title, packagedBody);
+      if (id === 'artifact.get' && input.artifactId === 'northstar') {
+        return packageReply('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', systemPackage, 1);
+      }
+      if (id === 'artifact.get' && input.artifactId === 'packaged') {
+        return packageReply('packaged', DESIGN_WORK_ARTIFACT_KIND_V1, 'Packaged pricing', workPackage, 1);
+      }
+      if (id === 'artifact.get' && input.artifactId === 'scratch') {
+        return artifactDoc('scratch', DESIGN_WORK_ARTIFACT_KIND_V1, 'Scratch', createPricingWork());
       }
       return catalog(id, input);
     });
-    expect(view.text()).toContain(title);
-    expect(view.text()).toContain('landing · 4 frames');
+    expect(view.calls.filter(call => call.id === 'artifact.get')
+      .map(call => (call.input as { artifactId: string }).artifactId).sort())
+      .toEqual(['northstar', 'packaged', 'pricing', 'scratch']);
+    expect(read.mock.calls.map(([address]) => address.artifactId).sort()).toEqual(['northstar', 'packaged']);
+    await act(async () => {
+      pending.get('northstar')!.resolve(systemPackage);
+      pending.get('packaged')!.resolve(workPackage);
+    });
+    await view.settle();
     expect(view.text()).toContain('Design system · 7 tokens · Instrument Sans');
-    expect(view.calls.filter((call) => call.id === 'artifact.get')
-      .map((call) => (call.input as { artifactId: string }).artifactId).sort())
-      .toEqual(['northstar', 'pricing', 'scratch']);
-    await view.pressStarting(title);
-    expect(view.opened).toEqual([studio(`work/${artifactId}`)]);
+    expect(document.querySelector('[data-testid="design.home.cover.packaged.frame"] .dpc-host')
+      ?.shadowRoot?.querySelector('img[alt="Cover photo"]')).toBeTruthy();
+    await view.pressStarting('Packaged pricing');
+    expect(view.opened).toEqual([studio('work/packaged')]);
+  });
+
+  it('draws a packaged picture in the browser Home list on first view and once after a save', async () => {
+    const observed = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal('IntersectionObserver', class {
+      private target?: Element;
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) { this.target = target; observed.set(target, this.callback); }
+      disconnect() { if (this.target) observed.delete(this.target); }
+    });
+    const { revokeUrl } = coverObjectUrls();
+    let version = 1;
+    let bytes = picturePackage('Before save');
+    const read = vi.fn(async () => bytes);
+    const tab = keptTab(withCoverBinary(renderHome, read));
+    const view = await mount(tab.surface, (id, input) => {
+      if (id === 'artifact.list') return list(input.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? [pictureRow(version)] : []);
+      if (id === 'artifact.get') return packageReply('packaged', DESIGN_WORK_ARTIFACT_KIND_V1, 'Packaged pricing', bytes, version);
+      return catalog(id, input);
+    }, { platform: 'web' });
+    await view.pressStarting('List', 'radio');
+    const show = async (isIntersecting: boolean) => {
+      await act(async () => {
+        for (const [target, callback] of [...observed]) {
+          callback([{ target, isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver);
+        }
+      });
+      await view.settle();
+    };
+    const photo = (alt: string) => document.querySelector('[data-testid="design.home.picture.packaged.frame"] .dpc-host')
+      ?.shadowRoot?.querySelector<HTMLImageElement>(`img[alt="${alt}"]`);
+    const reads = () => view.calls.filter(call => call.id === 'artifact.get');
+    await show(false);
+    expect(reads()).toHaveLength(0);
+    expect(read).not.toHaveBeenCalled();
+    await show(true);
+    expect(reads()).toHaveLength(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    const before = photo('Before save')?.getAttribute('src');
+    expect(before).toMatch(/^blob:design-cover-/);
+    await show(false);
+    await show(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(photo('Before save')?.getAttribute('src')).toBe(before);
+    expect(reads()).toHaveLength(1);
+    act(() => tab.present(false));
+    version = 2;
+    bytes = picturePackage('After save');
+    act(() => tab.present(true));
+    await view.settle();
+    await show(true);
+    expect(reads()).toHaveLength(2);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(photo('Before save')).toBeNull();
+    const after = photo('After save')?.getAttribute('src');
+    expect(after).toMatch(/^blob:design-cover-/);
+    expect(after).not.toBe(before);
+    expect(revokeUrl).toHaveBeenCalledWith(before);
+    await act(async () => view.page.dispose());
+    expect(revokeUrl).toHaveBeenCalledWith(after);
   });
 
   it.each(['grid', 'list'] as const)('shows each cover as its own read ends, redrawing only that design (%s)', async (layout) => {

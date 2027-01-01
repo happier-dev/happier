@@ -8,12 +8,12 @@ import { PluginHostedWebArtifactBinaryOperationV1Schema } from '@happier-dev/pro
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
-import { DESIGN_HOME_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { DESIGN_HOME_ID, DESIGN_PAGE_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { PluginUiSurfaceBindingV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 
-import { createHostedWebArtifactBinary, isNativeDesignHomeCoverSurface } from './hostedWebArtifactBinary';
+import { createHostedWebArtifactBinary, mountedArtifactBinaryReadMode } from './hostedWebArtifactBinary';
 
 describe('hosted Artifact staged package custody', () => {
     it('passes a new document package once to create without opening an existing revision', async () => {
@@ -77,8 +77,12 @@ describe('hosted Artifact staged package custody', () => {
         mount.dispose();
     });
 
-    it('keeps the packaged Work read while the same Design Home opens a System', async () => {
-        const accountId = 'cover-reader';
+    it.each([
+        [DESIGN_HOME_ID, 'web'],
+        [DESIGN_HOME_ID, 'ios'],
+        [DESIGN_PAGE_ID, 'desktop'],
+    ] as const)('keeps simultaneous packaged Work and System reads on %s (%s)', async (viewId, platform) => {
+        const accountId = `cover-reader-${platform}`;
         const page = await restoreServerAccountForTest({
             serverUrl: 'https://mixed-design-covers.test', accountId, retainFailedColdRestore: true,
         });
@@ -88,21 +92,23 @@ describe('hosted Artifact staged package custody', () => {
             engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
             contributes: { ui: {
                 renderers: [{ id: 'home-renderer', kind: 'reactNative', artifact: 'home-native', requiredHostMethods: ['context'] }],
-                views: [{ id: DESIGN_HOME_ID, container: 'appPage', title: 'Design', target: { kind: 'app' },
-                    placement: { kind: 'rail' }, renderer: 'home-renderer' }],
+                views: [{ id: viewId, container: 'appPage', title: 'Design', renderer: 'home-renderer',
+                    ...(viewId === DESIGN_HOME_ID
+                        ? { target: { kind: 'app' }, placement: { kind: 'rail' } }
+                        : { target: { kind: 'project' } }) }],
             } },
         });
         const placement = Object.values(projectPluginPortableUiDeclarationsV1(manifest))
             .find(entry => entry.contributionKind === 'surfacePlacement');
-        if (!placement) throw new Error('Expected the projected Design Home placement');
-        const coverReads = isNativeDesignHomeCoverSurface(PluginUiSurfaceBindingV1Schema.parse(placement.binding));
+        if (!placement) throw new Error('Expected the projected Design placement');
+        const mountedReads = mountedArtifactBinaryReadMode(PluginUiSurfaceBindingV1Schema.parse(placement.binding), platform);
         const binary = createHostedWebArtifactBinary({
-            pluginId: DESIGN_PLUGIN_ID, retireMissingCover: coverReads, projectReadsOnly: !coverReads,
+            pluginId: DESIGN_PLUGIN_ID, mountedReads,
             accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
         });
         const caller = {
             surface: 'plugin' as const, serverId: scope.serverId, expectedAccountId: scope.accountId,
-            actionCaller: { kind: 'plugin' as const, pluginId: DESIGN_PLUGIN_ID, occurrenceId: 'installed', contributionLocalId: DESIGN_HOME_ID },
+            actionCaller: { kind: 'plugin' as const, pluginId: DESIGN_PLUGIN_ID, occurrenceId: 'installed', contributionLocalId: viewId },
         };
         const mount = binary.mount();
         const revision = { headerVersion: 1, bodyVersion: 2 };
@@ -111,10 +117,13 @@ describe('hosted Artifact staged package custody', () => {
         // A visible Work has received its Artifact reply but has yet to pull its package.
         const captureWork = binary.captureFor(caller, { artifactId: work.id });
         const captureSystem = binary.captureFor(caller, { artifactId: system.id });
-        captureSystem?.(system);
+        captureSystem?.(system, async () => Uint8Array.of(4, 5, 6));
         captureWork?.(work, async () => Uint8Array.of(1, 2, 3));
         try {
-            await expect(binary.mountedReader().read({ artifactId: work.id, revision })).resolves.toEqual(Uint8Array.of(1, 2, 3));
+            await expect(Promise.all([
+                binary.mountedReader().read({ artifactId: work.id, revision }),
+                binary.mountedReader().read({ artifactId: system.id, revision }),
+            ])).resolves.toEqual([Uint8Array.of(1, 2, 3), Uint8Array.of(4, 5, 6)]);
         } finally {
             mount.dispose();
             await page.dispose();
@@ -127,7 +136,7 @@ describe('hosted Artifact staged package custody', () => {
             isCurrent: () => true,
             onRetire: () => ({ dispose() {} }),
         };
-        const options = { pluginId: 'example.design', accountLifetime, projectReadsOnly: true };
+        const options = { pluginId: 'example.design', accountLifetime, mountedReads: 'projectAttachment' as const };
         const binary = createHostedWebArtifactBinary(options);
         const caller = {
             surface: 'plugin' as const, serverId: accountLifetime.scope.serverId, expectedAccountId: accountLifetime.scope.accountId,

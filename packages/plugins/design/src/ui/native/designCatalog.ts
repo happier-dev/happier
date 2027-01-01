@@ -11,6 +11,7 @@ import { formatDesignMonthDay } from '../designIntlCache.js';
 import { isPersonalDesignLibraryHeader, type DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../../artifacts/designPackageV1.js';
 import type { DesignLayerTreeV1, DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import type { DesignFontFace } from '../../render/renderDesignFrame.js';
 import { designFrameViewports, frameIdsUnder } from '../editor/designWorkProjection.js';
 import { readableInk, specimenPalette, specimenTokens } from '../systems/designSystemsModel.js';
 import { say, sayCount } from '../designText.js';
@@ -231,7 +232,11 @@ export type DesignWorkCover = Readonly<{
   modes: readonly DesignTokenModeV1[];
   /** The Work itself: a host that renders markup draws these frames live from it instead of their lines. */
   work?: DesignWorkV1;
-  media?: DesignWorkCoverMedia;
+  media?: Readonly<{
+    resolveAsset: (assetId: string) => string | null;
+    fonts: readonly DesignFontFace[];
+    release: () => void;
+  }>;
 }>;
 
 /** A cover shows the first frames side by side, as the library lab does; the count names the rest. */
@@ -281,13 +286,12 @@ export function designComponentCover(
 
 /**
  * A Work's cover from its stored frames, in page order: each frame at its viewport's proportions with its layers' lines,
- * and the Work with its media so a host that renders markup draws the same frames live.
+ * and the Work so a host that renders markup draws the same frames live.
  */
-export function designWorkCover(work: DesignWorkV1, media?: DesignWorkCoverMedia): DesignWorkCover {
+export function designWorkCover(work: DesignWorkV1): DesignWorkCover {
   const ids = work.roots.flatMap((root) => frameIdsUnder(work, root));
   return {
     work,
-    ...(media ? { media } : {}),
     frameCount: ids.length,
     modes: work.themeModes,
     frames: ids.slice(0, COVER_FRAMES).flatMap((id) => {

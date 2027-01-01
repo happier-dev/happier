@@ -202,8 +202,7 @@ export type DesignImageResolver = ((assetId: string) => string | null) & Readonl
 
 /**
  * A packaged Work's images as `data:` URLs, which the hosted frame's CSP admits (`img-src data:`), each encoded once.
- * Every surface that draws a packaged Work (Studio, Home covers) resolves its images here, and the Levels histogram
- * samples from the same mounted media owner rather than running a second image decode pipeline.
+ * The Levels histogram samples from the same mounted media owner.
  */
 export function designImageResolver(
   assets: () => ReadonlyMap<string, Readonly<{ mime: string; bytes: Uint8Array }>> | undefined,
