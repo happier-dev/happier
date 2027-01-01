@@ -16,6 +16,7 @@ type Following = Promise<readonly OfficeFollowing[]>;
 type Attempt = {
     request: OpenableContentSaveRequest;
     bytes: Uint8Array;
+    before: Edition;
     savedEntries: readonly Entry[];
     following?: Following;
     comparison?: Comparison;
@@ -41,7 +42,11 @@ export type CreateOfficeTypingOptions = Edition & {
     signal?: AbortSignal;
     canWrite?: () => boolean;
     /** A locally adopted edition. The page can reuse these bytes for its quick preview. */
-    onOpened?: (edition: Edition) => void;
+    onOpened?: (edition: Edition, savedFrom?: string) => void;
+    replacementNotice?: {
+        warns: (before: Edition) => Promise<boolean>;
+        prepareReplacement: (before: Edition, after: Uint8Array) => Promise<void>;
+    };
     /** What was typed here before and never saved. */
     typedWords?: TypedWords | null;
     /** Every change of the unsaved words; null when none are left. */
@@ -67,11 +72,11 @@ function rebaseParagraph(place: Extract<OfficePlace, { format: 'docx' }>, text: 
 
 const ready = { kind: 'ready' } as const;
 
-export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale, signal, canWrite, onOpened, typedWords, onTyped }: CreateOfficeTypingOptions): OfficeTyping {
+export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale, signal, canWrite, onOpened, replacementNotice, typedWords, onTyped }: CreateOfficeTypingOptions): OfficeTyping {
     let opened = { bytes, revision, ref };
     /** The version the drafts were typed on: behind `opened` while words from before wait for an answer. */
     let typedOn = revision;
-    let originalDraftBytes: Uint8Array | undefined;
+    let originalDraft: { bytes: Uint8Array; from: Edition } | undefined;
     let comparison: Comparison | undefined;
     let conflict: { ref: OpenableContentRef; by?: string } | undefined;
     let pending: Attempt | undefined;
@@ -95,7 +100,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
 
     function publish(patch: Partial<OfficeTypingState>) {
         if (signal?.aborted) return;
-        state = { ...state, ...patch, noCopy: comparison !== undefined && !originalDraftBytes };
+        state = { ...state, ...patch, noCopy: comparison !== undefined && !originalDraft };
         if (patch.drafts) keepWords();
         if (patch.phase) tintAsked(patch.phase);
         for (const listener of listeners) listener();
@@ -157,13 +162,13 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         conflict = undefined;
         pending = undefined;
         refused = undefined;
-        originalDraftBytes = undefined;
+        originalDraft = undefined;
         publish({ phase, drafts: [], following: [], editing: null });
     }
 
-    function adopt(edition: Edition) {
+    function adopt(edition: Edition, savedFrom?: string) {
         opened = edition;
-        onOpened?.(edition);
+        onOpened?.(edition, savedFrom);
     }
 
     function showConflict(latest: OpenableContentRef, by?: string) {
@@ -201,7 +206,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                 return;
             }
             // Beside a comparison the viewer shows somebody's version, not the one with these words.
-            if (!comparison) originalDraftBytes ??= await adapter.save();
+            if (!comparison) originalDraft ??= { bytes: await adapter.save(), from: opened };
             await adapter.open(current.bytes);
             askWhichIsRight({ ...current, ref: latest }, await findPlaces(), reviewed?.by);
         });
@@ -313,7 +318,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         // The viewer already shows a plain save's words: the answer is said at once, and the file is drawn anew after it.
         const drawn = !approved && !usedComparison && sameDraft(attempt);
         if (!drawn) await adapter.open(edition.bytes);
-        adopt(edition);
+        adopt(edition, attempt.request.expectedRevision);
         const edits = approved && !usedComparison ? await keepEditsAfterApproval(attempt) : [];
         if (!approved || usedComparison) for (const { draft } of attempt.savedEntries) entries.delete(keyOf(draft.place));
         pending = undefined;
@@ -365,6 +370,11 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         publish({ phase: { kind: 'saving' } });
         let result: OpenableContentSaveResult;
         try {
+            if (attempt.request.as === 'replace' && replacementNotice) {
+                const warns = await replacementNotice.warns(attempt.before);
+                signal?.throwIfAborted();
+                if (warns) await replacementNotice.prepareReplacement(attempt.before, attempt.bytes);
+            }
             result = await host.saveOpenableContent(attempt.request, { signal });
         } catch (error) {
             result = saveFailure(error);
@@ -394,14 +404,14 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         following?: Following, usedComparison?: Comparison,
     ) {
         await submit({ request: { ref: edition.ref, expectedRevision: edition.revision, base64: encodeBase64(candidate), as },
-            bytes: candidate, savedEntries, following, comparison: usedComparison });
+            bytes: candidate, before: edition, savedEntries, following, comparison: usedComparison });
     }
 
     async function saveDraft(as: Attempt['request']['as'], answer?: Following) {
         const submitted = [...entries.values()];
-        const savedBytes = as === 'copy' ? originalDraftBytes : undefined;
+        const copy = as === 'copy' ? originalDraft : undefined;
         publish({ phase: { kind: 'saving' } });
-        await saveEdition(as, opened, savedBytes ?? await adapter.save(), submitted, answer);
+        await saveEdition(as, copy?.from ?? opened, copy?.bytes ?? await adapter.save(), submitted, answer);
     }
 
     /** Puts the person's changes into the edition they were compared with and saves that. */

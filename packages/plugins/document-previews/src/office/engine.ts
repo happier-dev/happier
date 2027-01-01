@@ -349,7 +349,7 @@ async function recordArtifactChange(directory: string, change: OfficeChange) {
 }
 
 async function settleKeptArtifact(
-    input: OfficeSettleInput, context: PluginInvocationContext, directory: string,
+    input: Extract<OfficeSettleInput, { changeId: string }>, context: PluginInvocationContext, directory: string,
     initial: OfficeChange, source: ArtifactSource,
 ): Promise<OfficeEditResult> {
     const { kind } = input.operation;
@@ -532,16 +532,21 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
                     if (!artifact) return { kind: 'review', state: 'could_not_check', code: 'artifact_revision_unavailable' };
                     marker = artifact.header.officeWordReview;
                     // Only a deck's body says whether its earlier picture is still inside.
-                    if (observed && artifact.body && typeof artifact.body === 'object' && artifact.body.mime === deckMime) {
-                        const opened = await readWordArtifact(context, source.artifactId, source.revision);
-                        if (sha256(opened.bytes) === observed) stored = opened.edition;
+                    if (observed && artifact.body && typeof artifact.body === 'object' && artifact.body.mime === deckMime
+                        && 'sha256' in artifact.body && artifact.body.sha256 === observed) {
+                        stored = readArtifactBodyEditionFactsV1(artifact.provenance);
                     }
                 }
                 const directory = input.changeId && join(base, input.changeId);
                 const result = directory ? await (async () => {
                     try {
-                        return { change: (await reviewEdition(directory, await readChange(directory), observed,
-                            source.kind === 'artifact' ? source.revision : undefined)).change, kept: undefined };
+                        const { change } = await reviewEdition(directory, await readChange(directory), observed,
+                            source.kind === 'artifact' ? source.revision : undefined);
+                        // The selected picture review can predate the text currently open.
+                        const kept = source.kind === 'workspaceFile' && observed && observed !== change.after.sha256
+                            && change.changes[0]?.place.format === 'pptx' && sameOfficeFile(change.source, source)
+                            ? (await findReview(base, source, observed, context.signal)).kept : undefined;
+                        return { change, kept };
                     } catch (error) {
                         if (!missingChange(error)) throw error;
                         return { change: undefined, kept: await readKeptChange(directory) };
@@ -567,7 +572,7 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
                 const held = observed ?? (await readFileVersion(await admit(context, source, 'read'), source.path)).sha256;
                 const trackedCopy = copyPointer(saved, held);
                 return { kind: 'review', state: reviewState(change, held), change, ...(trackedCopy ? { trackedCopy } : {}),
-                    ...readArtifactBodyEditionFactsV1(openedDeckEdition({ change }, held)) };
+                    ...readArtifactBodyEditionFactsV1(openedDeckEdition({ change, kept: result.kept }, held)) };
             }
             const directory = join(base, input.changeId);
             const saved = await readChange(directory);
@@ -654,6 +659,33 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
 
 export async function settleOffice(input: OfficeSettleInput, context: PluginInvocationContext): Promise<OfficeEditResult> {
     const base = await requesterDirectory(context);
+    if ('typedSave' in input) {
+        const { source, typedSave: { fromSha256, toSha256 } } = input;
+        await admit(context, source, 'read');
+        const prior = await findReview(base, source, fromSha256, context.signal);
+        const facts = openedDeckEdition(prior, fromSha256);
+        if (!facts.previousPictureMayRemain || fromSha256 === toSha256) {
+            return { kind: 'kept', ...readArtifactBodyEditionFactsV1(facts) };
+        }
+
+        // Like an ordinary Office edit, stage the change before the guarded write.
+        // The notice belongs only to the exact bytes that the write would publish.
+        const change: OfficeChange = {
+            changeId: randomUUID(), source, before: { sha256: fromSha256 }, after: { sha256: toSha256 },
+            changes: [], consequences: [], notices: ['previousPictureMayRemain'],
+            ...(facts.previousPictureParts ? { previousPictureParts: [...facts.previousPictureParts] } : {}),
+        };
+        const staging = await stage(base, context.signal);
+        try {
+            await writeFile(join(staging, 'kept.json'), JSON.stringify(change), { mode: 0o600 });
+            context.signal.throwIfAborted();
+            await rename(staging, join(base, change.changeId));
+        } catch (error) {
+            await discardStage(context, staging);
+            throw error;
+        }
+        return { kind: 'kept', previousPictureMayRemain: true };
+    }
     const directory = join(base, input.changeId);
     const initial = await readChange(directory);
     if (initial.source.kind === 'artifact') return settleKeptArtifact(input, context, directory, initial, initial.source);

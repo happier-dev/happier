@@ -18,6 +18,10 @@ import { executeContributedAction } from './executeContributedAction';
 
 const settings = normalizeActionsSettingsV1({ v: 1, actions: {} });
 const change = { changeId: '078797ca-4088-4cf3-9c29-2c97f4d2534e' };
+const typedSave = {
+    source: { kind: 'workspaceFile', workspaceId: 'ws', machineId: 'machine', path: 'deck.pptx' },
+    typedSave: { fromSha256: 'a'.repeat(64), toSha256: 'b'.repeat(64) },
+};
 const context = { runtimeAccountId: 'nora', serverId: 'home', serverIdentityId: 'home',
     actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 } } as unknown as ActionExecutorContext;
 const disposals: (() => void)[] = [];
@@ -43,10 +47,14 @@ function office(localId: typeof OFFICE_ACTION_IDS.edit | typeof OFFICE_ACTION_ID
 }
 
 // A Workflow step runs as `agent`, and as `plugin` when a plugin's own step calls it.
-it.each(['agent', 'mcp', 'cli', 'plugin'] as const)('refuses Keep, Undo and Apply again from %s before anybody is asked', async surface => {
+it.each(['agent', 'mcp', 'cli', 'plugin'] as const)('refuses settlement including typed save from %s before anybody is asked', async surface => {
     const { execute, run, asked } = office(OFFICE_ACTION_IDS.settle);
-    for (const kind of ['keep', 'undo', 'applyAgain']) {
-        const answer = await execute(surface, { ...change, operation: { kind } });
+    const inputs = [
+        ...['keep', 'undo', 'applyAgain'].map(kind => ({ ...change, operation: { kind } })),
+        typedSave,
+    ];
+    for (const input of inputs) {
+        const answer = await execute(surface, input);
         expect(answer.ok ? 'ran' : answer.errorCode).toMatch(/^(present_user_required|plugin_action_unavailable)$/);
     }
     expect(asked).not.toHaveBeenCalled();
@@ -65,6 +73,22 @@ it.each(['keep', 'undo', 'applyAgain'])('tells an Agent that still sends %s to o
     expect(JSON.stringify(answer)).toContain('send the place and the value it should have');
     expect(asked).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
+});
+
+it('admits a typed save only through the present person’s settle route', async () => {
+    const settle = office(OFFICE_ACTION_IDS.settle);
+    const edit = office(OFFICE_ACTION_IDS.edit);
+    const person = { runtimeAccountId: 'nora', serverId: 'home', serverIdentityId: 'home',
+        authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+
+    await expect(settle.execute('ui', typedSave)).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(settle.run).not.toHaveBeenCalled();
+    await expect(edit.execute('ui', typedSave, person)).resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_input_schema_invalid' });
+    expect(edit.run).not.toHaveBeenCalled();
+    await expect(settle.execute('ui', typedSave, person)).resolves.toMatchObject({ ok: true, result: { kind: 'kept' } });
+    expect(settle.run).toHaveBeenCalledOnce();
+    expect(edit.asked).not.toHaveBeenCalled();
+    expect(settle.asked).not.toHaveBeenCalled();
 });
 
 // A Board button reaches the computer as the person's own press: nothing in the call says that an Agent made the button.

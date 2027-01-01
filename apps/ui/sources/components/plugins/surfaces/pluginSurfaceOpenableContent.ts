@@ -650,9 +650,10 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
         openedEdition = next;
         for (const listener of editionListeners) listener();
     };
-    const holdOpenedEdition = (bytes: Uint8Array, digest: string, mimeType: string): void => {
+    const holdOpenedEdition = (bytes: Uint8Array, digest: string, mimeType: string,
+        pictureInspection?: Pick<OpenedWorkspaceFileEdition, 'pictureInspectionSettled' | 'previousPictureMayRemain'>): void => {
         if (!input.retainOpenedEdition || openedEdition?.sha256 === digest) return;
-        publishOpenedEdition({ bytes, sha256: digest, mimeType });
+        publishOpenedEdition({ bytes, sha256: digest, mimeType, ...pictureInspection });
     };
 
     const stat = async (options?: PluginSurfaceHostApiRequestOptions): Promise<OpenableContentStatResultV1> => {
@@ -721,11 +722,16 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
 
     const writeFile = createWorkspaceOpenableContentSave(input);
     const save: typeof writeFile = async (request, options) => {
+        const before = openedEdition;
         const result = await writeFile(request, options);
         // The page keeps showing what it saved without reading it again.
         if (request.as === 'replace' && result.status === 'saved') {
             const bytes = decodeBase64(request.base64, 'base64');
-            holdOpenedEdition(bytes, bytesToHex(sha256(bytes)), deriveWorkspaceFileOpenableContentKind(filePath, bytes).mimeType);
+            const digest = bytesToHex(sha256(bytes));
+            const pictureInspection = before?.pictureInspectionSettled
+                && before.sha256 === readWorkspaceOpenableContentRevisionSha256(request.expectedRevision)
+                ? { pictureInspectionSettled: true as const, ...readArtifactBodyEditionFactsV1(before) } : undefined;
+            holdOpenedEdition(bytes, digest, deriveWorkspaceFileOpenableContentKind(filePath, bytes).mimeType, pictureInspection);
             publishSize(bytes.byteLength);
         }
         return result;
@@ -767,14 +773,14 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
     });
 }
 
-type ArtifactOpenableContentEdition = Readonly<{
+type ArtifactOpenableContentEdition = Readonly<ArtifactBodyEditionFactsV1 & {
     revision: ArtifactRevisionV1;
     reference: ArtifactBlobReferenceV1;
     name: string | null | undefined;
     savedBy?: ArtifactSavedByV1;
 }>;
 
-export function createArtifactOpenableContentSave(input: Readonly<{
+export function createArtifactOpenableContentSave(input: Readonly<ArtifactBodyEditionFactsV1 & {
     artifactId: string;
     revision: ArtifactRevisionV1;
     reference: ArtifactBlobReferenceV1;
@@ -794,6 +800,7 @@ export function createArtifactOpenableContentSave(input: Readonly<{
             reference: blob.data,
             name: artifact.title,
             savedBy: readArtifactSavedByV1(artifact, { accountId, accountMode: undefined }),
+            ...readArtifactBodyEditionFactsV1(artifact.provenance),
         };
     }
     function isOpened(edition: ArtifactOpenableContentEdition): boolean {
@@ -864,6 +871,7 @@ export function createArtifactOpenableContentSave(input: Readonly<{
         };
         const actionId = copy ? ARTIFACT_CREATE_ACTION_ID_V1 : ARTIFACT_UPDATE_ACTION_ID_V1;
         const uploadHandle = randomUUID();
+        const facts = readArtifactBodyEditionFactsV1(input);
         let committed: ArtifactOpenableContentEdition | undefined;
         try {
             const result = await execute(account, actionId, {
@@ -876,8 +884,8 @@ export function createArtifactOpenableContentSave(input: Readonly<{
                 expectedAccountId: account.accountId, signal,
                 artifactBinaryTransfer: {
                     consume: subject => subject.artifactId === destination && subject.uploadHandle === uploadHandle ? {
-                        bytes, mime: reference.mime,
-                        ...(copy ? {} : { committed: edition => { committed = { ...edition, name }; } }),
+                        bytes, mime: reference.mime, ...facts,
+                        ...(copy ? {} : { committed: edition => { committed = { ...edition, name, ...facts }; } }),
                     } : undefined,
                 },
             });
@@ -982,7 +990,7 @@ function createPinnedArtifactOpenableContentBinding(input: Readonly<{
     } satisfies OpenableContentEditionBinding);
 }
 
-export function createArtifactOpenableContentBinding(input: Omit<Parameters<typeof createPinnedArtifactOpenableContentBinding>[0], 'save'> & Readonly<{
+export function createArtifactOpenableContentBinding(input: Omit<Parameters<typeof createPinnedArtifactOpenableContentBinding>[0], 'save'> & Readonly<ArtifactBodyEditionFactsV1 & {
     save?: Pick<Parameters<typeof createArtifactOpenableContentSave>[0], 'revision' | 'account' | 'executor'>;
 }>): PluginSurfaceOpenableContentBinding {
     const { save, ...pinned } = input;
@@ -999,13 +1007,16 @@ export function createArtifactOpenableContentBinding(input: Omit<Parameters<type
             ...pinned, bodyVersion: revision.bodyVersion, name: name ?? pinned.name, reference, initialBytes,
             save: createArtifactOpenableContentSave({
                 ...save, artifactId: pinned.artifactId, revision, reference, name: name ?? pinned.name,
+                ...readArtifactBodyEditionFactsV1(edition),
                 exposeLatest: latest => bindEdition(latest).ref,
             }),
         });
         editions.push({ revision, binding });
         return binding;
     };
-    const first = bindEdition({ revision: save.revision, reference: pinned.reference, name: pinned.name }, pinned.initialBytes);
+    const first = bindEdition({
+        revision: save.revision, reference: pinned.reference, name: pinned.name, ...readArtifactBodyEditionFactsV1(pinned),
+    }, pinned.initialBytes);
     return Object.freeze({
         ...first,
         resolveEdition: ref => editions.find(({ binding }) => sameRef(binding.ref, ref))?.binding,

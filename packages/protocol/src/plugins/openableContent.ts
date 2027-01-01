@@ -72,6 +72,10 @@ export function artifactOpenableContentRevision(bodyVersion: number, hash: strin
     return `artifact:${bodyVersion}:${hash}`;
 }
 
+export function readArtifactOpenableContentBodyVersion(revision: string): string | undefined {
+    return /^artifact:([1-9][0-9]*):[0-9a-f]{64}$/.exec(revision)?.[1];
+}
+
 const OPAQUE_OPENABLE_CONTENT_HANDLE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u;
 const OpenableContentHandleV1Schema = lazyZodSchema(() => z.string().check(
   z.minLength(1), z.maxLength(256), z.regex(OPAQUE_OPENABLE_CONTENT_HANDLE, 'Openable content handles must be opaque URL-safe tokens.'),

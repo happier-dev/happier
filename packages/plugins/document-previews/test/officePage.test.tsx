@@ -1,14 +1,21 @@
 import { act, createElement } from 'react';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { initWasm, openPresentation } from '@betteroffice/pptx';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { createRoot } from 'react-dom/client';
 import { zipSync, strToU8, strFromU8, unzipSync } from 'fflate';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
+import { computeSha256HexDigest, revisionFromWorkspaceStat } from '@happier-dev/plugin-sdk/protocol';
 import { useOfficeDocument, type OfficeDocumentOptions } from '../src/office/page/useOfficeDocument.js';
-import { PLUGIN_MANIFEST } from '../src/manifest.js';
+import { activate, manifest, PLUGIN_MANIFEST } from '../src/manifest.js';
+import { OfficeInspectResultSchema } from '../src/office/contracts.js';
+import { OFFICE_ACTION_IDS } from '../src/office/officeActionIds.js';
+import { pptxTyping } from '../src/office/typing/pptx.js';
 import { readOfficeFile } from '../src/office/page/readOfficeFile.js';
 import type { OfficeAdapter, OfficeSelection } from '../src/office/viewer/adapter.js';
 import { officeSurface } from '../src/ui/office/OfficePage.js';
@@ -839,6 +846,170 @@ it('opens the preview and viewer from one returned body and follows a new editio
     expect(page.read).toHaveBeenCalledTimes(2);
     expect(page.dispose).toHaveBeenCalledTimes(1);
 });
+
+it.for([
+    { name: 'b.pptx', scenario: 'plain', pictureEdit: 'none', warning: undefined, rejectRecord: true },
+    { name: 'b.pptx', scenario: 'inspection unavailable', pictureEdit: 'none', warning: undefined, rejectRecord: true, rejectInspect: true },
+    { name: 'b.pptx', scenario: 'inspection in progress', pictureEdit: 'retained', warning: true, delayInspect: true },
+    { name: 'b.pptx', scenario: 'record refused once', pictureEdit: 'retained', warning: true, rejectRecord: true },
+    { name: 'a.pptx', scenario: 'clean replacement', pictureEdit: 'clean', warning: undefined },
+    { name: 'b.pptx', scenario: 'undone replacement', pictureEdit: 'undone', warning: undefined },
+] as const)(
+    'saves typed words in a Workspace deck with $scenario and preserves the picture outcome on reopen',
+    async (scenario, { onTestFinished }) => {
+        const { name, pictureEdit, warning } = scenario;
+        let rejectRecord = 'rejectRecord' in scenario;
+        let rejectInspect = 'rejectInspect' in scenario;
+        const delayedInspect = 'delayInspect' in scenario ? Promise.withResolvers<void>() : undefined;
+        const readyToSave = Promise.withResolvers<void>();
+        const effects: Array<'typedSave' | 'save'> = [];
+        let inspections = 0;
+        await initWasm();
+        const directory = await mkdtemp(join(tmpdir(), 'office-page-typed-picture-'));
+        onTestFinished(() => rm(directory, { recursive: true, force: true }));
+        const page = await setup();
+        const deckSource = { ...source, path: name };
+        page.options.file = { ...file, source: deckSource, format: 'pptx' };
+        const fixture = (path: string) => readFile(new URL('./office/fixtures/' + path, import.meta.url));
+        let bytes = new Uint8Array(await fixture(name));
+        const sha256 = () => computeSha256HexDigest(bytes);
+        const revision = () => revisionFromWorkspaceStat(bytes.length, sha256());
+        const person = { requesterAccount: { accountId: 'requester' }, surface: 'ui' } as const;
+        const kit = await createPluginTestkit({ manifest, module: { activate }, services: {
+            fs: { async getPluginDataDirectory() { return directory; } },
+            worktreeEnvironment: { async admitCheckout() { return {
+                async readFiles() { return [bytes]; },
+                async replaceFile(request: { expectedHash: string; bytes: Uint8Array }) {
+                    if (request.expectedHash !== sha256()) return { success: false, errorCode: 'hash_mismatch' };
+                    bytes = new Uint8Array(request.bytes);
+                    return { success: true, hash: sha256() };
+                },
+            }; } },
+        } as Parameters<typeof createPluginTestkit>[0]['services'] });
+        onTestFinished(() => kit.dispose());
+        const picture = { format: 'pptx', slide: 0, shapeId: 'slide:0:256:shape:1' } as const;
+        if (pictureEdit !== 'none') {
+            const address = { v: 1, source: deckSource, place: picture, label: 'Picture', sha256: sha256() };
+            const inspected = OfficeInspectResultSchema.parse(await kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address }, person));
+            if (inspected.kind !== 'inspected' || !('picture' in inspected) || !inspected.operationPlace) throw new Error('Picture place unavailable');
+            await expect(kit.invokeAction(OFFICE_ACTION_IDS.edit, {
+                changeId,
+                address,
+                operations: [{ kind: 'replacePicture', place: inspected.operationPlace,
+                    image: { kind: 'sent', base64: (await fixture('new.png')).toString('base64') } }],
+            }, person)).resolves.toMatchObject({ kind: 'edited' });
+        }
+        if (pictureEdit === 'undone') {
+            await expect(kit.invokeAction(OFFICE_ACTION_IDS.settle, { changeId, operation: { kind: 'undo' } }, person))
+                .resolves.toMatchObject({ kind: 'undone' });
+        }
+        page.options.host = {
+            async statOpenableContent() {
+                return { status: 'ready', sizeBytes: bytes.length, contentClass: 'binary', revision: revision() };
+            },
+            async readOpenableContent() {
+                return { status: 'ready', revision: revision(), content: { kind: 'base64', base64: Buffer.from(bytes).toString('base64') } };
+            },
+            async saveOpenableContent(request) {
+                effects.push('save');
+                expect(request.expectedRevision).toBe(revision());
+                bytes = new Uint8Array(Buffer.from(request.base64, 'base64'));
+                return { status: 'saved', revision: revision() };
+            },
+            async executeAction(ref, input) {
+                const id = typeof ref === 'string' ? ref : ref.localId;
+                if (input && typeof input === 'object' && 'typedSave' in input) {
+                    expect(id).toBe(OFFICE_ACTION_IDS.settle);
+                    effects.push('typedSave');
+                    if (rejectRecord) {
+                        rejectRecord = false;
+                        throw new PluginError({ code: 'permission_denied' });
+                    }
+                }
+                if (id === OFFICE_ACTION_IDS.inspect) {
+                    inspections += 1;
+                    if (rejectInspect) {
+                        rejectInspect = false;
+                        throw new PluginError({ code: 'unavailable' });
+                    }
+                    if (delayedInspect && inspections === 1) {
+                        const result = await kit.invokeAction(id, input, person);
+                        await delayedInspect.promise;
+                        return result;
+                    }
+                }
+                return kit.invokeAction(id, input, person);
+            },
+        };
+        let deck: ReturnType<typeof openPresentation>;
+        const load = page.options.loadAdapter;
+        page.options.loadAdapter = async () => {
+            const create = await load();
+            return (...args) => ({
+                ...create(...args),
+                ...pptxTyping(() => ({
+                    async readContent(request) { return deck.readContent(request); },
+                    async validateEdits(request) { return deck.validateEdits(request); },
+                    async applyEdits(request) { return deck.applyEdits(request); },
+                    async handleAsync() { return { insertParagraphBreak: async (story, index) => deck.insertParagraphBreak(story, index) }; },
+                })),
+                async open(content) { deck?.dispose(); deck = openPresentation(content); },
+                async save() {
+                    const content = deck.save();
+                    readyToSave.resolve();
+                    return content;
+                },
+                dispose() { deck?.dispose(); },
+            });
+        };
+        await page.mount();
+        await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+        if (!delayedInspect && !('rejectInspect' in scenario)) {
+            await act(async () => { await page.view().checkReview(); });
+            expect(page.view().review?.state).toBe(pictureEdit === 'retained' || pictureEdit === 'clean' ? 'prepared' : undefined);
+            expect(page.view().previousPictureMayRemain).toBe(warning);
+        }
+        const place = { ...picture, shapeId: 'slide:0:256:shape:0' };
+        const title = 'Title typed after replacing the picture';
+        const typing = page.view().typing!;
+        const before = revision();
+        await act(async () => { await typing.begin(place); typing.type(title); });
+        if (delayedInspect) {
+            let saving!: Promise<void>;
+            try {
+                await act(async () => { saving = typing.save(); await readyToSave.promise; });
+                expect(typing.get().phase.kind).toBe('saving');
+                expect([...effects]).toEqual([]);
+                expect(inspections).toBe(1);
+            } finally {
+                await act(async () => { delayedInspect.resolve(); await saving; });
+            }
+        } else {
+            await act(async () => { await typing.save(); });
+        }
+        if (warning && 'rejectRecord' in scenario) {
+            expect(typing.get()).toMatchObject({ phase: { kind: 'refused' }, drafts: [{ typed: title }] });
+            expect(effects).toEqual(['typedSave']);
+            expect(revision()).toBe(before);
+            await act(async () => { await typing.save(); });
+            expect(effects).toEqual(['typedSave', 'typedSave', 'save']);
+        } else {
+            expect(effects).toEqual(warning ? ['typedSave', 'save'] : ['save']);
+        }
+        expect(typing.get().phase.kind).toBe('saved');
+        await act(async () => { await page.view().checkReview(); });
+        expect.soft(page.view().previousPictureMayRemain).toBe(warning);
+        const other = { ...person, requesterAccount: { accountId: 'other-requester' } };
+        await expect(kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source: deckSource, observedSha256: sha256() }, other))
+            .resolves.toEqual({ kind: 'no_review' });
+        await page.close();
+        await page.mount();
+        await act(async () => { await page.view().checkReview(); });
+        expect.soft(page.view().previousPictureMayRemain).toBe(warning);
+        await act(async () => { await page.view().typing!.begin(place); });
+        expect(page.view().typing!.get().editing).toMatchObject({ editable: { shown: title } });
+    },
+);
 
 it('routes an outside revision to typing without reading or reopening over a draft', async () => {
     const page = await setup();

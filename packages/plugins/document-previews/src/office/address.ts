@@ -10,10 +10,13 @@ const closed = { policy: 'closed' } as const;
 const nonempty = string({ minLength: 1 });
 export const OfficeHashSchema = string({ pattern: '^[0-9a-f]{64}$' });
 
+export const WorkspaceOfficeSourceSchema = object({
+    kind: literal('workspaceFile'), workspaceId: nonempty, machineId: nonempty, path: nonempty,
+    keptFrom: object({ artifactId: nonempty, revision: nonempty, sha256: OfficeHashSchema }, closed).optional(),
+}, closed);
+
 export const OfficeSourceSchema = union([
-    object({ kind: literal('workspaceFile'), workspaceId: nonempty, machineId: nonempty, path: nonempty,
-        keptFrom: object({ artifactId: nonempty, revision: nonempty, sha256: OfficeHashSchema }, closed).optional(),
-    }, closed),
+    WorkspaceOfficeSourceSchema,
     object({ kind: literal('artifact'), artifactId: nonempty, revision: nonempty }, closed),
 ]);
 

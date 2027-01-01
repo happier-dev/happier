@@ -420,7 +420,7 @@ export { readTodoOutsideTakeWorkBlockV1 } from './taskClaims.js';
 export { readTodoReturnAcceptanceV1 } from './taskClaims.js';
 export { resolveAccountDisplayLabelV1 } from './discussionContent.js';
 export { resolveLaunchProfilePlacementDirectoryIntentV1 } from './launchProfilePreferences.js';
-export { revisionFromWorkspaceStat } from './openableContent.js';
+export { readArtifactOpenableContentBodyVersion, revisionFromWorkspaceStat } from './openableContent.js';
 export { sameTriageEntryReference } from './triageEntryRef.js';
 export { selectCurrentPreviewEnvironmentsV1 } from './deployment.js';
 export { selectPublicTelemetryCollectorDomainV1 } from './deployment.js';

@@ -312,7 +312,8 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
                 options.artifactBinaryTransfer?.opened?.(artifactId, edition.bytes, {
                     ...readArtifactBodyEditionFactsV1(edition),
                 });
-                return { artifact: { artifactId, revision: revision(version), header, body: { mime } } };
+                return { artifact: { artifactId, revision: revision(version), header,
+                    body: { mime, sha256: digest(edition.bytes) }, provenance: readArtifactBodyEditionFactsV1(edition) } };
             }
             expect(input.expectedRevision).toEqual(revision(head));
             if (id === 'artifact.update') {
@@ -388,7 +389,7 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
     expect(await inspect({ source: source(), observedSha256: address().sha256 })).toEqual({
         kind: 'no_review', ...(previousPictureMayRemain ? { previousPictureMayRemain } : {}),
     });
-    expect.soft(reads).toEqual([head]);
+    expect.soft(reads).toEqual([]);
     if (previousPictureMayRemain) {
         const captionId = randomUUID();
         await edit({ address: address(), changeId: captionId, operations: [caption] });

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { computeSha256HexDigest, decodeBase64, encodeBase64, isMachineRequestReachabilityFailureV1, isMachineTransferReachabilityFailureCodeV1 } from '@happier-dev/plugin-sdk/protocol';
+import { computeSha256HexDigest, decodeBase64, encodeBase64, isMachineRequestReachabilityFailureV1, isMachineTransferReachabilityFailureCodeV1, readArtifactOpenableContentBodyVersion } from '@happier-dev/plugin-sdk/protocol';
 import type { OpenableContentRef, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { previewOffice } from '../../formats/office.js';
@@ -102,6 +102,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
     useEffect(() => {
         if (!container) return;
         const { file, host, loadAdapter, watchFile } = options.current;
+        const workspaceDeck = file.format === 'pptx' && file.source?.kind === 'workspaceFile' ? file.source : undefined;
         const controller = new AbortController();
         const { signal } = controller;
         const cleanups: (() => void)[] = [];
@@ -115,6 +116,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         let changeId = file.changeId;
         let review: Review | null = null;
         let observedSha256: string | undefined;
+        let previousPictureMayRemain: true | undefined;
+        let pendingDeckInspection: Promise<void> | undefined;
         let opening: Promise<void> | undefined;
         let dirty = false;
         let computerAway = false;
@@ -148,12 +151,20 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 (archive, signal) => previewOffice(file.format, archive, signal), signal)).catch(() => null);
         }
 
-        function adoptTypedEdition(edition: { bytes: Uint8Array; revision: string; ref: OpenableContentRef }) {
+        function publishPictureNotice(notice: true | undefined) {
+            previousPictureMayRemain = notice;
+            publish({ previousPictureMayRemain });
+        }
+
+        function adoptTypedEdition(edition: { bytes: Uint8Array; revision: string; ref: OpenableContentRef }, savedFrom?: string) {
             const sha256 = computeSha256HexDigest(edition.bytes);
+            if (savedFrom === undefined || savedFrom !== revision) previousPictureMayRemain = undefined;
+            if (savedFrom !== undefined && file.format === 'pptx') changeId = undefined;
             revision = edition.revision;
             openedRef = edition.ref;
             observedSha256 = sha256;
-            publish({ content: { status: 'ready', revision, sha256, preview: null }, trackedCopy: null, previousPictureMayRemain: undefined });
+            publish({ content: { status: 'ready', revision: edition.revision, sha256, preview: null },
+                trackedCopy: null, previousPictureMayRemain });
             void makePreview(edition.bytes).then(preview => {
                 if (revision === edition.revision && observedSha256 === sha256) {
                     publish({ content: { status: 'ready', revision, sha256, preview } });
@@ -178,18 +189,30 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             ] : []);
         }
 
-        async function inspectReview(requested: string | undefined) {
+        function inspectReview(requested: string | undefined) {
+            const inspection = readReview(requested);
+            if (!workspaceDeck) return inspection;
+            // The refresh loop serializes inspections. A typed save can share this one.
+            pendingDeckInspection = inspection.finally(() => { pendingDeckInspection = undefined; });
+            return pendingDeckInspection;
+        }
+
+        async function readReview(requested: string | undefined) {
             if (signal.aborted || !file.source || file.readOnlySnapshot || computerAway) return;
             const artifact = file.source.kind === 'artifact';
             const keptWord = artifact && file.format === 'docx';
             if (artifact && !file.inspectArtifactReview) return;
             if (keptWord && file.change?.after.sha256 !== observedSha256) return;
             const previous = changeId;
-            const selectedChange = requested || (artifact ? file.change?.changeId : undefined);
+            const artifactBodyVersion = artifact && file.format === 'pptx' && revision
+                ? readArtifactOpenableContentBodyVersion(revision) : undefined;
+            const source = file.source.kind === 'artifact' && artifactBodyVersion
+                ? { ...file.source, revision: artifactBodyVersion } : file.source;
+            const selectedChange = requested || (source === file.source && artifact ? file.change?.changeId : undefined);
             const inspectedSha256 = observedSha256;
             try {
                 const result = OfficeInspectResultSchema.parse(await host.executeAction(OFFICE_ACTION_REFS.inspect, {
-                    source: file.source, ...(selectedChange ? { changeId: selectedChange } : {}),
+                    source, ...(selectedChange ? { changeId: selectedChange } : {}),
                     ...(inspectedSha256 ? { observedSha256: inspectedSha256 } : {}),
                 }, { signal }));
                 if (signal.aborted || changeId !== previous || observedSha256 !== inspectedSha256) return;
@@ -197,7 +220,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                     && lostWorkspaceConnection(result.code))) return;
                 publish({ trackedCopy: !artifact && 'trackedCopy' in result ? result.trackedCopy ?? null : null });
                 if (result.kind === 'no_review' || result.kind === 'review' && result.state !== 'could_not_check') {
-                    publish({ previousPictureMayRemain: result.previousPictureMayRemain });
+                    publishPictureNotice(result.previousPictureMayRemain);
                 }
                 if (result.kind === 'no_review') {
                     publish({ settledEarlierVersionGone: result.notices?.includes('earlier_version_gone') === true });
@@ -265,6 +288,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 if (typing?.get().drafts.length) return;
                 closeTyping();
                 observedSha256 = undefined;
+                previousPictureMayRemain = undefined;
                 publish({ content: { status: 'failed', code: 'code' in result && result.code ? result.code : result.status,
                     ...(result.status === 'tooLarge' ? { sizeBytes: result.sizeBytes } : {}) },
                     selection: null, typing: null, trackedCopy: null, previousPictureMayRemain: undefined, viewer: { status: 'loading' } });
@@ -278,6 +302,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             } catch (error) {
                 closeTyping();
                 observedSha256 = undefined;
+                previousPictureMayRemain = undefined;
                 publish({ content: { status: 'failed', code: documentFailureCode(error, 'unsupported') },
                     selection: null, typing: null, trackedCopy: null, previousPictureMayRemain: undefined, viewer: { status: 'loading' } });
                 revision = undefined;
@@ -290,11 +315,12 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             closeTyping();
             revision = result.revision;
             observedSha256 = sha256;
+            previousPictureMayRemain = file.previousPictureMayRemain;
             publish(previous => ({
                 content: { status: 'ready', revision: result.revision, sha256, preview },
                 viewer: file.format !== 'xlsx' && previous.viewer.status === 'ready' ? { status: 'ready', opening: true } : { status: 'loading' },
                 selection: null, missingFonts: [], fontSubstitutions: [], typing: null, trackedCopy: null,
-                previousPictureMayRemain: file.previousPictureMayRemain,
+                previousPictureMayRemain,
             }));
             await Promise.all([startViewer(result), inspectReview(requested ?? undefined)]);
         }
@@ -320,9 +346,26 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                     const typedWords = host.saveOpenableContent ? await onDevice.read() : null;
                     if (signal.aborted || revision !== edition.revision) return;
                     typingEdition = new AbortController();
+                    const typingSignal = typingEdition.signal;
                     typing = createOfficeTyping({ ...edition, adapter: { ...adapter, read: adapter.read, following: adapter.following },
                         host, ref: openedRef, locale: options.current.locale ?? Intl.DateTimeFormat().resolvedOptions().locale,
-                        signal: typingEdition.signal, canWrite: () => !computerAway, onOpened: adoptTypedEdition,
+                        signal: typingSignal, canWrite: () => !computerAway, onOpened: adoptTypedEdition,
+                        replacementNotice: workspaceDeck && {
+                            async warns(before) {
+                                if (before.revision !== revision) return false;
+                                if (pendingDeckInspection) await pendingDeckInspection;
+                                return before.revision === revision && previousPictureMayRemain === true;
+                            },
+                            async prepareReplacement(before, after) {
+                                OfficeEditResultSchema.parse(await host.executeAction(OFFICE_ACTION_REFS.settle, {
+                                    source: workspaceDeck, typedSave: {
+                                        fromSha256: before.revision === revision && observedSha256
+                                            ? observedSha256 : computeSha256HexDigest(before.bytes),
+                                        toSha256: computeSha256HexDigest(after),
+                                    },
+                                }, { signal: typingSignal }));
+                            },
+                        },
                         typedWords, onTyped: onDevice.keep });
                     const typedAt = typedWords?.revision === edition.revision ? typedWords.words.at(-1)?.place : undefined;
                     if (typedAt) void adapter.goTo(typedAt).catch(() => undefined);
@@ -389,8 +432,11 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                         if (result.kind === 'undone') undoing = review;
                         showReview(null);
                     }
-                    if (result.kind === 'undone') publish({ trackedCopy: null, previousPictureMayRemain: undefined });
-                    if (result.kind === 'kept') publish({ previousPictureMayRemain: result.previousPictureMayRemain });
+                    if (result.kind === 'undone') {
+                        previousPictureMayRemain = undefined;
+                        publish({ trackedCopy: null, previousPictureMayRemain });
+                    }
+                    if (result.kind === 'kept') publishPictureNotice(result.previousPictureMayRemain);
                     if (result.kind !== 'kept') await refresh();
                 } catch (error) {
                     if (signal.aborted || changeId !== requested) return;

@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/plugin-sdk/protocol';
 import type { PptxOperation } from './pptx.js';
 import type { PptxPicturePlace } from './pptxPicture.js';
-import { type OfficePlace, OfficeAddressSchema, OfficeHashSchema, OfficePlaceSchema, OfficeReadAddressSchema, OfficeSourceSchema } from './address.js';
+import { type OfficePlace, OfficeAddressSchema, OfficeHashSchema, OfficePlaceSchema, OfficeReadAddressSchema, OfficeSourceSchema, WorkspaceOfficeSourceSchema } from './address.js';
 
 const closed = { policy: 'closed' } as const;
 const nonempty = string({ minLength: 1 });
@@ -105,10 +105,15 @@ const editOperations = union([array(setCells, { minItems: 1, maxItems: 1 }), arr
 export const OfficeEditInputSchema = object({
     address: OfficeAddressSchema, changeId: changeId.optional(), joins: changeId.optional(), operations: editOperations,
 }, closed);
-/** The person's answer to a change. It names only the change, so a question about it couldn't say what it does: an Agent sends a place and values instead. */
-export const OfficeSettleInputSchema = object({
-    changeId, operation: object({ kind: union([literal('undo'), literal('applyAgain'), literal('keep')]) }, closed),
-}, closed);
+/** The person's answer to an open change or the warning carried to their typed edition. */
+export const OfficeSettleInputSchema = union([
+    object({ changeId,
+        operation: object({ kind: union([literal('undo'), literal('applyAgain'), literal('keep')]) }, closed),
+    }, closed),
+    object({ source: WorkspaceOfficeSourceSchema,
+        typedSave: object({ fromSha256: OfficeHashSchema, toSha256: OfficeHashSchema }, closed),
+    }, closed),
+]);
 export const OfficeEditResultSchema = union([
     object({ kind: literal('edited'), change: OfficeChangeSchema }, closed),
     object({ kind: literal('undone'), change: OfficeChangeSchema }, closed),
