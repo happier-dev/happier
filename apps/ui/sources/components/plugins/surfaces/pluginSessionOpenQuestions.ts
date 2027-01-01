@@ -47,7 +47,7 @@ export function readPluginSessionOpenQuestions(state: StorageState, sessionId: s
         const { userActionRequests } = listPendingRequestListsFromSession(session, undefined, () => transcript);
         read.pending = { transcript, requests: userActionRequests.map(request => {
             const structured = isStructuredAgentQuestion({ toolName: request.tool, requestKind: request.kind, questionV1: request.questionV1 });
-            return { request, structured, task: structured ? readQuestionTask(request.arguments) : null };
+            return { request, structured, task: structured ? readQuestionTask(request.arguments) : undefined };
         }) };
     }
     const waiting = state.sessionPending[normalizeSessionId(session.id)]?.messages;

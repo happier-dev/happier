@@ -1572,7 +1572,7 @@ describe('scoped workflow claim admission', () => {
       const occurrence = claim(source);
       const definitionEnvelope = constant ? JSON.stringify({ t: 'plain', v: { inlineDefinition: source,
         workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
-        inputs: { reviewSession: { serverId: 'server-1', sessionId: constant } } } }) : occurrence.definitionEnvelope;
+        inputs: { reviewSession: { serverId: 'server-1', sessionId: constant } } } }) : occurrence.definitionEnvelope!;
       await expect(harness.coordinate({ ...occurrence, definitionEnvelope, scopeSessionId: null,
         automationCause: { kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId, triggerRevision: 0,
           occurredAt: 1, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
