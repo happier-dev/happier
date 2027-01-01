@@ -1090,7 +1090,7 @@ it.each([
                         execute: () => { throw new Error('Editing must never start the experiment'); } });
                     const machine = boundary.projectMachineRow();
                     home.answer(serverId, 'GET /v1/machines', { body: [machine] });
-                    storage.getState().applyMachines([machine], true);
+                    storage.getState().applyMachines([boundary.machineProjection], true);
                     home.answer(serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'absent' } });
                     await refreshAcpCatalog(accountLifetime.scope);
                     machineAgentInventoryStore.publish(serverAccountScopedResourceKey(accountLifetime.scope, 'machine-agents', experimentMachine), { status: 'ready', lastCheckedAt: 1,

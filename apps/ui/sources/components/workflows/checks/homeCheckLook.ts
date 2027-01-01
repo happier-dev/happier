@@ -4,6 +4,7 @@ import * as React from 'react';
 import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, type HomeViewCheckBindingV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -240,7 +241,7 @@ export async function prepareHomeCheckLookRemoval(check: HomeCheckIdentity, acco
 
 type HomeCheckLookArming = Pick<HomeCheckLookEdit, 'source' | 'machineId' | 'improve'> & Readonly<{ enabled: boolean }>;
 
-async function createHomeCheckLook(check: HomeCheckIdentity, look: Pick<SavedWorkflow, 'definition' | 'metadata'> & HomeCheckLookArming,
+async function createHomeCheckLook(check: HomeCheckIdentity, look: Pick<SavedWorkflow, 'metadata'> & HomeCheckLookArming & Readonly<{ definition: WorkflowDefinitionV1 }>,
     accountLifetime: ServerAccountScopeLifetime): Promise<void> {
     const { definition, metadata, source } = look;
     const { definitionId } = await createWorkflowDefinition({ accountLifetime, metadata,

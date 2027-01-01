@@ -136,8 +136,10 @@ const HOME_TELEGRAM = { destination: { connectionId: 'specimen', endpoint: { kin
 const HOME_TELEGRAM_CHECK = { ...HOME_CHECK, value: { ...HOME_CHECK.value, telegram: HOME_TELEGRAM } } satisfies ViewCheckRecord;
 
 /** One of a computer that asks an Agent about each crossing. */
-const lookRecord = (name: string): Extract<ViewCheckRecord, { kind: 'window' }> => ({ kind: 'window', looker: 'computer', triggerId: 'specimen' as never, machineId: 'specimen',
-    set: { automationId: 'specimen', revision: 1, enabled: true, triggers: [{ id: 'specimen', enabled: true }] } as never,
+const lookRecord = (name: string): Extract<ViewCheckRecord, { looker: 'computer' }> => ({ kind: 'window', looker: 'computer', triggerId: 'specimen', machineId: 'specimen',
+    set: { automationId: 'specimen', revision: 1, enabled: true, health: 'available',
+        triggers: [{ id: HOME_CHECK_TRIGGER_ID, enabled: true, kind: 'schedule', schedule: { ...CHECK_SCHEDULE, timezone: 'UTC' },
+            revision: 1, createdAt: 0, updatedAt: 0, nextRunAt: null, triggerDefinitionEnvelope: null }] },
     value: { side: 'below', limit: 50, care: AT_ONCE, when: defaultCheckSchedule('day'), title: name, message: buildCheckMessage(value => `It was ${value}.`, t('viewChecks.value')), sendTo: [], notifyOnMissingUpdates: true,
         investigation: { name, step: { ...createCheckLookStep(name), execution: { permissionMode: 'read-only', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } } } });
 
@@ -152,7 +154,7 @@ function improveSetUp(name: string, visitors: boolean): HomeCheckImprove {
 }
 
 /** One of a computer that starts an experiment at each crossing. */
-const improveRecord = (name: string, visitors: boolean): ViewCheckRecord => {
+const improveRecord = (name: string, visitors: boolean) => {
     const { inputs, project } = improveSetUp(name, visitors);
     const record = lookRecord(name);
     return { ...record, value: { ...record.value, investigation: { name, workflowRef: 'specimen', inputs, project } } };

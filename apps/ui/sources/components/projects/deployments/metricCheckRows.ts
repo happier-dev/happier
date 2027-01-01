@@ -15,7 +15,7 @@ import { SERVICE_CHECK_ROW_BARS, serviceCheckStatusWord, type ServiceCheckListFa
 const n = 'projects.deployments.monitoring.metric' as const;
 
 /** What an Agent makes of a crossing it was asked to look into, and where its work is. */
-export type MetricCheckLook = Readonly<{ state: 'looking' | 'looked' | 'failed'; words: string; route: string }>;
+export type MetricCheckLook = Readonly<{ state: 'looking' | 'looked' | 'failed'; words: string; route: string; improves?: true }>;
 
 /** A check of a number in the Checks list, with its last looks once the page has read them. */
 export type MetricCheckListRow = Readonly<{

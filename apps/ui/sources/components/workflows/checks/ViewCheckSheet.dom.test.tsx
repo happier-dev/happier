@@ -948,11 +948,12 @@ it('keeps what looks into a check of the Home in a Workflow of its own, and find
     const read = await renderHook(() => useHomeCheckLook(check, lifetime));
     await vi.waitFor(async () => { await act(async () => {}); expect(read.getCurrent()).toMatchObject({ kind: 'ready', look: { machineId: MACHINE, step: { id: 'investigate', document: step.document } } }); });
     const opened = read.getCurrent();
-    const stored = opened.kind === 'ready' ? opened.look! : null;
-    expect(stored?.saved.definition.homeViewCheck).toEqual({ ...check, ...source });
-    const words = { ...stored!.step, document: { text: 'Say what changed.', references: [], attachments: [] } };
+    const stored = opened.kind === 'ready' ? opened.look : null;
+    if (!stored?.step) throw new Error('Expected the Home check to have a saved step');
+    expect(stored.saved.definition.homeViewCheck).toEqual({ ...check, ...source });
+    const words = { ...stored.step, document: { text: 'Say what changed.', references: [], attachments: [] } };
     await saveHomeCheckLook(check, { stored, step: words, name: 'Orders', machineId: MACHINE, source }, lifetime);
-    const changed = await getWorkflowDefinition({ definitionId: stored!.saved.definitionId, accountLifetime: lifetime });
+    const changed = await getWorkflowDefinition({ definitionId: stored.saved.definitionId, accountLifetime: lifetime });
     expect(changed.definition).toMatchObject({ homeViewCheck: check, blocks: [{ document: { text: 'Say what changed.' } }] });
     await read.unmount();
 });
@@ -984,7 +985,9 @@ it.each([true, false])('keeps a replaced Workflow of a Home check only when it h
     const [id] = [...automations.rows.keys()];
     orders.answerSet(id!);
     const list = () => listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: lifetime });
-    const definitionId = findHomeCheckLookSet(await list(), check)!.target.ref;
+    const target = findHomeCheckLookSet(await list(), check)?.target;
+    if (target?.kind !== 'workflow') throw new Error('Expected a saved Workflow for the Home check');
+    const definitionId = target.ref;
     if (hasOwnTrigger) {
         await addWorkflowTrigger({ workflow: definitionId, project: { machineId: MACHINE, directory: '/work/orders' }, executionTarget: { kind: 'session' }, inputs: {},
             trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: DAY, scheduleExpr: null, timezone: 'UTC' } } }, { accountLifetime: lifetime });
@@ -1002,14 +1005,16 @@ it.each([true, false])('keeps a replaced Workflow of a Home check only when it h
             project: { machineId: MACHINE, directory: '/work/orders' }, inputs: next,
             roles: ['builder', 'second_opinion'].map(roleId => ({ roleId, engine: { agentTargetKey: buildBackendTargetKeyV2(step.execution.agentTarget) } })) } }, lifetime);
         for (const setId of automations.rows.keys()) orders.answerSet(setId);
-        return findHomeCheckLookSet(await list(), check)!;
+        const set = findHomeCheckLookSet(await list(), check);
+        if (set?.target?.kind !== 'workflow') throw new Error('Expected a saved experiment Workflow for the Home check');
+        return { ...set, target: set.target };
     };
     const experiment = await save(inputs);
     expect(experiment.target.ref).not.toBe(definitionId);
     const old = getWorkflowDefinition({ definitionId, accountLifetime: lifetime });
     if (hasOwnTrigger) {
         await expect(old).resolves.toMatchObject({ definitionId });
-        expect((await list()).filter(set => set.triggers.length > 0 && set.target.kind === 'workflow' && set.target.ref === definitionId)).toHaveLength(1);
+        expect((await list()).filter(set => set.triggers.length > 0 && set.target?.kind === 'workflow' && set.target.ref === definitionId)).toHaveLength(1);
         return;
     }
     await expect(old).rejects.toThrow();
@@ -1037,7 +1042,9 @@ it.each([
     await saveHomeCheckLook(check, { stored: null, step, name: 'Orders', machineId: MACHINE, source }, lifetime);
     for (const setId of automations.rows.keys()) orders.answerSet(setId);
     const list = () => listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: lifetime });
-    const definitionId = findHomeCheckLookSet(await list(), check)!.target.ref;
+    const target = findHomeCheckLookSet(await list(), check)?.target;
+    if (target?.kind !== 'workflow') throw new Error('Expected a saved Workflow for the Home check');
+    const definitionId = target.ref;
     if (hasOwnTrigger) {
         await addWorkflowTrigger({ workflow: definitionId, project: { machineId: MACHINE, directory: '/work/orders' }, executionTarget: { kind: 'session' }, inputs: {},
             trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: DAY, scheduleExpr: null, timezone: 'UTC' } } }, { accountLifetime: lifetime });
@@ -1056,7 +1063,7 @@ it.each([
     const kept = getWorkflowDefinition({ definitionId, accountLifetime: lifetime });
     if (!hasOwnTrigger) { await expect(kept).rejects.toThrow(); return; }
     await expect(kept).resolves.toMatchObject({ definitionId });
-    expect((await list()).flatMap(set => set.target.kind === 'workflow' && set.target.ref === definitionId ? set.triggers : []))
+    expect((await list()).flatMap(set => set.target?.kind === 'workflow' && set.target.ref === definitionId ? set.triggers : []))
         .toMatchObject([{ kind: 'schedule', enabled: true }]);
 });
 

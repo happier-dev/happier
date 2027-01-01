@@ -51,7 +51,7 @@ export function useWorkflowRunRoleSelections(
     overrides: readonly RoleOverrideV1[],
     options: Readonly<{
         enabled: boolean;
-        start?: Readonly<{ serverId?: string | null; machineId: string | null; originSession?: ActionSessionAddressV1 }>;
+        start?: Readonly<{ serverId?: string | null; machineId: string | null | undefined; originSession?: ActionSessionAddressV1 }>;
     }>,
 ) {
     const { enabled, start } = options;

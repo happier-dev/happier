@@ -709,7 +709,7 @@ describe('visitor round Actions at the Home', () => {
                     started: { ...running, testId: running.testId!, round: running.round!, allocationRevision: running.allocationRevision! },
                     baselineVersionId: original.id, endsAtMs, comparison,
                 }, context);
-                if (!('split' in reading) || reading.state !== 'settled') throw new Error('Expected the closed visitor reading');
+                if (!('state' in reading) || reading.state !== 'settled' || !('split' in reading)) throw new Error('Expected the closed visitor reading');
                 const versions = branches.map(branch => ({ ...branch, share: 25 }));
                 const question = await executeWorkflowVisitorPhaseV1({
                     phase: 'visitor_question', address, winner: 'person', nextRound: 'ask',
@@ -764,7 +764,7 @@ describe('visitor round Actions at the Home', () => {
                     question: { askWinner: question.askWinner, askNext: question.askNext, eligibleVersions: question.eligibleVersions },
                     explicitAnswer: retained.content.result, split: reading.split,
                 }), { ...context, nowMs: Date.now() });
-                if (scenario === 'go_back') {
+                if (answer.choice === 'go_back') {
                     expect(decision).toMatchObject({ show: false });
                     const stop = 'stop' in decision ? decision.stop : undefined;
                     expect(stop).toBeDefined();
