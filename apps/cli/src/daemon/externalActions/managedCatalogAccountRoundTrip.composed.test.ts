@@ -3853,10 +3853,8 @@ describe('managed catalog original Account transport', () => {
     const runDataKey = tweetnacl.randomBytes(32);
     const admitted = await admitWorkflowRun({ accountId: guest.id, machineId: publisher.id, runId,
       accountCurrentness, origin: { kind: 'direct' },
-      ...(ownsComputers ? {} : { requesterConfirmation: { accountId: guest.id, machineId: publisher.id,
-        installationId: publisher.installationId, fullRequesterStart: true as const,
-        workflowRequesterConfirmation: { runId, inputDigest: 'a'.repeat(43), requesterDisclosure: {
-          custodianAccountId: ownerA.id, effectiveAccessClass: 'full' as const } } } }),
+      ...(ownsComputers ? {} : { signedStart: { runId, accountId: guest.id, machineId: publisher.id,
+        installationId: publisher.installationId, custodianAccountId: ownerA.id, fullRequesterStart: true } }),
       acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(
         sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'e2ee', runDataKey, randomBytes: tweetnacl.randomBytes,
           binding: { v: 1, purpose: 'accepted_snapshot', accountId: guest.id, runId }, acceptedSnapshot: accepted })),
