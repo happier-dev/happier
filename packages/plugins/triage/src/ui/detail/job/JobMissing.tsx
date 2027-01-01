@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Button, Icon, Row, Spinner, Stack, Surface, Text, type HappierIconName } from '@happier-dev/plugin-ui';
+import { Button, Divider, Icon, Row, Spinner, Stack, Surface, Text, type HappierIconName } from '@happier-dev/plugin-ui';
 import { readTriageActionTitleKeyV1 } from '../../../settings/actions.js';
 import type { useTriageJobStart } from './useTriageJobStart.js';
 import type { TriageJobWords } from './jobWords.js';
@@ -110,8 +110,11 @@ export function TriageJobMissing({ start, showComputer, words, narrow }: Readonl
     : words.count('tasks.job.missing.needs', tasks.length, { one: '{count} Task needs it.', other: '{count} Tasks need it.' });
   return (
     <Missing words={words} count={blockers.length}>
-      {blockers.map(({ code, reason, repair }) => <MissingRow key={code} icon={SETUP_ICON[code]} narrow={narrow} title={reason} detail={needs}
-        steps={repair === undefined ? null : <Row><Button variant="secondary" title={repair.label} onPress={repair.onPress} /></Row>} />)}
+      {blockers.map(({ code, reason, repair, inlineRepair }, index) => <React.Fragment key={inlineRepair?.name ?? code}>
+        {index === 0 ? null : <Divider />}
+        <MissingRow icon={SETUP_ICON[code]} narrow={narrow} title={reason} detail={needs}
+          steps={inlineRepair?.content ?? (repair === undefined ? null : <Row><Button variant="secondary" title={repair.label} onPress={repair.onPress} /></Row>)} />
+      </React.Fragment>)}
     </Missing>
   );
 }

@@ -116,11 +116,18 @@ export function useTriageJobStart(input: Readonly<{
     }
   }
 
-  /** What the chosen Launch Profile still lacks. It only informs: the start window can still take another computer or Agent. */
+  /** What the default Action still lacks, as settled by the App's Start owner. */
   const missingSetup = running === null && blockers.length > 0
     ? { blockers, tasks: entries.map(entry => ({ key: entry.key, title: entry.presentation.label })) } : undefined;
+  const keyBlock = missingSetup?.blockers.find(({ code, inlineRepair, repair }) =>
+    (inlineRepair !== undefined || repair !== undefined)
+    && (code === 'secret_requirement_unsatisfied' || code === 'saved_secret_selection_unavailable'));
+  const readActionBlock = keyBlock === undefined ? undefined
+    : (action: TriageActionV1) => action.profileId === profileId ? keyBlock.reason : undefined;
   return {
     actions,
+    ...(readActionBlock === undefined ? {} : { readActionBlock }),
+    ...(keyBlock === undefined ? {} : { heldCount: entries.length }),
     ...(missingSetup === undefined ? {} : { missingSetup }),
     disabledReason,
     /** The computer the work would run on, while the start window would refuse it. */
@@ -135,10 +142,10 @@ export function useTriageJobStart(input: Readonly<{
       }
     },
     /** What this person can start now. */
-    count: entries.length,
+    count: keyBlock === undefined ? entries.length : 0,
     start(action: TriageActionV1) {
       if (configuring.current !== null || isTriageBulkSessionsPhaseRunningV1(phase)
-        || !actions.some(offered => offered.actionId === action.actionId)) return;
+        || readActionBlock?.(action) !== undefined || !actions.some(offered => offered.actionId === action.actionId)) return;
       const submitted = { rootKey: model.root.key, entries, configuration: 'preparing' } as const;
       configuring.current = submitted;
       setPress(submitted);

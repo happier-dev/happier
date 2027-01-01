@@ -1236,6 +1236,8 @@
   "plugins.triage.tasks.job.missing.waking": "正在唤醒",
   "plugins.triage.tasks.job.missing.another": "使用另一台电脑",
   "plugins.triage.tasks.job.notStarted": "未开始",
+  "plugins.triage.tasks.job.startSome.one": "启动 {count} 项任务中的 {ready} 项",
+  "plugins.triage.tasks.job.startSome.other": "启动 {count} 项任务中的 {ready} 项",
   "plugins.triage.tasks.job.startTasks.one": "开始 {count} 项任务",
   "plugins.triage.tasks.job.startTasks.other": "开始 {count} 项任务",
   "plugins.triage.tasks.job.removeLine": "移除这条线",

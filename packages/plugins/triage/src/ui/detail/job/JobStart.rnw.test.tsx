@@ -7,6 +7,8 @@ import type { HostSessionStartMachine, HostSessionStartReadiness, HostSessionSta
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
+import { TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1 } from '../../../sessions/actionResolution.js';
+import { testkitTriageActionId } from '../../../sessions/testkit/entrySessionTestkit.test-support.js';
 import { appendMissingTriageDefaultActionsV1 } from '../../../settings/actions.js';
 import { TriageJobLead, TriageJobStartButton, TriageJobStartResults, TriageJobStartScope, useTriageJobLead, useTriageJobStartHere } from './JobStart.js';
 import { TriageJobTop } from './JobTop.js';
@@ -257,7 +259,7 @@ it.each([['unknown'], ['older App']] as const)('claims nothing about the compute
   expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
 });
 
-it.each([true, false])('says what the Launch Profile lacks until it is repaired and leaves Start open (opened phase: %s)', async isPhase => {
+it.each([true, false])('says what the Launch Profile lacks and holds that Action until it is repaired (opened phase: %s)', async isPhase => {
   const fix = actions.find(action => action.actionId === 'fix')!;
   const resolveForExecution = vi.fn();
   const repair = vi.fn();
@@ -291,9 +293,8 @@ it.each([true, false])('says what the Launch Profile lacks until it is repaired 
   expect(missing?.textContent).toContain('A required key is missing');
   expect(missing?.textContent).toContain('One thing is missing');
   expect(missing?.textContent).toContain(isPhase ? '2 Tasks need it.' : '“Fix” needs it.');
-  // The start window still offers another computer or Agent, so this never takes the start away.
-  expect(startButton().textContent).toBe('Start 2 Tasks');
-  expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
+  expect(startButton().textContent).toBe('Start 0 of 2 Tasks');
+  expect(startButton().getAttribute('aria-disabled')).toBe('true');
   await pressButton('Edit profile');
   expect(repair).toHaveBeenCalledOnce();
   expect(resolveForExecution).not.toHaveBeenCalled();
@@ -301,4 +302,35 @@ it.each([true, false])('says what the Launch Profile lacks until it is repaired 
   expect(document.querySelector('[data-testid="triage-job-missing"]')).toBeNull();
   expect(startButton().textContent).toBe('Start 2 Tasks');
   expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
+});
+
+it('names a missing key on a view-only Profile and opens the Start window', async () => {
+  const fix = { ...actions.find(action => action.actionId === 'fix')!, profileId: 'view-only-profile' };
+  const drafts: unknown[] = [];
+  await mount(function Surface() {
+    return <TriageJobStartScope model={model} sourceInstanceId="11111111-1111-4111-8111-111111111111"
+      canStart isPhase configuredActions={{ actions: [fix], resolveForExecution: async () => ({ status: 'resolved', action: fix }) }}>
+      <PhasePage />
+    </TriageJobStartScope>;
+  }, {
+    executeAction({ action }) {
+      const id = testkitTriageActionId(action);
+      if (id === TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1) {
+        return { items: [{ id: fix.profileId, name: 'Shared Profile' }], coverage: 'complete' };
+      }
+      expect(id).toBe('projects.list');
+      return { items: [], truncated: false };
+    },
+    selectActionInput({ request }) {
+      if ('draft' in request) drafts.push(request.draft);
+      return { kind: 'cancelled' };
+    },
+  }, undefined, {
+    sessionStartSetupReadiness: setup => setup?.profileId === fix.profileId
+      ? [{ code: 'secret_requirement_unsatisfied', reason: 'SHOP_MAIL_KEY is missing' }] : [],
+  });
+  expect(document.querySelector('[data-testid="triage-job-missing"]')?.textContent).toContain('SHOP_MAIL_KEY');
+  expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
+  await pressButton('Start 2 Tasks');
+  await vi.waitFor(() => expect(drafts).toHaveLength(1));
 });

@@ -1238,6 +1238,8 @@
   "plugins.triage.tasks.job.missing.waking": "Budzi się",
   "plugins.triage.tasks.job.missing.another": "Użyj innego komputera",
   "plugins.triage.tasks.job.notStarted": "Nie rozpoczęto",
+  "plugins.triage.tasks.job.startSome.one": "Uruchom {ready} z {count} zadania",
+  "plugins.triage.tasks.job.startSome.other": "Uruchom {ready} z {count} zadań",
   "plugins.triage.tasks.job.startTasks.one": "Uruchom {count} zadanie",
   "plugins.triage.tasks.job.startTasks.other": "Uruchom zadania: {count}",
   "plugins.triage.tasks.job.removeLine": "Usuń tę linię",

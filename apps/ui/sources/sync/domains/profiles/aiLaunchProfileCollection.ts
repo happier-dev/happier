@@ -78,16 +78,17 @@ export function readUiVisibleProfileCatalogSnapshot(
     snapshot: Parameters<typeof readUiProfileCatalogSnapshot>[0],
     rawSettings: Readonly<Record<string, unknown>>,
     memory: Readonly<{ lastUsedProfile: string | null }>,
+    includeRetainedForDisplay = false,
 ): ReturnType<typeof readUiProfileCatalogSnapshot> {
     const projected = readUiProfileCatalogSnapshot(snapshot);
-    if (!projected.available) return projected;
+    if (!projected.available && !includeRetainedForDisplay) return projected;
     const settings = accountSettingsParse(rawSettings);
     const builtinProfiles = resolveVisibleBuiltInAiLaunchProfilesV1({ evidence: {
         lastUsedProfile: memory.lastUsedProfile,
         favoriteProfileIds: settings.favoriteProfiles,
         profileEnabledById: readProfileEnabledById(settings.profileEnabledById),
         secretBindingsByProfileId: projectCurrentSecretBindingsByProfileId(projected.profiles),
-        persistedProfileIds: snapshot.catalog.status === 'ready' ? snapshot.catalog.records.map(row => row.record.id) : [],
+        persistedProfileIds: (snapshot.data ?? (snapshot.catalog.status === 'ready' ? snapshot.catalog.records : [])).map(row => row.record.id),
     } });
     return { ...projected, profiles: [...new Map([...listBuiltInSessionPresets(), ...builtinProfiles, ...projected.profiles].map(profile => [profile.id, profile])).values()] };
 }
@@ -98,7 +99,16 @@ export function readUiSelectedProfileCatalogProfile(
     rawSettings: Readonly<Record<string, unknown>>,
     profileId: string | null | undefined,
 ): AiLaunchProfile | null {
-    if (!profileId || !snapshot.available || snapshot.unreadableCount > 0) return null;
+    return snapshot.available ? readUiEnabledProfileCatalogEntry(snapshot, rawSettings, profileId) : null;
+}
+
+/** Selects a display entry under the same enablement policy as a current Profile. */
+export function readUiEnabledProfileCatalogEntry(
+    snapshot: UiAiLaunchProfileSnapshot,
+    rawSettings: Readonly<Record<string, unknown>>,
+    profileId: string | null | undefined,
+): AiLaunchProfile | null {
+    if (!profileId || snapshot.unreadableCount > 0) return null;
     const profile = snapshot.profiles.find(candidate => candidate.id === profileId);
     return profile && readAiLaunchProfileEnabledV1(profile, readProfileEnabledById(rawSettings.profileEnabledById)) ? profile : null;
 }

@@ -1238,6 +1238,8 @@
   "plugins.triage.tasks.job.missing.waking": "Просыпается",
   "plugins.triage.tasks.job.missing.another": "Выбрать другой компьютер",
   "plugins.triage.tasks.job.notStarted": "Не начаты",
+  "plugins.triage.tasks.job.startSome.one": "Начать {ready} из {count} задачи",
+  "plugins.triage.tasks.job.startSome.other": "Начать {ready} из {count} задач",
   "plugins.triage.tasks.job.startTasks.one": "Начать задачи: {count}",
   "plugins.triage.tasks.job.startTasks.other": "Начать задачи: {count}",
   "plugins.triage.tasks.job.removeLine": "Убрать эту линию",

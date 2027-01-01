@@ -1236,6 +1236,8 @@
   "plugins.triage.tasks.job.missing.waking": "S’està despertant",
   "plugins.triage.tasks.job.missing.another": "Fes servir un altre ordinador",
   "plugins.triage.tasks.job.notStarted": "No iniciades",
+  "plugins.triage.tasks.job.startSome.one": "Inicia {ready} de {count} tasca",
+  "plugins.triage.tasks.job.startSome.other": "Inicia {ready} de {count} tasques",
   "plugins.triage.tasks.job.startTasks.one": "Inicia {count} tasca",
   "plugins.triage.tasks.job.startTasks.other": "Inicia {count} tasques",
   "plugins.triage.tasks.job.removeLine": "Treu aquesta línia",

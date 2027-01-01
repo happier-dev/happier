@@ -78,7 +78,7 @@ export function TriageJobLead({ model, isPhase }: JobLead): React.ReactElement |
 
 /** While it starts, while something keeps it from starting, and while there is something to start. */
 const showsStart = (start: Start): boolean => start.running !== null || start.disabledReason !== undefined
-  || (start.actions.length > 0 && start.count > 0);
+  || (start.actions.length > 0 && (start.count > 0 || start.heldCount !== undefined));
 
 /** Starts what can start, each Task in its own Session, with the actions a selection of the list offers. */
 export function TriageJobStartButton(props: Readonly<{ start: Start; words: TriageJobWords }>): React.ReactElement | null {
@@ -102,19 +102,26 @@ export function TriageJobStartButton(props: Readonly<{ start: Start; words: Tria
       title={text('plugins.triage.surface.actions.start', 'Start')} disabled disabledReason={start.disabledReason} onPress={() => {}} />;
   }
   if (action === undefined || !showsStart(start)) return null;
-  const missing = start.computer === null ? undefined : triageJobMissingComputerTitle(start.computer, text);
+  const missing = start.readActionBlock?.(action)
+    ?? (start.computer === null ? undefined : triageJobMissingComputerTitle(start.computer, text));
+  const title = start.heldCount === undefined
+    ? count('tasks.job.startTasks', start.count, { one: 'Start {count} Task', other: 'Start {count} Tasks' })
+    : count('tasks.job.startSome', start.count + start.heldCount,
+      { one: 'Start {ready} of {count} Task', other: 'Start {ready} of {count} Tasks' }, { ready: String(start.count) });
   return (
     <Row gap="none" align="center" style={SPLIT}>
       <Stack style={SPLIT_MAIN}><Button testID={TRIAGE_JOB_START_TEST_ID_V1} variant="primary" size="small" singleLine {...(start.actions.length < 2 ? {} : { joinedEdge: 'end' as const })}
         {...(missing === undefined ? {} : { disabled: true, disabledReason: missing })} onPress={() => start.start(action)}
-        title={count('tasks.job.startTasks', start.count, { one: 'Start {count} Task', other: 'Start {count} Tasks' })} /></Stack>
+        title={title} /></Stack>
       {start.actions.length < 2 ? null : (
         <PinnedLeadAction fills={false}><Menu open={choosing} onOpenChange={setChoosing} trigger={actionLabel} triggerAccessibilityLabel={actionLabel} sheet={{ title: actionLabel }}
           triggerAppearance="primary" triggerSize="small" triggerJoinedEdge="start"
           triggerContent={<HappierChevron direction="down" size={12} color={theme.colors.onAccent} />}
           items={start.actions.map(candidate => {
             const titleKey = readTriageActionTitleKeyV1(candidate);
-            return { id: candidate.actionId, label: titleKey === null ? candidate.label : text(titleKey, candidate.label) };
+            const disabledReason = start.readActionBlock?.(candidate);
+            return { id: candidate.actionId, label: titleKey === null ? candidate.label : text(titleKey, candidate.label),
+              ...(disabledReason === undefined ? {} : { disabled: true, disabledReason }) };
           })}
           onSelect={id => {
             const chosen = start.actions.find(candidate => candidate.actionId === id);

@@ -1236,6 +1236,8 @@
   "plugins.triage.tasks.job.missing.waking": "Se réveille",
   "plugins.triage.tasks.job.missing.another": "Utiliser un autre ordinateur",
   "plugins.triage.tasks.job.notStarted": "Non démarrées",
+  "plugins.triage.tasks.job.startSome.one": "Démarrer {ready} sur {count} tâche",
+  "plugins.triage.tasks.job.startSome.other": "Démarrer {ready} sur {count} tâches",
   "plugins.triage.tasks.job.startTasks.one": "Démarrer {count} tâche",
   "plugins.triage.tasks.job.startTasks.other": "Démarrer {count} tâches",
   "plugins.triage.tasks.job.removeLine": "Supprimer ce lien",

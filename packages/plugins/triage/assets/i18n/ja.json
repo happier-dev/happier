@@ -1236,6 +1236,8 @@
   "plugins.triage.tasks.job.missing.waking": "起きています",
   "plugins.triage.tasks.job.missing.another": "別のコンピューターを使う",
   "plugins.triage.tasks.job.notStarted": "開始できませんでした",
+  "plugins.triage.tasks.job.startSome.one": "{count}件中{ready}件のタスクを開始",
+  "plugins.triage.tasks.job.startSome.other": "{count}件中{ready}件のタスクを開始",
   "plugins.triage.tasks.job.startTasks.one": "{count}件のタスクを開始",
   "plugins.triage.tasks.job.startTasks.other": "{count}件のタスクを開始",
   "plugins.triage.tasks.job.removeLine": "この線を外す",

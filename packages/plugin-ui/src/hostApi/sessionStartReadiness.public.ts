@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 
 /** The Machine a Session would start on: the one this page runs on, or one chosen for the start. */
@@ -35,6 +36,8 @@ export type HostSessionStartSetupBlock = Readonly<{
   code: 'secret_requirement_unsatisfied' | 'saved_secret_selection_unavailable' | 'profile_requirement_missing'
     | 'notInstalled' | 'signedOut' | 'connected_service_credential_reconnect_required';
   reason: string;
+  /** A named requirement with a host-owned repair that keeps its draft inside the host. */
+  inlineRepair?: Readonly<{ name: string; content: ReactNode }>;
   repair?: Readonly<{ label: string; onPress(): void }>;
 }>;
 

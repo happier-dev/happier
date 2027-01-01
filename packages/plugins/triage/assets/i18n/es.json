@@ -1236,6 +1236,8 @@
   "plugins.triage.tasks.job.missing.waking": "Se está despertando",
   "plugins.triage.tasks.job.missing.another": "Usar otro ordenador",
   "plugins.triage.tasks.job.notStarted": "Sin iniciar",
+  "plugins.triage.tasks.job.startSome.one": "Iniciar {ready} de {count} tarea",
+  "plugins.triage.tasks.job.startSome.other": "Iniciar {ready} de {count} tareas",
   "plugins.triage.tasks.job.startTasks.one": "Iniciar {count} tarea",
   "plugins.triage.tasks.job.startTasks.other": "Iniciar {count} tareas",
   "plugins.triage.tasks.job.removeLine": "Quitar esta línea",

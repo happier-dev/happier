@@ -1236,6 +1236,8 @@
   "plugins.triage.tasks.job.missing.waking": "正在喚醒",
   "plugins.triage.tasks.job.missing.another": "使用另一台電腦",
   "plugins.triage.tasks.job.notStarted": "未開始",
+  "plugins.triage.tasks.job.startSome.one": "啟動 {count} 項任務中的 {ready} 項",
+  "plugins.triage.tasks.job.startSome.other": "啟動 {count} 項任務中的 {ready} 項",
   "plugins.triage.tasks.job.startTasks.one": "開始 {count} 項任務",
   "plugins.triage.tasks.job.startTasks.other": "開始 {count} 項任務",
   "plugins.triage.tasks.job.removeLine": "移除這條線",

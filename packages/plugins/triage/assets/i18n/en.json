@@ -1237,6 +1237,8 @@
   "plugins.triage.tasks.job.missing.waking": "Wakes up",
   "plugins.triage.tasks.job.missing.another": "Use another computer",
   "plugins.triage.tasks.job.notStarted": "Not started",
+  "plugins.triage.tasks.job.startSome.one": "Start {ready} of {count} Task",
+  "plugins.triage.tasks.job.startSome.other": "Start {ready} of {count} Tasks",
   "plugins.triage.tasks.job.startTasks.one": "Start {count} Task",
   "plugins.triage.tasks.job.startTasks.other": "Start {count} Tasks",
   "plugins.triage.tasks.job.removeLine": "Remove this line",
