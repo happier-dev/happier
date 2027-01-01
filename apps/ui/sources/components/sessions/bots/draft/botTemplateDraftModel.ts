@@ -1,4 +1,5 @@
 import type { ActionInputHints } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import type { MachineRecipeReferenceV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { SessionPendingPreparedFirstResendRequiredV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 
 /**
@@ -24,6 +25,8 @@ export type BotDraftNeed = Readonly<{
   requirement: 'required' | 'optional';
   /** `needsInput`: it is there, and still lacks what the person has to type. */
   state: 'checking' | 'missing' | 'needsInput' | 'ready' | 'unknown' | 'working' | 'failed';
+  /** The selected computer's readable catalog is missing this exact plugin recipe. */
+  missingRecipe?: MachineRecipeReferenceV1;
   canRepair: boolean;
   /** Absent when there is nothing to type. A ready need that keeps them can be changed until Send. */
   inputs?: BotDraftNeedInputs;

@@ -3,6 +3,8 @@ import type { BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/
 import type { BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { projectBotTemplateSoftwareFactsV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
 import { MachineSetupPlanResultV1Schema, type MachineSetupPlanResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MissingMachineRecipeOptionsV1Schema } from '@happier-dev/protocol/inputs/machineSetupSoftwareOptions';
+import type { MachineRecipeReferenceV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginJsonValueV2Schema, type PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -11,6 +13,7 @@ import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plu
 import { resolveEffectiveInputFields, seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import type { PluginProjectedMachineRecipeEntryV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { captureMachineContributionRegistryProjectionScope } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { useMachineField } from '@/sync/store/hooks';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 
@@ -22,6 +25,7 @@ type Props = Readonly<{
     onChange?: (value: Software) => void;
     machineId: string | null;
     machineOnline: boolean | null;
+    followCatalogChanges?: boolean;
     serverId: string | null;
     execution: ReturnType<typeof useMountedActionExecution>;
 }>;
@@ -32,18 +36,28 @@ export function useBotTemplateSoftwareSetup(props: Props) {
     const editing = Boolean(onChange);
     const homeId = serverId ? resolvePortableServerIdentityForRoutingId(serverId) : null;
     const observation = useMachineField(machineId ?? '', 'daemonState', 'setup', { serverId, enabled: Boolean(serverId && machineId && props.needs.length) });
-    const [catalog, setCatalog] = React.useState<Readonly<{ key: string; recipes: readonly PluginProjectedMachineRecipeEntryV1[] }> | null>(null);
+    const [catalog, setCatalog] = React.useState<Readonly<{ key: string; recipes: readonly PluginProjectedMachineRecipeEntryV1[];
+        missing: readonly MachineRecipeReferenceV1[] }> | null>(null);
     const latest = React.useRef({ needs: props.needs, value, onChange, catalog });
     latest.current = { needs: props.needs, value, onChange, catalog };
     const planNeeds = editing ? props.needs : props.needs.filter(need =>
         !observation?.recipes.some(recipe => sameStrictJsonValue(recipe.ref, need.recipe)));
+    const followCatalog = props.followCatalogChanges === true && planNeeds.length > 0;
+    const projection = React.useMemo(() => followCatalog && machineId && serverId
+        ? captureMachineContributionRegistryProjectionScope({ machineId, serverId }) : null, [followCatalog, machineId, serverId]);
+    const subscribe = React.useCallback((listener: () => void) => projection?.subscribe(listener) ?? (() => {}), [projection]);
+    const readRevision = React.useCallback(() => projection?.readRevision() ?? 0, [projection]);
+    const projectionRevision = React.useSyncExternalStore(subscribe, readRevision, readRevision);
     // A field edit changes the reviewed operands, never the discovery demand.
     const catalogKey = JSON.stringify([execution.binding?.scope, execution.binding?.revision, serverId, homeId, machineId,
-        planNeeds.map(need => need.recipe)]);
+        projectionRevision, planNeeds.map(need => need.recipe)]);
     const demandKey = JSON.stringify([catalogKey, machineOnline]);
     const demand = React.useMemo(() => ({ key: demandKey, refs: planNeeds.map(need => need.recipe) }), [demandKey]);
     // A recipe declaration remains useful while asleep; native installed facts do not.
-    const recipes = catalog?.key === catalogKey ? catalog.recipes : [];
+    const currentCatalog = catalog?.key === catalogKey ? catalog : null;
+    const recipes = currentCatalog?.recipes ?? [];
+    const missingRecipeFor = (need: Props['needs'][number]) =>
+        currentCatalog?.missing.find(ref => sameStrictJsonValue(ref, need.recipe));
     const recipeFor = (need: Props['needs'][number]) => recipes.find(recipe => recipe.pluginId === need.recipe.pluginId
         && recipe.definition.id === need.recipe.recipeId && recipe.definition.revision === need.recipe.revision);
     const [planned, setPlanned] = React.useState<Readonly<{ key: string; plan: MachineSetupPlanResultV1 | null }> | null>(null);
@@ -59,6 +73,8 @@ export function useBotTemplateSoftwareSetup(props: Props) {
             if (controller.signal.aborted) return;
             const parsedDetails = details?.ok ? PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].safeParse(details.result) : null;
             const entries = parsedDetails?.success ? parsedDetails.data.machineRecipeDetails ?? [] : [];
+            const refusal = details?.ok === false ? MissingMachineRecipeOptionsV1Schema.safeParse(details.details) : null;
+            const missing = refusal?.success ? refusal.data.missingMachineRecipes : [];
             const { catalog: previousCatalog, ...current } = latest.current;
             // An Install chosen before its declaration arrives still receives the
             // canonical initial defaults; subsequent edits remain authoritative.
@@ -74,7 +90,11 @@ export function useBotTemplateSoftwareSetup(props: Props) {
                     : { ...choice, selection: { action: 'install' as const, inputs } };
             });
             if (!sameStrictJsonValue(seeded, current.value)) current.onChange?.(seeded);
-            setCatalog({ key: catalogKey, recipes: entries });
+            setCatalog({ key: catalogKey, recipes: entries, missing });
+            if (missing.length) {
+                setPlanned({ key: demand.key, plan: null });
+                return;
+            }
             const sources = [{ kind: 'direct', setup: { items: demand.refs.map(ref => ({ kind: 'softwareRecipe', selection: { ref,
                 inputs: recipeInputs(entries.find(recipe => recipe.pluginId === ref.pluginId && recipe.definition.id === ref.recipeId
                     && recipe.definition.revision === ref.revision)),
@@ -94,6 +114,7 @@ export function useBotTemplateSoftwareSetup(props: Props) {
     const isSelectionValid = (key: string, selection: Software[number]['selection']) => {
         if (selection.action !== 'install') return true;
         const need = props.needs.find(item => item.key === key);
+        if (need && missingRecipeFor(need)) return false;
         const recipe = need && recipeFor(need);
         return !recipe || createPluginJsonSchemaZodValueAdapter(recipe.definition.inputSchema).safeParse(selection.inputs).success;
     };
@@ -116,7 +137,7 @@ export function useBotTemplateSoftwareSetup(props: Props) {
         const selection = { action: 'install' as const, inputs: recipeInputs(recipe) };
         return isSelectionValid(need.key, selection) ? selection : null;
     };
-    return { facts, recipeFor, isSelectionValid, defaultInstall, catalogPending, checked: planned?.key === demand.key };
+    return { facts, recipeFor, missingRecipeFor, isSelectionValid, defaultInstall, catalogPending, checked: planned?.key === demand.key };
 }
 
 export function recipeInputEditor(recipe: PluginProjectedMachineRecipeEntryV1, inputs: PluginJsonValueV2) {

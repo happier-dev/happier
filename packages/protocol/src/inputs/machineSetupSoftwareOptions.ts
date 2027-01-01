@@ -18,6 +18,10 @@ export const MachineSetupSoftwareChoiceV1Schema = z.union([
 ]);
 export type MachineSetupSoftwareChoiceV1 = z.infer<typeof MachineSetupSoftwareChoiceV1Schema>;
 
+export const MissingMachineRecipeOptionsV1Schema = z.strictObject({
+  missingMachineRecipes: z.array(MachineRecipeReferenceV1Schema),
+});
+
 /** The same declaration family serves recipe presentation, Software browsing and reviewed target selections. */
 export async function resolveMachineSetupSoftwareOptions(params: Readonly<{
   deps: Pick<ActionExecutorDeps, 'machineRecipesRead'>;
@@ -70,11 +74,13 @@ export async function resolveMachineSetupSoftwareOptions(params: Readonly<{
   if (recipeRefs !== undefined) {
     const byId = new Map(available.map(entry => [entry.id, entry]));
     chosen = [];
+    const missingMachineRecipes: MachineRecipeReferenceV1[] = [];
     for (const ref of recipeRefs) {
       const entry = byId.get(buildQualifiedPluginContributionKey({ pluginId: ref.pluginId, localId: ref.recipeId }));
-      if (!entry || entry.definition.revision !== ref.revision) return unavailable;
-      chosen.push(entry);
+      if (entry?.definition.revision === ref.revision) chosen.push(entry);
+      else missingMachineRecipes.push(ref);
     }
+    if (missingMachineRecipes.length) return { ...unavailable, details: { missingMachineRecipes } };
   }
   return { ok: true, result: [...chosen.map(entry => ({
     value: { pluginId: entry.pluginId, recipeId: entry.definition.id, revision: entry.definition.revision },

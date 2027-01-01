@@ -149,7 +149,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
     }, [changeSetup, readAddress]);
     const software = useBotTemplateSoftwareSetup({ needs: content?.needs.software ?? NO_SOFTWARE_NEEDS,
         value: setup.software, onChange: changeSoftware, machineId, machineOnline: computer.state === 'ready',
-        serverId: serverId ?? null, execution });
+        serverId: serverId ?? null, execution, followCatalogChanges: true });
     useBotTemplateDraftCommands({
         kind: 'setup',
         enabled: Boolean(address && preview && !failed),
@@ -186,6 +186,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             const fact = software.facts[index];
             const selection = setup.software.find(item => item.key === need.key)?.selection;
             const recipe = software.recipeFor(need);
+            const missingRecipe = software.missingRecipeFor(need);
             const defaults = recipeInputs(recipe);
             const defaultsValid = software.isSelectionValid(need.key, { action: 'install', inputs: defaults });
             const install = selection?.action === 'install' ? selection : undefined;
@@ -195,10 +196,13 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             const editor = recipe && !foundWithDefaults ? recipeInputEditor(recipe, install ? install.inputs : defaults) : null;
             return {
                 key: `software:${need.key}`, needKey: need.key, kind: 'software', name: need.name, purpose: need.purpose, requirement: need.requirement,
-                state: selectedValid || (need.requirement === 'optional' && foundWithDefaults) ? 'ready'
+                state: missingRecipe ? 'missing'
+                    : software.catalogPending && need.requirement === 'required' ? 'checking'
+                    : selectedValid || (need.requirement === 'optional' && foundWithDefaults) ? 'ready'
                     : fact?.status === 'found' && editor ? 'needsInput'
                     : fact?.status === 'found' && (software.catalogPending || foundWithDefaults) ? 'checking'
                     : fact?.status === 'missing' ? 'missing' : 'unknown',
+                ...(missingRecipe ? { missingRecipe } : {}),
                 canRepair: Boolean(recipe) && execution.ready && computer.state === 'ready',
                 ...(editor ? { inputs: { hints: editor.hints, value: editor.value, isComplete: value => {
                     const inputs = parseRecipeInputEdit(value, install?.inputs);
