@@ -1,3 +1,5 @@
+import { posix } from 'node:path';
+
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import type { AutomationSessionLifecyclePrAction } from '@happier-dev/protocol/automations/automationSessionLifecycle';
@@ -341,9 +343,20 @@ export function testInvocationCovers(passingKey: string, failedKey: string): boo
     }
     if (!/\u0000(?:vitest run|jest|pytest|(?:npm|pnpm|yarn|bun) (?:run )?test)$/.test(passingKey)
         || !failedKey.startsWith(`${passingKey} `)) return false;
-    const selectors = maskShellArguments(failedKey.slice(passingKey.length + 1)).replace(/\u0000/g, '').trim();
-    // An option can change the suite's configuration, project or root even after a file selector.
-    return selectors.split(/\s+/).every(selector => /^[\w./\\:\u0002][\w./\\:\u0002-]*$/.test(selector));
+    const argumentsText = failedKey.slice(passingKey.length + 1);
+    const selectors = [...maskShellArguments(argumentsText).matchAll(/\S+/g)];
+    return selectors.length > 0 && selectors.every(match => {
+        const masked = match[0].replaceAll('\u0000', '');
+        // The mask preserves the offsets of simple quoted literals containing spaces.
+        const selector = masked === '\u0002'
+            ? argumentsText.slice(match.index + 1, match.index + match[0].length - 1) : masked;
+        // An option can change the suite's configuration, project or root even after a file selector.
+        if (!/^[\w./\\: \u0002][\w./\\: \u0002-]*$/.test(selector)) return false;
+        const path = selector.split('::', 1)[0]!.replaceAll('\\', '/');
+        if (path === '' || path.startsWith('/') || /^[a-z]:/i.test(path)) return false;
+        const relative = posix.normalize(path);
+        return relative !== '..' && !relative.startsWith('../');
+    });
 }
 
 function isTestRunFollowUp(line: string): boolean {
@@ -413,14 +426,12 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     const ownsOutput = (firstWithSuccess === 0 && candidates.every(Boolean))
         || firstRunner === readOutputOwner(parts, /^cd\s/);
     const lastRunner = candidates.map(candidate => candidate !== undefined).lastIndexOf(true);
-    const conditionalFollowUps = firstWithSuccess === 0
-        && parts.slice(lastRunner + 1).every(({ words }) => isConditionalTestRunFollowUp(words));
     const sharesOutput = parts.every(({ words }, index) => {
         if (parts[index - 1]?.followedBy?.startsWith('|')) {
             return candidates[index - 1] !== undefined && /^tail(?: (?:-n )?-?\d+)?$/.test(words.join(' '));
         }
         return candidates[index] !== undefined || canShareTestOutput(words.join(' '))
-            || (conditionalFollowUps && index > lastRunner)
+            || (firstWithSuccess === 0 && index > lastRunner && isConditionalTestRunFollowUp(words))
             || (index > firstRunner && /^git commit(?:\s|$)/.test(words.join(' ')));
     });
     if (!ownsOutput && !sharesOutput) return null;
@@ -475,7 +486,8 @@ function readOrderedTestResults(
     failed: boolean,
 ): TestRunOutcome[] | undefined {
     if (!order || summaries.length === 0 || summaries.length > runners.length) return undefined;
-    if (order === 'conditional' ? !failed : summaries.length !== runners.length) return undefined;
+    const completeReport = summaries.length === runners.length;
+    if (order === 'conditional' ? !failed : !completeReport) return undefined;
 
     const results: TestRunOutcome[] = [];
     for (const [index, summary] of summaries.entries()) {
@@ -484,9 +496,12 @@ function readOrderedTestResults(
         // Go and Cargo can emit several matching summaries from one invocation.
         if (reporter !== runner.reporter || reporter === 'go' || reporter === 'cargo') return undefined;
         const outcome = resolveTestRunnerResult('unrelated', [summary], false, false, false);
-        if (outcome === undefined || (order === 'conditional' && outcome !== (index === summaries.length - 1))) return undefined;
+        if (outcome === undefined || (order === 'conditional' && outcome && index < summaries.length - 1)) return undefined;
         results.push({ invocationKey: runner.invocationKey, failed: outcome });
     }
+    // A nonzero chain can still report all tests passing if an admitted follow-up ran next.
+    if (order === 'conditional' && results.at(-1)?.failed === false
+        && (!completeReport || runners.at(-1)?.status !== 'success-only')) return undefined;
     return results;
 }
 

@@ -732,6 +732,20 @@ describe('createSessionTurnLifecycle', () => {
         { name: 'ordered joined tests: second conditional runner fails', calls: [
             ['vitest run a.test.ts && vitest run b.test.ts', 'Tests  1 passed (1)\nTests  1 failed (1)', 1],
         ], failed: true },
+        { name: 'conditional follow-ups: a failed runner prevents build and push', calls: [
+            ['vitest run a.test.ts && pnpm run build && git push', 'Tests  1 failed (1)', 1],
+        ], failed: true },
+        { name: 'conditional follow-ups: both tests pass on retry before type check fails', calls: [
+            ['vitest run a.test.ts && vitest run b.test.ts && pnpm typecheck', 'Tests  1 passed (1)\nTests  1 failed (1)', 1],
+            ['vitest run a.test.ts && vitest run b.test.ts && pnpm typecheck', 'Tests  1 passed (1)\nTests  1 passed (1)\nerror TS2304: Cannot find name', 1],
+        ], failed: false },
+        { name: 'conditional follow-ups: a type check fails after both tests pass', calls: [
+            ['vitest run a.test.ts && vitest run b.test.ts && pnpm typecheck', 'Tests  1 passed (1)\nTests  1 passed (1)\nerror TS2304: Cannot find name', 1],
+        ], failed: false },
+        { name: 'conditional follow-ups: a complete successful retry clears the first failure', calls: [
+            ['vitest run a.test.ts && vitest run b.test.ts && pnpm typecheck', 'Tests  1 failed (1)', 1],
+            ['vitest run a.test.ts && vitest run b.test.ts && pnpm typecheck', 'Tests  1 passed (1)\nTests  1 passed (1)', 0],
+        ], failed: false },
         { name: 'ordered joined tests: all conditional runners pass on retry', calls: [
             ['vitest run a.test.ts', 'Tests  1 failed (1)', 1],
             ['vitest run b.test.ts', 'Tests  1 failed (1)', 1],
@@ -1004,6 +1018,22 @@ describe('createSessionTurnLifecycle', () => {
             ['pytest b_test.py && cd app && vitest run a.test.ts', '1 passed in 0.02s\nTests  1 failed (1)', 1],
             ['vitest run', 'Tests  1 passed (1)', 0],
         ], failed: true },
+        { name: 'bare pytest passes after an outside file failed in the same folder', calls: [
+            ['cd app && pytest ../other/test_other.py', '1 failed in 0.10s', 1],
+            ['cd app && pytest', '1 passed in 0.10s', 0],
+        ], failed: true },
+        { name: 'bare pytest passes after a contained file failed in the same folder', calls: [
+            ['cd app && pytest tests/test_local.py', '1 failed in 0.10s', 1],
+            ['cd app && pytest', '1 passed in 0.10s', 0],
+        ], failed: false },
+        { name: 'bare pytest passes after a quoted outside file failed', calls: [
+            ['cd app && pytest "../other/test file.py"', '1 failed in 0.10s', 1],
+            ['cd app && pytest', '1 passed in 0.10s', 0],
+        ], failed: true },
+        { name: 'bare pytest passes after a quoted contained file failed', calls: [
+            ['cd app && pytest "tests/test file.py"', '1 failed in 0.10s', 1],
+            ['cd app && pytest', '1 passed in 0.10s', 0],
+        ], failed: false },
         { name: 'pnpm test passes after pnpm test a failed', calls: [
             ['pnpm test a', 'Tests  1 failed (1)', 1],
             ['pnpm test', 'Tests  1 passed (1)', 0],
