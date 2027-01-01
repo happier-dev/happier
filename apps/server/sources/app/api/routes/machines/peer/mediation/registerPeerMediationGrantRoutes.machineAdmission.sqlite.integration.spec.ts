@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { auth } from '@/app/auth/auth';
 import { FEATURE_ENV_KEYS } from '@/app/features/catalog/featureEnvSchema';
@@ -10,6 +9,7 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createRouteTestBuilder } from '../../../../testkit/routeTestBuilder';
 import { registerPeerMediationGrantRoutes } from './registerPeerMediationGrantRoutes';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
 
 describe('Peer grant current Machine admission (real SQLite)', () => {
     let harness: LightSqliteHarness;
@@ -18,7 +18,7 @@ describe('Peer grant current Machine admission (real SQLite)', () => {
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
-    it.each(['direct-v1', 'iroh-v2', 'tcp-relay', 'voice-relay', 'live-stream'] as const)(
+    it.each(['loopback-v2', 'iroh-v2', 'tcp-relay', 'voice-relay', 'live-stream'] as const)(
         'requires current Machine reach before issuing a %s grant', async flow => {
             const account = await db.account.create({ data: { encryptionMode: 'plain' } });
             const machineToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
@@ -34,7 +34,6 @@ describe('Peer grant current Machine admission (real SQLite)', () => {
             } })));
             if (!caller || !peer) throw new Error('Missing peer Machines');
             const app = createAuthenticatedTestApp({ authentication: 'real' });
-            const signing = tweetnacl.sign.keyPair();
             registerPeerMediationGrantRoutes(app, {
                 env: {
                     [FEATURE_ENV_KEYS.machinesTransferDirectPeerEnabled]: 'true',
@@ -50,8 +49,7 @@ describe('Peer grant current Machine admission (real SQLite)', () => {
                     [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerAccount]: '2',
                     [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerSocket]: '1',
                     [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerMachine]: '1',
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: 'machine-reach',
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: Buffer.from(signing.secretKey).toString('base64url'),
+                    ...peerMediationGrantSigningEnv(),
                 },
                 // The socket adapter is external to this HTTP admission test.
                 verifyViewerSocketOwnership: async ({ accountId, socketId }) => accountId === account.id && socketId === 'peer-relay',
@@ -59,11 +57,12 @@ describe('Peer grant current Machine admission (real SQLite)', () => {
             const relay = { v: 2, machineId: peer.id, routeKind: 'server_relay', relaySocketId: 'peer-relay',
                 destination: { host: '127.0.0.1', port: 3000 }, ttlMs: 60_000 };
             const tunnel = { kind: 'tcp_tunnel', tunnelId: randomUUID(), allowedPorts: [3000] };
+            const ephemeral = { v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: Buffer.alloc(32, 3).toString('base64url') };
             const requests = {
-                'direct-v1': { machineId: peer.id, flowKind: 'bounded_transfer', routeKind: 'loopback_direct',
+                'loopback-v2': { ...ephemeral, machineId: peer.id, flowKind: 'bounded_transfer', routeKind: 'loopback_direct',
                     endpointFingerprint: 'loopback', ttlMs: 60_000,
                     scope: { kind: 'bounded_transfer', mode: 'single', transferId: randomUUID(), maxBytes: 1024 } },
-                'iroh-v2': { v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: Buffer.alloc(32, 3).toString('base64url'),
+                'iroh-v2': { ...ephemeral,
                     machineId: caller.id, flowKind: 'tcp_tunnel', routeKind: 'iroh_peer', endpointFingerprint: 'a'.repeat(64),
                     ttlMs: 60_000, scope: tunnel, iroh: { operationKind: 'tcp_tunnel',
                         initiator: { kind: 'machine', machineId: peer.id, endpointId: 'b'.repeat(64) },
@@ -133,11 +132,9 @@ describe('Peer grant current Machine admission (real SQLite)', () => {
         else await db.machineGrant.createMany({ data: machines.map(machine => ({ principalKind: 'account',
             machineId: machine.id, accountId: actor.id, accessLevel: 'view', createdByAccountId: owner.id,
         })) });
-        const key = tweetnacl.sign.keyPair();
         const route = createRouteTestBuilder({ method: 'POST', path: '/v1/machines/peer/mediation/route-grants',
             registerRoutes: app => registerPeerMediationGrantRoutes(app, { env: {
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'export-admission',
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(key.secretKey).toString('base64url'),
+                ...peerMediationGrantSigningEnv(),
             } }),
         });
         const body = { v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(32).fill(11)).toString('base64url'),
@@ -191,19 +188,18 @@ describe('Peer grant current Machine admission (real SQLite)', () => {
         await db.machineGrant.create({ data: { principalKind: 'account',
             machineId: machine.id, accountId: actor.id, accessLevel: 'view', createdByAccountId: owner.id,
         } });
-        const key = tweetnacl.sign.keyPair();
         const route = createRouteTestBuilder({
             method: 'POST', path: '/v1/machines/peer/mediation/route-grants',
             registerRoutes: (app) => registerPeerMediationGrantRoutes(app, { env: {
                 HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED: 'true',
                 HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED: 'true',
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'peer-admission',
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(key.secretKey).toString('base64url'),
+                ...peerMediationGrantSigningEnv(),
             } }),
         });
         const request = {
             userId: actor.id,
-            body: { machineId: machine.id, flowKind, routeKind: 'loopback_direct',
+            body: { v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: Buffer.alloc(32, 3).toString('base64url'),
+                machineId: machine.id, flowKind, routeKind: 'loopback_direct',
                 endpointFingerprint: 'current-endpoint', ttlMs: 60_000,
                 scope: flowKind === 'machine_rpc'
                     ? { kind: 'machine_rpc', rpcScopeId: randomUUID(), allowedMethods: ['daemon.memory.status'], maxIdleMs: 1000 }

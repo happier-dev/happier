@@ -5,6 +5,7 @@ import { io } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 
 import {
+  FeaturesResponseSchema,
   MachineLiveStreamRelayAuthorizationV1Schema,
   PEER_MEDIATION_RECEIPTS,
   createMachineLiveStreamRelayAuthorizationSigningInputV1,
@@ -35,14 +36,10 @@ import { waitFor } from '../../src/testkit/timing';
  *   - a profile/account id is never accepted as a machine id
  * across all three mint branches: live_stream server_relay, tcp_tunnel server_relay, and
  * bounded-transfer loopback_direct. The owner's mint succeeds and produces a signature verifiable against the
- * configured grant public key.
+ * grant public key this Home advertises.
  */
 
 const run = createRunDirs({ runLabel: 'core' });
-
-function toBase64Url(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString('base64url');
-}
 
 type GrantRouteResponse = Readonly<{
   ok?: boolean;
@@ -158,7 +155,6 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
   it('enforces machine ownership across all three mint branches against the real DB + signs the owner grant', async () => {
     const testDir = run.testDir(`mint-ownership-${randomUUID()}`);
     const previewPort = await reserveAvailablePort();
-    const keyPair = tweetnacl.sign.keyPair();
 
     server = await startServerLight({
       testDir,
@@ -182,10 +178,6 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BYTES: `${8 * 1024 * 1024}`,
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_FRAME_BYTES: `${64 * 1024}`,
         // grant signing nacl keypair
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'mint-ownership-e2e-grant-key',
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(keyPair.secretKey),
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: toBase64Url(keyPair.publicKey),
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: String(Date.now() + 60 * 60 * 1000),
       },
     });
 
@@ -207,7 +199,7 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
     expect(registration.machine?.id).toBe(ownerMachineId);
 
     // --- live_stream server_relay branch -------------------------------------------------
-    // Owner mint succeeds and is signed by the configured grant key.
+    // Owner mint succeeds and is signed by the key this Home advertises.
     const ownerMint = await postRouteGrant(
       server,
       owner.token,
@@ -222,6 +214,12 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
     if (!parsedAuthorization.success) return;
     expect(parsedAuthorization.data.payload.accountId).toBe(ownerAccountId);
     expect(parsedAuthorization.data.payload.sourceMachineId).toBe(ownerMachineId);
+    const features = FeaturesResponseSchema.parse(
+      (await fetchJson<unknown>(`${server.baseUrl}/v1/features`, { timeoutMs: 20_000 })).data,
+    );
+    const signingKey = features.capabilities.machines.peerMediation.grantSigningKeys
+      .find((key) => key.keyId === parsedAuthorization.data.signature.keyId);
+    if (!signingKey) throw new Error('The Home does not advertise the key it signed with');
     const signature = Buffer.from(parsedAuthorization.data.signature.valueBase64Url, 'base64url');
     expect(
       tweetnacl.sign.detached.verify(
@@ -230,7 +228,7 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
           'utf8',
         ),
         signature,
-        keyPair.publicKey,
+        Buffer.from(signingKey.publicKey, 'base64url'),
       ),
     ).toBe(true);
 

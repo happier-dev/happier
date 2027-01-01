@@ -104,7 +104,7 @@ describe('finite Team Action single-use Home admission', () => {
         const admitInput = { authenticatedBrokerAccountId: shared.custodian.id,
             request: { v: 3, authority: opened.authority },
             verifyAuthority: (authority: typeof opened.authority) => verifyProviderBrokerActionRouteGrantSignatureV3({ authority,
-                signingCapability: { keyId: signingKey.keyId, publicKey: Buffer.from(keys.publicKey).toString('base64url'), expiresAt: null },
+                trustRoots: [{ keyId: signingKey.keyId, publicKey: Buffer.from(keys.publicKey).toString('base64url'), expiresAt: null }],
                 nowMs: Date.now() }) };
         expect(await admitTeamCredentialActionBrokerRequest({ ...admitInput, authenticatedBrokerAccountId: shared.recipient.id }))
             .toEqual({ ok: false, reasonCode: 'resource_forbidden' });
@@ -322,7 +322,7 @@ describe('finite Team Action single-use Home admission', () => {
         const consume = (brokerAccountId = shared.custodian.id) => admitTeamCredentialActionBrokerRequest({ authenticatedBrokerAccountId: brokerAccountId,
             request: { v: 3, authority: opened.authority },
             verifyAuthority: authority => verifyProviderBrokerActionRouteGrantSignatureV3({ authority,
-                signingCapability: { keyId: signingKey.keyId, publicKey: Buffer.from(keys.publicKey).toString('base64url'), expiresAt: null },
+                trustRoots: [{ keyId: signingKey.keyId, publicKey: Buffer.from(keys.publicKey).toString('base64url'), expiresAt: null }],
                 nowMs }) });
         await expect(consume(shared.recipient.id)).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: shared.resource.id } })).toBe(1);
@@ -385,7 +385,7 @@ describe('finite Team Action single-use Home admission', () => {
             const consumed = await admitTeamCredentialActionBrokerRequest({ authenticatedBrokerAccountId: shared.custodian.id,
                 request: { v: 3, authority: admitted.authority },
                 verifyAuthority: authority => verifyProviderBrokerActionRouteGrantSignatureV3({ authority,
-                    signingCapability: { keyId: signingKey.keyId, publicKey: Buffer.from(keys.publicKey).toString('base64url'), expiresAt: null },
+                    trustRoots: [{ keyId: signingKey.keyId, publicKey: Buffer.from(keys.publicKey).toString('base64url'), expiresAt: null }],
                     nowMs: Date.now() }) });
             expect(consumed).toMatchObject({ ok: true });
         } else {
@@ -738,7 +738,7 @@ describe('finite Team Action single-use Home admission', () => {
             authenticatedBrokerAccountId: shared.custodian.id,
             request: { v: 3, authority },
             verifyAuthority: candidate => verifyProviderBrokerActionRouteGrantSignatureV3({ authority: candidate,
-                signingCapability: { keyId: signingKey.keyId, publicKey: Buffer.from(keys.publicKey).toString('base64url'), expiresAt: null },
+                trustRoots: [{ keyId: signingKey.keyId, publicKey: Buffer.from(keys.publicKey).toString('base64url'), expiresAt: null }],
                 nowMs: Date.now() }),
         });
         expect(await consume(initialOpen.authority)).toEqual({ ok: true });

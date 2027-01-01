@@ -89,7 +89,7 @@ function liveStreamCaps(overrides: Partial<LiveStreamCaps> = {}): LiveStreamCaps
 const relaySigningKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
 const relayAuthorizationTrustRoots = [{
   keyId: 'relay-key-1',
-  publicKeyBase64Url: Buffer.from(relaySigningKeyPair.publicKey).toString('base64url'),
+  publicKey: Buffer.from(relaySigningKeyPair.publicKey).toString('base64url'),
 }] as const;
 
 function relayAuthorization(

@@ -12,6 +12,7 @@ import { createRouteTestBuilder } from './routeTestBuilder';
 import { registerLocalServiceRoutes } from '@/app/api/routes/local/services/registerRoutes';
 import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
 import type { Fastify } from '@/app/api/types';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
 
 export async function startNativePreviewHomeIntegrationFixture(input: Readonly<{
     accountId: string;
@@ -78,19 +79,19 @@ export async function startMachineCarrierGrantIntegrationFixture(input: Readonly
     grantAuthorizationHeaders: readonly (string | undefined)[];
     close(): Promise<void>;
 }>> {
-    const signingKeyPair = tweetnacl.sign.keyPair();
-    const signingKeyId = 'composed-grant-key';
+    const env = {
+        NODE_ENV: 'test',
+        [FEATURE_ENV_KEYS.machinesTransferDirectPeerEnabled]: 'true',
+        HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED: 'true',
+        ...peerMediationGrantSigningEnv(),
+    };
+    const signing = resolvePeerMediationGrantSigningConfig(env);
+    if (!signing.ok) throw new Error(signing.reasonCode);
     const route = createRouteTestBuilder({
         method: 'POST',
         path: '/v1/machines/peer/mediation/route-grants',
         registerRoutes: (app) => registerPeerMediationGrantRoutes(app, {
-            env: {
-                NODE_ENV: 'test',
-                [FEATURE_ENV_KEYS.machinesTransferDirectPeerEnabled]: 'true',
-                HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED: 'true',
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: signingKeyId,
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: Buffer.from(signingKeyPair.secretKey).toString('base64url'),
-            },
+            env,
             nowMs: () => Date.now(),
             readMachineIrohEndpointAuthority: async ({ machineId }) => (
                 machineId === input.machineId
@@ -143,8 +144,8 @@ export async function startMachineCarrierGrantIntegrationFixture(input: Readonly
     const port = await listen(server);
     return {
         serverUrl: `http://127.0.0.1:${port}`,
-        signingKeyId,
-        signingPublicKeyBase64Url: Buffer.from(signingKeyPair.publicKey).toString('base64url'),
+        signingKeyId: signing.keyId,
+        signingPublicKeyBase64Url: signing.capability.publicKey,
         grantRequests,
         grantAuthorizationHeaders,
         close: async () => await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),

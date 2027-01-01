@@ -119,7 +119,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
             const read = () => authorizeTeamCredentialProviderModelCatalog({
                 authenticatedBrokerAccountId: resourceCustodian.id, authority, expectedResourceRevision: resource.revision,
                 verifyAuthority: candidate => verifyProviderBrokerRouteGrantSignatureV1({ authority: candidate, nowMs: 1,
-                    signingCapability: { keyId: 'pg-home', publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null } }),
+                    trustRoots: [{ keyId: 'pg-home', publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null }] }),
             });
             expect(await read()).toEqual({ ok: true });
             const hub = await db.machine.create({ data: {
@@ -137,8 +137,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                     consumer: { kind: 'session' as const, sessionId: session.id }, application: authority.payload.application },
                 nowMs: 1, grantId: randomUUID(), signingKey: { keyId: 'pg-home', secretKey: signing.secretKey },
                 verifyRefreshAuthority: (candidate: typeof authority) => verifyProviderBrokerRouteGrantSignatureV1({
-                    authority: candidate, nowMs: 1, signingCapability: { keyId: 'pg-home',
-                        publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null } }),
+                    authority: candidate, nowMs: 1, trustRoots: [{ keyId: 'pg-home',
+                        publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null }] }),
                 readCurrentPresence: async () => ({
                     initiatorPresence: { state: 'partial' as const, machineIds: new Set([worker.id]) },
                     brokerPresence: { state: 'partial' as const, machineIds: new Set([broker.id]) },

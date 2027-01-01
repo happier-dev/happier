@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/protocol';
 import { vi } from 'vitest';
 import { createExternalProviderBrokerDispatcher } from './externalProviderBrokerDispatcher';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
 
 /** Relay transport boundary; keep the actual carrier and HTTP decoder real. */
 export async function dispatchWithUpstreamResponse(response: Uint8Array, options: Readonly<{
@@ -21,8 +22,7 @@ export async function dispatchWithUpstreamResponse(response: Uint8Array, options
     let transportCloseCount = 0;
     const dispatch = createExternalProviderBrokerDispatcher({
         env: options.env ?? {
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'test-key',
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.alloc(32, 7).toString('base64url'),
+            ...peerMediationGrantSigningEnv(),
         },
         createRelayTransport: () => ({
             relaySocketId,

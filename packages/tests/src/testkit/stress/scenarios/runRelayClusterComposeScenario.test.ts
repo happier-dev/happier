@@ -199,7 +199,7 @@ describe('runRelayClusterComposeScenario', () => {
       authorization,
       trustRoots: [{
         keyId: 'stress-route-grant',
-        publicKeyBase64Url: Buffer.from(keyPair.publicKey).toString('base64url'),
+        publicKey: Buffer.from(keyPair.publicKey).toString('base64url'),
       }],
       nowMs: 1_800_000_000_001,
     })).toMatchObject({ valid: true });

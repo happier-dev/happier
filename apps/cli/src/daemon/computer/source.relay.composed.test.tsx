@@ -125,7 +125,7 @@ describe.skipIf(process.platform !== 'linux')('Computer capture through the serv
         else jobs.push(() => { expect(daemon.applyControl(MachineLiveStreamDecodedEnvelopeV1Schema.parse(envelope))).toEqual({ ok: true }); });
       } }) },
       resolveAccountEncryptionMode: async () => 'plain', serverRoutedLiveStreamEnabled: true, relayCaps: {},
-      relayAuthorizationTrustRoots: [{ keyId: 'computer-relay-key', publicKeyBase64Url: Buffer.from(keys.publicKey).toString('base64url') }],
+      relayAuthorizationTrustRoots: [{ keyId: 'computer-relay-key', publicKey: Buffer.from(keys.publicKey).toString('base64url') }],
       verifyViewerSocketOwnership: async ({ socketId }) => socketId === viewerSocket.id,
     };
     machineLiveStreamRelayHandler('user-1', sourceSocket as unknown as Parameters<typeof machineLiveStreamRelayHandler>[1], context);

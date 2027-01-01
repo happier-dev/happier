@@ -4,7 +4,8 @@ import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, PeerTcpTunnelRelayEnvelopeSchema } 
 import { normalizeMachineTunnelPositiveInt } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
 import { decodePeerTcpTunnelBinaryFrameHeaderV2, decodePeerTcpTunnelBinaryFrameV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v2';
 import { verifyPeerTcpTunnelRelayAuthorizationV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/authorization';
-import type { PeerTcpTunnelSubstreamCapsV2, PeerTcpTunnelEncoding, PeerTcpTunnelFrameV1, PeerTcpTunnelOpenV1, PeerTcpTunnelRelayAuthorizationPayloadV2, PeerTcpTunnelRelayAuthorizationV2, PeerTcpTunnelRelayAuthorizationTrustRootV1, PeerTcpTunnelRelayBinaryEnvelopeV2, PeerTcpTunnelRelayEnvelope, PeerTcpTunnelRelayEnvelopeV1, ProviderBrokerRelayApplicationBindingV1, VoiceMediaApplicationAuthorityV1 } from '@happier-dev/protocol';
+import type { PeerTcpTunnelSubstreamCapsV2, PeerTcpTunnelEncoding, PeerTcpTunnelFrameV1, PeerTcpTunnelOpenV1, PeerTcpTunnelRelayAuthorizationPayloadV2, PeerTcpTunnelRelayAuthorizationV2, PeerTcpTunnelRelayBinaryEnvelopeV2, PeerTcpTunnelRelayEnvelope, PeerTcpTunnelRelayEnvelopeV1, ProviderBrokerRelayApplicationBindingV1, VoiceMediaApplicationAuthorityV1 } from '@happier-dev/protocol';
+import type { DirectRouteGrantTrustRoot } from '@happier-dev/protocol/machines/peer/mediation/routeGrantSignature';
 
 import {
     createPeerTcpTunnelApplicationSubstreamSession,
@@ -57,7 +58,7 @@ export type RegisterPeerTcpTunnelRelayTerminatorOptions = Readonly<{
     machineId: string;
     socket: PeerTcpTunnelRelaySocket;
     nowMs: () => number;
-    resolveRelayAuthorizationTrustRoots: () => readonly PeerTcpTunnelRelayAuthorizationTrustRootV1[];
+    resolveRelayAuthorizationTrustRoots: () => readonly DirectRouteGrantTrustRoot[];
     connectTcp: (target: Readonly<{ host: string; port: number }>) => Promise<PeerTcpTunnelTcpConnection>;
     resolvePreviewApplication?: (binding: LocalServicePreviewDirectBindingV1) => Promise<LocalServicePreviewResourceV1>;
     resolveProviderBrokerApplicationTarget?: (input: Readonly<{

@@ -126,7 +126,7 @@ describe("W89-SERVER-SCALE-WS-FANOUT-P7 Unit Cost Contracts (W1, W2, W3, W5, W9)
         const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
         const trustRoots = [{
             keyId: "w89-relay-key",
-            publicKeyBase64Url: Buffer.from(keyPair.publicKey).toString("base64url"),
+            publicKey: Buffer.from(keyPair.publicKey).toString("base64url"),
         }] as const;
         const signAuth = (streamId: string, exp: number) => {
             const payload = {

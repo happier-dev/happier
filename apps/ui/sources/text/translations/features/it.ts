@@ -9271,22 +9271,6 @@ const it: typeof en = {
             title: 'Stream in diretta simultanei per macchina',
             description: 'Numero massimo di stream in diretta tramite questo Home che una macchina esegue contemporaneamente.',
         },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: {
-            title: 'ID della chiave di firma delle connessioni',
-            description: 'Identifica la chiave che firma le connessioni tra macchine. Senza chiave di firma, queste connessioni sono disattivate.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: {
-            title: 'Chiave privata di firma delle connessioni',
-            description: 'Chiave privata che firma le connessioni tra macchine.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: {
-            title: 'Chiave pubblica di firma delle connessioni',
-            description: 'Chiave pubblica corrispondente alla chiave di firma. Se vuota, viene ricavata dalla chiave privata.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: {
-            title: 'Scadenza della chiave di firma',
-            description: 'Quando scade la chiave di firma, come timestamp in millisecondi.',
-        },
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: {
             title: 'Trova amici per nome utente',
             description: 'Le persone possono trovare amici per nome utente oltre che per account collegato.',

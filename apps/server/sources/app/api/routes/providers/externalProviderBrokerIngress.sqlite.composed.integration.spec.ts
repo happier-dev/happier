@@ -35,6 +35,7 @@ import { writeProviderBrokerApplicationFailure } from '../../../../../../cli/src
 import { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { enableApiCompression } from '@/app/api/utils/enableApiCompression';
 import { createServiceAccountTokenIdentityFields } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
+import { peerMediationGrantSigningEnv } from "@/testkit/env";
 
 /**
  * A Home that can actually serve this API also has the route-grant signing
@@ -45,12 +46,7 @@ import { createServiceAccountTokenIdentityFields } from '@/app/api/routes/connec
  * Home serves, so they configure it; the readiness decision itself is owned by
  * `apps/server/sources/app/features/teamsFeature.spec.ts`.
  */
-const DEPLOYED_ROUTE_GRANT_SIGNING_ENV = {
-    HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "route-grant-key",
-    HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: privacyKit
-        .encodeBase64(new Uint8Array(32).fill(9), "base64url")
-        .replace(/=+$/u, ""),
-} as const;
+const DEPLOYED_ROUTE_GRANT_SIGNING_ENV = peerMediationGrantSigningEnv();
 
 const TEST_AUTHENTICATION = {
     env: process.env,

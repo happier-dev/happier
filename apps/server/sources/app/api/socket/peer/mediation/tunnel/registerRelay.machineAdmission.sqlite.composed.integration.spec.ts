@@ -53,7 +53,7 @@ describe('Tunnel current Machine admission (real SQLite)', () => {
         };
         registerPeerTcpTunnelRelaySocketHandler(owner.id, socket, {
             io, coordinator, nowMs: () => 1000, serverRoutedEnabled: true, allowedPorts: [3000],
-            relayAuthorizationTrustRoots: [{ keyId: 'current-admission', publicKeyBase64Url: Buffer.from(key.publicKey).toString('base64url') }],
+            relayAuthorizationTrustRoots: [{ keyId: 'current-admission', publicKey: Buffer.from(key.publicKey).toString('base64url') }],
         });
         const send = getSocketHandler(socket, PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT);
         let pending: Promise<unknown> = Promise.resolve();
@@ -118,7 +118,7 @@ describe('Tunnel current Machine admission (real SQLite)', () => {
         } };
         registerPeerTcpTunnelRelaySocketHandler(owner.id, socket, {
             io, coordinator, nowMs: () => 1000, serverRoutedEnabled: true, allowedPorts: [3000],
-            relayAuthorizationTrustRoots: [{ keyId: 'current-admission', publicKeyBase64Url: Buffer.from(key.publicKey).toString('base64url') }],
+            relayAuthorizationTrustRoots: [{ keyId: 'current-admission', publicKey: Buffer.from(key.publicKey).toString('base64url') }],
             readMachineAdmission: (machineId) => resolveMachineAdmission({ actorAccountId: owner.id, machineId }),
         });
         const send = getSocketHandler(socket, PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT);

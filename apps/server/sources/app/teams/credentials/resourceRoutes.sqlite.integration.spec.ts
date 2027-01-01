@@ -68,6 +68,7 @@ import { writeSessionTeamCredentialBindingsInTx, stampSessionTeamCredentialNativ
 import { readSessionTeamCredentialNativeSelectionInTx } from './nativeDeliveryRead';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { createTeamCredentialResourceTestBrokerDispatcher } from "@/app/api/routes/providers/externalProviderBrokerDispatcher";
+import { readPeerMediationFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 
 describe("Team credential resource routes (SQLite integration)", () => {
     afterEach(() => vi.restoreAllMocks());
@@ -809,8 +810,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 method: "POST", pathAndQuery: "/v1/responses", bodyBase64: "e30=" },
         } });
         const signing = peerMediationGrantSigningEnv();
-        const trustRoots = [{ keyId: signing.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID!,
-            publicKeyBase64Url: signing.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY! }];
+        const trustRoots = readPeerMediationFeatureEnv(signing).grantSigningKeys;
         const relaySocketId = "initial-resource-relay";
         let admitted = false;
         let receive: ((envelope: PeerTcpTunnelRelayEnvelope) => void) | undefined;

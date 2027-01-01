@@ -156,11 +156,8 @@ describe('startFullComposeStressTarget', () => {
     expect(result.topology.resolvedApiReplicas).toBe(3);
     expect(result.topology.resolvedWorkerReplicas).toBe(2);
     expect(result.testRuntime?.peerMediation.allowedPorts).toEqual([3000]);
-    expect(result.testRuntime?.peerMediation.routeGrantSigning.keyId).toBe('stress-route-grant');
+    expect(result.testRuntime?.peerMediation.routeGrantSigning.keyId).toMatch(/^[0-9a-f]{64}$/u);
     expect(result.testRuntime?.peerMediation.routeGrantSigning.privateKeySeedBase64Url).toEqual(
-      expect.any(String),
-    );
-    expect(result.testRuntime?.peerMediation.routeGrantSigning.publicKeyBase64Url).toEqual(
       expect.any(String),
     );
     expect(Object.keys(result)).not.toContain('testRuntime');
@@ -184,7 +181,6 @@ describe('startFullComposeStressTarget', () => {
     expect(composeYaml).not.toContain(
       result.testRuntime?.peerMediation.routeGrantSigning.privateKeySeedBase64Url ?? 'missing-relay-key',
     );
-    expect(composeYaml).toContain('HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY:');
     expect(readFileSync(generatedEnvPath, 'utf8')).not.toContain(
       result.testRuntime?.peerMediation.routeGrantSigning.privateKeySeedBase64Url ?? 'missing-relay-key',
     );
@@ -1513,7 +1509,7 @@ describe('startFullComposeStressTarget', () => {
     const minioAccessKey = `minio-${sentinelQueue[2].slice(0, 8)}`;
     const minioSecretKey = sentinelQueue[3];
     const routeGrantSeed = result.testRuntime?.peerMediation.routeGrantSigning.privateKeySeedBase64Url ?? '';
-    const liveSecrets = [pgPassword, masterSecret, minioAccessKey, minioSecretKey, routeGrantSeed];
+    const liveSecrets = [pgPassword, masterSecret, minioAccessKey, minioSecretKey];
 
     // Runtime material exists outside the retained run directory with restrictive permissions.
     expect(result.artifacts?.runtimeComposeFile).toBe(runtimeComposeFilePath);
@@ -1529,14 +1525,14 @@ describe('startFullComposeStressTarget', () => {
     }
 
     // No live secret value may occur anywhere under the retained/publishable run directory.
-    expect(findFilesContainingSentinels(testDir, liveSecrets)).toEqual([]);
+    expect(findFilesContainingSentinels(testDir, [...liveSecrets, routeGrantSeed])).toEqual([]);
     expect(JSON.stringify(result)).not.toContain(masterSecret);
 
     // The retained compose projection stays useful but only contains redacted values.
     const retainedCompose = readFileSync(join(testDir, 'topology', 'docker-compose.yml'), 'utf8');
     expect(retainedCompose).toContain('gateway:');
     expect(retainedCompose).toContain('DATABASE_URL: postgres://stress:__redacted_secret__@postgres:5432/stressdb');
-    expect(retainedCompose).toContain(`HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: ${REDACTED_SECRET_PLACEHOLDER}`);
+    expect(retainedCompose).toContain(`HANDY_MASTER_SECRET: ${REDACTED_SECRET_PLACEHOLDER}`);
     expect(result.artifacts?.composeFile).toBe(join(testDir, 'topology', 'docker-compose.yml'));
 
     // The retained env projection stays useful for attach while carrying no secrets.
@@ -1556,7 +1552,7 @@ describe('startFullComposeStressTarget', () => {
     const dockerLogs = readFileSync(join(testDir, 'topology', 'docker-compose.logs.txt'), 'utf8');
     expect(dockerLogs).not.toContain(masterSecret);
     expect(dockerLogs).not.toContain(pgPassword);
-    expect(findFilesContainingSentinels(testDir, liveSecrets)).toEqual([]);
+    expect(findFilesContainingSentinels(testDir, [...liveSecrets, routeGrantSeed])).toEqual([]);
 
     // Failed teardown retains the only runtime material capable of stopping the live topology.
     runtime.down.mockRejectedValueOnce(new Error('compose down failed'));

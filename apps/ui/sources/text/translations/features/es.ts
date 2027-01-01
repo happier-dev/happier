@@ -9158,22 +9158,6 @@ const es: typeof en = {
             title: 'Transmisiones simultáneas por máquina',
             description: 'Máximo de transmisiones en directo a través de este Home que ejecuta una máquina a la vez.',
         },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: {
-            title: 'ID de la clave de firma de conexiones',
-            description: 'Identifica la clave que firma las conexiones entre máquinas. Sin clave de firma, estas conexiones están desactivadas.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: {
-            title: 'Clave privada de firma de conexiones',
-            description: 'Clave privada que firma las conexiones entre máquinas.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: {
-            title: 'Clave pública de firma de conexiones',
-            description: 'Clave pública que corresponde a la clave de firma. Si está vacía, se deriva de la clave privada.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: {
-            title: 'Caducidad de la clave de firma',
-            description: 'Cuándo caduca la clave de firma, como marca de tiempo en milisegundos.',
-        },
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: {
             title: 'Buscar amigos por nombre de usuario',
             description: 'Las personas pueden encontrar amigos por nombre de usuario además de por cuenta vinculada.',

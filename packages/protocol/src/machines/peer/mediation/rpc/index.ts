@@ -1,11 +1,6 @@
 export {
-  PEER_MACHINE_RPC_DIRECT_PATH_V1,
   PeerMachineRpcDirectFallbackReasonCodeV1Schema,
-  PeerMachineRpcDirectRequestV1Schema,
-  PeerMachineRpcDirectResponseV1Schema,
   type PeerMachineRpcDirectFallbackReasonCodeV1,
-  type PeerMachineRpcDirectRequestV1,
-  type PeerMachineRpcDirectResponseV1,
 } from './directV1.js';
 export {
   PEER_MACHINE_RPC_DIRECT_PATH_V2,

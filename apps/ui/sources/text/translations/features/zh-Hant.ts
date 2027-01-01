@@ -9181,22 +9181,6 @@ const zhHant: typeof en = {
             title: '每台機器的同時直播數',
             description: '一台機器經由這個 Home 同時進行的直播數上限。',
         },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: {
-            title: '連線簽署金鑰 ID',
-            description: '指定為機器之間的連線簽署的金鑰。沒有簽署金鑰時，這些連線會關閉。',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: {
-            title: '連線簽署私密金鑰',
-            description: '為機器之間的連線簽署的私密金鑰。',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: {
-            title: '連線簽署公開金鑰',
-            description: '與簽署金鑰相符的公開金鑰。留空時從私密金鑰推導。',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: {
-            title: '簽署金鑰到期時間',
-            description: '簽署金鑰的到期時間，以毫秒時間戳記表示。',
-        },
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: {
             title: '依使用者名稱尋找好友',
             description: '除了透過連結的帳號，也可以依使用者名稱尋找好友。',

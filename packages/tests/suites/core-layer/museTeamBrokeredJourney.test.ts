@@ -271,7 +271,7 @@ it.each(['model', 'service', 'qualified purpose'] as const)(
           const signing = resolvePeerMediationGrantSigningConfig(process.env);
           if (!signing.ok) throw new Error('Home has no signing capability');
           expect(verifyProviderBrokerRouteGrantSignatureV1({ authority: result.authority,
-            signingCapability: signing.capability, nowMs: Date.now() })).toBe(true);
+            trustRoots: signing.trustRoots, nowMs: Date.now() })).toBe(true);
         }
         return result;
       },

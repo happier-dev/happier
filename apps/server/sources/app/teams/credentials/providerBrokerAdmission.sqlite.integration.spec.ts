@@ -115,6 +115,7 @@ import {
     mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx,
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { writeQualifiedProviderAccountUsageRecord } from '@/app/api/routes/connect/qualifiedConnectedAccounts/usageRepository';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
 
 const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
@@ -379,7 +380,7 @@ async function createBrokerFixture(
             verifyRefreshAuthority: authority => verifyProviderBrokerRouteGrantSignatureV1({
                 authority,
                 nowMs: 1,
-                signingCapability: { keyId: 'fixture-home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url'), expiresAt: null },
+                trustRoots: [{ keyId: 'fixture-home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url'), expiresAt: null }],
             }),
             ...(input.resolveExecutionRunCurrentness
                 ? { resolveExecutionRunCurrentness: input.resolveExecutionRunCurrentness }
@@ -457,8 +458,7 @@ describe('Team credential Provider broker admission', () => {
                 // A stable Home audience for the Account Security key challenge.
                 HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
                 HAPPIER_SERVER_IDENTITY_ID: 'srv_broker_admission_home',
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'credential-test',
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(new Uint8Array(32).fill(42)).toString('base64url'),
+                ...peerMediationGrantSigningEnv(),
             },
         });
     }, 180_000);
@@ -1586,7 +1586,7 @@ describe('Team credential Provider broker admission', () => {
         await db.accessKey.create({ data: { accountId: account.id, machineId: worker.id, sessionId: session.id, data: '{}' } });
         const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
         const verifyAuthority = (authority: unknown) => verifyProviderBrokerRouteGrantSignatureV2({ authority, nowMs: 100,
-            signingCapability: { keyId: 'personal-home', publicKey: Buffer.from(key.publicKey).toString('base64url'), expiresAt: null } });
+            trustRoots: [{ keyId: 'personal-home', publicKey: Buffer.from(key.publicKey).toString('base64url'), expiresAt: null }] });
         const connectedPresence = { state: 'partial' as const, machineIds: new Set([worker.id, hub.id]) };
         const common = { homeId: 'personal-home', actorAccountId: account.id,
             readCurrentPresence: async () => ({ initiatorPresence: connectedPresence, targetPresence: connectedPresence }),
@@ -1809,7 +1809,7 @@ describe('Team credential Provider broker admission', () => {
             } };
         const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(49));
         const verifyAuthority = (authority: unknown) => verifyProviderBrokerRouteGrantSignatureV2({ authority, nowMs: 100,
-            signingCapability: { keyId: common.homeId, publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null } });
+            trustRoots: [{ keyId: common.homeId, publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null }] });
         const opened = await openAccountConnectionProviderBroker({ ...common, tokenEpoch: 0, nowMs: 100,
             grantId: crypto.randomUUID(), signingKey: { keyId: common.homeId, secretKey: signing.secretKey }, verifyRefreshAuthority: verifyAuthority,
             request: { v: 2, initiatorMachineId: fixture.worker.id, targetMachineId: hub.id,
@@ -1865,7 +1865,7 @@ describe('Team credential Provider broker admission', () => {
         } });
         const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
         const verifyAuthority = (authority: unknown) => verifyProviderBrokerRouteGrantSignatureV2({ authority, nowMs: 100,
-            signingCapability: { keyId: 'personal-transaction-home', publicKey: Buffer.from(key.publicKey).toString('base64url'), expiresAt: null } });
+            trustRoots: [{ keyId: 'personal-transaction-home', publicKey: Buffer.from(key.publicKey).toString('base64url'), expiresAt: null }] });
         let presenceReads = 0;
         const common = { homeId: 'personal-transaction-home', actorAccountId: fixture.requester.id,
             readCurrentPresence: async () => {
@@ -1946,7 +1946,7 @@ describe('Team credential Provider broker admission', () => {
             } };
         const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
         const verifyAuthority = (authority: unknown) => verifyProviderBrokerRouteGrantSignatureV2({ authority, nowMs: 100,
-            signingCapability: { keyId: common.homeId, publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null } });
+            trustRoots: [{ keyId: common.homeId, publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null }] });
         const opened = await openAccountConnectionProviderBroker({ ...common, tokenEpoch: 0, nowMs: 100,
             grantId: crypto.randomUUID(), signingKey: { keyId: common.homeId, secretKey: signing.secretKey }, verifyRefreshAuthority: verifyAuthority,
             request: { v: 2, initiatorMachineId: fixture.worker.id, targetMachineId: hub.id,
@@ -4378,11 +4378,11 @@ describe('Team credential Provider broker admission', () => {
             verifyRefreshAuthority: candidate => verifyProviderBrokerRouteGrantSignatureV1({
                 authority: candidate,
                 nowMs: authority.payload.issuedAt,
-                signingCapability: {
+                trustRoots: [{
                     keyId: 'runner-home',
-                    publicKey: privacyKit.encodeBase64(new Uint8Array(signingKey.publicKey), 'base64url'),
+                    publicKey: Buffer.from(signingKey.publicKey).toString('base64url'),
                     expiresAt: null,
-                },
+                }],
             }),
             readPoolSourceEligibility: async () => {
                 throw new Error('Runner refresh must retain its reviewed Machine');
@@ -5723,7 +5723,7 @@ describe('Team credential Provider broker admission', () => {
             .resolves.toMatchObject({ ok: true, resourceId: resource.id });
 
         const issuedAt = Date.now();
-        const signingKey = resolvePeerMediationGrantSigningConfig(process.env, issuedAt);
+        const signingKey = resolvePeerMediationGrantSigningConfig(process.env);
         if (!signingKey.ok) throw new Error(signingKey.reasonCode);
         const routeAuthority = signProviderBrokerRouteGrantV1({
             signingKey,

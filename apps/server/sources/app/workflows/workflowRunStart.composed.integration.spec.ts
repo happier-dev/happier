@@ -109,6 +109,7 @@ import { sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
 
 async function shareEncryptedMachine({ machineId, machineDataKey, homeId, custodianAccountId, requesterAccountId }: {
     machineId: string; machineDataKey: Uint8Array; homeId: string; custodianAccountId: string; requesterAccountId: string;
@@ -137,8 +138,7 @@ describe("composed saved Workflow start admission", () => {
             onSqliteStatementAttempt: () => { statementAttempts += 1; },
             env: {
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'workflow-test',
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(new Uint8Array(32).fill(42)).toString('base64url'),
+                ...peerMediationGrantSigningEnv(),
             } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });

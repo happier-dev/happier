@@ -14,6 +14,8 @@ import { TEST_MACHINE_INSTALLATION_ID } from "../../../../testkit/machineAdmissi
 import { createRouteTestBuilder } from "../../../../testkit/routeTestBuilder";
 
 import { registerPeerMediationGrantRoutes } from "./registerPeerMediationGrantRoutes";
+import { readPeerMediationFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { peerMediationGrantSigningEnv } from "@/testkit/env";
 
 const machineAvailabilityFixture = vi.hoisted(() => ({
     custodianAccountId: 'account_1',
@@ -36,9 +38,7 @@ function createFakeSocket(...args: Parameters<typeof createSocketFixture>) {
     return socket;
 }
 
-function toBase64Url(bytes: Uint8Array): string {
-    return Buffer.from(bytes).toString("base64url");
-}
+const grantTrustRoots = readPeerMediationFeatureEnv(peerMediationGrantSigningEnv()).grantSigningKeys;
 
 const liveStreamRelayCaps = {
     maxBitrateBps: 64_000,
@@ -52,7 +52,6 @@ const liveStreamRelayCaps = {
 } as const;
 
 function createRelayRoute(
-    keyPair: ReturnType<typeof tweetnacl.sign.keyPair>,
     readPersistedAvailability: (params: Readonly<{ accountId: string; machineId: string }>) => Promise<
         "available" | "revoked" | "replaced" | "missing"
     > = async () => "available",
@@ -93,8 +92,7 @@ function createRelayRoute(
                 [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerAccount]: "2",
                 [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerSocket]: "1",
                 [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerMachine]: "1",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                ...peerMediationGrantSigningEnv(),
                 ...envOverrides,
             },
             nowMs: () => 1_000,
@@ -119,7 +117,7 @@ function liveStreamFrame(sequence: number): MachineLiveStreamFrameV1 {
 
 describe("live-stream peer mediation grant route", () => {
     it('signs explicit Home limits when the viewer does not impose quality or lifetime ceilings', async () => {
-        const route = createRelayRoute(tweetnacl.sign.keyPair());
+        const route = createRelayRoute();
         const { response } = await route.invoke({ userId: 'account_1', body: {
             machineId: 'machine-source', targetMachineId: 'machine-target', flowKind: 'live_stream',
             routeKind: 'server_relay', ttlMs: 60_000,
@@ -132,7 +130,7 @@ describe("live-stream peer mediation grant route", () => {
     });
 
     it('mints a relay grant without requiring viewer quality ceilings or eight Home caps', async () => {
-        const route = createRelayRoute(tweetnacl.sign.keyPair(), undefined, undefined, {
+        const route = createRelayRoute(undefined, undefined, {
             [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxBitrateBps]: undefined,
             [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxFramesPerSecond]: undefined,
             [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxFrameBytes]: undefined,
@@ -154,8 +152,7 @@ describe("live-stream peer mediation grant route", () => {
     });
 
     it("issues exact browser-source authorization that the socket relay accepts", async () => {
-        const keyPair = tweetnacl.sign.keyPair();
-        const route = createRelayRoute(keyPair);
+        const route = createRelayRoute();
 
         const { response } = await route.invoke({ userId: "account_1", body: {
             machineId: "machine-source", targetMachineId: "machine-target", flowKind: "live_stream",
@@ -199,12 +196,12 @@ describe("live-stream peer mediation grant route", () => {
         expect(tweetnacl.sign.detached.verify(
             Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(parsedAuthorization.data.payload), "utf8"),
             signature,
-            keyPair.publicKey,
+            Buffer.from(grantTrustRoots[0]!.publicKey, "base64url"),
         )).toBe(true);
         expect(tweetnacl.sign.detached.verify(
             Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1({
                 ...parsedAuthorization.data.payload, sourceId: "browser-view-b",
-            }), "utf8"), signature, keyPair.publicKey,
+            }), "utf8"), signature, Buffer.from(grantTrustRoots[0]!.publicKey, "base64url"),
         )).toBe(false);
 
         const emittedToTarget = vi.fn();
@@ -219,10 +216,7 @@ describe("live-stream peer mediation grant route", () => {
             resolveAccountEncryptionMode: async (): Promise<"plain"> => "plain",
             serverRoutedLiveStreamEnabled: true,
             relayCaps: liveStreamRelayCaps,
-            relayAuthorizationTrustRoots: [{
-                keyId: "grant-key-1",
-                publicKeyBase64Url: toBase64Url(keyPair.publicKey),
-            }],
+            relayAuthorizationTrustRoots: grantTrustRoots,
             nowMs: () => 2_000,
         });
         const relay = getSocketHandler(socket, MACHINE_LIVE_STREAM_SOCKET_EVENT);
@@ -272,9 +266,7 @@ describe("live-stream peer mediation grant route", () => {
         machineAvailabilityFixture.custodianAccountId = 'account_view';
         // Distinct account / machine / stream ids so this stream does not collide with the
         // module-level relay state another test in this file leaves behind (per-machine cap).
-        const keyPair = tweetnacl.sign.keyPair();
         const route = createRelayRoute(
-            keyPair,
             async () => "available",
             async ({ accountId, socketId }) => accountId === "account_view" && socketId === "viewer-tab-1",
         );
@@ -317,7 +309,7 @@ describe("live-stream peer mediation grant route", () => {
         expect(tweetnacl.sign.detached.verify(
             Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(parsedAuthorization.data.payload), "utf8"),
             signature,
-            keyPair.publicKey,
+            Buffer.from(grantTrustRoots[0]!.publicKey, "base64url"),
         )).toBe(true);
 
         const target = vi.fn();
@@ -330,10 +322,7 @@ describe("live-stream peer mediation grant route", () => {
             resolveAccountEncryptionMode: async (): Promise<"plain"> => "plain",
             serverRoutedLiveStreamEnabled: true,
             relayCaps: liveStreamRelayCaps,
-            relayAuthorizationTrustRoots: [{
-                keyId: "grant-key-1",
-                publicKeyBase64Url: toBase64Url(keyPair.publicKey),
-            }],
+            relayAuthorizationTrustRoots: grantTrustRoots,
             verifyViewerSocketOwnership: async ({ accountId, socketId }) => (
                 accountId === "account_view" && socketId === "viewer-tab-1"
             ),
@@ -387,8 +376,7 @@ describe("live-stream peer mediation grant route", () => {
     });
 
     it("rejects a viewer-bound mint when the viewer socket is not proven to belong to the account", async () => {
-        const keyPair = tweetnacl.sign.keyPair();
-        const route = createRelayRoute(keyPair);
+        const route = createRelayRoute();
 
         const { response } = await route.invoke({
             userId: "account_view",
@@ -420,8 +408,7 @@ describe("live-stream peer mediation grant route", () => {
     });
 
     it("rejects the live-stream mint when the source machine is not owned (C2)", async () => {
-        const keyPair = tweetnacl.sign.keyPair();
-        const route = createRelayRoute(keyPair, async ({ machineId }) => (
+        const route = createRelayRoute(async ({ machineId }) => (
             machineId === "machine-source" ? "missing" : "available"
         ));
 
@@ -435,8 +422,7 @@ describe("live-stream peer mediation grant route", () => {
     });
 
     it("rejects the live-stream mint when the TARGET machine is not owned (C2 — both branches checked)", async () => {
-        const keyPair = tweetnacl.sign.keyPair();
-        const route = createRelayRoute(keyPair, async ({ machineId }) => (
+        const route = createRelayRoute(async ({ machineId }) => (
             machineId === "machine-target" ? "missing" : "available"
         ));
 
@@ -450,7 +436,7 @@ describe("live-stream peer mediation grant route", () => {
     });
 
     it("does not mint another Account's available source and target", async () => {
-        const route = createRelayRoute(tweetnacl.sign.keyPair());
+        const route = createRelayRoute();
         expect((await route.invoke({ userId: 'account_2' })).response).toMatchObject({
             ok: false, reasonCode: 'access_denied',
         });

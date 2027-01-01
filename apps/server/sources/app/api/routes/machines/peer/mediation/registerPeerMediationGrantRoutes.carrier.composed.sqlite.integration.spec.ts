@@ -27,10 +27,6 @@ describe('Home route issuance consumed by the production workspace carrier', () 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-route-carrier-', initAuth: true, env: {
             HAPPIER_MANAGED_RELAY_PURPOSE: undefined,
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: undefined,
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: undefined,
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: undefined,
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: undefined,
             HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED: 'true',
             HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED: 'true',
         } });

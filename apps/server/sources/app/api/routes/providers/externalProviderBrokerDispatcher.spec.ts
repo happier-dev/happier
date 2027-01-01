@@ -86,7 +86,7 @@ describe('external Provider broker dispatcher', () => {
     });
 
     it.each([
-        [{ env: {} }, 'signing', 'missing_key_id'],
+        [{ env: {} }, 'signing', 'missing_server_secret'],
         [{ relaySocketId: '' }, 'relay_authorization', 'invalid_scope'],
         [{ closeOnOpen: true }, 'request_write', 'write_failed'],
     ] as const)('records a content-free stage when carrier setup fails: %j', async (options, stage, code) => {

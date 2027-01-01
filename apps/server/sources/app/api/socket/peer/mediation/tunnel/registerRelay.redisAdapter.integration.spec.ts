@@ -50,7 +50,7 @@ const admissionRedisByIo = new WeakMap<Server, Redis>();
 const relayKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
 const relayAuthorizationTrustRoots = [{
     keyId: "relay-cluster-key",
-    publicKeyBase64Url: Buffer.from(relayKeyPair.publicKey).toString("base64url"),
+    publicKey: Buffer.from(relayKeyPair.publicKey).toString("base64url"),
 }] as const;
 
 type RedisMemoryInstance = Awaited<

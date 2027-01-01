@@ -27,7 +27,7 @@ import {
   providerBrokerRouteGrantExpectedBindingV1 as expectedBinding,
   verifyProviderBrokerRouteGrantV1,
 } from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
-import type { DirectRouteGrantTrustRoot } from '@/daemon/peer/mediation/verifyRouteGrantSignature';
+import type { DirectRouteGrantTrustRoot } from '@/daemon/peer/mediation/verifyDirectRouteGrant';
 import { startProviderBrokerApplicationServer, type ProviderBrokerActionStreamContext } from './providerBrokerApplicationServer';
 import { runProviderBrokerApplicationPhase } from './providerBrokerApplicationFailureContext';
 import {

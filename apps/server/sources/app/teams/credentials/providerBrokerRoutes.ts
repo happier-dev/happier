@@ -100,7 +100,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
             nowMs: Date.now(), grantId: crypto.randomUUID(),
             signingKey: { keyId: signing.keyId, secretKey: signing.secretKey }, resolveExecutionRunCurrentness,
             verifyRefreshAuthority: authority => verifyProviderBrokerRouteGrantSignatureV2({
-                authority, signingCapability: signing.capability, nowMs: Date.now(),
+                authority, trustRoots: signing.trustRoots, nowMs: Date.now(),
             }),
         });
         return reply.send(ProviderBrokerAccountOpenResponseV2Schema.parse(result));
@@ -124,7 +124,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
             readCurrentPresence: readAccountConnectionPresence,
             request: parsed.data, resolveExecutionRunCurrentness,
             verifyAuthority: authority => verifyProviderBrokerRouteGrantSignatureV2({
-                authority, signingCapability: signing.capability, nowMs: Date.now(),
+                authority, trustRoots: signing.trustRoots, nowMs: Date.now(),
             }),
         });
         return reply.send(ProviderBrokerAccountAdmissionResponseV2Schema.parse(result));
@@ -166,7 +166,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
                 : { includeRequestPolicy: broker.includeRequestPolicy }),
             verifyAuthority: authority => verifyProviderBrokerRouteGrantSignatureV1({
                 authority,
-                signingCapability: signing.capability,
+                trustRoots: signing.trustRoots,
                 nowMs: Date.now(),
             }),
         });
@@ -190,11 +190,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
             authenticatedBrokerAccountId: request.userId,
             request: parsed.data,
             observedAt: new Date(),
-            relayAuthorizationTrustRoots: [{
-                keyId: relaySigning.capability.keyId,
-                publicKeyBase64Url: relaySigning.capability.publicKey,
-                expiresAt: relaySigning.capability.expiresAt,
-            }],
+            relayAuthorizationTrustRoots: relaySigning.trustRoots,
         }), { isolationLevel: "ReadCommitted" /* Admission reads recorded period spend; in-flight requests may overlap. */ });
         return reply.send(admitResponse(TeamCredentialResourceTestAdmissionResponseV1Schema, result));
     });
@@ -278,7 +274,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
                 actorAccountId: request.userId, request: openRequest, readCurrentPresence,
                 nowMs: Date.now(), grantId: crypto.randomUUID(),
                 ...(signing.ok ? { signingKey: { keyId: signing.keyId, secretKey: signing.secretKey } } : {}),
-                signal: eligibilityAbort.signal,
+                env: requestHomeEnv, signal: eligibilityAbort.signal,
             });
             const { freshness, ...response } = result;
             if (response.ok && freshness && request.headers[PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER] === '1') {
@@ -324,7 +320,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
             };
             if ('refreshAuthority' in openRequest) {
                 const result = await refreshTeamCredentialWatcherBroker({
-                    ...watcherAdmission, request: openRequest, signingCapability: signing.capability,
+                    ...watcherAdmission, request: openRequest, trustRoots: signing.trustRoots,
                 });
                 return reply.send(admitResponse(ProviderBrokerWatcherRefreshResponseV1Schema, result));
             }
@@ -374,7 +370,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
             signingKey: { keyId: signing.keyId, secretKey: signing.secretKey },
             verifyRefreshAuthority: authority => verifyProviderBrokerRouteGrantSignatureV1({
                 authority,
-                signingCapability: signing.capability,
+                trustRoots: signing.trustRoots,
                 nowMs: Date.now(),
             }),
             signal: eligibilityAbort.signal,
@@ -429,9 +425,9 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
         const observedAt = new Date();
         if (parsed.data.v === 4) {
             const result = await admitTeamCredentialQuotaRead({
-                authenticatedBrokerAccountId: request.userId, authority: parsed.data.authority, signingSecretKey: signing.secretKey,
+                authenticatedBrokerAccountId: request.userId, authority: parsed.data.authority, env: requestHomeEnv,
                 verifyAuthority: authority => verifyProviderBrokerQuotaRouteGrantSignatureV4({
-                    authority, signingCapability: signing.capability, nowMs: observedAt.getTime(),
+                    authority, trustRoots: signing.trustRoots, nowMs: observedAt.getTime(),
                 }),
             });
             return reply.send(admitResponse(ProviderBrokerQuotaAdmissionResponseV4Schema, result));
@@ -439,7 +435,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
         if (parsed.data.v === 3) {
             const result = await admitTeamCredentialActionBrokerRequest({ authenticatedBrokerAccountId: request.userId,
                 request: parsed.data, verifyAuthority: authority => verifyProviderBrokerActionRouteGrantSignatureV3({
-                    authority, signingCapability: signing.capability, nowMs: observedAt.getTime(),
+                    authority, trustRoots: signing.trustRoots, nowMs: observedAt.getTime(),
                 }) });
             return reply.send(admitResponse(ProviderBrokerActionAdmissionResponseV3Schema, result));
         }
@@ -449,7 +445,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
             observedAt,
             verifyAuthority: authority => verifyProviderBrokerRouteGrantSignatureV1({
                 authority,
-                signingCapability: signing.capability,
+                trustRoots: signing.trustRoots,
                 nowMs: observedAt.getTime(),
             }),
             resolveExecutionRunCurrentness,

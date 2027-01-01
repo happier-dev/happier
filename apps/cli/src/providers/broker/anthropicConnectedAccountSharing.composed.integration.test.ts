@@ -586,7 +586,7 @@ it.each([
   });
   const verifyAuthority = (authority: Parameters<typeof authorizeTeamCredentialProviderModelCatalog>[0]['authority']) =>
     verifyProviderBrokerRouteGrantSignatureV1({
-      authority, nowMs: 150, signingCapability: { ...trustRoot, expiresAt: null },
+      authority, nowMs: 150, trustRoots: [{ ...trustRoot, expiresAt: null }],
     });
   const openBroker = async (request: ProviderBrokerOpenRequestV1) => {
     const opened = await openTeamCredentialProviderBroker({

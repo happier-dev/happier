@@ -9296,22 +9296,6 @@ const fr: typeof en = {
             title: 'Diffusions simultanées par machine',
             description: 'Nombre maximal de diffusions en direct via ce Home qu’une machine mène en même temps.',
         },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: {
-            title: 'ID de la clé de signature des connexions',
-            description: 'Nomme la clé qui signe les connexions entre machines. Sans clé de signature, ces connexions sont désactivées.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: {
-            title: 'Clé privée de signature des connexions',
-            description: 'Clé privée qui signe les connexions entre machines.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: {
-            title: 'Clé publique de signature des connexions',
-            description: 'Clé publique correspondant à la clé de signature. Si vide, elle est dérivée de la clé privée.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: {
-            title: 'Expiration de la clé de signature',
-            description: 'Date d’expiration de la clé de signature, sous forme d’horodatage en millisecondes.',
-        },
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: {
             title: 'Trouver des amis par nom d’utilisateur',
             description: 'Les personnes peuvent trouver des amis par nom d’utilisateur ainsi que par compte lié.',

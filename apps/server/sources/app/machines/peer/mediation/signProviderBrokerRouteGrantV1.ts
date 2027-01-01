@@ -5,7 +5,7 @@ import {
     type ProviderBrokerModelRouteGrantPayloadV1, type ProviderBrokerWatcherRouteGrantPayloadV1,
     type SignedProviderBrokerModelRouteGrantV1, type SignedProviderBrokerRouteGrantV1, type SignedProviderBrokerWatcherRouteGrantV1,
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import tweetnacl from 'tweetnacl';
+import { verifyRouteGrantSignature, type DirectRouteGrantTrustRoot } from '@happier-dev/protocol/machines/peer/mediation/routeGrantSignature';
 import { signRouteGrantPayload } from './mintDirectRouteGrantV1';
 import { SignedProviderBrokerRouteGrantV2Schema, createProviderBrokerRouteGrantSigningInputV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
@@ -34,33 +34,21 @@ export function signProviderBrokerRouteGrantV1(input: ProviderBrokerGrantSigning
 
 type ProviderBrokerSignatureVerificationInput = Readonly<{
     authority: unknown;
-    signingCapability: Readonly<{ keyId: string; publicKey: string; expiresAt: number | null }>;
+    trustRoots: readonly DirectRouteGrantTrustRoot[];
     nowMs: number;
 }>;
-
-function verifyProviderBrokerSignature(input: Omit<ProviderBrokerSignatureVerificationInput, 'authority'> & Readonly<{
-    signature: Readonly<{ keyId: string; valueBase64Url: string }>;
-    signingInput: string;
-}>): boolean {
-    if (input.signature.keyId !== input.signingCapability.keyId
-        || (input.signingCapability.expiresAt !== null && input.nowMs >= input.signingCapability.expiresAt)) return false;
-    const publicKey = Buffer.from(input.signingCapability.publicKey, 'base64url');
-    const signature = Buffer.from(input.signature.valueBase64Url, 'base64url');
-    if (publicKey.length !== tweetnacl.sign.publicKeyLength || signature.length !== tweetnacl.sign.signatureLength) return false;
-    return tweetnacl.sign.detached.verify(Buffer.from(input.signingInput), signature, publicKey);
-}
 
 /** Verifies each closed epoch through the same Home signature authority. */
 export function verifyProviderBrokerRouteGrantSignatureV1(input: ProviderBrokerSignatureVerificationInput): boolean {
     const parsed = SignedProviderBrokerRouteGrantV1Schema.safeParse(input.authority);
-    return parsed.success && verifyProviderBrokerSignature({ ...input, signature: parsed.data.signature,
-        signingInput: createProviderBrokerRouteGrantSigningInputV1(parsed.data.payload) });
+    return parsed.success && verifyRouteGrantSignature({ ...input, signature: parsed.data.signature,
+        signingInput: createProviderBrokerRouteGrantSigningInputV1(parsed.data.payload) }).valid;
 }
 
 export function verifyProviderBrokerRouteGrantSignatureV2(input: ProviderBrokerSignatureVerificationInput): boolean {
     const parsed = SignedProviderBrokerRouteGrantV2Schema.safeParse(input.authority);
-    return parsed.success && verifyProviderBrokerSignature({ ...input, signature: parsed.data.signature,
-        signingInput: createProviderBrokerRouteGrantSigningInputV2(parsed.data.payload) });
+    return parsed.success && verifyRouteGrantSignature({ ...input, signature: parsed.data.signature,
+        signingInput: createProviderBrokerRouteGrantSigningInputV2(parsed.data.payload) }).valid;
 }
 
 export function signProviderBrokerActionRouteGrantV3(input: Readonly<{
@@ -75,14 +63,14 @@ export function signProviderBrokerActionRouteGrantV3(input: Readonly<{
 
 export function verifyProviderBrokerActionRouteGrantSignatureV3(input: ProviderBrokerSignatureVerificationInput): boolean {
     const parsed = SignedProviderBrokerActionRouteGrantV3Schema.safeParse(input.authority);
-    return parsed.success && verifyProviderBrokerSignature({ ...input, signature: parsed.data.signature,
-        signingInput: createProviderBrokerActionRouteGrantSigningInputV3(parsed.data.payload) });
+    return parsed.success && verifyRouteGrantSignature({ ...input, signature: parsed.data.signature,
+        signingInput: createProviderBrokerActionRouteGrantSigningInputV3(parsed.data.payload) }).valid;
 }
 
 export function verifyProviderBrokerQuotaRouteGrantSignatureV4(input: ProviderBrokerSignatureVerificationInput): boolean {
     const parsed = SignedProviderBrokerQuotaRouteGrantV4Schema.safeParse(input.authority);
-    return parsed.success && verifyProviderBrokerSignature({ ...input, signature: parsed.data.signature,
-        signingInput: createProviderBrokerQuotaRouteGrantSigningInputV4(parsed.data.payload) });
+    return parsed.success && verifyRouteGrantSignature({ ...input, signature: parsed.data.signature,
+        signingInput: createProviderBrokerQuotaRouteGrantSigningInputV4(parsed.data.payload) }).valid;
 }
 
 export function signProviderBrokerQuotaRouteGrantV4(

@@ -9160,22 +9160,6 @@ const zhHans: typeof en = {
             title: '每台机器的同时直播数',
             description: '一台机器经由这个 Home 同时进行的直播数上限。',
         },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: {
-            title: '连接签名密钥 ID',
-            description: '指定为机器之间的连接签名的密钥。没有签名密钥时，这些连接会关闭。',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: {
-            title: '连接签名私钥',
-            description: '为机器之间的连接签名的私钥。',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: {
-            title: '连接签名公钥',
-            description: '与签名密钥匹配的公钥。留空时从私钥推导。',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: {
-            title: '签名密钥到期时间',
-            description: '签名密钥的到期时间，以毫秒时间戳表示。',
-        },
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: {
             title: '按用户名查找好友',
             description: '除了通过关联账户，也可以按用户名查找好友。',

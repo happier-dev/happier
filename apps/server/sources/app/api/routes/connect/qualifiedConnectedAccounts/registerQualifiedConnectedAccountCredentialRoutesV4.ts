@@ -1457,7 +1457,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             });
             return {
                 readCurrentPresence: createTeamCredentialBrokerPresenceReader(app.machineDaemonPresence),
-                nowMs: Date.now(), signal: cancel.signal,
+                nowMs: Date.now(), env, signal: cancel.signal,
                 ...(signing.ok ? { signingKey: { keyId: signing.keyId, secretKey: signing.secretKey } } : {}),
             };
         };

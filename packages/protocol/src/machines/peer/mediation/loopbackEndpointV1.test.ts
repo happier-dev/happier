@@ -3,46 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   PEER_MEDIATION_RECEIPTS,
   PeerLoopbackEndpointCandidateV1Schema,
-  PeerLoopbackProbeRequestV1Schema,
   PeerLoopbackProbeResponseV1Schema,
 } from './index';
-
-const baseGrant = {
-  payload: {
-    v: 1,
-    grantId: 'grant_1',
-    grantFamilyId: 'family_1',
-    accountId: 'account_1',
-    machineId: 'machine_1',
-    flowKind: 'bounded_transfer',
-    routeKind: 'loopback_direct',
-    scope: {
-      kind: 'bounded_transfer',
-      mode: 'single',
-      transferId: 'transfer_1',
-      maxBytes: 1024,
-    },
-    iat: 1_000,
-    exp: 601_000,
-    aud: 'happier-daemon-route-grant',
-    endpointFingerprint: 'loopback_endpoint_1',
-  },
-  signature: {
-    keyId: 'key_1',
-    alg: 'Ed25519',
-    valueBase64Url: 'AbCdEf012_-',
-  },
-} as const;
-
-const baseNonceProof = {
-  v: 1,
-  grantId: 'grant_1',
-  routeKind: 'loopback_direct',
-  flowKind: 'bounded_transfer',
-  endpointFingerprint: 'loopback_endpoint_1',
-  nonceBase64Url: 'nonce_1',
-  signatureBase64Url: 'AbCdEf012_-',
-} as const;
 
 describe('PeerLoopbackEndpointV1', () => {
   it('accepts only loopback endpoint candidates without URL secrets or fragments', () => {
@@ -87,13 +49,7 @@ describe('PeerLoopbackEndpointV1', () => {
     }).success).toBe(true);
   });
 
-  it('validates probe request and response receipts through the peer-mediation catalog', () => {
-    expect(PeerLoopbackProbeRequestV1Schema.parse({
-      v: 1,
-      grant: baseGrant,
-      nonceProof: baseNonceProof,
-    }).grant.payload.grantId).toBe('grant_1');
-
+  it('validates probe response receipts through the peer-mediation catalog', () => {
     expect(PeerLoopbackProbeResponseV1Schema.parse({
       v: 1,
       ok: true,

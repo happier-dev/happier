@@ -9295,22 +9295,6 @@ const ru: typeof en = {
             title: 'Одновременные трансляции на машину',
             description: 'Максимум трансляций через этот Home, которые одна машина ведёт одновременно.',
         },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: {
-            title: 'ID ключа подписи соединений',
-            description: 'Указывает ключ, который подписывает соединения между машинами. Без ключа подписи эти соединения выключены.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: {
-            title: 'Закрытый ключ подписи соединений',
-            description: 'Закрытый ключ, который подписывает соединения между машинами.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: {
-            title: 'Открытый ключ подписи соединений',
-            description: 'Открытый ключ, соответствующий ключу подписи. Если поле пустое, он выводится из закрытого ключа.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: {
-            title: 'Срок действия ключа подписи',
-            description: 'Когда истекает ключ подписи, в виде метки времени в миллисекундах.',
-        },
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: {
             title: 'Поиск друзей по имени пользователя',
             description: 'Друзей можно найти по имени пользователя, а не только по привязанному аккаунту.',

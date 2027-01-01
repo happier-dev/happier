@@ -235,7 +235,7 @@ describe('peer TCP tunnel relay protocol', () => {
     } as const;
     const trustRoots = [{
       keyId: 'relay_key_1',
-      publicKeyBase64Url: Buffer.from(keyPair.publicKey).toString('base64url'),
+      publicKey: Buffer.from(keyPair.publicKey).toString('base64url'),
     }];
 
     expect(mod.verifyPeerTcpTunnelRelayAuthorizationV2({

@@ -15,7 +15,6 @@ import { createFakeRouteApp, createReplyStub, getRouteHandler } from "@/app/api/
 import { createDbMocks, installDbModuleMock } from "@/app/api/testkit/dbMocks";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { peerMediationGrantSigningEnv } from "@/testkit/env";
-import tweetnacl from "tweetnacl";
 
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { createLocalServicePreviewRuntime } from '@/app/local/services/preview/runtime';
@@ -78,10 +77,6 @@ async function* chunks(values: readonly string[]): AsyncIterable<Uint8Array> {
     for (const value of values) {
         yield new TextEncoder().encode(value);
     }
-}
-
-function toBase64Url(bytes: Uint8Array): string {
-    return Buffer.from(bytes).toString("base64url");
 }
 
 function createProductionRelayHarness(responseText = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>live</html>") {
@@ -1347,7 +1342,6 @@ describe("local service API route composition", () => {
         expect(mod?.registerLocalServiceRoutes).toBeTypeOf("function");
         if (!mod?.registerLocalServiceRoutes) return;
 
-        const keyPair = tweetnacl.sign.keyPair();
         const app = createFakeRouteApp() as ReturnType<typeof createFakeRouteApp> & {
             createPeerTcpTunnelRelayTransport?: ReturnType<typeof createProductionRelayHarness>["createRelayTransport"];
         };
@@ -1363,8 +1357,7 @@ describe("local service API route composition", () => {
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "true",
                 [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: "5173",
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedMaxFrameBytes]: `${64 * 1024}`,
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                ...peerMediationGrantSigningEnv(),
             } as NodeJS.ProcessEnv,
             authorizeSessionAccess: vi.fn(() => true),
         });
@@ -1414,7 +1407,6 @@ describe("local service API route composition", () => {
         expect(mod?.registerLocalServiceRoutes).toBeTypeOf("function");
         if (!mod?.registerLocalServiceRoutes) return;
 
-        const keyPair = tweetnacl.sign.keyPair();
         const app = createUpgradeRouteApp() as ReturnType<typeof createUpgradeRouteApp> & {
             createPeerTcpTunnelRelayTransport?: ReturnType<typeof createProductionRelayHarness>["createRelayTransport"];
         };
@@ -1432,8 +1424,7 @@ describe("local service API route composition", () => {
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "true",
                 [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: "5173",
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedMaxFrameBytes]: `${64 * 1024}`,
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                ...peerMediationGrantSigningEnv(),
             } as NodeJS.ProcessEnv,
             authorizeSessionAccess: vi.fn(() => true),
         });

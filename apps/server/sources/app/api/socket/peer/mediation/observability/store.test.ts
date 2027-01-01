@@ -57,8 +57,7 @@ beforeEach(() => {
     homeDb.readPolicy.mockReset().mockResolvedValue(null);
     homeDb.log.mockReset();
     vi.stubEnv(SETTING, undefined);
-    vi.stubEnv("HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID", "route-grant-key");
-    vi.stubEnv("HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY", Buffer.from(new Uint8Array(32).fill(9)).toString("base64url"));
+    vi.stubEnv("HANDY_MASTER_SECRET", "runtime-connections-test-secret");
     vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://home.example.test");
 });
 afterEach(() => vi.unstubAllEnvs());

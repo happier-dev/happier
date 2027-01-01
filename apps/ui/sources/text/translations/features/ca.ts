@@ -9263,22 +9263,6 @@ const ca: typeof en = {
             title: 'Transmissions simultànies per màquina',
             description: 'Màxim de transmissions en directe a través d’aquest Home que una màquina executa alhora.',
         },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: {
-            title: 'ID de la clau de signatura de connexions',
-            description: 'Identifica la clau que signa les connexions entre màquines. Sense clau de signatura, aquestes connexions queden desactivades.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: {
-            title: 'Clau privada de signatura de connexions',
-            description: 'Clau privada que signa les connexions entre màquines.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: {
-            title: 'Clau pública de signatura de connexions',
-            description: 'Clau pública que correspon a la clau de signatura. Si és buida, s’obté de la clau privada.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: {
-            title: 'Caducitat de la clau de signatura',
-            description: 'Quan caduca la clau de signatura, com a marca de temps en mil·lisegons.',
-        },
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: {
             title: 'Troba amics pel nom d’usuari',
             description: 'Les persones poden trobar amics pel nom d’usuari, a més de pel compte vinculat.',

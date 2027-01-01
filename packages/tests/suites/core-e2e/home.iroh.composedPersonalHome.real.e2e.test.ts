@@ -226,13 +226,8 @@ async function startPersonalHome(params: Readonly<{
       // The managed Personal Home listener stays on loopback. A journey with
       // public ingress supplies the real gateway URL and canonical audience.
       HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home',
+      // Exercise the signer derived by the fresh Home from its persisted master secret.
       HANDY_MASTER_SECRET: undefined,
-      // Exercise the signer derived by the fresh Home from its persisted
-      // master secret, even if the parent has operator keys.
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: undefined,
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: undefined,
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: undefined,
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: undefined,
       HAPPIER_CANONICAL_SERVER_URL: params.canonicalServerUrl,
       ...(params.publicServerUrl ? { HAPPIER_PUBLIC_SERVER_URL: params.publicServerUrl } : {}),
       AUTH_ANONYMOUS_SIGNUP_ENABLED: params.anonymousSignupEnabled ? 'true' : '0',

@@ -9220,22 +9220,6 @@ const ja: typeof en = {
             title: 'マシンごとの同時ライブ配信数',
             description: '1 台のマシンがこの Home 経由で同時に実行できるライブ配信の最大数。',
         },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: {
-            title: '接続署名鍵の ID',
-            description: 'マシン間の接続に署名する鍵を指定します。署名鍵がない場合、これらの接続はオフになります。',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: {
-            title: '接続署名用の秘密鍵',
-            description: 'マシン間の接続に署名する秘密鍵。',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: {
-            title: '接続署名用の公開鍵',
-            description: '署名鍵に対応する公開鍵。空欄の場合は秘密鍵から導出されます。',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: {
-            title: '署名鍵の有効期限',
-            description: '署名鍵の有効期限（ミリ秒単位のタイムスタンプ）。',
-        },
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: {
             title: 'ユーザー名で友達を探す',
             description: 'リンクしたアカウントに加えて、ユーザー名でも友達を探せます。',

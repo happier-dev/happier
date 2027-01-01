@@ -13,7 +13,7 @@ import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
     encodePlainMachineStoredContent} from '@happier-dev/protocol/machines/machineStoredContent';
 import {
-    DIRECT_ROUTE_GRANT_AUDIENCE_V1} from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV1';
+    DIRECT_ROUTE_GRANT_AUDIENCE_V1} from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import {
     DIRECT_ROUTE_GRANT_TTL_MS} from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import {

@@ -98,7 +98,7 @@ describe('Team credential resource-test broker admission', () => {
         const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
         const relayAuthorizationTrustRoots = [{
             keyId: 'resource-test-key',
-            publicKeyBase64Url: Buffer.from(signing.publicKey).toString('base64url'),
+            publicKey: Buffer.from(signing.publicKey).toString('base64url'),
         }];
         const signRequest = (
             signedBinding: ProviderBrokerResourceTestRelayBindingV1,

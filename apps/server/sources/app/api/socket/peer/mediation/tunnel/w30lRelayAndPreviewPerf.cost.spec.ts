@@ -34,7 +34,7 @@ vi.mock('@/storage/db', async () => {
 const signingKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
 const trustRoots = [{
     keyId: 'w30l_key_1',
-    publicKeyBase64Url: Buffer.from(signingKeyPair.publicKey).toString('base64url'),
+    publicKey: Buffer.from(signingKeyPair.publicKey).toString('base64url'),
 }] as const;
 
 function signProviderBrokerAuth(tunnelId: string, relaySocketId: string, nowMs: number) {

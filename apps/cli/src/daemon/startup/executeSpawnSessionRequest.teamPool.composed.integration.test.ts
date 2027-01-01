@@ -212,6 +212,7 @@ const { machinesRoutes }: typeof import('../../../../server/sources/app/api/rout
 const { db }: typeof import('../../../../server/sources/storage/db') = await import(server + 'storage/db');
 const { registerTeamRoutes }: typeof import('../../../../server/sources/app/teams/registerTeamRoutes') = await import(server + 'app/teams/registerTeamRoutes');
 const { resolveServerFeaturesForGating }: typeof import('../../../../server/sources/app/features/catalog/serverFeatureGate') = await import(server + 'app/features/catalog/serverFeatureGate');
+const { readPeerMediationFeatureEnv }: typeof import('../../../../server/sources/app/features/catalog/readFeatureEnv') = await import(server + 'app/features/catalog/readFeatureEnv');
 const { createSessionPublisherPresence }: typeof import('../../../../server/sources/app/presence/sessionPublisherPresence') = await import(server + 'app/presence/sessionPublisherPresence');
 const { writeSessionTeamCredentialBindingsInTx }: typeof import('../../../../server/sources/app/teams/credentials/sessionBinding') = await import(server + 'app/teams/credentials/sessionBinding');
 const { inTx }: typeof import('../../../../server/sources/storage/inTx') = await import(server + 'storage/inTx');
@@ -331,14 +332,8 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
     // used by the managed-gateway composition; no native credential is supplied.
     const nativeCli = writeExecutableShimSync({ dir: directory, fileName: process.platform === 'win32' ? 'managed-run-agent.cmd' : 'managed-run-agent',
       contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n' });
-    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'PATH',
-      'HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID', 'HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY',
-      'HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY']);
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'PATH']);
     env.patch({ HAPPIER_HOME_DIR: join(directory, 'worker'), PATH: `${directory}${delimiter}${process.env.PATH ?? ''}` }); reloadConfiguration();
-    const routeSigningSeed = new Uint8Array(32).fill(43);
-    env.patch({ HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'broker-catalog',
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(routeSigningSeed).toString('base64url'),
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: Buffer.from(tweetnacl.sign.keyPair.fromSeed(routeSigningSeed).publicKey).toString('base64url') });
     // Use the pinned broker's real upstream family/model registry. The
     // independent external Agent is installed only on the worker.
     const service = bundledAgent === 'claude'
@@ -1046,7 +1041,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               machineId: worker.machineId, accountId: recipient.id, serverId: configuration.activeServerId,
               credentials, serverHttpBaseUrl: origin, happyHomeDir: worker.happyHomeDir,
               controller: pluginReloadController, runtime,
-              resolveTrustRoots: () => [{ keyId: 'broker-catalog', publicKey: Buffer.from(tweetnacl.sign.keyPair.fromSeed(routeSigningSeed).publicKey).toString('base64url') }],
+              resolveTrustRoots: () => readPeerMediationFeatureEnv(process.env).grantSigningKeys,
             });
           } });
           const session = createNativeSessionClientTestPort(sessionId);

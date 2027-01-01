@@ -14,7 +14,6 @@ import { db } from '@/storage/db';
 import * as inTxModule from '@/storage/inTx';
 
 import { installHomeIrohIngress } from "@/app/api/irohIngress";
-import { peerMediationGrantSigningEnv } from "@/testkit/env";
 import { registerLocalServiceRoutes, type RegisterLocalServiceRoutesOptions } from "./registerRoutes";
 import type { LocalServicePreviewTunnelStream } from "@/app/local/services/preview/httpAdapter";
 
@@ -83,7 +82,6 @@ const preview: LocalServicePreviewResourceV1 = {
 
 function publicPreviewEnv(): NodeJS.ProcessEnv {
     return {
-        ...peerMediationGrantSigningEnv(),
         NODE_ENV: "test",
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",

@@ -52,10 +52,9 @@ describe('FEATURE_SERVER_CONFIG', () => {
     expect(FEATURE_SERVER_CONFIG.some((entry) => entry.key === 'HAPPIER_FEATURE_SESSIONS_FOLDERS__ENABLED')).toBe(false);
   });
 
-  it('marks keys captured when the server starts as restart-to-apply, and key material as secret', () => {
+  it('marks keys captured when the server starts as restart-to-apply', () => {
     expect(FEATURE_CONFIG.machinesTunnelServerRoutedEnabled.apply).toBe('restart');
     expect(FEATURE_CONFIG.petsSyncMaxManifestBytes.apply).toBe('restart');
-    expect(FEATURE_CONFIG.peerMediationRouteGrantSigningPrivateKey.sensitivity).toBe('secret');
   });
 
   it('reads a legacy alias when the key itself is unset', () => {

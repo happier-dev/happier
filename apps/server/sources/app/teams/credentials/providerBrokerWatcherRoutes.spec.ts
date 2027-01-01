@@ -177,7 +177,7 @@ it('renews ordinary watchers and opens finite preview reads under the original r
         const signing = resolvePeerMediationGrantSigningConfig(process.env);
         if (!signing.ok) throw new Error(signing.reasonCode);
         const verifies = () => verifyProviderBrokerRouteGrantSignatureV1({
-            authority: result.authority, signingCapability: signing.capability, nowMs: result.authority.payload.issuedAt,
+            authority: result.authority, trustRoots: signing.trustRoots, nowMs: result.authority.payload.issuedAt,
         });
         expect(verifies()).toBe(true);
         // A withdrawal committed while the open awaits live presence advances the
@@ -218,7 +218,7 @@ it('renews ordinary watchers and opens finite preview reads under the original r
         expect(refreshResponse.authority.payload.expiresAt - refreshResponse.authority.payload.issuedAt)
             .toBe(PROVIDER_BROKER_ROUTE_GRANT_TTL_MS);
         expect(verifyProviderBrokerRouteGrantSignatureV1({
-            authority: refreshResponse.authority, signingCapability: signing.capability, nowMs: Date.now(),
+            authority: refreshResponse.authority, trustRoots: signing.trustRoots, nowMs: Date.now(),
         })).toBe(true);
         const expectRefreshRefused = async (reason: string, payload = refresh) => {
             const response = await open(payload);

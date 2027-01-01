@@ -4,7 +4,8 @@ import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, PeerTcpTunnelRelayEnvelopeSchema, P
 import { PEER_TCP_TUNNEL_MAX_WINDOW_BYTES, type PeerTcpTunnelFrameV1, type PeerTcpTunnelOpenV1 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v1';
 import { isLiteralLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { verifyPeerTcpTunnelRelayAuthorizationV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/authorization';
-import { type PeerTcpTunnelRelayAuthorizationPayloadV2, type PeerTcpTunnelRelayAuthorizationTrustRootV1 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/authorizationSchemas';
+import { type DirectRouteGrantTrustRoot } from '@happier-dev/protocol/machines/peer/mediation/routeGrantSignature';
+import { type PeerTcpTunnelRelayAuthorizationPayloadV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/authorizationSchemas';
 
 import { getProtectedSocketRooms, getSocketRooms } from '../../../../socketRooms';
 import { resolveMachineAdmission } from '@/app/machines/machineAccess';
@@ -167,7 +168,7 @@ function validateRelayAuthorization(input: Readonly<{
     envelope: PeerTcpTunnelRelayEnvelopeV1;
     relaySocketId: string | undefined;
     nowMs: number;
-    trustRoots: readonly PeerTcpTunnelRelayAuthorizationTrustRootV1[] | undefined;
+    trustRoots: readonly DirectRouteGrantTrustRoot[] | undefined;
 }>): PeerTcpTunnelRelayAuthorizationPayloadV2 | null {
     const frame = input.envelope.frame;
     if (frame.kind !== 'open') return null;
@@ -577,7 +578,7 @@ export function registerPeerTcpTunnelRelaySocketHandler(
     ctx: Readonly<{
         io: TunnelRelayIo;
         readMachineAdmission?: (machineId: string) => ReturnType<typeof resolveMachineAdmission>;
-        relayAuthorizationTrustRoots?: readonly PeerTcpTunnelRelayAuthorizationTrustRootV1[];
+        relayAuthorizationTrustRoots?: readonly DirectRouteGrantTrustRoot[];
         nowMs?: () => number;
         observability?: PeerMediationObservabilityEmitter;
         /**

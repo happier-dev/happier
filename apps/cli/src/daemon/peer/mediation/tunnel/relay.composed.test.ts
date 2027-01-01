@@ -68,7 +68,7 @@ type ServerRelayHandler = (
         coordinator: unknown;
         relayAuthorizationTrustRoots?: readonly Readonly<{
             keyId: string;
-            publicKeyBase64Url: string;
+            publicKey: string;
         }>[];
         nowMs?: () => number;
         serverRoutedEnabled?: boolean;
@@ -107,7 +107,7 @@ function createSocket() {
 const relayKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
 const relayAuthorizationTrustRoots = [{
     keyId: 'relay_key_1',
-    publicKeyBase64Url: Buffer.from(relayKeyPair.publicKey).toString('base64url'),
+    publicKey: Buffer.from(relayKeyPair.publicKey).toString('base64url'),
 }] as const;
 
 function createRelayAuthorization(

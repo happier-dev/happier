@@ -1,8 +1,6 @@
 import { lazyZodSchema } from '../../../../lazyZodSchema.js';
 import { z } from '../../../../zodRuntimePolicy.js';
 
-import { PeerRouteNonceProofV1Schema, type PeerRouteNonceProofV1 } from '../directRouteGrantNonceV1.js';
-import { SignedDirectRouteGrantV1Schema, type SignedDirectRouteGrantV1 } from '../directRouteGrantV1.js';
 import {
   PeerTcpTunnelRelayAuthorizationSchema,
   type PeerTcpTunnelRelayAuthorization,
@@ -40,8 +38,6 @@ export const PeerTcpTunnelOpenV1Schema = lazyZodSchema(() => z
     targetMachineId: z.string().check(z.minLength(1)),
     routeKind: PeerTcpTunnelRouteKindV1Schema,
     destination: z.optional(PeerTcpTunnelDestinationV1Schema),
-    grant: z.optional(SignedDirectRouteGrantV1Schema),
-    nonceProof: z.optional(PeerRouteNonceProofV1Schema),
     relayAuthorization: z.optional(PeerTcpTunnelRelayAuthorizationSchema),
     supportedEncodings: z.optional(z.array(PeerTcpTunnelEncodingSchema).check(z.minLength(1))),
     selectedEncoding: z.optional(PeerTcpTunnelEncodingSchema),
@@ -156,6 +152,4 @@ export const PeerTcpTunnelFrameV1Schema = lazyZodSchema(() => z.discriminatedUni
 ]));
 export type PeerTcpTunnelFrameV1 = z.infer<typeof PeerTcpTunnelFrameV1Schema>;
 
-export type PeerTcpTunnelOpenGrantV1 = SignedDirectRouteGrantV1;
-export type PeerTcpTunnelOpenNonceProofV1 = PeerRouteNonceProofV1;
 export type PeerTcpTunnelOpenRelayAuthorization = PeerTcpTunnelRelayAuthorization;

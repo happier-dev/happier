@@ -9272,22 +9272,6 @@ const de: typeof en = {
             title: 'Gleichzeitige Livestreams pro Rechner',
             description: 'Höchstzahl an Livestreams über dieses Home, die ein Rechner gleichzeitig betreibt.',
         },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: {
-            title: 'ID des Verbindungssignaturschlüssels',
-            description: 'Benennt den Schlüssel, der Verbindungen zwischen Rechnern signiert. Ohne Signaturschlüssel sind diese Verbindungen aus.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: {
-            title: 'Privater Verbindungssignaturschlüssel',
-            description: 'Privater Schlüssel, der Verbindungen zwischen Rechnern signiert.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: {
-            title: 'Öffentlicher Verbindungssignaturschlüssel',
-            description: 'Öffentlicher Schlüssel passend zum Signaturschlüssel. Wenn leer, wird er aus dem privaten Schlüssel abgeleitet.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: {
-            title: 'Ablauf des Signaturschlüssels',
-            description: 'Wann der Signaturschlüssel abläuft, als Zeitstempel in Millisekunden.',
-        },
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: {
             title: 'Freunde per Benutzername finden',
             description: 'Personen können Freunde per Benutzername und über verknüpfte Konten finden.',

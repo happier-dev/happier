@@ -25,7 +25,7 @@ it("mints TCP admission without application lifetime or cumulative byte budgets"
     }
     expect(verifyPeerTcpTunnelRelayAuthorizationV2({
         authorization: result.relayAuthorization, nowMs: 2000,
-        trustRoots: [{ keyId: "test-key", publicKeyBase64Url: Buffer.from(signing.publicKey).toString("base64url") }],
+        trustRoots: [{ keyId: "test-key", publicKey: Buffer.from(signing.publicKey).toString("base64url") }],
     })).toMatchObject({ valid: true });
 });
 
@@ -42,7 +42,7 @@ it('signs an exact preview occurrence and rejects a retargeted binding', () => {
     if (!result.ok) throw new Error(result.reasonCode);
     expect(result.relayAuthorization.payload.preview).toEqual(preview);
     expect(verifyPeerTcpTunnelRelayAuthorizationV2({ authorization: result.relayAuthorization, nowMs: 2000,
-        trustRoots: [{ keyId: 'test-key', publicKeyBase64Url: Buffer.from(signing.publicKey).toString('base64url') }] })).toMatchObject({ valid: true });
+        trustRoots: [{ keyId: 'test-key', publicKey: Buffer.from(signing.publicKey).toString('base64url') }] })).toMatchObject({ valid: true });
     for (const change of [
         { preview: { ...preview, machineId: 'other-machine' } },
         { preview: { ...preview, target: { ...preview.target, port: 3001 } } },
@@ -115,7 +115,7 @@ it("preserves explicit Voice application budgets independently of TCP admission"
     expect(bounded.relayAuthorization.payload).toMatchObject(budgets);
     expect(verifyPeerTcpTunnelRelayAuthorizationV2({
         authorization: bounded.relayAuthorization, nowMs: 2000,
-        trustRoots: [{ keyId: "test-key", publicKeyBase64Url: Buffer.from(signing.publicKey).toString("base64url") }],
+        trustRoots: [{ keyId: "test-key", publicKey: Buffer.from(signing.publicKey).toString("base64url") }],
     })).toMatchObject({ valid: true });
     for (const change of [
         { accountId: "other-account" },
@@ -127,7 +127,7 @@ it("preserves explicit Voice application budgets independently of TCP admission"
         expect(verifyPeerTcpTunnelRelayAuthorizationV2({
             authorization: { ...bounded.relayAuthorization, payload: { ...bounded.relayAuthorization.payload, ...change } },
             nowMs: 2000,
-            trustRoots: [{ keyId: "test-key", publicKeyBase64Url: Buffer.from(signing.publicKey).toString("base64url") }],
+            trustRoots: [{ keyId: "test-key", publicKey: Buffer.from(signing.publicKey).toString("base64url") }],
         })).toMatchObject({ valid: false, reasonCode: "bad_signature" });
     }
     expect(mintPeerTcpTunnelRelayAuthorizationV2({
@@ -187,7 +187,7 @@ describe("mintProviderBrokerRelayAuthorizationV2", () => {
         });
         expect(result.relayAuthorization.payload).not.toHaveProperty('maxIdleMs');
         expect(result.relayAuthorization.payload).not.toHaveProperty('maxDurationMs');
-        const trustRoots = [{ keyId: "test-key", publicKeyBase64Url: Buffer.from(signing.publicKey).toString("base64url") }];
+        const trustRoots = [{ keyId: "test-key", publicKey: Buffer.from(signing.publicKey).toString("base64url") }];
         expect(verifyPeerTcpTunnelRelayAuthorizationV2({
             authorization: result.relayAuthorization,
             nowMs: 2_000,
@@ -264,7 +264,7 @@ describe("mintProviderBrokerRelayAuthorizationV2", () => {
         expect(verifyPeerTcpTunnelRelayAuthorizationV2({
             authorization: result.relayAuthorization,
             nowMs: 2_000,
-            trustRoots: [{ keyId: "test-key", publicKeyBase64Url: Buffer.from(signing.publicKey).toString("base64url") }],
+            trustRoots: [{ keyId: "test-key", publicKey: Buffer.from(signing.publicKey).toString("base64url") }],
         })).toMatchObject({ valid: true });
     });
 

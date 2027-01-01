@@ -2535,7 +2535,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             resolveAccountEncryptionMode: async () => 'plain' as const,
             serverRoutedLiveStreamEnabled: true,
             relayCaps: {},
-            relayAuthorizationTrustRoots: [{ keyId: 'static-page-key', publicKeyBase64Url: Buffer.from(signingKey.publicKey).toString('base64url') }],
+            relayAuthorizationTrustRoots: [{ keyId: 'static-page-key', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }],
             verifyViewerSocketOwnership: async ({ accountId }: { accountId: string }) => accountId === home.accountId,
             io: { to: (room: string) => ({ emit: (_event: string, wire: unknown) => {
                 enqueue(async () => {

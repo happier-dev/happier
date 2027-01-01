@@ -520,7 +520,7 @@ export function createLocalServicePreviewRuntime(
             if (input.machineAccessSignal?.aborted) return { ok: false, reasonCode: 'session_not_authorized' };
             const entry = resources.get(input.previewId);
             if (!entry) return { ok: false, reasonCode: 'preview_not_found' };
-            const signing = resolvePeerMediationGrantSigningConfig(runtimeInput.env ?? process.env, nowMs());
+            const signing = resolvePeerMediationGrantSigningConfig(runtimeInput.env ?? process.env);
             if (!signing.ok) return { ok: false, reasonCode: 'grant_signing_unavailable' };
             const resource = entry.resource;
             const { previewId, machineId, target } = resource;
@@ -528,7 +528,7 @@ export function createLocalServicePreviewRuntime(
                 // The computer admits its owner; a guest or another viewer is known to this Home only.
                 accountId: entry.custodianAccountId, machineId, flowKind: 'tcp_tunnel', routeKind: 'iroh_peer',
                 endpointFingerprint: input.target.endpointId, nowMs: nowMs(), ttlMs: null, serverGateEnabled: true,
-                signingKey: { keyId: signing.keyId, secretKey: signing.secretKey, expiresAt: signing.capability.expiresAt },
+                signingKey: { keyId: signing.keyId, secretKey: signing.secretKey },
                 ephemeralPublicKeyBase64Url: input.request.ephemeralPublicKeyBase64Url,
                 iroh: { initiator: input.request.initiator, target: { machineId, endpointId: input.target.endpointId }, operationKind: 'tcp_tunnel' },
                 scope: { kind: 'tcp_tunnel', tunnelId: randomUUID(), allowedPorts: [target.port],

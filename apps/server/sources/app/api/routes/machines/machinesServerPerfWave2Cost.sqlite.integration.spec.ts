@@ -435,7 +435,7 @@ describe('Machines Server Wave 2 Perf & DB Waterfall Cost Contracts (SQLite)', (
             relayCaps: {},
             relayAuthorizationTrustRoots: [{
                 keyId,
-                publicKeyBase64Url: Buffer.from(signingKey.publicKey).toString('base64url'),
+                publicKey: Buffer.from(signingKey.publicKey).toString('base64url'),
             }],
             socketMaxHttpBufferSize: 1_200,
             nowMs: () => nowMs,

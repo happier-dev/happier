@@ -175,7 +175,7 @@ describe("createPeerTcpTunnelRelayBridge.createTransport.send", () => {
             allowedPorts: [5173],
             relayAuthorizationTrustRoots: [{
                 keyId: "relay-key-1",
-                publicKeyBase64Url: Buffer.from(keyPair.publicKey).toString("base64url"),
+                publicKey: Buffer.from(keyPair.publicKey).toString("base64url"),
             }],
         });
 

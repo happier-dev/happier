@@ -3,13 +3,13 @@ import { z } from '../../../zodRuntimePolicy.js';
 
 import { DirectRouteGrantScopeV1Schema } from './directRouteGrantScopesV1.js';
 import { createCanonicalJsonSigningInput } from '../../../crypto/canonicalJson.js';
-import { DIRECT_ROUTE_GRANT_AUDIENCE_V1 } from './directRouteGrantV1.js';
 import { PeerFlowKindV1Schema } from './flowKind.js';
 import { AuthorizedPeerEndpointRouteKindV1Schema } from './routeKind.js';
 import { decodeCanonicalBase64UrlFixedLength } from './strictBase64Url.js';
 import { IrohEndpointIdV1Schema } from '../../../connectivity/iroh/endpointDescriptorV1.js';
 
 export const PeerRouteEphemeralPublicKeyV2Schema = lazyZodSchema(() => fixedBase64UrlSchema(32));
+export const DIRECT_ROUTE_GRANT_AUDIENCE_V1 = 'happier-daemon-route-grant' as const;
 export const PEER_ROUTE_EPHEMERAL_ED25519_KIND_V2 = 'ephemeral_ed25519' as const;
 
 /** Machine/1 purposes bound to the existing grant flow and scope below. */

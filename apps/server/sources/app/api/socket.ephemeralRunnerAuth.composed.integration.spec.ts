@@ -28,7 +28,7 @@ import { revokeMachineInTx } from "@/app/machines/machineMutations";
 import { mintProviderBrokerRelayAuthorizationV2 } from "@/app/machines/peer/mediation/tunnel/authorization";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { peerMediationGrantSigningEnv } from "@/testkit/env";
+import { resolvePeerMediationGrantSigningConfig } from "@/app/machines/peer/mediation/mintDirectRouteGrantV1";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { computeExternalActionRequestEnvelopeDigestV1, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, signExternalActionMachineRpcRequestV1 } from "@happier-dev/protocol";
@@ -97,7 +97,6 @@ describe("ephemeral Runner socket admission", () => {
                 HANDY_MASTER_SECRET: "runner-socket-secret",
                 AUTH_REQUIRED_LOGIN_PROVIDERS: "",
                 HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
-                ...peerMediationGrantSigningEnv(),
             },
         });
     }, 480_000);
@@ -231,7 +230,8 @@ describe("ephemeral Runner socket admission", () => {
         relaySocketId: string;
         tunnelId: string;
     }>): PeerTcpTunnelRelayEnvelope {
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const signingKey = resolvePeerMediationGrantSigningConfig(process.env);
+        if (!signingKey.ok) throw new Error(signingKey.reasonCode);
         const minted = mintProviderBrokerRelayAuthorizationV2({
             accountId: input.accountId,
             targetMachineId: input.targetMachineId,
@@ -258,7 +258,7 @@ describe("ephemeral Runner socket admission", () => {
                 maxIdleMs: 10_000,
                 maxDurationMs: 30_000,
             },
-            signingKey: { keyId: "testkit_signing_key", secretKey: signing.secretKey },
+            signingKey,
         });
         if (!minted.ok) throw new Error(`failed to mint test relay grant: ${minted.reasonCode}`);
         return {

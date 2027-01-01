@@ -15,7 +15,6 @@ import { createServer } from 'node:http';
 import { mkdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import tweetnacl from 'tweetnacl';
 
 import { createTestAuth } from '../auth';
 import { upsertEncryptedAccountSettingsV2 } from '../accountSettings';
@@ -280,7 +279,6 @@ export async function startVoiceBrowserQaStack(params: Readonly<{
   await mkdir(daemonHomeDir, { recursive: true });
   const daemonControlPort = await reserveAvailablePort();
   const uiWebMode = resolveVoiceBrowserQaUiWebMode(process.env);
-  const peerMediationSigningKeyPair = tweetnacl.sign.keyPair();
   const uiWebEnv = {
     ...process.env,
     EXPO_PUBLIC_DEBUG: '1',
@@ -300,13 +298,6 @@ export async function startVoiceBrowserQaStack(params: Readonly<{
       HAPPIER_FEATURE_VOICE__ENABLED: '1',
       HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: '0',
       ...buildVoiceBrowserQaRouteFeatureEnv(params.routeProfile, daemonControlPort),
-      // Both isolated route profiles use the production signed peer-mediation
-      // authorization contract. The feature profile above decides which route
-      // is eligible; this key does not override that production decision.
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'voice-q2-route-grant-key',
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(peerMediationSigningKeyPair.secretKey).toString('base64url'),
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: Buffer.from(peerMediationSigningKeyPair.publicKey).toString('base64url'),
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: String(Date.now() + 60 * 60 * 1000),
     },
   });
   assertVoiceQaRouteProfile(

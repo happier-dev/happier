@@ -1,8 +1,6 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
-import { PeerRouteNonceProofV1Schema } from './directRouteGrantNonceV1.js';
-import { SignedDirectRouteGrantV1Schema } from './directRouteGrantV1.js';
 import { PeerFlowKindV1Schema } from './flowKind.js';
 import { PEER_MEDIATION_RECEIPTS } from './receipts.js';
 import { isLiteralLoopbackHostname } from '../../../server/urls/loopbackHostname.js';
@@ -59,12 +57,6 @@ export const PeerLoopbackEndpointCandidateV1Schema = lazyZodSchema(() => (<T ext
     }
   }))));
 
-export const PeerLoopbackProbeRequestV1Schema = lazyZodSchema(() => z.strictObject({
-    v: z.literal(1),
-    grant: SignedDirectRouteGrantV1Schema,
-    nonceProof: PeerRouteNonceProofV1Schema,
-  }));
-
 export const PeerLoopbackProbeFallbackReasonCodeV1Schema = lazyZodSchema(() => z.enum([
   'grant_invalid',
   'grant_unknown_key',
@@ -100,6 +92,5 @@ export const PeerLoopbackProbeResponseV1Schema = lazyZodSchema(() => z.discrimin
 ]));
 
 export type PeerLoopbackEndpointCandidateV1 = z.output<typeof PeerLoopbackEndpointCandidateV1Schema>;
-export type PeerLoopbackProbeRequestV1 = z.infer<typeof PeerLoopbackProbeRequestV1Schema>;
 export type PeerLoopbackProbeFallbackReasonCodeV1 = z.infer<typeof PeerLoopbackProbeFallbackReasonCodeV1Schema>;
 export type PeerLoopbackProbeResponseV1 = z.infer<typeof PeerLoopbackProbeResponseV1Schema>;

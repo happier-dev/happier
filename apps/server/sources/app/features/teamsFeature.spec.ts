@@ -1,16 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import { resolveTeamsFeature } from './teamsFeature';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
 
 const enabled = {
     HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
     HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES_EXTERNAL_API__ENABLED: '1',
 };
 
-const routeGrantSigning = {
-    HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'route-grant-key',
-    HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(new Uint8Array(32).fill(9)).toString('base64url'),
-};
+const routeGrantSigning = peerMediationGrantSigningEnv();
 
 describe('Teams external API deployment projection', () => {
     it('keeps missing and non-HTTPS public ingress unavailable', () => {

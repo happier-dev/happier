@@ -511,10 +511,7 @@ export function startSocket(app: Fastify, options: Readonly<{
     const peerMediationObservabilityStore = createPeerMediationObservabilityStore();
     const peerMediationObservabilityEmitter = createPeerMediationObservabilityEmitter(peerMediationObservabilityStore);
     app.peerMediationObservability = peerMediationObservabilityEmitter;
-    const tunnelRelayAuthorizationTrustRoots = peerMediationFeatureEnv.grantSigningKeys.map((key) => ({
-        keyId: key.keyId,
-        publicKeyBase64Url: key.publicKey,
-    }));
+    const tunnelRelayAuthorizationTrustRoots = peerMediationFeatureEnv.grantSigningKeys;
     const forwardLiveStreamViewerControl = shouldEnableRedisAdapter && serverRoutedLiveStreamEnabled
         ? registerMachineLiveStreamRelayViewerControls(io, {
             relayAuthorizationTrustRoots: tunnelRelayAuthorizationTrustRoots,

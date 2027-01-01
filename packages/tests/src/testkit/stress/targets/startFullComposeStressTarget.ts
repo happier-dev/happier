@@ -2,8 +2,12 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
-import nacl from 'tweetnacl';
 
+import {
+  createEd25519PublicKeyId,
+  createEd25519SigningKeyPairFromSeed,
+  deriveEd25519SigningSeed,
+} from '../../../../../../apps/server/sources/app/crypto/derivedEd25519SigningKey';
 import {
   scrubKnownSecretValues,
 } from '../../artifactSecretSafety';
@@ -36,7 +40,8 @@ import type {
 
 const stressServerImageNamePrefix = 'happier-stress-compose-server';
 const stressServerImageFingerprintPattern = /^[a-f0-9]{40}$/u;
-const relayRouteGrantSigningKeyId = 'stress-route-grant';
+/** The Home's own derivation, so the scenario signs with the key this topology's Homes accept. */
+const relayRouteGrantSigningDomain = 'happier.machine-route-grant.v1';
 const relayAllowedPorts = [3000] as const;
 
 function randomSecret(): string {
@@ -403,21 +408,18 @@ export async function startFullComposeStressTarget(
     minioSecretKey: deps.randomSecret(),
     s3Bucket: `stress-${deps.randomSecret().slice(0, 8)}`,
   };
-  const relaySigningSeed = randomBytes(nacl.sign.seedLength);
-  const relaySigningKeyPair = nacl.sign.keyPair.fromSeed(relaySigningSeed);
-  const peerMediation = {
-    allowedPorts: relayAllowedPorts,
-    routeGrantSigningKeyId: relayRouteGrantSigningKeyId,
-    routeGrantSigningPrivateKey: relaySigningSeed.toString('base64url'),
-    routeGrantSigningPublicKey: Buffer.from(relaySigningKeyPair.publicKey).toString('base64url'),
-    routeGrantSigningExpiresAt: String(Date.now() + 7 * 24 * 60 * 60 * 1000),
+  const relaySigningSeed = deriveEd25519SigningSeed(secrets.masterSecret, relayRouteGrantSigningDomain);
+  const routeGrantSigning = {
+    keyId: createEd25519PublicKeyId(createEd25519SigningKeyPairFromSeed(relaySigningSeed).publicKey),
+    privateKeySeedBase64Url: Buffer.from(relaySigningSeed).toString('base64url'),
   };
+  const peerMediation = { allowedPorts: relayAllowedPorts };
   const runtimeSecretValues = [
     secrets.postgresPassword,
     secrets.masterSecret,
     secrets.minioAccessKey,
     secrets.minioSecretKey,
-    peerMediation.routeGrantSigningPrivateKey,
+    routeGrantSigning.privateKeySeedBase64Url,
   ];
 
   const composeFilePath = join(topologyDir, 'docker-compose.yml');
@@ -769,12 +771,7 @@ export async function startFullComposeStressTarget(
       value: {
         peerMediation: {
           allowedPorts: peerMediation.allowedPorts,
-          routeGrantSigning: {
-            keyId: peerMediation.routeGrantSigningKeyId,
-            privateKeySeedBase64Url: peerMediation.routeGrantSigningPrivateKey,
-            publicKeyBase64Url: peerMediation.routeGrantSigningPublicKey,
-            expiresAt: peerMediation.routeGrantSigningExpiresAt,
-          },
+          routeGrantSigning,
         },
       },
     });

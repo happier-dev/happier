@@ -52,6 +52,41 @@ function payload() {
 }
 
 describe('DirectRouteGrantV2', () => {
+  it('admits a live-stream scope without implicit bitrate or duration caps', () => {
+    const scope = { kind: 'live_stream', streamId: 'stream-1', streamFamily: 'screen' };
+    const grant = { ...payload(), flowKind: 'live_stream', scope };
+    expect(DirectRouteGrantPayloadV2Schema.safeParse(grant).success).toBe(true);
+    expect(DirectRouteGrantPayloadV2Schema.safeParse({ ...grant, scope: { ...scope, maxBitrateBps: 0 } }).success).toBe(false);
+  });
+
+  it('binds a TCP grant to its ports and expiry without an active lifetime', () => {
+    const scope = { kind: 'tcp_tunnel', tunnelId: 'tunnel-1', allowedPorts: [3000] };
+    const grant = { ...payload(), flowKind: 'tcp_tunnel', scope };
+    expect(DirectRouteGrantPayloadV2Schema.safeParse(grant).success).toBe(true);
+    expect(DirectRouteGrantPayloadV2Schema.safeParse({ ...grant, exp: grant.iat }).success).toBe(false);
+    expect(DirectRouteGrantPayloadV2Schema.safeParse({ ...grant, scope: { ...scope, maxDurationMs: 300_000 } }).success).toBe(false);
+    expect(DirectRouteGrantPayloadV2Schema.safeParse({ ...grant, flowKind: 'machine_rpc' }).success).toBe(false);
+    expect(DirectRouteGrantPayloadV2Schema.safeParse({ ...grant, routeKind: 'server_relay' }).success).toBe(false);
+  });
+
+  it('admits a Voice scope that names its application and no TCP port', () => {
+    const scope = {
+      kind: 'voice_media', tunnelId: 'voice-tunnel-1', applicationKind: 'speech_transcription',
+      applicationAttemptId: 'attempt-1', applicationAuthorityDigest: `sha256:${'ab'.repeat(32)}`,
+      maxIdleMs: 30_000, maxDurationMs: 600_000, maxTotalBytes: 8_388_608,
+    };
+    expect(DirectRouteGrantPayloadV2Schema.parse({ ...payload(), flowKind: 'voice_media', scope }).scope).toEqual(scope);
+  });
+
+  it('signs one canonical text whatever the order of the fields', () => {
+    const signed = payload();
+    const reordered = Object.fromEntries(Object.entries(signed).reverse()) as typeof signed;
+    expect(createDirectRouteGrantSigningInputV2(reordered)).toBe(createDirectRouteGrantSigningInputV2(signed));
+    expect(createDirectRouteGrantSigningInputV2(signed)).toBe(
+      `{"accountId":"account-1","aud":"happier-daemon-route-grant","endpointFingerprint":"endpoint-1","ephemeralPublicKeyBase64Url":"${publicKeyBase64Url}","exp":2000,"flowKind":"machine_rpc","grantFamilyId":"family-v2","grantId":"grant-v2","iat":1000,"machineId":"machine-1","proofKind":"ephemeral_ed25519","routeKind":"loopback_direct","scope":{"allowedMethods":["daemon.getState"],"kind":"machine_rpc","maxIdleMs":30000,"rpcScopeId":"machine-1:daemon.getState"},"v":2}`,
+    );
+  });
+
   it('admits a method-scoped RPC grant without a call budget and rejects the removed budget field', () => {
     const scope = payload().scope;
     const reusable = { ...payload(), scope };

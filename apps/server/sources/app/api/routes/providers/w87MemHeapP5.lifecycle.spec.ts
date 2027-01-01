@@ -3,6 +3,7 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createExternalProviderBrokerDispatcher } from "./externalProviderBrokerDispatcher";
+import { peerMediationGrantSigningEnv } from "@/testkit/env";
 
 afterEach(() => {
     vi.useRealTimers();
@@ -18,8 +19,7 @@ describe("w87 Server lifecycle memory leak closure pass #5", () => {
 
         const dispatch = createExternalProviderBrokerDispatcher({
             env: {
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "test-key",
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.alloc(32, 7).toString("base64url"),
+                ...peerMediationGrantSigningEnv(),
             },
             createRelayTransport: () => ({
                 relaySocketId: "relay-socket-1",

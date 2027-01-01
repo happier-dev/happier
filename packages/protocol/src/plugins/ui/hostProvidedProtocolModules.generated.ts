@@ -1889,9 +1889,7 @@ import * as m1884 from '../../machines/operationProtocolCapabilitiesV1.js';
 import * as m1885 from '../../machines/operationProtocolCapabilityPrimitivesV1.js';
 import * as m1886 from '../../machines/ownership/daemonOwnership.js';
 import * as m1887 from '../../machines/peer/mediation/directRouteGrantCachePolicyV1.js';
-import * as m1888 from '../../machines/peer/mediation/directRouteGrantNonceV1.js';
 import * as m1889 from '../../machines/peer/mediation/directRouteGrantScopesV1.js';
-import * as m1890 from '../../machines/peer/mediation/directRouteGrantV1.js';
 import * as m1891 from '../../machines/peer/mediation/directRouteGrantV2.js';
 import * as m1892 from '../../machines/peer/mediation/ephemeralPeerRouteProofV2.js';
 import * as m1893 from '../../machines/peer/mediation/flowKind.js';
@@ -5934,9 +5932,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/machines/operationProtocolCapabilityPrimitivesV1': async () => m1885,
     '@happier-dev/protocol/machines/ownership/daemonOwnership': async () => m1886,
     '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1': async () => m1887,
-    '@happier-dev/protocol/machines/peer/mediation/directRouteGrantNonceV1': async () => m1888,
     '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1': async () => m1889,
-    '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV1': async () => m1890,
     '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2': async () => m1891,
     '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2': async () => m1892,
     '@happier-dev/protocol/machines/peer/mediation/flowKind': async () => m1893,

@@ -39,7 +39,6 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { Server as SocketIoServer } from 'socket.io';
-import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
@@ -114,7 +113,6 @@ const ACCOUNT_ID = 'account-a74-browser-machine';
 const MACHINE_ID = 'machine-a74-target';
 /** A machine id the acceptor does not own, published at the acceptor's endpoint. */
 const IMPOSTOR_MACHINE_ID = 'machine-a74-impostor';
-const GRANT_SIGNING_KEY_ID = 'a74-route-grant-key';
 const TRANSFER_FLOW = 'file_transfer';
 const ATTACHMENT_TRANSFER_FLOW = 'attachment_transfer';
 const FINITE_TRANSFER_CARRIER_FLOW = 'finite_transfer';
@@ -133,10 +131,6 @@ function bail(message) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function base64Url(bytes) {
-  return Buffer.from(bytes).toString('base64url');
 }
 
 function sha256(bytes) {
@@ -258,7 +252,7 @@ async function requireCommand(page, name, argument) {
  * Only the HTTP shell is fixture; the grant itself is minted by the canonical
  * server owner with a key resolved by the canonical signing-config owner.
  */
-function startHomeApplication({ mint, signingKey, invokeMachineRpc, storedContentRequirements }) {
+function startHomeApplication({ mint, invokeMachineRpc, storedContentRequirements }) {
   const state = {
     requests: [],
     /** Every grant exchange, so a refusal names itself instead of being inferred. */
@@ -273,11 +267,10 @@ function startHomeApplication({ mint, signingKey, invokeMachineRpc, storedConten
   };
 
   const signing = mint.resolvePeerMediationGrantSigningConfig({
-    HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: GRANT_SIGNING_KEY_ID,
-    HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: base64Url(signingKey.secretKey),
+    HANDY_MASTER_SECRET: randomUUID(),
   });
   if (!signing.ok) {
-    bail(`the canonical grant signing config rejected the journey key: ${JSON.stringify(signing)}`);
+    bail(`the canonical grant signing config rejected the journey secret: ${JSON.stringify(signing)}`);
   }
 
   const features = {
@@ -370,11 +363,7 @@ function startHomeApplication({ mint, signingKey, invokeMachineRpc, storedConten
           nowMs: Date.now(),
           ttlMs: body.ttlMs,
           serverGateEnabled: true,
-          signingKey: {
-            keyId: signing.keyId,
-            secretKey: signing.secretKey,
-            expiresAt: signing.capability.expiresAt,
-          },
+          signingKey: signing,
           ...(body.iroh ? { iroh: body.iroh } : {}),
           ephemeralPublicKeyBase64Url: body.ephemeralPublicKeyBase64Url,
         });
@@ -447,7 +436,7 @@ function startHomeApplication({ mint, signingKey, invokeMachineRpc, storedConten
 
   state.server = server;
   state.io = io;
-  state.trustRoots = [{ keyId: signing.keyId, publicKey: signing.capability.publicKey }];
+  state.trustRoots = signing.trustRoots;
   return state;
 }
 
@@ -538,7 +527,6 @@ export async function runBrowserMachineTransferJourney({
   const { addon, addonPath } = buildAndLoadBrowserIrohTestAddon({
     extraOperations: ['startMachineAcceptor', 'stopMachineAcceptor', 'getMachineAcceptorStatus'],
   });
-  const signingKey = tweetnacl.sign.keyPair();
   const uploadPayload = Buffer.from(
     Array.from({ length: (512 * 1024) + 1 }, (_value, index) => (index * 53 + 7) % 241),
   );
@@ -592,7 +580,6 @@ export async function runBrowserMachineTransferJourney({
   });
   const home = startHomeApplication({
     mint: owners.mint,
-    signingKey,
     invokeMachineRpc: async (method, payload) => await rpcHandlerManager.invokeLocal(method, payload),
     storedContentRequirements: owners.clientCompatibility.CURRENT_ACCOUNT_STORED_CONTENT_REQUIREMENTS,
   });
@@ -644,7 +631,7 @@ export async function runBrowserMachineTransferJourney({
       homeApplicationPort: homePort,
       machineApplicationPort: directTransferPort,
       canonicalServerUrl: CANONICAL_HOME_URL,
-      grantSigningKeyId: GRANT_SIGNING_KEY_ID,
+      grantSigningKeyId: home.trustRoots[0].keyId,
     };
 
     let page = await openJourneyPage();
@@ -759,7 +746,7 @@ export async function runBrowserMachineTransferJourney({
         && grant?.payload?.scope?.mode === 'carrier'
         && !('transferId' in grant.payload.scope)
         && !('maxBytes' in grant.payload.scope)
-        && grant?.signature?.keyId === GRANT_SIGNING_KEY_ID
+        && grant?.signature?.keyId === home.trustRoots[0].keyId
         && acceptorAfterImport?.lastPath?.remoteEndpointId === browserInitiatorEndpointId,
       {
         mintedGrantCount: home.mintedGrants.length,

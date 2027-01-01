@@ -24,7 +24,7 @@ export async function mintAdmittedFiniteTransferCarrier(
     const env = await readHomeEffectiveEnv();
     if (!isServerFeatureEnabledForRequest(resolvePeerRouteFeatureId({ flowKind, routeKind }), env)) return undefined;
     const nowMs = Date.now();
-    const signing = resolvePeerMediationGrantSigningConfig(env, nowMs);
+    const signing = resolvePeerMediationGrantSigningConfig(env);
     if (!signing.ok) return undefined;
 
     const [exporterEndpoint, receiverEndpoint] = await Promise.all([
@@ -50,7 +50,7 @@ export async function mintAdmittedFiniteTransferCarrier(
         nowMs,
         ttlMs: DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier,
         serverGateEnabled: true,
-        signingKey: { keyId: signing.keyId, secretKey: signing.secretKey, expiresAt: signing.capability.expiresAt },
+        signingKey: { keyId: signing.keyId, secretKey: signing.secretKey },
     });
     return minted.ok ? { endpoint, grant: minted.grant } : undefined;
 }

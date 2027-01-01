@@ -62,6 +62,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
 
 
 const capabilitiesUnconfirmed = { kind: 'denied', code: 'machine_unavailable', diagnostic: {
@@ -1411,7 +1412,6 @@ describe('Machine current access (real SQLite)', () => {
             liveStreamSourceAdmission: { homeServerIdentityId, actorAccountId: guest.id,
                 streamFamily: 'screen', sourceId: 'guest-source', sourceOccurrenceId: 'guest-occurrence' } };
         const sourceAdmission = { payload, proof: signMachineInstallationProof({ payload, privateKey: installation.secretKey }) };
-        const signing = tweetnacl.sign.keyPair();
         const body = { machineId: f.machine.id, targetMachineId: f.machine.id, flowKind: 'live_stream', routeKind: 'server_relay',
             ttlMs: 60_000, viewerSocketId: 'guest-tab', sourceAdmission,
             scope: { kind: 'live_stream', streamId: 'personal-stream', streamFamily: 'screen', sourceId: 'guest-source' } };
@@ -1426,8 +1426,7 @@ describe('Machine current access (real SQLite)', () => {
                 [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerAccount]: '2',
                 [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerSocket]: '1',
                 [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerMachine]: '1',
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: 'personal-stream-key',
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: Buffer.from(signing.secretKey).toString('base64url'),
+                ...peerMediationGrantSigningEnv(),
             }, verifyViewerSocketOwnership: async ({ accountId, socketId }) => accountId === guest.id && socketId === 'guest-tab' }) });
         const invoke = async (changed: Partial<typeof body> = {}, userId = guest.id) =>
             (await route.invoke({ userId, authAuthority: 'present_user', body: { ...body, ...changed } })).response;

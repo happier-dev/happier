@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { io as socketIo, type Socket as SocketIoClient } from 'socket.io-client';
-import tweetnacl from 'tweetnacl';
 
 import {
   buildMachineScopedSocketAuth,
@@ -44,10 +43,6 @@ import { sleep, waitFor } from '../../src/testkit/timing';
  */
 
 const run = createRunDirs({ runLabel: 'core' });
-
-function toBase64Url(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString('base64url');
-}
 
 async function connectRawSocket(params: Readonly<{
   baseUrl: string;
@@ -108,7 +103,6 @@ describe('core layer: simulator live-stream relay server routing', () => {
 
   it('routes a server-relayed frame to the bound viewer tab only (two-tab isolation)', async () => {
     const testDir = run.testDir(`relay-live-stream-${randomUUID()}`);
-    const keyPair = tweetnacl.sign.keyPair();
 
     server = await startServerLight({
       testDir,
@@ -125,10 +119,6 @@ describe('core layer: simulator live-stream relay server routing', () => {
         HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__MAX_CONCURRENT_STREAMS_PER_ACCOUNT: '4',
         HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__MAX_CONCURRENT_STREAMS_PER_SOCKET: '2',
         HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__MAX_CONCURRENT_STREAMS_PER_MACHINE: '2',
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'relay-e2e-grant-key',
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(keyPair.secretKey),
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: toBase64Url(keyPair.publicKey),
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: String(Date.now() + 60 * 60 * 1000),
       },
     });
 

@@ -9287,22 +9287,6 @@ const pl: typeof en = {
             title: 'Równoczesne transmisje na maszynę',
             description: 'Maksymalna liczba transmisji na żywo przez ten Home, które jedna maszyna prowadzi jednocześnie.',
         },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: {
-            title: 'ID klucza podpisującego połączenia',
-            description: 'Wskazuje klucz, który podpisuje połączenia między maszynami. Bez klucza podpisującego te połączenia są wyłączone.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: {
-            title: 'Prywatny klucz podpisujący połączenia',
-            description: 'Klucz prywatny, który podpisuje połączenia między maszynami.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: {
-            title: 'Publiczny klucz podpisujący połączenia',
-            description: 'Klucz publiczny pasujący do klucza podpisującego. Gdy jest pusty, jest wyliczany z klucza prywatnego.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: {
-            title: 'Wygaśnięcie klucza podpisującego',
-            description: 'Kiedy wygasa klucz podpisujący, jako znacznik czasu w milisekundach.',
-        },
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: {
             title: 'Wyszukiwanie znajomych po nazwie użytkownika',
             description: 'Można znajdować znajomych po nazwie użytkownika, a nie tylko po połączonym koncie.',

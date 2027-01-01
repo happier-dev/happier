@@ -6,7 +6,7 @@ import { isLiteralLoopbackHostname } from '@happier-dev/protocol/server/urls/loo
 import { type PeerTcpTunnelDestinationV1 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v1';
 import { type TcpTunnelGrantScopeV1, type VoiceMediaGrantScopeV1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
 import type { LocalServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
-import tweetnacl from "tweetnacl";
+import { signRouteGrantPayload } from '../mintDirectRouteGrantV1';
 
 export type MintPeerTcpTunnelRelayAuthorizationV2Result =
     | Readonly<{
@@ -62,10 +62,6 @@ export type MintProviderBrokerRelayAuthorizationV2Input = Readonly<{
     serverCaps: Omit<MintPeerTcpTunnelRelayAuthorizationV2Input['serverCaps'], 'allowedPorts'>;
     signingKey: Readonly<{ keyId: string; secretKey: Uint8Array }>;
 }>;
-
-function toBase64Url(bytes: Uint8Array): string {
-    return Buffer.from(bytes).toString("base64url");
-}
 
 /** Shared by relay minting and preview URL admission, before any renderer loads a document.
  * An admitted preview needs no listed port: its Machine serves only the exact binding it registered.
@@ -130,19 +126,11 @@ export function mintProviderBrokerRelayAuthorizationV2(
             receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected,
         };
     }
-    const signature = tweetnacl.sign.detached(
-        Buffer.from(createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload.data), "utf8"),
-        input.signingKey.secretKey,
-    );
     return {
         ok: true,
         relayAuthorization: {
             payload: payload.data,
-            signature: {
-                keyId: input.signingKey.keyId,
-                alg: "Ed25519",
-                valueBase64Url: toBase64Url(signature),
-            },
+            signature: signRouteGrantPayload({ signingInput: createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload.data), signingKey: input.signingKey }),
         },
         receipt: PEER_MEDIATION_RECEIPTS.routeGrantMinted,
     };
@@ -239,20 +227,12 @@ export function mintPeerTcpTunnelRelayAuthorizationV2(
     });
     if (!parsedPayload.success) return { ok: false, reasonCode: 'invalid_scope', receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected };
     const payload: PeerTcpTunnelRelayAuthorizationPayloadV2 = parsedPayload.data;
-    const signature = tweetnacl.sign.detached(
-        Buffer.from(createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload), "utf8"),
-        input.signingKey.secretKey,
-    );
 
     return {
         ok: true,
         relayAuthorization: {
             payload,
-            signature: {
-                keyId: input.signingKey.keyId,
-                alg: "Ed25519",
-                valueBase64Url: toBase64Url(signature),
-            },
+            signature: signRouteGrantPayload({ signingInput: createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload), signingKey: input.signingKey }),
         },
         receipt: PEER_MEDIATION_RECEIPTS.routeGrantMinted,
     };

@@ -43,6 +43,8 @@ import { createSessionHumanPresenceService, notifySessionHumanPresenceAccessChan
 import { deleteSessionAccessGrantInTx } from '@/app/session/access/sessionAccessGrantService';
 import { createBaseStartRequest, createLiveStreamStartRequest } from '../../../../../ui/sources/sync/domains/machines/peer/mediation/stream/startRequest';
 import { createMachineLiveStreamSocketTransport } from '../../../../../ui/sources/sync/domains/machines/peer/mediation/stream/socketTransport';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
+import { readPeerMediationFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 
 describe('Live stream current Machine admission (real SQLite)', () => {
     let harness: LightSqliteHarness;
@@ -143,13 +145,12 @@ describe('Live stream current Machine admission (real SQLite)', () => {
                 if (!result.result.ok) throw new Error('Browser source admission refused');
                 sourceAdmission = result.result.sourceAdmission;
             }
-            const signing = tweetnacl.sign.keyPair();
+            const signingEnv = peerMediationGrantSigningEnv();
             const home = Fastify();
             enableAuthentication(home);
             registerPeerMediationGrantRoutes(home, { env: { ...harness.envBase,
                 HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__ENABLED: 'true',
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'stream-regression',
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(signing.secretKey).toString('base64url'),
+                ...signingEnv,
             }, verifyViewerSocketOwnership });
             const delivered: unknown[] = [];
             let onStreamStopped: (() => void) | undefined;
@@ -170,7 +171,7 @@ describe('Live stream current Machine admission (real SQLite)', () => {
                     else sourceControls.push(value);
                 } }) },
                 serverRoutedLiveStreamEnabled: true, relayCaps: {}, resolveAccountEncryptionMode: async () => 'plain',
-                relayAuthorizationTrustRoots: [{ keyId: 'stream-regression', publicKeyBase64Url: Buffer.from(signing.publicKey).toString('base64url') }],
+                relayAuthorizationTrustRoots: readPeerMediationFeatureEnv(signingEnv).grantSigningKeys,
                 verifyViewerSocketOwnership,
                 readViewerSessionAuthentication,
             });
@@ -364,7 +365,7 @@ describe('Live stream current Machine admission (real SQLite)', () => {
             } }) },
             nowMs: () => 1_000, serverRoutedLiveStreamEnabled: true, relayCaps: {},
             resolveAccountEncryptionMode: async () => 'plain',
-            relayAuthorizationTrustRoots: [{ keyId: 'guest-access-loss', publicKeyBase64Url: publicKey }],
+            relayAuthorizationTrustRoots: [{ keyId: 'guest-access-loss', publicKey: publicKey }],
             verifyViewerSocketOwnership: async input => input.accountId === guest.id && input.socketId === viewerSocketId,
         });
         const send = getSocketHandler(source, MACHINE_LIVE_STREAM_SOCKET_EVENT);
@@ -456,7 +457,7 @@ describe('Live stream current Machine admission (real SQLite)', () => {
             } }) },
             nowMs: () => 1000, serverRoutedLiveStreamEnabled: true,
             relayCaps: { ...caps, maxConcurrentStreamsPerAccount: 2, maxConcurrentStreamsPerSocket: 1, maxConcurrentStreamsPerMachine: 1 },
-            relayAuthorizationTrustRoots: [{ keyId: 'current-admission', publicKeyBase64Url: Buffer.from(key.publicKey).toString('base64url') }],
+            relayAuthorizationTrustRoots: [{ keyId: 'current-admission', publicKey: Buffer.from(key.publicKey).toString('base64url') }],
             resolveAccountEncryptionMode: async () => {
                 const account = await db.account.findUnique({ where: { id: owner.id }, select: { encryptionMode: true } });
                 return account?.encryptionMode === 'plain' || account?.encryptionMode === 'e2ee' ? account.encryptionMode : null;

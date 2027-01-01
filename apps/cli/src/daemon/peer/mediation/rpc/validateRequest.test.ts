@@ -5,61 +5,29 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
     createDirectRouteGrantSigningInputV2,
     createEphemeralPeerRouteProofHandleV2,
-    type DirectRouteGrantPayloadV1,
     type DirectRouteGrantPayloadV2,
-    type PeerMachineRpcDirectRequestV1,
     type PeerMachineRpcDirectRequestV2,
 } from '@happier-dev/protocol';
 
 import { validatePeerMachineRpcDirectRequest } from './validateRequest';
 
-const grantPayload: DirectRouteGrantPayloadV1 = {
-    v: 1,
+const grantPayload = {
     grantId: 'grant_1',
     accountId: 'account_1',
     machineId: 'machine_1',
-    flowKind: 'machine_rpc',
-    routeKind: 'loopback_direct',
+    flowKind: 'machine_rpc' as const,
+    routeKind: 'loopback_direct' as const,
     scope: {
-        kind: 'machine_rpc',
+        kind: 'machine_rpc' as const,
         rpcScopeId: 'rpc_scope_1',
         allowedMethods: [RPC_METHODS.DAEMON_MEMORY_STATUS],
         maxIdleMs: 30_000,
     },
     iat: 1_000,
     exp: 61_000,
-    aud: 'happier-daemon-route-grant',
+    aud: 'happier-daemon-route-grant' as const,
     endpointFingerprint: 'endpoint_1',
 };
-
-function createRequest(endpointFingerprint: string): PeerMachineRpcDirectRequestV1 {
-    return {
-        v: 1,
-        requestId: `request_${endpointFingerprint}`,
-        method: RPC_METHODS.DAEMON_MEMORY_STATUS,
-        params: {},
-        routeKind: 'loopback_direct',
-        flowKind: 'machine_rpc',
-        endpointFingerprint,
-        grant: {
-            payload: grantPayload,
-            signature: {
-                keyId: 'key_1',
-                alg: 'Ed25519',
-                valueBase64Url: Buffer.alloc(64).toString('base64url'),
-            },
-        },
-        nonceProof: {
-            v: 1,
-            grantId: grantPayload.grantId,
-            routeKind: 'loopback_direct',
-            flowKind: 'machine_rpc',
-            endpointFingerprint,
-            nonceBase64Url: Buffer.alloc(16, 1).toString('base64url'),
-            signatureBase64Url: Buffer.alloc(64, 2).toString('base64url'),
-        },
-    };
-}
 
 function createCurrentRequest(endpointFingerprint: string): PeerMachineRpcDirectRequestV2 {
     const handle = createEphemeralPeerRouteProofHandleV2({
@@ -84,10 +52,10 @@ function createCurrentRequest(endpointFingerprint: string): PeerMachineRpcDirect
 }
 
 describe('validatePeerMachineRpcDirectRequest', () => {
-    it('rejects the retired account-signed direct request before grant admission', () => {
+    it('rejects a request of another version before grant admission', () => {
         const nowMs = 2_000;
         const result = validatePeerMachineRpcDirectRequest({
-            body: createRequest('endpoint_1'),
+            body: { ...createCurrentRequest('endpoint_1'), v: 1 },
             expected: {
                 accountId: 'account_1', machineId: 'machine_1', flowKind: 'machine_rpc',
                 routeKind: 'loopback_direct', endpointFingerprint: 'endpoint_1',

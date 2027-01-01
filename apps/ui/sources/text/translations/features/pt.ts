@@ -9257,22 +9257,6 @@ const pt: typeof en = {
             title: 'Transmissões em simultâneo por máquina',
             description: 'Máximo de transmissões em direto através deste Home que uma máquina executa em simultâneo.',
         },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: {
-            title: 'ID da chave de assinatura de ligações',
-            description: 'Identifica a chave que assina as ligações entre máquinas. Sem chave de assinatura, estas ligações ficam desativadas.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: {
-            title: 'Chave privada de assinatura de ligações',
-            description: 'Chave privada que assina as ligações entre máquinas.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: {
-            title: 'Chave pública de assinatura de ligações',
-            description: 'Chave pública correspondente à chave de assinatura. Se estiver vazia, é obtida a partir da chave privada.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: {
-            title: 'Expiração da chave de assinatura',
-            description: 'Quando a chave de assinatura expira, como marca temporal em milissegundos.',
-        },
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: {
             title: 'Encontrar amigos pelo nome de utilizador',
             description: 'As pessoas podem encontrar amigos pelo nome de utilizador, além da conta associada.',

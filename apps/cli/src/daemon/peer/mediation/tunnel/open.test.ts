@@ -4,15 +4,11 @@ import { PassThrough } from 'node:stream';
 import { once } from 'node:events';
 
 import {
-    createPeerRouteNonceSigningInputV1,
-    createDirectRouteGrantSigningInputV1,
     createDirectRouteGrantSigningInputV2,
     createEphemeralPeerRouteProofHandleV2,
     createSpeechTranscriptionApplicationAuthorityDigestV1,
     PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
-    type DirectRouteGrantPayloadV1,
     type DirectRouteGrantPayloadV2,
-    type PeerTcpTunnelOpenV1,
     type PeerTcpTunnelOpenV2,
 } from '@happier-dev/protocol';
 import { createAtomicRouteGrantConsumption } from './grantConsumption';
@@ -34,72 +30,6 @@ function toBase64Url(bytes: Uint8Array): string {
 
 const signingSeed = new Uint8Array(32).fill(7);
 const signingKeyPair = tweetnacl.sign.keyPair.fromSeed(signingSeed);
-const accountSeed = new Uint8Array(32).fill(9);
-const accountKeyPair = tweetnacl.sign.keyPair.fromSeed(accountSeed);
-
-function createSignedTunnelGrant(overrides: Partial<DirectRouteGrantPayloadV1> = {}) {
-    const payload: DirectRouteGrantPayloadV1 = {
-        v: 1,
-        grantId: 'grant_1',
-        accountId: 'account_1',
-        machineId: 'machine_1',
-        flowKind: 'tcp_tunnel',
-        routeKind: 'loopback_direct',
-        scope: {
-            kind: 'tcp_tunnel',
-            tunnelId: 'tun_1',
-            allowedPorts: [3000],
-        },
-        iat: 1_000,
-        exp: 601_000,
-        aud: 'happier-daemon-route-grant',
-        endpointFingerprint: 'endpoint_1',
-        ...overrides,
-    };
-    const signingInput = Buffer.from(createDirectRouteGrantSigningInputV1(payload), 'utf8');
-    return {
-        payload,
-        signature: {
-            keyId: 'key_1',
-            alg: 'Ed25519' as const,
-            valueBase64Url: toBase64Url(tweetnacl.sign.detached(signingInput, signingKeyPair.secretKey)),
-        },
-    };
-}
-
-function createLegacyOpen(overrides: Partial<PeerTcpTunnelOpenV1> = {}): PeerTcpTunnelOpenV1 {
-    const nonceBase64Url = toBase64Url(new Uint8Array(32).fill(3));
-    const nonceProof = {
-        v: 1 as const,
-        grantId: 'grant_1',
-        routeKind: 'loopback_direct' as const,
-        flowKind: 'tcp_tunnel' as const,
-        endpointFingerprint: 'endpoint_1',
-        nonceBase64Url,
-        signatureBase64Url: toBase64Url(tweetnacl.sign.detached(
-            Buffer.from(createPeerRouteNonceSigningInputV1({
-                grantId: 'grant_1',
-                routeKind: 'loopback_direct',
-                flowKind: 'tcp_tunnel',
-                endpointFingerprint: 'endpoint_1',
-                nonceBase64Url,
-            }), 'utf8'),
-            accountKeyPair.secretKey,
-        )),
-    };
-
-    return {
-        v: 1,
-        kind: 'open',
-        tunnelId: 'tun_1',
-        targetMachineId: 'machine_1',
-        routeKind: 'loopback_direct',
-        destination: { host: '127.0.0.1', port: 3000 },
-        grant: createSignedTunnelGrant(),
-        nonceProof,
-        ...overrides,
-    };
-}
 
 function createOpen(
     overrides: Partial<PeerTcpTunnelOpenV2> = {},
@@ -233,11 +163,11 @@ describe('openPeerTcpTunnel', () => {
             expect(result).toMatchObject({ ok: false, reasonCode: 'preview_registration_unavailable' });
         } finally { handle.dispose(); }
     });
-    it('rejects the retired account-signed direct tunnel before destination admission', async () => {
+    it('rejects a direct tunnel open of another version before destination admission', async () => {
         const mod = await loadOpenModule();
         expect(mod).not.toBeNull();
         const result = await mod!.openPeerTcpTunnel({
-            open: createLegacyOpen(),
+            open: { ...createOpen(), v: 1 },
             nowMs: 2_000,
             expected: {
                 accountId: 'account_1', machineId: 'machine_1', endpointFingerprint: 'endpoint_1',

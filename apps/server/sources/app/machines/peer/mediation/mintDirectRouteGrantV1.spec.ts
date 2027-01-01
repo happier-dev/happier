@@ -3,12 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import * as derivedEd25519SigningKey from "@/app/crypto/derivedEd25519SigningKey";
 import {
-    createDirectRouteGrantSigningInputV1,
     createDirectRouteGrantSigningInputV2,
 } from "@happier-dev/protocol";
 
 import {
-    mintDirectRouteGrantV1,
     mintDirectRouteGrantV2,
     resolvePeerMediationGrantSigningConfig,
 } from "./mintDirectRouteGrantV1";
@@ -21,8 +19,9 @@ function toBase64Url(bytes: Uint8Array): string {
 
 const seed = new Uint8Array(32).fill(4);
 const keyPair = tweetnacl.sign.keyPair.fromSeed(seed);
+const ephemeralPublicKeyBase64Url = toBase64Url(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8)).publicKey);
 
-describe("mintDirectRouteGrantV1", () => {
+describe("mintDirectRouteGrantV2", () => {
     it.each([
         { name: 'exact workspace carrier', routeKind: 'iroh_peer' as const, methods: ['workspace.sync'], expected: true },
         { name: 'ordinary RPC route', routeKind: 'loopback_direct' as const, methods: ['workspace.sync'], expected: false },
@@ -88,7 +87,8 @@ describe("mintDirectRouteGrantV1", () => {
     });
 
     it("mints a signed bounded-transfer grant only when server policy allows direct route use", () => {
-        const minted = mintDirectRouteGrantV1({
+        const minted = mintDirectRouteGrantV2({
+            ephemeralPublicKeyBase64Url,
             accountId: "account_1",
             machineId: "machine_1",
             flowKind: "bounded_transfer",
@@ -114,7 +114,7 @@ describe("mintDirectRouteGrantV1", () => {
             receipt: "peer.route_grant.minted",
         }));
         if (!minted.ok) throw new Error("expected grant");
-        const signingInput = Buffer.from(createDirectRouteGrantSigningInputV1(minted.grant.payload), "utf8");
+        const signingInput = Buffer.from(createDirectRouteGrantSigningInputV2(minted.grant.payload), "utf8");
         expect(tweetnacl.sign.detached.verify(
             signingInput,
             Buffer.from(minted.grant.signature.valueBase64Url, "base64url"),
@@ -172,30 +172,6 @@ describe("mintDirectRouteGrantV1", () => {
         )).toBe(true);
     });
 
-    it("rejects every V1 iroh_peer grant because machine/1 requires V2 proof", () => {
-        expect(mintDirectRouteGrantV1({
-            accountId: "account_1",
-            machineId: "machine_target",
-            flowKind: "bounded_transfer",
-            routeKind: "iroh_peer",
-            scope: {
-                kind: "bounded_transfer",
-                mode: "single",
-                transferId: "transfer_1",
-                maxBytes: 1024,
-            },
-            endpointFingerprint: "b".repeat(64),
-            nowMs: 1_000,
-            ttlMs: 600_000,
-            serverGateEnabled: true,
-            signingKey: { keyId: "key_1", secretKey: keyPair.secretKey },
-        })).toEqual({
-            ok: false,
-            reasonCode: "iroh_requires_v2",
-            receipt: "peer.route_grant.rejected",
-        });
-    });
-
     it("rejects an Account-client workspace-sync V2 grant at the canonical mint boundary", () => {
         expect(mintDirectRouteGrantV2({
             accountId: "account_1",
@@ -228,65 +204,6 @@ describe("mintDirectRouteGrantV1", () => {
         });
     });
 
-    it("caps grants at the signing trust-root expiry and refuses an expired root", () => {
-        const base = {
-            accountId: "account_1",
-            machineId: "machine_1",
-            flowKind: "bounded_transfer" as const,
-            routeKind: "loopback_direct" as const,
-            scope: {
-                kind: "bounded_transfer" as const,
-                mode: "single" as const,
-                transferId: "transfer_1",
-                maxBytes: 1024,
-            },
-            nowMs: 1_000,
-            ttlMs: 600,
-            serverGateEnabled: true,
-        };
-        const cappedV1 = mintDirectRouteGrantV1({
-            ...base,
-            signingKey: { keyId: "key_1", secretKey: keyPair.secretKey, expiresAt: 1_500 },
-        });
-        expect(cappedV1).toMatchObject({ ok: true, grant: { payload: { exp: 1_500 } } });
-        expect(mintDirectRouteGrantV1({
-            ...base,
-            ttlMs: 1,
-            signingKey: { keyId: "key_1", secretKey: keyPair.secretKey, expiresAt: 1_000 },
-        })).toEqual({
-            ok: false,
-            reasonCode: "signing_key_expired",
-            receipt: "peer.route_grant.rejected",
-        });
-
-        const cappedV2 = mintDirectRouteGrantV2({
-            ...base,
-            routeKind: "iroh_peer",
-            scope: {
-                kind: "bounded_transfer",
-                mode: "carrier",
-            },
-            endpointFingerprint: "b".repeat(64),
-            iroh: {
-                initiator: {
-                    kind: "machine",
-                    machineId: "machine_source",
-                    endpointId: "a".repeat(64),
-                },
-                target: {
-                    machineId: "machine_1",
-                    endpointId: "b".repeat(64),
-                },
-                operationKind: "finite_transfer",
-            },
-            ephemeralPublicKeyBase64Url: toBase64Url(
-                tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8)).publicKey,
-            ),
-            signingKey: { keyId: "key_1", secretKey: keyPair.secretKey, expiresAt: 1_500 },
-        });
-        expect(cappedV2).toMatchObject({ ok: true, grant: { payload: { exp: 1_500 } } });
-    });
-
     it("rejects disabled server policy, server relay, and production machine RPC grants", () => {
         const base = {
             accountId: "account_1",
@@ -297,26 +214,27 @@ describe("mintDirectRouteGrantV1", () => {
                 transferId: "transfer_1",
                 maxBytes: 1024,
             },
+            ephemeralPublicKeyBase64Url,
             nowMs: 1_000,
             ttlMs: 600_000,
             signingKey: { keyId: "key_1", secretKey: keyPair.secretKey },
         } as const;
 
-        expect(mintDirectRouteGrantV1({
+        expect(mintDirectRouteGrantV2({
             ...base,
             flowKind: "bounded_transfer",
             routeKind: "loopback_direct",
             serverGateEnabled: false,
         })).toEqual({ ok: false, reasonCode: "blocked_by_server_policy", receipt: "peer.route_grant.rejected" });
 
-        expect(mintDirectRouteGrantV1({
+        expect(mintDirectRouteGrantV2({
             ...base,
             flowKind: "bounded_transfer",
             routeKind: "server_relay",
             serverGateEnabled: true,
         })).toEqual({ ok: false, reasonCode: "server_relay_not_grantable", receipt: "peer.route_grant.rejected" });
 
-        expect(mintDirectRouteGrantV1({
+        expect(mintDirectRouteGrantV2({
             ...base,
             flowKind: "machine_rpc",
             routeKind: "loopback_direct",
@@ -331,7 +249,8 @@ describe("mintDirectRouteGrantV1", () => {
     });
 
     it("rejects non-positive route grant TTLs", () => {
-        expect(mintDirectRouteGrantV1({
+        expect(mintDirectRouteGrantV2({
+            ephemeralPublicKeyBase64Url,
             accountId: "account_1",
             machineId: "machine_1",
             flowKind: "bounded_transfer",
@@ -350,24 +269,6 @@ describe("mintDirectRouteGrantV1", () => {
                 secretKey: keyPair.secretKey,
             },
         })).toEqual({ ok: false, reasonCode: "invalid_ttl", receipt: "peer.route_grant.rejected" });
-    });
-
-    it("resolves signing config from env without generating production keys", () => {
-        const resolved = resolvePeerMediationGrantSigningConfig({
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "key_1",
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(seed),
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: "1900000000000",
-        } as NodeJS.ProcessEnv);
-
-        expect(resolved).toEqual(expect.objectContaining({
-            ok: true,
-            keyId: "key_1",
-            capability: {
-                keyId: "key_1",
-                publicKey: toBase64Url(keyPair.publicKey),
-                expiresAt: 1_900_000_000_000,
-            },
-        }));
     });
 
     it.each([undefined, "generic", "personal-home", "team", "dev", "qa", "preview"])("derives a stable usable signer from the persisted master secret for Home purpose %s", (purpose) => {
@@ -392,7 +293,8 @@ describe("mintDirectRouteGrantV1", () => {
 
         const publicKey = tweetnacl.sign.keyPair.fromSecretKey(first.secretKey).publicKey;
         expect(first.keyId).toBe(createHash("sha256").update(publicKey).digest("hex"));
-        const minted = mintDirectRouteGrantV1({
+        const minted = mintDirectRouteGrantV2({
+            ephemeralPublicKeyBase64Url,
             accountId: "account_1",
             machineId: "machine_1",
             flowKind: "bounded_transfer",
@@ -411,7 +313,7 @@ describe("mintDirectRouteGrantV1", () => {
         expect(minted).toEqual(expect.objectContaining({ ok: true }));
         if (!minted.ok) throw new Error("expected derived signer to mint a route grant");
         expect(tweetnacl.sign.detached.verify(
-            Buffer.from(createDirectRouteGrantSigningInputV1(minted.grant.payload), "utf8"),
+            Buffer.from(createDirectRouteGrantSigningInputV2(minted.grant.payload), "utf8"),
             Buffer.from(minted.grant.signature.valueBase64Url, "base64url"),
             publicKey,
         )).toBe(true);
@@ -450,125 +352,25 @@ describe("mintDirectRouteGrantV1", () => {
         ]);
     });
 
-    it("keeps explicit route-grant signing config authoritative over a generic Home's master secret", () => {
-        const explicitSeed = new Uint8Array(32).fill(12);
-        const explicitKeyPair = tweetnacl.sign.keyPair.fromSeed(explicitSeed);
-        const resolved = resolvePeerMediationGrantSigningConfig({
-            HAPPIER_MANAGED_RELAY_PURPOSE: "generic",
-            HANDY_MASTER_SECRET: "personal-home-route-grant-master-secret",
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "operator-key",
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(explicitSeed),
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: toBase64Url(explicitKeyPair.publicKey),
-        } as NodeJS.ProcessEnv);
-
-        expect(resolved).toEqual(expect.objectContaining({
-            ok: true,
-            keyId: "operator-key",
-            capability: expect.objectContaining({ publicKey: toBase64Url(explicitKeyPair.publicKey) }),
-        }));
-    });
-
-    it("fails closed on partial or invalid explicit config instead of deriving a generic Home signer", () => {
-        const resolved = resolvePeerMediationGrantSigningConfig({
-            HAPPIER_MANAGED_RELAY_PURPOSE: "generic",
-            HANDY_MASTER_SECRET: "personal-home-route-grant-master-secret",
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "operator-key",
-        } as NodeJS.ProcessEnv);
-
-        expect(resolved).toEqual({ ok: false, reasonCode: "missing_private_key" });
-        expect(resolvePeerMediationGrantSigningConfig({
-            HAPPIER_MANAGED_RELAY_PURPOSE: "generic",
-            HANDY_MASTER_SECRET: "personal-home-route-grant-master-secret",
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "operator-key",
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: `${"A".repeat(43)}$`,
-        } as NodeJS.ProcessEnv)).toEqual({ ok: false, reasonCode: "invalid_private_key" });
-        for (const field of [
-            "HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID",
-            "HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY",
-            "HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY",
-            "HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT",
-        ]) {
-            expect(resolvePeerMediationGrantSigningConfig({
-                HANDY_MASTER_SECRET: "generic-home-master-secret",
-                [field]: "",
-            })).toEqual({ ok: false, reasonCode: "missing_key_id" });
-        }
-    });
-
     it.each([undefined, "generic", "personal-home", "team"])("keeps signing unavailable without a valid master secret for Home purpose %s", (purpose) => {
         expect(resolvePeerMediationGrantSigningConfig({
             HAPPIER_MANAGED_RELAY_PURPOSE: purpose,
-        } as NodeJS.ProcessEnv)).toEqual({ ok: false, reasonCode: "missing_key_id" });
+        } as NodeJS.ProcessEnv)).toEqual({ ok: false, reasonCode: "missing_server_secret" });
         expect(resolvePeerMediationGrantSigningConfig({
             HAPPIER_MANAGED_RELAY_PURPOSE: purpose,
             HANDY_MASTER_SECRET: "   ",
-        } as NodeJS.ProcessEnv)).toEqual({ ok: false, reasonCode: "missing_key_id" });
+        } as NodeJS.ProcessEnv)).toEqual({ ok: false, reasonCode: "missing_server_secret" });
     });
 
-    it("retains explicit 64-byte signing keys and their stored public-key comparison policy", () => {
-        const env = {
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "explicit-key",
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(keyPair.secretKey),
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: toBase64Url(keyPair.publicKey),
+    it("takes no signing key from the environment", () => {
+        const handSet = {
+            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "hand-set",
+            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(seed),
         };
-        const resolved = resolvePeerMediationGrantSigningConfig(env);
-        expect(resolved.ok).toBe(true);
-        if (!resolved.ok) throw new Error("expected explicit signing key");
-        expect(new Uint8Array(resolved.secretKey)).toEqual(keyPair.secretKey);
-
-        // Existing 64-byte configuration uses its stored public half, rather
-        // than deriving or silently repairing it from the seed half.
-        const configuredSecretKey = new Uint8Array(keyPair.secretKey);
-        const configuredPublicKey = new Uint8Array(32).fill(7);
-        configuredSecretKey.set(configuredPublicKey, 32);
-        env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY = toBase64Url(configuredSecretKey);
-        expect(resolvePeerMediationGrantSigningConfig(env)).toEqual({ ok: false, reasonCode: "invalid_public_key" });
-        env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY = toBase64Url(configuredPublicKey);
-        const configured = resolvePeerMediationGrantSigningConfig(env);
-        expect(configured).toMatchObject({
-            ok: true,
-            capability: { publicKey: toBase64Url(configuredPublicKey) },
-        });
-        if (!configured.ok) throw new Error("expected stored public half to match");
-        expect(new Uint8Array(configured.secretKey)).toEqual(configuredSecretKey);
-    });
-
-    it("rejects an expired signing root at its exact expiry while retaining a usable root", () => {
-        const env = {
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "key_1",
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(seed),
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: "2000",
-        };
-        expect(resolvePeerMediationGrantSigningConfig(env, 1999)).toMatchObject({ ok: true });
-        expect(resolvePeerMediationGrantSigningConfig(env, 2000)).toEqual({
-            ok: false, reasonCode: "signing_key_expired",
-        });
-    });
-
-    it("rejects a configured signing expiry that cannot be enforced", () => {
-        const resolved = resolvePeerMediationGrantSigningConfig({
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "key_1",
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(seed),
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: "not-a-timestamp",
-        } as NodeJS.ProcessEnv);
-
-        expect(resolved).toEqual({
-            ok: false,
-            reasonCode: "invalid_expiry",
-        });
-    });
-
-    it("rejects configured public keys that do not match the derived signing public key", () => {
-        const resolved = resolvePeerMediationGrantSigningConfig({
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "key_1",
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(seed),
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: toBase64Url(new Uint8Array(32).fill(7)),
-        } as NodeJS.ProcessEnv);
-
-        expect(resolved).toEqual({
-            ok: false,
-            reasonCode: "invalid_public_key",
-        });
+        const secret = { HANDY_MASTER_SECRET: "home-master-secret" };
+        expect(resolvePeerMediationGrantSigningConfig(handSet)).toEqual({ ok: false, reasonCode: "missing_server_secret" });
+        expect(resolvePeerMediationGrantSigningConfig({ ...secret, ...handSet }))
+            .toEqual(resolvePeerMediationGrantSigningConfig(secret));
     });
 
     it("memoizes derived Ed25519 signing config for the same HANDY_MASTER_SECRET and re-derives when secret changes", () => {
@@ -613,50 +415,4 @@ describe("mintDirectRouteGrantV1", () => {
         }
     });
 
-    it("memoizes explicit signing key material, isolates caller mutations, and re-derives on key change or mode switch", () => {
-        const fromSecretSpy = vi.spyOn(tweetnacl.sign.keyPair, "fromSecretKey");
-        try {
-            const firstKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
-            const secondKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
-            const firstEnv: NodeJS.ProcessEnv = {
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "explicit_1",
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(firstKey.secretKey),
-            };
-            const first = resolvePeerMediationGrantSigningConfig(firstEnv);
-            const second = resolvePeerMediationGrantSigningConfig(firstEnv);
-            expect(first.ok).toBe(true);
-            expect(second.ok).toBe(true);
-            if (!first.ok || !second.ok) throw new Error("expected explicit signing config");
-            expect(second.capability).toEqual(first.capability);
-            expect(new Uint8Array(second.secretKey)).toEqual(new Uint8Array(first.secretKey));
-            expect(fromSecretSpy).toHaveBeenCalledTimes(1);
-
-            // Mutating a returned secretKey must not corrupt the cached explicit key.
-            first.secretKey.fill(0);
-            const third = resolvePeerMediationGrantSigningConfig(firstEnv);
-            expect(third.ok).toBe(true);
-            if (!third.ok) throw new Error("expected explicit signing config");
-            expect(new Uint8Array(third.secretKey)).toEqual(new Uint8Array(firstKey.secretKey));
-            expect(fromSecretSpy).toHaveBeenCalledTimes(1);
-
-            // Rotating explicit private key must derive the new key immediately.
-            const rotated = resolvePeerMediationGrantSigningConfig({
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: "explicit_2",
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(secondKey.secretKey),
-            });
-            expect(rotated.ok).toBe(true);
-            if (!rotated.ok) throw new Error("expected rotated explicit signing config");
-            expect(rotated.capability.publicKey).toBe(toBase64Url(secondKey.publicKey));
-            expect(fromSecretSpy).toHaveBeenCalledTimes(2);
-
-            // Switching to master-secret mode clears the explicit cache so returning re-derives cleanly.
-            const master = resolvePeerMediationGrantSigningConfig({ HANDY_MASTER_SECRET: "switch-mode-secret" });
-            expect(master.ok).toBe(true);
-            const afterSwitch = resolvePeerMediationGrantSigningConfig(firstEnv);
-            expect(afterSwitch.ok).toBe(true);
-            expect(fromSecretSpy).toHaveBeenCalledTimes(3);
-        } finally {
-            fromSecretSpy.mockRestore();
-        }
-    });
 });

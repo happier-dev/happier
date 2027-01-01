@@ -155,11 +155,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
             verifyProviderBrokerRouteGrantSignatureV1({
                 authority: candidate,
                 nowMs: 1_000,
-                signingCapability: {
+                trustRoots: [{
                     keyId: 'pg-refresh-home',
                     publicKey: Buffer.from(signing.publicKey).toString('base64url'),
                     expiresAt: null,
-                },
+                }],
             });
 
         const open = (request: Parameters<typeof openTeamCredentialProviderBroker>[0]['request']) =>

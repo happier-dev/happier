@@ -128,7 +128,7 @@ function createIsolatedReplicaCoordinator(
 const relayKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6));
 const relayAuthorizationTrustRoots = [{
     keyId: 'relay_key_1',
-    publicKeyBase64Url: Buffer.from(relayKeyPair.publicKey).toString('base64url'),
+    publicKey: Buffer.from(relayKeyPair.publicKey).toString('base64url'),
 }] as const;
 
 function createRelayAuthorization(

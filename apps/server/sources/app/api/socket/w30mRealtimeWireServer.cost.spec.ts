@@ -115,7 +115,7 @@ vi.mock('@/app/session/changeTracking/markSessionProjectionRecipientsChanged', (
 const relaySigningKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
 const relayTrustRoots = [{
     keyId: 'w30m-key-1',
-    publicKeyBase64Url: Buffer.from(relaySigningKeyPair.publicKey).toString('base64url'),
+    publicKey: Buffer.from(relaySigningKeyPair.publicKey).toString('base64url'),
 }] as const;
 
 function buildSignedRelayAuthorization(streamId: string, nowMs = 1_000_000) {

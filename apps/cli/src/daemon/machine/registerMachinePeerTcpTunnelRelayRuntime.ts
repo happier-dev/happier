@@ -68,11 +68,7 @@ export function registerMachinePeerTcpTunnelRelayRuntime(input: Readonly<{
     machineId: input.machineId,
     socket,
     nowMs: input.nowMs,
-    resolveRelayAuthorizationTrustRoots: () => input.resolveRelayAuthorizationTrustRoots().map((key) => ({
-      keyId: key.keyId,
-      publicKeyBase64Url: key.publicKey,
-      expiresAt: key.expiresAt,
-    })),
+    resolveRelayAuthorizationTrustRoots: input.resolveRelayAuthorizationTrustRoots,
     connectTcp: connectPeerTcpTunnelTcp,
     ...(input.resolvePreviewApplication ? { resolvePreviewApplication: input.resolvePreviewApplication } : {}),
     maxFrameBytes: caps.maxFrameBytes,

@@ -18,7 +18,7 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import { createPeerMediationLoopbackApp } from '@/daemon/peer/mediation/loopback/server';
-import type { DirectRouteGrantTrustRoot } from '@/daemon/peer/mediation/verifyRouteGrantSignature';
+import type { DirectRouteGrantTrustRoot } from '@/daemon/peer/mediation/verifyDirectRouteGrant';
 import type { DaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
 import * as persistence from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';

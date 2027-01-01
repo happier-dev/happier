@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { FeatureGatesSchema } from '@happier-dev/protocol/features/payload/featureGatesSchema';
 
 import { db } from '@/storage/db';
@@ -51,7 +50,7 @@ describe('W18-A server hotspot contracts (unit + SQLite integration)', () => {
         resetSessionSystemRecordsProtocolV1ActivationForTests();
     });
 
-    it('Item 2: memoizes resolveFeaturesFromEnv across fresh HomeConfigOverlay proxies and invalidates immediately on env, system-records, or signing-key expiry changes', async () => {
+    it('Item 2: memoizes resolveFeaturesFromEnv across fresh HomeConfigOverlay proxies and invalidates immediately on env or system-records changes', async () => {
         const parseSpy = vi.spyOn(featuresSchema, 'safeParse');
         try {
             const baseEnv: NodeJS.ProcessEnv = {
@@ -118,22 +117,6 @@ describe('W18-A server hotspot contracts (unit + SQLite integration)', () => {
             const withSystemRecords = resolveFeaturesFromEnv(makeOverlay());
             expect(withSystemRecords.capabilities.session.systemRecords).toEqual({ protocolVersions: [1] });
             expect(withSystemRecords.features.sessions.board.enabled).toBe(true);
-
-            // Signing key expiry invalidates immediately once clock passes expiresAt.
-            vi.useFakeTimers();
-            vi.setSystemTime(new Date(1_800_000_000_000));
-            const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
-            const signingEnv: NodeJS.ProcessEnv = {
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'k1',
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(keyPair.secretKey).toString('base64url'),
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: Buffer.from(keyPair.publicKey).toString('base64url'),
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: String(1_800_000_010_000),
-            };
-            const beforeExpiry = resolveFeaturesFromEnv(signingEnv);
-            expect(beforeExpiry.features.machines.peerMediation.enabled).toBe(true);
-            vi.setSystemTime(new Date(1_800_000_020_000));
-            const afterExpiry = resolveFeaturesFromEnv(signingEnv);
-            expect(afterExpiry.features.machines.peerMediation.enabled).toBe(false);
 
             // Custom resolver arrays are never memoized across calls.
             let customCalls = 0;

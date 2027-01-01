@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
+import { readPeerMediationFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { recordRequestMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { createRouteTestBuilder } from "../../../../testkit/routeTestBuilder";
 import { getRouteEntry } from "../../../../testkit/routeHarness";
@@ -15,6 +16,7 @@ import { RPC_METHODS } from "@happier-dev/protocol/rpc";
 import { registerPeerMediationGrantRoutes } from "./registerPeerMediationGrantRoutes";
 import { registerPeerTcpTunnelRelaySocketHandler } from "@/app/api/socket/peer/mediation/tunnel/registerRelay";
 import { createRelayTestCoordinator } from "@/app/api/socket/peer/mediation/tunnel/relayCoordinator.testkit";
+import { peerMediationGrantSigningEnv } from "@/testkit/env";
 
 const machineAvailabilityFixture = vi.hoisted(() => ({
     read: async (_machineId: string): Promise<'available' | 'revoked' | 'replaced' | 'missing'> => 'available',
@@ -31,7 +33,16 @@ function toBase64Url(bytes: Uint8Array): string {
     return Buffer.from(bytes).toString("base64url");
 }
 
+const grantTrustRoots = readPeerMediationFeatureEnv(peerMediationGrantSigningEnv()).grantSigningKeys;
+
+const grantRequestV2 = {
+    v: 2,
+    kind: "ephemeral_ed25519",
+    ephemeralPublicKeyBase64Url: toBase64Url(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11)).publicKey),
+} as const;
+
 const baseBody = {
+    ...grantRequestV2,
     machineId: "machine_1",
     flowKind: "bounded_transfer",
     routeKind: "loopback_direct",
@@ -66,7 +77,6 @@ async function readCurrentMachineIrohEndpointAuthority({ machineId }: Readonly<{
 }
 
 function createRoute() {
-    const keyPair = tweetnacl.sign.keyPair();
     return createRouteTestBuilder({
         method: "POST",
         path: "/v1/machines/peer/mediation/route-grants",
@@ -75,8 +85,7 @@ function createRoute() {
             env: {
                 [FEATURE_ENV_KEYS.machinesTransferDirectPeerEnabled]: "true",
                 HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED: "true",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                ...peerMediationGrantSigningEnv(),
             },
             nowMs: () => 1_000,
             readMachineIrohEndpointAuthority: readCurrentMachineIrohEndpointAuthority,
@@ -91,7 +100,6 @@ function createRouteWithAvailability(
     >,
 ) {
     machineAvailabilityFixture.read = (machineId) => readPersistedAvailability({ accountId: 'account_1', machineId });
-    const keyPair = tweetnacl.sign.keyPair();
     return createRouteTestBuilder({
         method: "POST",
         path: "/v1/machines/peer/mediation/route-grants",
@@ -100,8 +108,7 @@ function createRouteWithAvailability(
             env: {
                 [FEATURE_ENV_KEYS.machinesTransferDirectPeerEnabled]: "true",
                 HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED: "true",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                ...peerMediationGrantSigningEnv(),
             },
             nowMs: () => 1_000,
             readMachineIrohEndpointAuthority: readCurrentMachineIrohEndpointAuthority,
@@ -114,7 +121,6 @@ function createRouteWithIrohEndpointAuthority(
         Readonly<{ endpointId: string; revision: number }> | null
     >,
 ) {
-    const keyPair = tweetnacl.sign.keyPair();
     return createRouteTestBuilder({
         method: "POST",
         path: "/v1/machines/peer/mediation/route-grants",
@@ -123,8 +129,7 @@ function createRouteWithIrohEndpointAuthority(
             env: {
                 [FEATURE_ENV_KEYS.machinesTransferDirectPeerEnabled]: "true",
                 HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED: "true",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                ...peerMediationGrantSigningEnv(),
             },
             nowMs: () => 1_000,
             readMachineIrohEndpointAuthority,
@@ -272,11 +277,15 @@ describe("registerPeerMediationGrantRoutes", () => {
         ephemeralPublicKeyBase64Url: toBase64Url(irohEphemeralKeyPair.publicKey),
     };
 
-    it("requires the V2 ephemeral-proof request for endpoint-bound iroh machine grants", async () => {
+    it.each([
+        { route: "iroh_peer", v2Body: irohBodyV2 },
+        { route: "loopback_direct", v2Body: baseBody },
+    ])("requires the V2 ephemeral-proof request for $route grants", async ({ v2Body }) => {
         const route = createRoute();
+        const { v: _v, kind: _kind, ephemeralPublicKeyBase64Url: _proofKey, ...body } = v2Body;
         const { response } = await route.invoke({
             userId: "account_1",
-            body: { ...irohBody },
+            body,
         });
 
         expect(response).toMatchObject({
@@ -585,7 +594,6 @@ describe("registerPeerMediationGrantRoutes", () => {
     });
 
     it("mints a signed server relay authorization for TCP tunnels without changing direct-route grant semantics", async () => {
-        const keyPair = tweetnacl.sign.keyPair();
         const seenRelaySocketOwnership: Array<{ accountId: string; socketId: string }> = [];
         const relayRequestBody = {
             v: 2,
@@ -610,8 +618,7 @@ describe("registerPeerMediationGrantRoutes", () => {
                     [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "true",
                     [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: "3000,5173",
                     [FEATURE_ENV_KEYS.machinesTunnelServerRoutedMaxFrameBytes]: `${64 * 1024}`,
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                    ...peerMediationGrantSigningEnv(),
                 },
                 nowMs: () => 1_000,
                 verifyViewerSocketOwnership: async (input) => {
@@ -656,7 +663,7 @@ describe("registerPeerMediationGrantRoutes", () => {
         expect(tweetnacl.sign.detached.verify(
             Buffer.from(createPeerTcpTunnelRelayAuthorizationSigningInputV2(parsedAuthorization.data.payload), "utf8"),
             Buffer.from(parsedAuthorization.data.signature.valueBase64Url, "base64url"),
-            keyPair.publicKey,
+            Buffer.from(grantTrustRoots[0]!.publicKey, "base64url"),
         )).toBe(true);
 
         const rejected = await route.invoke({
@@ -671,7 +678,6 @@ describe("registerPeerMediationGrantRoutes", () => {
     });
 
     it("blocks daemon voice STT tunnel relay with the live-stream relay gate even when generic tunnel relay is enabled", async () => {
-        const keyPair = tweetnacl.sign.keyPair();
         const route = createRouteTestBuilder({
             method: "POST",
             path: "/v1/machines/peer/mediation/route-grants",
@@ -702,8 +708,7 @@ describe("registerPeerMediationGrantRoutes", () => {
                     [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: "3000",
                     [FEATURE_ENV_KEYS.machinesTunnelServerRoutedMaxFrameBytes]: `${64 * 1024}`,
                     [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedEnabled]: "false",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                    ...peerMediationGrantSigningEnv(),
                 },
                 nowMs: () => 1_000,
                 verifyViewerSocketOwnership: async ({ socketId }) => socketId === "relay_socket_1",
@@ -718,7 +723,6 @@ describe("registerPeerMediationGrantRoutes", () => {
     });
 
     it("caps daemon voice STT tunnel relay with live-stream relay byte caps instead of generic tunnel caps", async () => {
-        const keyPair = tweetnacl.sign.keyPair();
         const route = createRouteTestBuilder({
             method: "POST",
             path: "/v1/machines/peer/mediation/route-grants",
@@ -757,8 +761,7 @@ describe("registerPeerMediationGrantRoutes", () => {
                     [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerAccount]: "2",
                     [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerSocket]: "1",
                     [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerMachine]: "1",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                    ...peerMediationGrantSigningEnv(),
                 },
                 nowMs: () => 1_000,
                 verifyViewerSocketOwnership: async ({ socketId }) => socketId === "relay_socket_1",
@@ -775,7 +778,6 @@ describe("registerPeerMediationGrantRoutes", () => {
     });
 
     it("admits the daemon voice STT authorization minted by the real grant route", async () => {
-        const keyPair = tweetnacl.sign.keyPair();
         const route = createRouteTestBuilder({
             method: "POST",
             path: "/v1/machines/peer/mediation/route-grants",
@@ -813,8 +815,7 @@ describe("registerPeerMediationGrantRoutes", () => {
                     [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerAccount]: "2",
                     [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerSocket]: "1",
                     [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerMachine]: "1",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                    ...peerMediationGrantSigningEnv(),
                 },
                 nowMs: () => 1_000,
                 verifyViewerSocketOwnership: async ({ socketId }) => socketId === "relay_socket_1",
@@ -871,10 +872,7 @@ describe("registerPeerMediationGrantRoutes", () => {
             nowMs: () => 1_000,
             serverRoutedEnabled: true,
             allowedPorts: [],
-            relayAuthorizationTrustRoots: [{
-                keyId: "grant-key-1",
-                publicKeyBase64Url: toBase64Url(keyPair.publicKey),
-            }],
+            relayAuthorizationTrustRoots: grantTrustRoots,
         });
 
         const openEnvelope = {
@@ -930,7 +928,6 @@ describe("registerPeerMediationGrantRoutes", () => {
     });
 
     it("admits speech with empty TCP ports and optional voice caps while refusing generic TCP and foreign authority", async () => {
-        const keyPair = tweetnacl.sign.keyPair();
         const route = createRouteTestBuilder({
             method: "POST",
             path: "/v1/machines/peer/mediation/route-grants",
@@ -966,8 +963,7 @@ describe("registerPeerMediationGrantRoutes", () => {
                     [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerAccount]: "2",
                     [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerSocket]: "1",
                     [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerMachine]: "1",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                    ...peerMediationGrantSigningEnv(),
                 },
                 nowMs: () => 1_000,
                 verifyViewerSocketOwnership: async ({ socketId }) => socketId === "relay_socket_1",
@@ -1030,7 +1026,6 @@ describe("registerPeerMediationGrantRoutes", () => {
     });
 
     it("returns the canonical feature-gated 404 when direct peer RPC is disabled", async () => {
-        const keyPair = tweetnacl.sign.keyPair();
         const route = createRouteTestBuilder({
             method: "POST",
             path: "/v1/machines/peer/mediation/route-grants",
@@ -1050,8 +1045,7 @@ describe("registerPeerMediationGrantRoutes", () => {
                 env: {
                     [FEATURE_ENV_KEYS.machinesTransferDirectPeerEnabled]: "true",
                     HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED: "false",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                    ...peerMediationGrantSigningEnv(),
                 },
                 nowMs: () => 1_000,
             }),
@@ -1089,7 +1083,6 @@ describe("registerPeerMediationGrantRoutes", () => {
     });
 
     it("returns the canonical feature-gated 404 when direct peer transfer is disabled", async () => {
-        const keyPair = tweetnacl.sign.keyPair();
         const route = createRouteTestBuilder({
             method: "POST",
             path: "/v1/machines/peer/mediation/route-grants",
@@ -1097,8 +1090,7 @@ describe("registerPeerMediationGrantRoutes", () => {
             registerRoutes: (app) => registerPeerMediationGrantRoutes(app, {
                 env: {
                     [FEATURE_ENV_KEYS.machinesTransferDirectPeerEnabled]: "false",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                    ...peerMediationGrantSigningEnv(),
                 },
                 nowMs: () => 1_000,
             }),
@@ -1121,8 +1113,6 @@ describe("registerPeerMediationGrantRoutes", () => {
             registerRoutes: (app) => registerPeerMediationGrantRoutes(app, {
                 env: {
                     [FEATURE_ENV_KEYS.machinesTransferDirectPeerEnabled]: "true",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: `${"A".repeat(43)}$`,
                 },
                 nowMs: () => 1_000,
             }),
@@ -1184,6 +1174,7 @@ describe("registerPeerMediationGrantRoutes", () => {
 
 describe("direct voice_media peer mediation grant gating", () => {
     const directVoiceMediaBody = {
+        ...grantRequestV2,
         machineId: "machine_1",
         flowKind: "voice_media",
         routeKind: "loopback_direct",
@@ -1201,7 +1192,6 @@ describe("direct voice_media peer mediation grant gating", () => {
     } as const;
 
     function createDirectVoiceMediaRoute(env: Readonly<Record<string, string>>) {
-        const keyPair = tweetnacl.sign.keyPair();
         return createRouteTestBuilder({
             method: "POST",
             path: "/v1/machines/peer/mediation/route-grants",
@@ -1209,8 +1199,7 @@ describe("direct voice_media peer mediation grant gating", () => {
             registerRoutes: (app) => registerPeerMediationGrantRoutes(app, {
                 env: {
                     ...env,
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                    [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                    ...peerMediationGrantSigningEnv(),
                 },
                 nowMs: () => 1_000,
             }),
