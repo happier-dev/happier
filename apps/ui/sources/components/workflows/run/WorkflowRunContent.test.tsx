@@ -54,6 +54,7 @@ import {
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { PresentedDetailNavigationProvider } from '@/components/appShell/rightSidebar/usePresentedDetailNavigation';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { projectWorkflowRunFailure } from './workflowRunDetailPresentation';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -1291,6 +1292,29 @@ describe('WorkflowRunContent', () => {
       selectedInvocationId: null, firstFailedInvocationId: invocation.id, firstFailedInvocationResolution: 'resolved',
     });
     expect(screen.findByTestId('workflow-run-failure-reason')?.props.children).toBe('session.inactiveNotResumableNoticeTitle');
+  });
+
+  it.each([1440, 390])('leads to the step that explains how an interrupted Run goes on, with one real button, at %spx', async (width) => {
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'failed', parentRecordId: 'root', lifecycle: 'failed' });
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+      invocationPath: { blockId: 'analyze', scope: [] }, blockKind: 'step', attempt: '0', logicalInvocationRecordId: invocation.id,
+      reason: { code: 'invalid_output' } });
+    const run = createWorkflowRunSummaryFixture({ state: 'interrupted' });
+    const notPrepared = { kind: 'unavailable', reason: 'recovery_not_prepared' } as const;
+    const failurePresentation = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null, structure: new Map(), projection: null,
+      recoveryAvailability: { reattach: notPrepared, retry: { kind: 'available', causalInvocationIds: [invocation.id] },
+        continueSameConversation: { kind: 'available' }, continueFreshAgent: { kind: 'available' }, restoreWorkspace: notPrepared } as never })!;
+    expect(failurePresentation.recovery).toMatchObject({ canRetrySameConversation: true, canRetryFreshAgent: true });
+    viewport.window = { width, height: 900 };
+    const onSelectInvocation = vi.fn();
+    const screen = await renderContent({ run, invocations: [invocation], invocationProgressById: new Map([[invocation.id, progress]]),
+      selectedInvocationId: null, firstFailedInvocationId: invocation.id, firstFailedInvocationResolution: 'resolved',
+      failurePresentation, onCancel: vi.fn(), onSelectInvocation });
+    expect(screen.getTextContent()).not.toMatch(/resumeSameConversation|startFresh/);
+    const stop = screen.findAllByType(ToolbarButton).find(button => button.props.testID === 'workflow-run-cancel');
+    expect(stop?.props.tone).toBeUndefined();
+    await screen.pressByTestIdAsync('workflow-run-failure-choices');
+    expect(onSelectInvocation).toHaveBeenCalledWith('failed');
   });
 
   it('does not tell the person to stop and run again beside the recovery choice that keeps completed steps (RUN1109-1)', async () => {

@@ -1,4 +1,6 @@
 import { isTeamAuthenticationFailureCode, presentTeamAuthenticationFailure, presentTeamEntryUnavailableReason } from '@/components/teams/entry/teamAuthenticationFailure';
+import type { WorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { describeRecordedReadingCode } from '@/components/experiments/experimentReadingProblem';
 import { AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import {
     WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1,
@@ -927,6 +929,13 @@ export function describeWorkflowStepSignInRefusal(code: string, recordedMessage:
     return cause ? `${name}: ${cause}` : recordedMessage ?? null;
 }
 
+/** The Run's sign-in or access ended: the sentence recorded with the refusal says which, the code only that something was denied. */
+export function describeWorkflowAccessRefusal(code: string, recordedMessage: string | undefined): string | null {
+    if (code !== 'run_access_denied' || recordedMessage === undefined || !/\s/.test(recordedMessage)) return null;
+    const signInEnded = readWorkflowOperationProblemCopyV1(code, { reason: 'credential_not_current' });
+    return recordedMessage === signInEnded.text ? t('workflows.problem.credentialNotCurrent') : recordedMessage;
+}
+
 export function describeWorkflowEnvironmentOwnerChange(code: string | null, message?: string): string | null {
     return code === 'source_unavailable' && message === AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1
         ? t('workflows.problem.deploymentEnvironmentOwnerChanged') : null;
@@ -952,6 +961,10 @@ const WORKFLOW_REMOTE_SESSION_START_REFUSAL_COPY = {
     },
 } as const;
 
+/** A measuring step that gave no number stops with the code of its reading. */
+const UNREADABLE_REPORT_CODES: ReadonlySet<string> = new Set<Extract<WorkflowReadingV1, { kind: 'unavailable' }>['reason']>([
+    'missing_report', 'malformed_report', 'truncated_report', 'report_unreadable', 'revision_unavailable']);
+
 /** Worker replies can carry either a known Run cause or ordinary result text. */
 export function describeKnownWorkflowRunFailure(
     code: string, recordedMessage?: string, machineLabel?: string | null,
@@ -969,6 +982,7 @@ export function describeKnownWorkflowRunFailure(
     });
     const resultContractFailure = describeWorkflowResultContractFailure(code);
     if (resultContractFailure !== null) return { ...present(null, GENERIC_RUN_FAILURE), message: resultContractFailure };
+    if (UNREADABLE_REPORT_CODES.has(code)) return { ...present(null, GENERIC_RUN_FAILURE), message: describeRecordedReadingCode(code) };
     if (code === 'broker_operation_unavailable') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.triggers.custody.refusals.savedKeyUnusable',
     });
@@ -995,7 +1009,7 @@ export function describeKnownWorkflowRunFailure(
     if (ownerChange) return { ...present(null, GENERIC_RUN_FAILURE), message: ownerChange };
     const otherPersonRefusal = readOtherPersonRefusalForViewV1(recordedMessage);
     if (otherPersonRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: otherPersonRefusal };
-    const signInRefusal = describeWorkflowStepSignInRefusal(code, recordedMessage);
+    const signInRefusal = describeWorkflowStepSignInRefusal(code, recordedMessage) ?? describeWorkflowAccessRefusal(code, recordedMessage);
     if (signInRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: signInRefusal };
     if (code === WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1 || code === WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1) {
         const { key } = WORKFLOW_REMOTE_SESSION_START_REFUSAL_COPY[code];

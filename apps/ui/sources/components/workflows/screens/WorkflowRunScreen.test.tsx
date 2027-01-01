@@ -6804,7 +6804,9 @@ describe('WorkflowRunScreen', () => {
             if (outcome === 'fresh agent' || outcome === 'nested fresh agent') {
                 await vi.waitFor(() => expect(screen.findByTestId('workflow-run-retry-fresh')).not.toBeNull());
                 expect(screen.findByTestId('workflow-run-retry-same')).toBeNull();
-                expect.soft(next()).toBe(t('workflows.recovery.startFresh'));
+                // The open step offers the choice itself, so the page beside it names none.
+                expect.soft(next()).toBeUndefined();
+                expect.soft(screen.findByTestId('workflow-run-failure-choices')).toBeNull();
             } else {
                 if (outcome === 'failed read') {
                     await vi.waitFor(() => expect(screen.findByTestId('workflow-run-read-problem')).not.toBeNull());
@@ -8719,7 +8721,7 @@ describe('WorkflowRunScreen', () => {
         await screen.unmount();
     });
 
-    it('shows the exact interrupted recovery choices without opening a step', async () => {
+    it('leads to the interrupted step that offers the recovery choices', async () => {
         Object.assign(platformViewport, { width: 390, height: 900 });
         const run = createWorkflowRunSummaryFixture({
             state: 'interrupted', revision: 5, machineId: 'machine-1', origin: { kind: 'direct' },
@@ -8748,10 +8750,8 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.failurePresentation?.recovery).toMatchObject({
             canRetrySameConversation: true, canRetryFreshAgent: true,
         });
-        const next = screen.findByTestId('workflow-run-failure-next')?.props.children;
-        expect(next).toContain(t('workflows.recovery.resumeSameConversation'));
-        expect(next).toContain(t('workflows.recovery.startFresh'));
-        expect(next).not.toContain(t('workflows.recovery.nextStop'));
+        expect(screen.findByTestId('workflow-run-failure-choices')).not.toBeNull();
+        expect(screen.findByTestId('workflow-run-failure-next')).toBeNull();
         expect(nativeRecoveryReads).toEqual([step.id]);
         await screen.unmount();
     });

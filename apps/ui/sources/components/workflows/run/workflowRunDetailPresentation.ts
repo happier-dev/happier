@@ -24,7 +24,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { nameMissingAgentProblem, describeKnownWorkflowRunFailure, describeUnavailableWorkflowArtifactReference, describeWorkflowActionInputFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowSavedContentAuthorshipProblem, describeWorkflowStepEnding, describeWorkflowResultContractFailure, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { nameMissingAgentProblem, describeKnownWorkflowRunFailure, describeUnavailableWorkflowArtifactReference, describeWorkflowActionInputFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowSavedContentAuthorshipProblem, describeWorkflowStepEnding, describeWorkflowResultContractFailure, describeWorkflowAccessRefusal, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readWorkflowInvocationActionApprovalV1, readWorkflowOperationProblemCopyV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -417,6 +417,7 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
             ?? describeWorkflowResultContractFailure(params.progress.reason.code)
             ?? readOtherPersonRefusalForViewV1(params.progress.reason.message)
             ?? describeWorkflowStepSignInRefusal(params.progress.reason.code, params.progress.reason.message)
+            ?? describeWorkflowAccessRefusal(params.progress.reason.code, params.progress.reason.message)
             ?? presentPoolWithoutAccount(params.progress.reason.code, params.ownPoolName)
             ?? (params.run.origin.kind === 'direct' && params.progress.blockKind === 'step' && execution?.kind !== 'action'
                 && params.progress.reason.code === 'content_unreadable' ? describeUnavailableWorkflowArtifactReference('skill') : null)

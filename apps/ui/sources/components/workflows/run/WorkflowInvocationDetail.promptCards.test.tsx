@@ -495,6 +495,14 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(screen.getTextContent()).not.toContain('chromiumSidecar');
         expect(screen.findByTestId('workflow-run-invocation-technical')).not.toBeNull();
     });
+    it('keeps the words of a failure on an attempt that was tried again', async () => {
+        const screen = await renderDetail({ lifecycle: 'superseded', progress: {
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'check', scope: [] }, attempt: '0', logicalInvocationRecordId: 'check',
+            reason: { code: 'invalid_output', message: 'Agent output did not match the required result contract (not_json).' },
+        } });
+        expect(screen.getTextContent()).toContain('session.startFailure.cause.invalid_output');
+        expect(screen.getTextContent()).not.toMatch(/contract|not_json/);
+    });
     it('leads with the number a step reports, and says why there is none', async () => {
         const reported = (reading: NonNullable<WorkflowProgressEnvelopeV1['reading']>['reading']) => renderDetail({ lifecycle: 'completed', progress: {
             kind: 'happier.workflow-progress.v1', blockKind: 'action', invocationPath: { blockId: 'measure', scope: [] }, attempt: '0', logicalInvocationRecordId: 'measure',

@@ -91,6 +91,10 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
         }
         return scope.kind === 'previous_iteration' ? `${blockLabel(blockId)} · ${formatWorkflowReferenceScopeLabel(scope)}` : blockLabel(blockId);
     };
+    // A field reads as its step and field ("Check the fix · Fixed", lab E1); the whole result keeps its noun.
+    const resultLabel = ({ producer, path }: Readonly<{ producer: Parameters<typeof producerLabel>[0]; path: readonly (string | number)[] }>) => (
+        path.length === 0 ? t('workflows.input.previousResult', { block: producerLabel(producer) }) : withPath(producerLabel(producer), path)
+    );
     switch (reference.kind) {
         case 'origin_session_id':
             return t('workflows.page.inspector.originSession');
@@ -106,13 +110,10 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
             return withPath(formatWorkflowTriggerEventLabel(reference.event, declaration?.title ?? null), reference.path);
         }
         case 'result':
-            // A field reads as its step and field ("Check the fix · Fixed", lab E1); the whole result keeps its noun.
-            return reference.path.length === 0
-                ? t('workflows.input.previousResult', { block: producerLabel(reference.producer) })
-                : withPath(producerLabel(reference.producer), reference.path);
+            return resultLabel(reference);
         case 'loop_trailing_count':
             return t('workflows.input.trailingCount', {
-                source: withPath(t('workflows.input.previousResult', { block: producerLabel(reference.producer) }), reference.path),
+                source: resultLabel(reference),
                 value: formatWorkflowLiteralValue(reference.equals),
             });
         case 'step_failure':

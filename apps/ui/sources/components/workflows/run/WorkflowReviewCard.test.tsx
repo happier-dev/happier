@@ -276,6 +276,36 @@ describe('WorkflowReviewCard', () => {
             const visible = await read(received(`${skipped.token} then ${check.token}`, [skipped, check], given('check', 'QA-OK', check.token), ['QA-OK']));
             expect(visible.replace(/\s+/g, ' ')).toMatch(/Optional.* then QA-OK/);
         });
+        describe('a Session it was told about', () => {
+            const told = (context: JsonValue, token?: string): DiscussionPromptContextEntryV1[] => [
+                { kind: 'host_reference_metadata', text: JSON.stringify({ reference: { kind: 'session_context', recentTurns: 1 }, ...(token ? { token } : {}) }) },
+                { author: { kind: 'agent_session', displayName: 'Session' }, text: typeof context === 'string' ? context : JSON.stringify(context) },
+            ];
+            const nothing = { usage: { kind: 'unavailable' }, turns: [], truncated: false };
+            const label = 'workflows.input.sessionContext';
+            it('shows nothing at all, not even its name, while nothing is known', async () => {
+                const visible = await read(received('Check the goal', [], told(nothing), [nothing]));
+                expect(visible).toContain('Check the goal');
+                expect(visible).not.toMatch(/sessionContext|Usage|Kind|Truncated|Turns|none/);
+                expect(await read(received('Check the goal', [], told({ ...nothing, turns: [{ initiator: 'user', text: ' ' }] }), []))).not.toContain(label);
+            });
+            it('shows the goal, what was said and how much was used, and says only then that a part is missing', async () => {
+                const known = { ...nothing, usage: { kind: 'accounted', tokensUsed: 1234 }, turns: [{ initiator: 'user', text: 'Fix the **prices**' }, { initiator: 'host', text: 'Done' }],
+                    goal: { id: 'goal-hidden', kind: 'goal', origin: 'happier', status: 'active', title: 'Keep the prices right', updatedAt: 1 } };
+                const whole = await read(received('Check the goal', [], told(known), [known]));
+                for (const shown of [label, 'Keep the prices right', 'prices', 'Done', 'workflows.input.tokensUsed', '1,234']) expect(whole).toContain(shown);
+                expect(whole).not.toMatch(/goal-hidden|accounted|Truncated|sessionContextCut/);
+                const cut = { ...known, truncated: true };
+                expect(await read(received('Check the goal', [], told(cut), [cut]))).toContain('workflows.input.sessionContextCut');
+            });
+            it('says only that it was cut off when its record no longer fitted into the prompt', async () => {
+                const [metadata, entry] = told('wn","text":"Done"}],"truncated":false}');
+                const incomplete = { ...metadata!, text: JSON.stringify({ ...JSON.parse(metadata!.text), incomplete: true }) };
+                const visible = await read(received('Check the goal', [], [incomplete, entry!], []));
+                expect(visible).toContain('workflows.input.sessionContextCut');
+                expect(visible).not.toContain('truncated');
+            });
+        });
         it('reads a record by its field names under its chip, and a value the words never mention under its step', async () => {
             const check = chip(0, 'Check');
             const visible = await read(received(`Report on ${check.token}`, [check],

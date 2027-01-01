@@ -8,6 +8,8 @@ import { reviewStateLabel } from '@/components/reviews/list/reviewStateLabel';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { describeRecordedReadingCode } from '@/components/experiments/experimentReadingProblem';
+import { readWorkflowSessionContext } from './workflowSessionContextReading';
 import { formatWorkflowFieldLabel, formatWorkflowLoopOutcome } from './workflowValuePresentation';
 
 /** One label/value line of a result read as words (lab `run-A_completed` Final output). */
@@ -76,6 +78,23 @@ function isFlatValue(value: JsonValue): boolean {
   return Array.isArray(value) && value.every((item) => item === null || typeof item !== 'object');
 }
 
+const isCode = (value: JsonValue | undefined): value is string => typeof value === 'string' && /^[a-z][\w.:-]*$/u.test(value);
+
+/** A record with words of its own: a Session's context, or a reading that gave no number. `null` where its fields say it. */
+function readRecordWords(value: JsonValue): string | null {
+  if (!isObject(value)) return null;
+  const context = readWorkflowSessionContext(value);
+  if (context !== null) {
+    return [context.goal, ...context.turns, context.note].filter((part) => part !== null).join(' · ') || t('workflows.page.inspector.none');
+  }
+  return value.kind === 'unavailable' && isCode(value.reason) ? describeRecordedReadingCode(value.reason) : null;
+}
+
+/** An answer nobody could give keeps its reason as a code beside its state. */
+function readFieldValue(record: JsonValue, name: string, field: JsonValue): JsonValue {
+  return name === 'reason' && isObject(record) && record.status === 'not_known' && isCode(field) ? describeRecordedReadingCode(field) : field;
+}
+
 /**
  * A value that cannot read as one line: a record holding another record or a list of records, or a list of
  * records. A flat record ("Fixed: 491 · Reopened: 9") still reads as its one line.
@@ -83,7 +102,7 @@ function isFlatValue(value: JsonValue): boolean {
 export function holdsNestedRecord(input: JsonValue): boolean {
   const value = readListPage(input);
   if (Array.isArray(value)) return !isFlatValue(value);
-  if (!isObject(value)) return false;
+  if (!isObject(value) || readRecordWords(value) !== null) return false;
   return Object.values(value).some((nested) => !isFlatValue(nested));
 }
 
@@ -117,8 +136,11 @@ export function readWorkflowNestedValueLines(root: JsonValue, rootPath: readonly
     }
     if (!isObject(page)) return;
     const entries = Object.entries(page);
-    if (entries.length === 0) lines.push({ key: path.join('\u0000'), label: path.join(' · '), value: readWorkflowValueText(page) });
-    for (const [name, field] of entries) walk(field, [...path, formatWorkflowFieldLabel(name)]);
+    if (entries.length === 0 || readRecordWords(page) !== null) {
+      lines.push({ key: path.join('\u0000'), label: path.join(' · '), value: readWorkflowValueText(page) });
+      return;
+    }
+    for (const [name, field] of entries) walk(readFieldValue(page, name, field), [...path, formatWorkflowFieldLabel(name)]);
   };
   walk(root, rootPath);
   return lines;
@@ -136,14 +158,14 @@ export function readWorkflowValueText(input: JsonValue): string {
     return value.length === 0
       ? t('workflows.page.inspector.none')
       : value.map(readWorkflowValueText).join(', ');
-  const outcome = formatWorkflowLoopOutcome(value);
-  if (outcome !== null) return outcome;
+  const words = formatWorkflowLoopOutcome(value) ?? readRecordWords(value);
+  if (words !== null) return words;
   const entries = Object.entries(value);
   if (entries.length === 0) return t('workflows.page.inspector.none');
   return entries
     .map(
       ([name, nested]) =>
-        `${formatWorkflowFieldLabel(name)}: ${readWorkflowValueText(nested)}`,
+        `${formatWorkflowFieldLabel(name)}: ${readWorkflowValueText(readFieldValue(value, name, nested))}`,
     )
     .join(' · ');
 }
@@ -252,7 +274,7 @@ export function readWorkflowResultRows(
           };
     });
   }
-  if (!isObject(value)) return null;
+  if (!isObject(value) || readRecordWords(value) !== null) return null;
   const known = readKnownResultRows(value, fieldTitles);
   if (known !== null) return known;
   // Authored fields in declaration order, then any additional published values.
@@ -264,6 +286,6 @@ export function readWorkflowResultRows(
   return names.filter((name) => !holdsNestedRecord(value[name]!)).map((name) => ({
     key: name,
     label: fieldTitles?.[name] ?? formatWorkflowFieldLabel(name),
-    text: readWorkflowValueText(value[name]!),
+    text: readWorkflowValueText(readFieldValue(value, name, value[name]!)),
   }));
 }

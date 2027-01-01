@@ -37,7 +37,7 @@ import { MultiTextInput } from '@/components/ui/forms/MultiTextInput';
 
 import { describeWorkflowInvocationAttempt, formatWorkflowFailureRemedyLabel, type WorkflowFailureRemedy } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { describeWorkflowReviewUpdateRefusal } from '@/components/workflows/presentation/workflowReviewUpdateRefusal';
-import { describeWorkflowStepEnding } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeWorkflowStepEnding, describeWorkflowStepStop } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatWorkflowUsageLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
 import { WorkflowResultContractSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -51,7 +51,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import type { WorkflowValuePresentationContext } from '../presentation/workflowValuePresentation';
 import { useCheckoutName } from '@/components/projects/useAccountCheckouts';
 import { readWorkflowActionStep, type WorkflowCheckReading } from '../presentation/workflowActionStepReading';
-import { describeExperimentReadingProblem } from '@/components/experiments/experimentCopy';
+import { describeExperimentReadingProblem } from '@/components/experiments/experimentReadingProblem';
 import { createExperimentNumberFormat } from '@/components/experiments/experimentUnits';
 import { WorkflowResultRows, WorkflowReviewValue } from './WorkflowReviewCard';
 import { useAnsweredByLabel } from './workflowAnsweredBy';
@@ -571,7 +571,8 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
             {showRecoveryCard || locatorRepair !== null || answerChangeRefusal !== null || props.progress?.reason?.message === undefined
                 || (props.cause != null && describeWorkflowStepEnding(props.progress) !== null)
                 || (props.lifecycle === 'completed' && props.progress.reason.code !== 'execution_run_interaction_unavailable') ? null : (
-                <Text style={styles.provenance}>{props.progress.reason.message}</Text>
+                // An attempt tried again keeps its failure without a card: its code has the words, the message only its producer's.
+                <Text style={styles.provenance}>{describeWorkflowStepStop(props.progress.reason, props.stepTitle ?? null)}</Text>
             )}
             {executionRunTarget === null || pendingRequests.length === 0 ? null : (
                 <ExecutionRunPromptSource key={executionRunTarget.executionRunId} runId={executionRunTarget.executionRunId}>

@@ -6,7 +6,7 @@ import { joinList } from '@/utils/text/joinList';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { readExperimentAim, readExperimentAimTimes, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
 import { hasUnkeptBetterVersion, isBeforeFirstVisitors, isExperimentBetterNotBest, listExperimentOpenTries, isExperimentGain, readExperimentBestValue, readExperimentTryBase, readExperimentNotHeld, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
-import type { ExperimentReadingProblem, ExperimentViewLabels } from './experimentViewFromRun';
+import type { ExperimentViewLabels } from './experimentViewFromRun';
 import type { ExperimentVisitorWords } from './experimentVisitorRun';
 
 type Kind = Pick<ExperimentView, 'compared' | 'chosen' | 'measure' | 'confirmed'>;
@@ -49,19 +49,6 @@ export function describeExperimentOutcome(item: ExperimentTry, view: Kind): stri
 export function describeExperimentUnmeasuredBefore(view: ExperimentView): string {
     if (isBeforeFirstVisitors(view) || view.visitors !== undefined && view.end === null && view.tries.length > 0) return t('experiments.noMeasurements');
     return t(view.before.problem !== undefined || view.end !== null ? 'experiments.outcomeUnmeasured' : 'experiments.beingMeasured');
-}
-
-/** Why there is no number, in the words of what the command did. */
-export function describeExperimentReadingProblem(problem: ExperimentReadingProblem): string {
-    if (problem.kind === 'other') return t('experiments.readingProblems.other', problem);
-    switch (problem.reason) {
-        case 'missing_report': return t('experiments.readingProblems.missing');
-        case 'malformed_report': return t('experiments.readingProblems.malformed', problem);
-        case 'truncated_report': return t('experiments.readingProblems.tooLong');
-        case 'command_failed': return t('experiments.readingProblems.failed', problem);
-        case 'revision_unavailable': return t('experiments.readingProblems.noVersion');
-        default: return t('experiments.readingProblems.unknown');
-    }
 }
 
 export const EXPERIMENT_VISITOR_WORDS: ExperimentVisitorWords = {

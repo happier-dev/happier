@@ -1630,19 +1630,21 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const selectedRecoveryLeads = selectedChoices?.awaitingChoices === true || selectedChoices?.choiceOffered === true;
     const failureRecovery = selectedRecoveryLeads ? recovery : failurePresentation?.recovery;
     const recoveryChoices = selectedRecoveryLeads ? selectedChoices : failureChoices;
-    const failureConversationChoices = props.run.state === 'interrupted' && !failureCardSaysRecovery && recoveryChoices?.awaitingChoices !== true && failureRecovery
-        ? [
-            failureRecovery.canRetrySameConversation ? t('workflows.recovery.resumeSameConversation') : null,
-            failureRecovery.canRetryFreshAgent ? t('workflows.recovery.startFresh') : null,
-        ].filter(choice => choice !== null).join(' · ')
-        : '';
+    // The step explains its choices and offers them, so the page leads to it; with that step open there is nothing to lead to.
+    const recoveryStepId = selectedRecoveryLeads ? selectedInvocation?.id : failurePresentation?.invocationId;
+    const conversationChoice = props.run.state === 'interrupted' && !failureCardSaysRecovery && recoveryChoices?.awaitingChoices !== true
+        && (failureRecovery?.canRetrySameConversation === true || failureRecovery?.canRetryFreshAgent === true);
     // A Wait has nothing to recover: it ends with an answer or at its date, whether its computer is there or not.
     const heldByWait = dateWait !== null
         || (props.run.state === 'waiting_for_review' && attentionRows.length > 0 && attentionRows.every(attentionWaitsForYou));
     // A sleeping computer comes back with Start, so nothing else says what the Run waits for.
     const failureRecoveryInstruction = (heldByWait || props.waitingMachine != null) && failureRecovery?.usageLimitWait == null ? null
         : (failureCardSaysRecovery ? null : failureRecovery?.usageLimitWait ?? recoveryChoices?.waitLine)
-        ?? (failureConversationChoices || (recoveryChoices?.noChoices === true && primaryAction === 'stop' ? t('workflows.recovery.nextStop') : null));
+        ?? (!conversationChoice && recoveryChoices?.noChoices === true && primaryAction === 'stop' ? t('workflows.recovery.nextStop') : null);
+    const recoveryStepToOpen = conversationChoice && failureRecoveryInstruction === null && !heldByWait && props.waitingMachine == null
+        && recoveryStepId !== undefined && recoveryStepId !== props.selectedInvocationId ? recoveryStepId : null;
+    // Going on comes before giving up: Stop steps back while the page leads to the step's choices.
+    const stopIsPrimary = primaryAction === 'stop' && recoveryStepToOpen === null;
     // That line already names the away Machine and when choices appear, so the page does not say contact was lost
     // a second time beside it (FIN-DESIGN-ACCEPT-4 G).
     const failureSaysReconnect = failureRecoveryInstruction != null && failureRecovery?.usageLimitWait == null
@@ -1863,9 +1865,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             busy={operationPending}
             onPress={props.onCancel}
             destructive
-            {...(primaryAction === 'stop' ? { tone: 'primary' as const } : {})}
+            {...(stopIsPrimary ? { tone: 'primary' as const } : {})}
             icon={<Icon name="stop" size={ICON_SIZE.sm}
-                color={primaryAction === 'stop' ? theme.colors.button.primary.tint : theme.colors.text.secondary} />}
+                color={stopIsPrimary ? theme.colors.button.primary.tint : theme.colors.text.secondary} />}
             label={stopLabel}
             size="md"
         />
@@ -2060,6 +2062,13 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {failureRecoveryInstruction ? <Text testID={`${testIDPrefix}-failure-next`} style={[styles.provenance, styles.outcomeDetail]}>
                     {failureRecoveryInstruction}
                 </Text> : null}
+                {recoveryStepToOpen === null ? null : (
+                    <View style={[styles.headerControls, styles.outcomeDetail]}>
+                        <ToolbarButton testID={`${testIDPrefix}-failure-choices`} tone="primary" size="md"
+                            label={t('workflows.recovery.seeHowToContinue')}
+                            onPress={(event) => selectInvocation(recoveryStepToOpen, event)} />
+                    </View>
+                )}
                 {props.failedStartComputer ? <View style={styles.outcomeStateLine}><SurfaceStateCard testID={`${testIDPrefix}-computer-left`} size="line" lineLayout="notice"
                     kind={props.failedStartComputer.action ? 'warning' : 'loading'} title={props.failedStartComputer.line}
                     {...(props.failedStartComputer.action ? { action: { testID: `${testIDPrefix}-computer-left-end`, ...props.failedStartComputer.action } } : {})} /></View> : null}

@@ -2,6 +2,7 @@ import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_TES
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { describe, expect, it } from 'vitest';
 import { WORKFLOW_STEP_STOPPED_BY_PERSON, WorkflowProgressEnvelopeV1Schema, WorkflowRunOriginV1Schema, WORKFLOW_CODE_TIMEOUT_PHASE_V1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowCopyV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectWorkflowInvocationStructure } from './workflowInvocationStructure';
@@ -264,6 +265,32 @@ describe('managed workflow Run presentation', () => {
         expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, headline: t('workflows.recovery.stoppedByPerson') });
         expect(describeWorkflowStepStop(progress.reason!, null)).toBe(t('workflows.recovery.stoppedByPerson'));
         expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(t('workflows.recovery.stoppedByPerson'));
+    });
+
+    it.each(['malformed_report', 'missing_report'])('says why a measuring step stopped with %s', (code) => {
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'measure', scope: [] }, reason: { code } });
+        const words = code === 'missing_report' ? t('experiments.readingProblems.missing') : t('experiments.readingProblems.malformed', { wrote: null });
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause).toMatchObject({ headline: words });
+        expect(describeWorkflowStepStop(progress.reason!, null)).toBe(words);
+        expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(words);
+    });
+
+    it.each([
+        [readWorkflowOperationProblemCopyV1('run_access_denied', { reason: 'credential_not_current' }).text, 'workflows.problem.credentialNotCurrent'],
+        ['Nora no longer shares this computer with you.', null],
+    ] as const)('says the recorded reason of a Run that could not go on: %s', (message, key) => {
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: 'run_access_denied' });
+        const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'needs_attention' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'step', attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'draft', scope: [] }, reason: { code: 'run_access_denied', message } });
+        const words = key === null ? message : t(key);
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause).toMatchObject({ headline: words });
+        expect(describeWorkflowStepStop(progress.reason!, null)).toBe(words);
     });
 
     it('explains the recorded step deadline without requiring an invented failure message', () => {

@@ -16,6 +16,7 @@ import { usePaneHeaderScrollSink } from '@/components/appShell/panes/paneHeaderS
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { namesReturnedFile, readReturnedLines } from '@/components/results/returnedLines';
+import { LabelledWords } from '@/components/ui/text/LabelledWords';
 import { ReturnedTextFiles } from '@/components/results/ReturnedTextFiles';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -48,6 +49,7 @@ import { useWorkflowCardModal } from './useWorkflowCardModal';
 import { WorkflowAnswerRounds, readWorkflowAnswerRounds } from './WorkflowRoundAnswers';
 import { readWorkflowReceivedInput } from '../presentation/workflowReceivedInput';
 import { formatWorkflowValueReference, type WorkflowValuePresentationContext } from '../presentation/workflowValuePresentation';
+import { isEmptyWorkflowSessionContext, readWorkflowSessionContext, type WorkflowSessionContextReading } from '../presentation/workflowSessionContextReading';
 import { readWorkflowResultRows, readWorkflowResultTechnicalLines, readWorkflowValueText, type WorkflowResultReadingRow } from '../presentation/workflowResultReading';
 import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { describeWorkflowInvocationLifecycle } from '../presentation/workflowLifecyclePresentation';
@@ -240,6 +242,15 @@ function WorkflowAuthoredInputReading({ authored, definition, testIDPrefix: pref
     </>;
 }
 
+/** The Session a step was told about: its goal, what was said as it reads in the conversation, then one quiet line. */
+function WorkflowSessionContextValue({ context: { goal, turns, note }, testIDPrefix: prefix }: Readonly<{ context: WorkflowSessionContextReading; testIDPrefix: string }>): React.ReactElement {
+    return <View testID={`${prefix}-session-context`}>
+        {goal === null ? null : <SectionContentRow showDivider={false}><LabelledWords label={t('session.workState.goal.title')} words={goal} /></SectionContentRow>}
+        {turns.map((turn, index) => <SectionContentRow key={index} showDivider={index < turns.length - 1}><MarkdownView markdown={turn} /></SectionContentRow>)}
+        {note === null ? null : <SectionContentRow showDivider={false}><Text style={styles.secondary}>{note}</Text></SectionContentRow>}
+    </View>;
+}
+
 /**
  * Both the bounded reading and full inspection render the same exact value with the established viewers;
  * a settled or stopped attempt's detail reads its answer through the same rows (DESIGN-16 D5).
@@ -279,6 +290,7 @@ export function WorkflowReviewValue({ value, contract, blockKind, definition, te
         () => (contract === undefined && !authored?.success ? readWorkflowAnswerRounds(value) : null),
         [authored, contract, value],
     );
+    const sessionContext = React.useMemo(() => (contract === undefined ? readWorkflowSessionContext(value) : null), [contract, value]);
     const isPlainMarkdown = !authored?.success && !plan && typeof value === 'string' && (contract === undefined || contract.kind === 'text');
     const titles = React.useMemo(
         () => (contract?.kind === 'json'
@@ -310,6 +322,9 @@ export function WorkflowReviewValue({ value, contract, blockKind, definition, te
         ? <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" {...scrollProps}>{content}</ScrollView> : content;
     if (authored?.success) {
         return reading(<WorkflowAuthoredInputReading authored={authored.data} definition={definition} testIDPrefix={prefix} />);
+    }
+    if (sessionContext !== null && !isEmptyWorkflowSessionContext(sessionContext)) {
+        return reading(<WorkflowSessionContextValue context={sessionContext} testIDPrefix={prefix} />);
     }
     if (plan) return reading(<SectionContentRow><MarkdownView testID={`${prefix}-plan-document`} markdown={plan.document} /></SectionContentRow>);
     if (answerRounds) return reading(<WorkflowAnswerRounds rounds={answerRounds} testIDPrefix={prefix} />);

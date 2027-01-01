@@ -14,7 +14,8 @@ import { workflowProducerReferenceLabel } from '@/sync/domains/workflows/workflo
 import { selectWorkflowInvocationCurrentOpened, selectWorkflowRunWindowInvocations, workflowRunStoreKey, type WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
 
-import { EXPERIMENT_VISITOR_WORDS, describeExperimentMeasurementChanged, describeExperimentReadingProblem } from './experimentCopy';
+import { EXPERIMENT_VISITOR_WORDS, describeExperimentMeasurementChanged } from './experimentCopy';
+import { describeExperimentReadingProblem } from './experimentReadingProblem';
 import type { ExperimentView } from './experimentView';
 import { readExperimentView } from './experimentViewFromRun';
 import { readExperimentVisitorView } from './experimentVisitorRun';
