@@ -1,4 +1,6 @@
 import { OFFICE_EDITOR_HOLDER_UNREACHABLE } from '@happier-dev/plugins-office-editor';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 
 /** What the connected editor's page is showing now; the hook's state is mapped onto it by the page that mounts it. */
 export type ConnectedEditorLaunch = Readonly<{
@@ -12,7 +14,9 @@ export type ConnectedEditorIdentity = Readonly<{ title: string; destination: str
 /** Why the document never opened there. The file is unchanged in each. */
 export type ConnectedEditorNotOpened = 'unreachable' | 'cannotLoad' | 'format' | 'macro' | 'connection' | 'https'
     /** The server doesn't sign its requests · doesn't answer · has no connection here, or two · isn't an editor · names another address. */
-    | 'noKey' | 'noAnswer' | 'signedOut' | 'twice' | 'notEditor' | 'otherAddress';
+    | 'noKey' | 'noAnswer' | 'signedOut' | 'twice' | 'notEditor' | 'otherAddress'
+    /** Somebody else's computer, and its owner hasn't allowed this there. */
+    | 'needsManage';
 
 /** While one of these holds, the editor stands in the file's place. */
 export type ConnectedEditorStage =
@@ -26,7 +30,8 @@ export type ConnectedEditorChoiceFailure = 'copyNotWritten' | 'choiceIncomplete'
 export type ConnectedEditorNews =
     | Readonly<{ kind: 'elsewhere' }>
     | Readonly<{ kind: 'saved' }>
-    | Readonly<{ kind: 'notOpened'; why: ConnectedEditorNotOpened }>
+    /** refusal: the Home's or the computer's own typed answer, for the words it already has. */
+    | Readonly<{ kind: 'notOpened'; why: ConnectedEditorNotOpened; refusal?: Readonly<{ code: string; cause: ActionFailureCauseV1 }> }>
     | Readonly<{ kind: 'notSaved' }>
     | Readonly<{ kind: 'choiceFailed'; reason: ConnectedEditorChoiceFailure }>
     /** The editor was open and its result never arrived: the last changes may be saved or not. */
@@ -48,8 +53,9 @@ export type ConnectedEditorState =
     | Readonly<{ kind: 'unreachable'; wasOpen?: true }>
     | Readonly<{ kind: 'open'; launch: ConnectedEditorLaunch }>
     | Readonly<{ kind: 'openElsewhere' | 'closing'; review: ConnectedEditorIdentity }>
-    /** neverOpened: the request to open was itself refused, so there is nothing that could have been saved. */
-    | Readonly<{ kind: 'ended'; review: ConnectedEditorIdentity; neverOpened?: true; outcome:
+    /** neverOpened: the request to open was itself refused, so there is nothing that could have been saved.
+     *  cause: what the refusal itself named beneath its code. */
+    | Readonly<{ kind: 'ended'; review: ConnectedEditorIdentity; neverOpened?: true; cause?: ActionFailureCauseV1; outcome:
         | Readonly<{ kind: 'saved' | 'unchanged'; edition: Edition }>
         | Readonly<{ kind: 'refused'; code: string; edition?: Edition; recovery?: Recovery }>
         | Readonly<{ kind: 'stopped'; edition: Edition; lastSave: 'none' | 'saved' | 'refused'; recovery?: Recovery }> }>;
@@ -79,6 +85,7 @@ const NOT_OPENED_CODES: Readonly<Record<string, ConnectedEditorNotOpened>> = {
     office_editor_load_failed: 'cannotLoad',
     [OFFICE_EDITOR_HOLDER_UNREACHABLE]: 'unreachable',
     office_editor_document_route_unavailable: 'unreachable',
+    [MACHINE_MANAGE_REQUIRED]: 'needsManage',
 };
 
 /** The guarded writer's words for: the file is no longer the one that was opened. */
@@ -107,6 +114,8 @@ export function resolveConnectedEditorView(state: ConnectedEditorState): Connect
     if (outcome.recovery) return { kind: 'twoVersions', recovery: outcome.recovery,
         changed: outcome.kind === 'refused' && SAVED_FIRST_CODES.includes(outcome.code), stopped: outcome.kind === 'stopped' };
     if (outcome.kind === 'stopped') return viewer({ kind: 'stopped', lastSave: outcome.lastSave });
-    const why = NOT_OPENED_CODES[outcome.code] ?? (state.neverOpened && 'cannotLoad');
-    return viewer(why ? { kind: 'notOpened', why } : { kind: 'notSaved' });
+    const { cause } = state;
+    const why = NOT_OPENED_CODES[outcome.code] ?? NOT_OPENED_CODES[cause?.errorCode ?? ''];
+    if (why) return viewer({ kind: 'notOpened', why });
+    return viewer(state.neverOpened ? { kind: 'notOpened', why: 'cannotLoad', ...(cause && { refusal: { code: outcome.code, cause } }) } : { kind: 'notSaved' });
 }

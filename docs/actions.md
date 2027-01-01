@@ -3362,8 +3362,17 @@ the shared access level, and its worktree resolver only the requester's own
 Worktree. Analytics View Read declares Use,
 so a person who can use the Machine can read a View shared with them; the View
 owner and the database owner's P3 admission still decide that requester's
-read, and View writes keep Manage. Actions without a signed
-role declaration use the wrapper's Manage policy. A plugin page in the App reads
+read, and View writes keep Manage. Connected Office Open, Read Refused Draft,
+and Discard Refused Draft declare Use. They act on the requester's reviewed
+Workspace file, and recovery requires continued access to that file and a draft
+held for that requester. For an encrypted Account, the App can carry the one
+Workspace reference named by the Action in the existing signed projection. This
+requires a matching App sender and daemon reader. When Home marks a signed
+request by a guest as Restricted, the computer refuses all three with
+`access_denied` and reason `restricted_machine` before opening requester custody
+or an editor. The owner of a Restricted computer uses the ordinary Office
+path. Actions without a signed role declaration use
+the wrapper's Manage policy. A plugin page in the App reads
 the same declaration, so it doesn't refuse a call that Home admits, and sends
 the call through Home's signed admission when the person can't manage the
 Machine. Work in the person's own Account doesn't need a role on that Machine:

@@ -7785,6 +7785,7 @@ const filesPaneTranslations = { ca: {
             connectedEditorNotEditorFix: "Revisa el seu servidor o l’adreça a la configuració.",
             connectedEditorOtherAddress: "El teu editor de documents dona una altra adreça.",
             connectedEditorOtherAddressFix: "El seu servidor ha de fer servir l’adreça que has connectat.",
+            connectedEditorNeedsManageFix: "Demana al propietari que te’l doni i torna-ho a provar.",
             connectedEditorMacro: "Aquest fitxer té macros i el teu editor de documents no el pot obrir.",
             connectedEditorAway: "El que has escrit des de l’últim desament només és al teu editor. Deixa aquesta pàgina oberta o copia-ho d’allà.",
             connectedEditorAwayDownload: "El que has escrit des de l’últim desament només és al teu editor. Deixa aquesta pàgina oberta o baixa-ho des d’allà.",

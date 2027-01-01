@@ -1,6 +1,11 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
+import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
 import { createDeferred } from '@/testkit/async/deferred';
 import { startCollaboraHolder } from '../../../../../../../packages/plugins/office-editor/src/collaboraHolder';
 import { createLocalServicePublicPreviewServerRoutes } from './routes';
@@ -11,9 +16,10 @@ const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(
 
 describe('Office holder over the daemon-owned connector', () => {
     it.each([
-        { requesterAccountId: 'owner', revokeBeforeLastSave: false, lastSave: 'saved' },
-        { requesterAccountId: 'guest', revokeBeforeLastSave: true, lastSave: 'refused' },
-    ])('reports $lastSave to the $requesterAccountId when the connector exits', async ({ requesterAccountId, revokeBeforeLastSave, lastSave }) => {
+        { requesterAccountId: 'owner', change: 'none', lastSave: 'saved' },
+        { requesterAccountId: 'guest', change: 'access withdrawal', lastSave: 'refused' },
+        { requesterAccountId: 'guest', change: 'an outside symlink replacement', lastSave: 'refused' },
+    ])('reports $lastSave to the $requesterAccountId after $change and connector exit', async ({ requesterAccountId, change, lastSave }) => {
         const operation = new AbortController();
         const daemon = new AbortController();
         const { promise: settled, resolve: loseConnector } = createDeferred<{ reason: 'connector_exited' }>();
@@ -37,8 +43,18 @@ describe('Office holder over the daemon-owned connector', () => {
             },
         });
         const original = digits('opened from the admitted file');
-        let stored = original;
-        let head = { revision: 'original', sha256: digest(stored) };
+        const root = await mkdtemp(join(tmpdir(), 'office-holder-checkout-'));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const workspace = join(root, 'workspace');
+        const relative = 'Private.docx';
+        const destination = join(workspace, relative);
+        const outside = join(root, 'outside.docx');
+        await mkdir(workspace);
+        await writeFile(destination, original);
+        await writeFile(outside, 'outside edition');
+        const checkout = await openLocalWorktreeCheckout({ rootPath: workspace, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+        if (!checkout) throw new Error('The fixture checkout could not open');
+        let head = { revision: 'original', sha256: digest(original) };
         let current = true;
         const vendor = 'https://editor.fixture.test';
         const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -59,8 +75,11 @@ describe('Office holder over the daemon-owned connector', () => {
                 isRequesterCurrent: () => current,
                 async write(bytes, expected) {
                     expect(expected).toEqual(head);
-                    stored = bytes;
-                    head = { revision: 'saved', sha256: digest(bytes) };
+                    const result = await checkout.replaceFile({
+                        path: relative, bytes, expectedHash: expected.sha256, finishOnCancel: true,
+                    });
+                    if (!result.success) return { ok: false, reason: result.errorCode };
+                    head = { revision: 'saved', sha256: result.hash };
                     return { ok: true, head };
                 },
                 async publish(port) {
@@ -106,13 +125,20 @@ describe('Office holder over the daemon-owned connector', () => {
             expect((await request('', { method: 'LOCK' })).status).toBe(200);
             const saved = await request('/contents', { method: 'PUT', body: 'last saved', timestamp: metadata.LastModifiedTime });
             expect(saved.status).toBe(200);
-            if (revokeBeforeLastSave) {
-                current = false;
+            expect(await readFile(destination, 'utf8')).toBe('last saved');
+            if (change !== 'none') {
+                if (change === 'access withdrawal') {
+                    current = false;
+                } else {
+                    await unlink(destination);
+                    await symlink(outside, destination, 'file');
+                }
                 const { LastModifiedTime } = await saved.json();
                 const refused = await request('/contents', { method: 'PUT', body: 'refused', timestamp: LastModifiedTime });
-                expect(refused.status).toBe(403);
+                expect(refused.status).toBe(change === 'access withdrawal' ? 403 : 503);
+                expect(await readFile(destination, 'utf8')).toBe(change === 'access withdrawal' ? 'last saved' : 'outside edition');
             }
-            expect(read(stored)).toBe('last saved');
+            expect(await readFile(outside, 'utf8')).toBe('outside edition');
 
             const holderEnded = createDeferred<void>();
             signal!.addEventListener('abort', () => holderEnded.resolve(), { once: true });
@@ -124,7 +150,6 @@ describe('Office holder over the daemon-owned connector', () => {
             expect(JSON.stringify(outcome)).not.toContain(routeUrl);
             await holder.close();
             await expect(request('/contents')).rejects.toThrow();
-            expect(read(stored)).toBe('last saved');
             expect(noHome).not.toHaveBeenCalled();
         } finally {
             await holder?.close();

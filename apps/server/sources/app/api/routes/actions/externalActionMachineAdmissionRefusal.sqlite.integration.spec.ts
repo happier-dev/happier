@@ -380,6 +380,46 @@ describe('Home relay Machine admission refusal cause', () => {
     });
   });
 
+  it('mints Office Open and recovery for a Full Use guest and conceals the Machine from a third person', async () => {
+    const { custodian, requester, machine, token } = await fixture();
+    const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const outsiderToken = await auth.createToken(outsider.id, undefined, {
+      signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+    });
+    const grant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+      actorAccountId: custodian.id, machineId: machine.id,
+      principal: { kind: 'account', accountId: requester.id }, level: 'view', accessClass: 'full',
+    }));
+    expect(grant.kind).toBe('saved');
+
+    await withApp(async app => {
+      const requestId = crypto.randomUUID();
+      const authorize = (bearer: string, localId: string, machineId = machine.id) => app.inject({
+        method: 'POST',
+        url: bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
+        headers: { authorization: `Bearer ${bearer}` },
+        payload: { v: 1, machineId, envelope: {
+          v: 1, requestId, target: { kind: 'machine', machineId },
+          input: { action: { pluginId: 'happier.office-editor', localId }, input: {} },
+        } },
+      });
+      for (const localId of ['open', 'recovery-read', 'recovery-discard']) {
+        const admitted = await authorize(token, localId);
+        expect(admitted.statusCode, admitted.body).toBe(200);
+        expect(ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json()).binding).toMatchObject({
+          contributedActionId: `happier.office-editor/actions/${localId}`,
+          accountId: requester.id, custodianAccountId: custodian.id, admittedMachineRole: 'use',
+        });
+        expect(admitted.json().binding).not.toHaveProperty('restrictedTarget');
+        const refused = await authorize(outsiderToken, localId);
+        const missing = await authorize(outsiderToken, localId, crypto.randomUUID());
+        expect(refused.statusCode).toBe(409);
+        expect(refused.json()).toMatchObject({ code: 'target_unavailable' });
+        expect(refused.json()).toEqual(missing.json());
+      }
+    });
+  });
+
   // SECURITY-1202-B31: a control drawn inside another plugin's mount sends only the
   // contributor's qualified Action and its Machine. Home admits the requester's own
   // Machine access and signs the contributor; no mount, enclosing plugin or custodian

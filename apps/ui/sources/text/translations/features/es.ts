@@ -7680,6 +7680,7 @@ const filesPaneTranslations = { es: {
             connectedEditorNotEditorFix: "Revisa su servidor o la dirección en Ajustes.",
             connectedEditorOtherAddress: "Tu editor de documentos da otra dirección.",
             connectedEditorOtherAddressFix: "Su servidor tiene que usar la dirección que conectaste.",
+            connectedEditorNeedsManageFix: "Pide a su propietario que te lo dé y vuelve a intentarlo.",
             connectedEditorMacro: "Este archivo tiene macros, así que tu editor de documentos no puede abrirlo.",
             connectedEditorAway: "Lo que escribiste desde el último guardado solo está en tu editor. Deja esta página abierta o cópialo de allí.",
             connectedEditorAwayDownload: "Lo que escribiste desde el último guardado solo está en tu editor. Deja esta página abierta o descárgalo allí.",

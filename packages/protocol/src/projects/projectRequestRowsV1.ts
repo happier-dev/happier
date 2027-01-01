@@ -7,6 +7,7 @@ import { isMachineTerminalOpenOrRestartActionIdV1 } from '../actions/specs/machi
 import { isProjectCheckoutRemovalActionIdV1, isProjectFiniteActionIdV1, isProjectWorkspaceSyncOpenActionV1, PROJECT_PREPARE_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
 import { PROJECT_DEFINITION_ACTION_IDS } from '../actions/projectDefinitionActionIdsV1.js';
 import type { ActionExecuteResult } from '../actions/executor/types.js';
+import { readOfficeEditorActionMachineAdmissionV1 } from '../actions/officeEditorActionMetadata.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DESIGN_BUILD_SAVE_ACTION_REF_V1, DESIGN_REPO_LIST_LOCAL_IDS_V1 } from '../artifacts/artifactDesignBuildActionIdsV1.js';
 import { CanvasDesignIdV1Schema } from '../artifacts/artifactCollaborationV1.js';
@@ -27,6 +28,7 @@ import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, readAcceptedProjectSetupV1, type P
 
 type ProjectRequestRowsScopeV1 = Readonly<{ kind: 'projects' } | { kind: 'checkouts'; workspaceIds: readonly string[] }>;
 
+const officeCheckout = z.object({ kind: z.literal('workspaceFile'), machineId: z.string().check(z.minLength(1)), workspaceId: z.string().check(z.minLength(1)) });
 const designCheckout = z.object({ machineId: CanvasDesignIdV1Schema, workspaceId: CanvasDesignIdV1Schema });
 
 /** The initiating device sends only the Project data the Action uses, inside the request for the admitted computer. */
@@ -36,6 +38,11 @@ export function readProjectRequestRowsScopeV1(actionId: string, input: unknown, 
     if (!invoked.success) return undefined;
     const { action, input: operands } = invoked.data;
     if (readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(action)) === 'use') return { kind: 'projects' };
+    if (readOfficeEditorActionMachineAdmissionV1(action) === 'use') {
+      const checkout = officeCheckout.safeParse(readRecord(operands).source);
+      return checkout.success && checkout.data.machineId === machineId
+        ? { kind: 'checkouts', workspaceIds: [checkout.data.workspaceId] } : undefined;
+    }
     if (action.pluginId !== DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId) return undefined;
     const args = readRecord(operands);
     // A transfer already has an admitted checkout. Its chunk and close requests need no rows.

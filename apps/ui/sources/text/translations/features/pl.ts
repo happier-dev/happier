@@ -7809,6 +7809,7 @@ const filesPaneTranslations = { pl: {
             connectedEditorNotEditorFix: "Sprawdź jego serwer albo adres w ustawieniach.",
             connectedEditorOtherAddress: "Twój edytor dokumentów podaje inny adres.",
             connectedEditorOtherAddressFix: "Jego serwer musi używać adresu, który masz połączony.",
+            connectedEditorNeedsManageFix: "Poproś właściciela o jego nadanie, a potem spróbuj ponownie.",
             connectedEditorMacro: "Ten plik zawiera makra, więc Twój edytor dokumentów nie może go otworzyć.",
             connectedEditorAway: "To, co zostało wpisane od ostatniego zapisu, jest tylko w Twoim edytorze. Zostaw tę stronę otwartą albo skopiuj to stamtąd.",
             connectedEditorAwayDownload: "To, co zostało wpisane od ostatniego zapisu, jest tylko w Twoim edytorze. Zostaw tę stronę otwartą albo pobierz plik stamtąd.",

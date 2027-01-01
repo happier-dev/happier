@@ -58,6 +58,7 @@ const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   ACCOUNT_MODE_DOWNGRADE_UNVERIFIED,
   'action_forbidden',
   'credential_scope_denied',
+  'access_denied',
   'source_access_denied',
   'source_changed',
   'deployment_content_unavailable',
@@ -243,7 +244,7 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
             : nativeErrorReason === TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON ? TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE
               : PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
         ...(code === 'requester_account_material_unavailable' || code === 'computer_owner_encryption_disabled' || code === 'workflow_requester_confirmation_required'
-            || code === 'provider_authorization_changed'
+            || code === 'access_denied' || code === 'provider_authorization_changed'
             || code === 'approval_stale' || code === PQ_ACCOUNT_FOREIGN_MACHINE || code === MACHINE_SHARE_SYNC_PENDING
             || code === MACHINE_OWNER_SHARE_REQUIRED || code === MACHINE_MANAGE_REQUIRED
             || code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED || isExternalActionMachineKeyRefusalCode(code)
@@ -322,7 +323,7 @@ function isExternalActionHttpAuthenticationErrorCode(
 
 /** Maps a protocol transport failure to its complete HTTP representation. */
 function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 | 401 | 403 | 409 | 413 | 500 | 503 {
-  if (code === 'action_forbidden' || code === 'credential_scope_denied' || code === 'source_access_denied' || code === 'present_user_required'
+  if (code === 'action_forbidden' || code === 'credential_scope_denied' || code === 'access_denied' || code === 'source_access_denied' || code === 'present_user_required'
     || code === MACHINE_OWNER_SHARE_REQUIRED || code === MACHINE_MANAGE_REQUIRED) return 403;
   if (code === 'invalid_token') return 401;
   if (code === MACHINE_SHARE_SYNC_PENDING || code === 'auth_unavailable' || code === 'server_unavailable'

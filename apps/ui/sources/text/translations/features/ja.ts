@@ -7742,6 +7742,7 @@ const filesPaneTranslations = { ja: {
             connectedEditorNotEditorFix: "サーバーか、設定のアドレスを確認してください。",
             connectedEditorOtherAddress: "文書エディターが別のアドレスを返しています。",
             connectedEditorOtherAddressFix: "サーバーは、接続したアドレスを使う必要があります。",
+            connectedEditorNeedsManageFix: "所有者に管理権限を依頼してから、もう一度試してください。",
             connectedEditorMacro: "このファイルにはマクロが含まれているため、文書エディターでは開けません。",
             connectedEditorAway: "前回の保存より後の入力は、エディターにしかありません。このページを開いたままにするか、エディターからコピーしてください。",
             connectedEditorAwayDownload: "前回の保存より後の入力は、エディターにしかありません。このページを開いたままにするか、エディターでダウンロードしてください。",

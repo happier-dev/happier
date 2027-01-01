@@ -7703,6 +7703,7 @@ const filesPaneTranslations = { 'zh-Hant': {
             connectedEditorNotEditorFix: "請檢查它的伺服器，或設定中的位址。",
             connectedEditorOtherAddress: "你的文件編輯器提供了另一個位址。",
             connectedEditorOtherAddressFix: "它的伺服器必須使用你連線的位址。",
+            connectedEditorNeedsManageFix: "請讓其擁有者授予該權限，然後重試。",
             connectedEditorMacro: "此檔案包含巨集，因此你的文件編輯器無法開啟它。",
             connectedEditorAway: "上次儲存之後輸入的內容只在你的編輯器中。請不要關閉此頁面，或從編輯器中複製出來。",
             connectedEditorAwayDownload: "上次儲存之後輸入的內容只在你的編輯器中。請不要關閉此頁面，或在編輯器中下載檔案。",

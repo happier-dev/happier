@@ -209,6 +209,7 @@ export type FilesPaneTranslations = Readonly<{
         connectedEditorNotEditorFix: string;
         connectedEditorOtherAddress: string;
         connectedEditorOtherAddressFix: string;
+        connectedEditorNeedsManageFix: string;
         connectedEditorMacro: string;
         connectedEditorAway: string;
         connectedEditorAwayDownload: string;
@@ -515,6 +516,7 @@ export const filesPaneTranslationsEnglish = { en: {
             connectedEditorNotEditorFix: "Check its server, or the address in Settings.",
             connectedEditorOtherAddress: "Your document editor gives out a different address.",
             connectedEditorOtherAddressFix: "Its server has to use the address you connected.",
+            connectedEditorNeedsManageFix: "Ask its owner to give you Manage access, then try again.",
             connectedEditorMacro: "This file has macros, so your document editor can’t open it.",
             connectedEditorAway: "What you typed since the last save is only in your editor. Keep this page open, or copy it from there.",
             connectedEditorAwayDownload: "What you typed since the last save is only in your editor. Keep this page open, or download it there.",

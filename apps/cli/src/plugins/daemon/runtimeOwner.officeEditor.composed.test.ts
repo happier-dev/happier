@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { OFFICE_EDITOR_OPEN, OFFICE_EDITOR_RECOVERY_ACTIONS } from '@happier-dev/plugins-office-editor';
+import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { GITHUB_STAR_PLUGIN_ID_V1 } from '@happier-dev/protocol/plans/githubStarV1';
 import { expect, it } from 'vitest';
 
@@ -47,4 +48,12 @@ it('admits the bundled Office Actions and establishes their Connected Account on
         await controller.shutdown();
         await rm(happyHomeDir, { recursive: true, force: true });
     }
+});
+
+it('declares Machine Use for exactly the Office editor Actions exposed by the plugin', () => {
+    const actions = [OFFICE_EDITOR_OPEN, ...Object.values(OFFICE_EDITOR_RECOVERY_ACTIONS)];
+    for (const action of actions) {
+        expect(readContributedActionMachineAdmissionV1(action)).toBe('use');
+    }
+    expect(readContributedActionMachineAdmissionV1({ ...OFFICE_EDITOR_OPEN, localId: 'other' })).toBeUndefined();
 });

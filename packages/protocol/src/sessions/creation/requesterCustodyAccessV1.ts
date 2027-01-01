@@ -7,6 +7,13 @@ import { createAccountUpgradeRequiredFailure, createPqAccountForeignMachineFailu
 export const RESTRICTED_MACHINE_REASON = 'restricted_machine';
 export const RESTRICTED_MACHINE_MESSAGE = "Not available on this Machine. It's Restricted.";
 
+export function createRestrictedMachineRpcErrorV1() {
+  return Object.assign(new RpcError(RESTRICTED_MACHINE_MESSAGE, 'access_denied', {
+    phase: 'execution_authorization', errorClass: 'RpcError', errorCode: 'access_denied',
+    nativeErrorReason: RESTRICTED_MACHINE_REASON, httpStatus: null,
+  }), { code: 'access_denied' as const });
+}
+
 /** Decide before preparing or sealing Account sign-in material for a Machine.
  * Only explicitly Full persistent targets may hold requester custody, including
  * the requester's own Machine. Runners receive scoped Session material instead.
@@ -33,9 +40,8 @@ export async function requireMachineRequesterCustodyAccessV1(input: Readonly<{
     && input.machine.access?.sessionStart === 'scoped') return 'deliver';
   if (input.machine.kind === 'ephemeral_session_runner' || input.machine.accessClass !== 'full') {
     const restricted = input.machine.kind !== 'ephemeral_session_runner' && input.machine.accessClass === 'restricted';
-    throw Object.assign(restricted ? new RpcError(RESTRICTED_MACHINE_MESSAGE, 'access_denied', { phase: 'execution_authorization',
-      errorClass: 'RpcError', errorCode: 'access_denied', nativeErrorReason: RESTRICTED_MACHINE_REASON, httpStatus: null })
-      : new RpcError('access_denied', 'access_denied'), { code: 'access_denied' as const });
+    if (restricted) throw createRestrictedMachineRpcErrorV1();
+    throw Object.assign(new RpcError('access_denied', 'access_denied'), { code: 'access_denied' as const });
   }
   if (input.machine.access?.custodian.accountId === input.requesterAccountId) return 'local';
   const mode = typeof input.accountEncryptionMode === 'function'

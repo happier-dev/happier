@@ -7682,6 +7682,7 @@ const filesPaneTranslations = { 'zh-Hans': {
             connectedEditorNotEditorFix: "请检查它的服务器，或设置中的地址。",
             connectedEditorOtherAddress: "你的文档编辑器给出了另一个地址。",
             connectedEditorOtherAddressFix: "它的服务器必须使用你连接的地址。",
+            connectedEditorNeedsManageFix: "请让其所有者授予该权限，然后重试。",
             connectedEditorMacro: "此文件包含宏，因此你的文档编辑器无法打开它。",
             connectedEditorAway: "上次保存之后输入的内容只在你的编辑器中。请不要关闭此页面，或从编辑器中复制出来。",
             connectedEditorAwayDownload: "上次保存之后输入的内容只在你的编辑器中。请不要关闭此页面，或在编辑器中下载文件。",

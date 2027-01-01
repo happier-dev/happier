@@ -56,7 +56,9 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { projectExternalActionRunNowIdempotencyKeyV1, projectExternalActionApprovalDecisionAdmissionV1,
   projectRegistryAppUpdateAdmissionV1, projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1,
   projectExternalActionContributedActionV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readOfficeEditorActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/officeEditorActionMetadata';
+import { createRestrictedMachineRpcErrorV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { projectDeploymentReadAdmissionV1, projectExternalActionDeploymentLinkEnvironmentIdV1,
   projectExternalActionDeploymentMetadataEnvironmentIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectPrivateMountedDatabaseReadInputV1, readDeploymentReadAdmissionHomeIdV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -474,6 +476,17 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
   let rootAdmittedTarget: ExternalActionTargetV1 | undefined;
   const rootBinding = executionAuthorization?.success ? executionAuthorization.data.binding : undefined;
+  if (rootBinding?.restrictedTarget && rootBinding.accountId !== rootBinding.custodianAccountId
+    && actionId.data === ACTION_INVOKE_ACTION_ID_V1) {
+    const contributedAction = parseQualifiedPluginActionId(rootBinding.contributedActionId);
+    if (contributedAction && readOfficeEditorActionMachineAdmissionV1(contributedAction) === 'use') {
+      // Only a refusal is possible here. A request that can proceed still goes
+      // through normal signed-root verification before it can have effects.
+      if (input.signal?.aborted) return cancelledBeforeOpen();
+      const refusal = createRestrictedMachineRpcErrorV1();
+      return { kind: 'invalid_request', errorCode: refusal.code, failureCause: refusal.failureCause, requestId: rootBinding.requestId };
+    }
+  }
   const externalSessionCloud = readExternalSessionCloudActionScopeV1(actionId.data, envelope.data) === true;
   const retainedTranscript = rootBinding && !externalSessionCloud && accountPrincipal?.authority === 'present_user'
     ? readForeignRetainedSessionTranscriptTargetV1(rootBinding) : undefined;

@@ -6,6 +6,7 @@ import {
     createActionExecuteFailureError,
     isActionOutcomeUnknownErrorCodeV1,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import {
     readActionOperationTerminalResultV1,
     type ActionOperationSnapshotV1,
@@ -53,7 +54,7 @@ export type ConnectedOfficeEditorState =
     | Readonly<{ kind: 'unreachable'; wasOpen?: true }>
     | Readonly<{ kind: 'open'; launch: OfficeEditorLaunch }>
     | Readonly<{ kind: 'openElsewhere' | 'closing'; review: Review }>
-    | Readonly<{ kind: 'ended'; review: Review; neverOpened?: true; outcome: Outcome }>;
+    | Readonly<{ kind: 'ended'; review: Review; neverOpened?: true; cause?: ActionFailureCauseV1; outcome: Outcome }>;
 
 type Mount = Readonly<{ key: string; lifetime: ServerAccountScopeLifetime }>;
 
@@ -177,9 +178,9 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
         const signal = current.controller.signal;
         // Only an admitted opening is observed; every refusal before that is a document that never opened.
         let observed = false;
-        const conclude = (outcome: Outcome) => publish(current, { kind: 'ended', review: current.review,
-            ...(!observed && outcome.kind === 'refused' && { neverOpened: true as const }), outcome });
-        const refuse = (code: string) => conclude({ kind: 'refused', code, edition });
+        const conclude = (outcome: Outcome, cause?: ActionFailureCauseV1) => publish(current, { kind: 'ended', review: current.review,
+            ...(!observed && outcome.kind === 'refused' && { neverOpened: true as const }), ...(cause && { cause }), outcome });
+        const refuse = (code: string, cause?: ActionFailureCauseV1) => conclude({ kind: 'refused', code, edition }, cause);
         const finishWithoutSave = (opened: OfficeEditorOpenInput['edition']) => {
             if (current.stopReason === 'close') {
                 conclude({ kind: 'unchanged', edition: opened });
@@ -269,7 +270,7 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
                 else publish(current, { kind: 'unreachable' });
             } else {
                 if (current.stopReason && result.errorCode === 'cancelled') finishWithoutSave(edition);
-                else refuse(result.errorCode);
+                else refuse(result.errorCode, result.failureCause);
                 current.controller.abort();
             }
             return;

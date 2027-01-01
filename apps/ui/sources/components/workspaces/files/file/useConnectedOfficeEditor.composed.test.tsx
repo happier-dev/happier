@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACTION_OPERATION_RPC_METHODS_V1, ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { OFFICE_EDITOR_AWAITING_READ_PHASE, OFFICE_EDITOR_HOLDER_READ_PHASE, OFFICE_EDITOR_OPEN } from '@happier-dev/plugins-office-editor';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
@@ -68,6 +69,7 @@ type GuestOperation = {
     terminal: Promise<ActionOperationSnapshotV1 | null>;
     unavailable?: true;
     refusedRead?: string;
+    accessClass?: 'restricted';
 };
 
 function operationSnapshot(
@@ -103,7 +105,7 @@ async function arrange(value: unknown, guest?: GuestOperation) {
     const admitted = createDeferred<string>();
     const joining = createDeferred<void>();
     const custodian = guest ? { accountId: 'computer-owner', displayName: 'Computer owner' } : undefined;
-    const access = custodian ? { custodian, accessClass: 'full' as const } : {};
+    const access = custodian ? { custodian, accessClass: guest?.accessClass ?? 'full' as const } : {};
     const requests: unknown[] = [];
     let launched: ActionOperationSnapshotV1 | null = null;
     await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.invoke', tokenEpoch: 0, machineId, ...access,
@@ -144,7 +146,7 @@ async function arrange(value: unknown, guest?: GuestOperation) {
     await publishMachineInventoryForTest({ serverId, accountId }, [
         createHydratedPlainMachineFixture({ id: machineId, accountId, machine: {
             active: true, activeAt: Date.now(),
-            ...(custodian ? { accessClass: 'full', access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } : {}),
+            ...(custodian ? { accessClass: guest?.accessClass ?? 'full', access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } : {}),
         } }),
     ]);
     // The test Home supplies HTTP answers; publish the applied App runtime the opening view belongs to.
@@ -224,7 +226,32 @@ it.each([
     const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
     try {
         await act(async () => { await hook.getCurrent().open(connection); });
-        expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual({ kind: 'viewer', news: { kind: 'notOpened', why } });
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toMatchObject({ kind: 'viewer', news: { kind: 'notOpened', why } });
+    } finally { fixture.withdraw(); }
+});
+
+it("names the computer owner's permission when the Home refuses a guest before the computer is asked", async () => {
+    const fixture = await arrange(launch, { snapshot: null, terminal: Promise.resolve(null) });
+    homes.answer(fixture.input.serverId, `POST ${bindExternalActionExecutionAuthorizationHttpPathV1('action.invoke')}`, { status: 403, body: {
+        error: 'credential_scope_denied',
+        failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: null },
+    } });
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    try {
+        await act(async () => { await hook.getCurrent().open(connection); });
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual({ kind: 'viewer', news: { kind: 'notOpened', why: 'needsManage' } });
+        expect(fixture.requests).toEqual([]);
+    } finally { fixture.withdraw(); }
+});
+
+it('keeps the typed reason why a guest with Restricted access sends nothing to the computer', async () => {
+    const fixture = await arrange(launch, { snapshot: null, terminal: Promise.resolve(null), accessClass: 'restricted' });
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    try {
+        await act(async () => { await hook.getCurrent().open(connection); });
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toMatchObject({ kind: 'viewer', news: { kind: 'notOpened',
+            refusal: { code: 'requester_account_material_unavailable', cause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } } } });
+        expect(fixture.requests).toEqual([]);
     } finally { fixture.withdraw(); }
 });
 
