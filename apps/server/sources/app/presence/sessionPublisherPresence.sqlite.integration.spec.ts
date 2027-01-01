@@ -655,7 +655,7 @@ describe("session publisher presence on SQLite", () => {
         } finally { restoreEnv(envBefore); }
     });
 
-    it('expires Session presence at 120 seconds after restart while renewals preserve content clocks', async () => {
+    it('gives a Session the whole presence window to reconnect after a Home restart while renewals preserve content clocks', async () => {
         const seeded = await seed();
         const base = Date.now();
         let clock = new Date(base);
@@ -688,7 +688,8 @@ describe("session publisher presence on SQLite", () => {
             await deadlines.stop();
             deadlines = preparePresenceTimeouts();
             await deadlines.start();
-            await vi.advanceTimersByTimeAsync(59_999);
+            // The last beat is 60 seconds old. The Session may return until a whole window after the restart.
+            await vi.advanceTimersByTimeAsync(119_999);
             expect((await read()).active).toBe(true);
             await vi.advanceTimersByTimeAsync(1);
             await vi.waitFor(async () => expect(await read()).toEqual({ ...registered, active: false, lastActiveAt: clock }));
@@ -699,6 +700,46 @@ describe("session publisher presence on SQLite", () => {
             expect(offline()).toHaveLength(1);
         } finally {
             eventRouter.removeConnection(connection.userId, connection);
+            await deadlines.stop();
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps a Session that reconnects after a Home restart, ends a closed one at once and a lost one after the window', async () => {
+        const [returning, ended, lost] = [await seed(), await seed(), await seed()];
+        const base = Date.now();
+        let clock = new Date(base);
+        const presence = createSessionPublisherPresence({ now: () => clock });
+        const register = async (seeded: typeof lost) => {
+            const socket = {};
+            expect(await presence.registerPublisher({ socket, binding: seeded.binding,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).toMatchObject({ status: 'registered' });
+            return socket;
+        };
+        for (const seeded of [returning, ended, lost]) await register(seeded);
+        const active = async (seeded: typeof lost) => (await db.session.findUniqueOrThrow({
+            where: { id: seeded.binding.sessionId }, select: { active: true } })).active;
+        // The Home was away for longer than the presence window and heard nobody.
+        const restartedAt = base + 150_000;
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(restartedAt);
+        const deadlines = preparePresenceTimeouts();
+        try {
+            await deadlines.start();
+            await vi.advanceTimersByTimeAsync(10_000);
+            clock = new Date(Date.now());
+            expect(await presence.closePublisher({ socket: await register(ended) })).toMatchObject({ status: 'closed' });
+            expect(await active(ended)).toBe(false);
+            await vi.advanceTimersByTimeAsync(80_000);
+            expect([await active(returning), await active(lost)]).toEqual([true, true]);
+            clock = new Date(Date.now());
+            await register(returning);
+            await vi.advanceTimersByTimeAsync(29_999);
+            expect([await active(returning), await active(lost)]).toEqual([true, true]);
+            await vi.advanceTimersByTimeAsync(1);
+            await vi.waitFor(async () => expect(await active(lost)).toBe(false));
+            expect(await active(returning)).toBe(true);
+        } finally {
             await deadlines.stop();
             vi.useRealTimers();
         }

@@ -499,6 +499,9 @@ export function createSessionPresenceDeadlineOwner(config = resolvePresenceTimeo
     let timer: NodeJS.Timeout | null = null;
     let deadline = Number.POSITIVE_INFINITY;
     let stopped = false;
+    // Sessions get the ordinary presence window to reconnect to this Home, like Machines:
+    // while the Home was away it could not hear them, so its absence is not their silence.
+    let reconnectBy = 0;
     let seedMachines: (() => Promise<void>) | undefined;
     const inFlight = new Set<Promise<void>>();
     const scheduleAt = (next: number): void => {
@@ -508,7 +511,8 @@ export function createSessionPresenceDeadlineOwner(config = resolvePresenceTimeo
         timer = setTimeout(() => {
             timer = null;
             deadline = Number.POSITIVE_INFINITY;
-            return reconcile(runPresenceTimeoutTick(config).then(async cutoff => {
+            const sweep = Date.now() < reconnectBy ? Promise.resolve(undefined) : runPresenceTimeoutTick(config);
+            return reconcile(sweep.then(async cutoff => {
                 await retryHomePublisherRetirements().catch(error =>
                     retry(error, 'Home publisher retirement failed'));
                 await seed(cutoff);
@@ -522,7 +526,7 @@ export function createSessionPresenceDeadlineOwner(config = resolvePresenceTimeo
         const next = await db.session.findFirst({ where: { active: true, archivedAt: null,
             ...(sweptThrough ? { lastActiveAt: { gt: sweptThrough } } : {}),
         }, orderBy: { lastActiveAt: 'asc' }, select: { lastActiveAt: true } });
-        if (next) scheduleAt(next.lastActiveAt.getTime() + config.sessionTimeoutMs);
+        if (next) scheduleAt(Math.max(next.lastActiveAt.getTime() + config.sessionTimeoutMs, reconnectBy));
     };
     const retry = (error: unknown, message: string): void => {
         warn({ module: 'presence-timeout', code: readDatabaseErrorCode(error), error }, message);
@@ -553,6 +557,7 @@ export function createSessionPresenceDeadlineOwner(config = resolvePresenceTimeo
         async start(enrollMachines?: () => Promise<void>): Promise<void> {
             if (stopped) return;
             seedMachines = enrollMachines;
+            reconnectBy = machinePresenceStartupGraceEndsAt(Date.now(), config.sessionTimeoutMs);
             await reconcile(seed());
         },
         async stop(): Promise<void> {
