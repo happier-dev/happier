@@ -9,7 +9,6 @@ import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pendi
 import type { SessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
-import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { PET_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsPetsV1';
@@ -24,13 +23,12 @@ import { createContinuationLocalId } from '../../../../../cli/src/daemon/connect
 
 const attributionBoundaries = vi.hoisted(() => ({
     push: vi.fn(), transcriptCommits: vi.fn(),
-    // The sync orchestrator is the by-id read boundary a cold sender is demanded through.
-    ensureSession: vi.fn(async (sessionId: string, options?: { serverId?: string }): Promise<EnsureSessionVisibleForRouteResult> => ({ kind: 'missing', sessionId, serverId: options?.serverId, cause: 'not_found' })),
+    hydrateSessionListRows: vi.fn(async () => {}),
 }));
 vi.mock('@/sync/sync', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/sync/sync')>()),
     // The feed of people the viewer knows is a Home read as well.
-    sync: { ensureSessionVisibleForMessageRoute: attributionBoundaries.ensureSession, hydrateSessionListRows: async () => {}, acquirePeripheralFeed: () => () => {} },
+    sync: { hydrateSessionListRows: attributionBoundaries.hydrateSessionListRows, acquirePeripheralFeed: () => () => {} },
 }));
 // The native list draws only measured rows; the queue's own suites cover its scrolling.
 vi.mock('@legendapp/list/react-native', async () =>
@@ -110,7 +108,7 @@ afterEach(() => {
     storage.setState(storage.getInitialState(), true);
     attributionBoundaries.push.mockClear();
     attributionBoundaries.transcriptCommits.mockClear();
-    attributionBoundaries.ensureSession.mockClear();
+    attributionBoundaries.hydrateSessionListRows.mockClear();
 });
 
 describe('MessageView Account attribution', () => {
@@ -387,7 +385,7 @@ describe('MessageView Account attribution', () => {
             expect(screen.getTextContent()).toContain('v1.2.3');
             expect(screen.findByTestId('bot-template-first-task-chip')).toBeTruthy();
         }
-        expect(attributionBoundaries.ensureSession).not.toHaveBeenCalled();
+        expect(attributionBoundaries.hydrateSessionListRows).not.toHaveBeenCalled();
     });
     it.each([false, true])('renders retained next-turn Follow sources without inventing accepted wakes (cards: %s)', async (cards) => {
         const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
@@ -437,7 +435,7 @@ describe('MessageView Account attribution', () => {
         expect(screen.findAllHostsByTestId('transcript-event-host-wake')).toHaveLength(0);
         expect(screen.getTextContent()).not.toContain(prompt);
         // Source notices read held identity; presenting N originals must issue zero by-id hydration reads.
-        expect(attributionBoundaries.ensureSession).not.toHaveBeenCalled();
+        expect(attributionBoundaries.hydrateSessionListRows).not.toHaveBeenCalled();
     });
 
     it.each(['next_turn', 'wake', 'generated'] as const)('keeps committed host %s context outside the person’s bubble and defers Follow notices to delivery facts', async (delivery) => {
@@ -896,35 +894,6 @@ describe('MessageView Account attribution', () => {
             ))}</>,
         );
 
-        it('names the sender from one by-id read per distinct sender, shared by every row it delivered', async () => {
-            const home = await upsertServerProfile({ serverUrl: 'https://cold-sender-home.example.test' });
-            // The by-id owner publishes the not-yet-loaded sender's row; the byline only demands it.
-            attributionBoundaries.ensureSession.mockImplementationOnce(async (sessionId, options) => {
-                const row = createSessionFixture({ id: sessionId, serverId: home.id, metadataLayoutVersion: 1,
-                    metadata: { ...createSessionFixture().metadata!, name: 'Lead A' } });
-                storage.setState({
-                    sessionListRowsByServerId: { [home.id]: { [sessionId]: row } },
-                    sessionListIndexByServerId: { [home.id]: [{ type: 'session', sessionId, serverId: home.id }] },
-                });
-                return { kind: 'available', sessionId, serverId: options?.serverId };
-            });
-            const rows = [deliveredBy('cold-1', 'cold-sender'), deliveredBy('cold-2', 'cold-sender'), deliveredBy('cold-3', 'cold-sender')];
-            const screen = await renderDeliveries(home.id, rows);
-            for (const { id } of rows) {
-                expect(screen.findHostByTestId(`transcript-provenance-attribution:${id}`)?.props.accessibilityLabel)
-                    .toBe('message.provenanceFrom(source=Lead A) · message.provenanceDiscussion');
-            }
-            expect(attributionBoundaries.ensureSession).toHaveBeenCalledTimes(1);
-            // A re-entered transcript (a layout switch or route re-entry builds a new source) finds the published row held.
-            await screen.unmount();
-            const reentered = await renderDeliveries(home.id, rows);
-            expect(reentered.findHostByTestId('transcript-provenance-attribution:cold-1')?.props.accessibilityLabel)
-                .toBe('message.provenanceFrom(source=Lead A) · message.provenanceDiscussion');
-            expect(attributionBoundaries.ensureSession).toHaveBeenCalledTimes(1);
-            expect(attributionBoundaries.ensureSession).toHaveBeenCalledWith('cold-sender',
-                { serverId: home.id, hydrateMessages: false, includeTurnsProjection: false });
-        });
-
         it('keeps the generic sender wording, never an id, when the sender cannot be read', async () => {
             const home = await upsertServerProfile({ serverUrl: 'https://unreadable-sender-home.example.test' });
             const screen = await renderDeliveries(home.id, [deliveredBy('unreadable-1', 'unreadable-sender')]);
@@ -940,7 +909,7 @@ describe('MessageView Account attribution', () => {
             storage.setState({ sessionListRowsByServerId: { [home.id]: { 'held-sender': row } },
                 sessionListIndexByServerId: { [home.id]: [{ type: 'session', sessionId: 'held-sender', serverId: home.id }] } });
             await renderDeliveries(home.id, [deliveredBy('held-1', 'held-sender')]);
-            expect(attributionBoundaries.ensureSession).not.toHaveBeenCalled();
+            expect(attributionBoundaries.hydrateSessionListRows).not.toHaveBeenCalled();
         });
     });
 

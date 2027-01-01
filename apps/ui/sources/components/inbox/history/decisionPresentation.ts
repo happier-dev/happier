@@ -4,6 +4,8 @@ import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity
 import type { DecisionHistoryRow } from '@/activity/history/decisionHistoryTypes';
 import { describeAnswersWithQuestions, describeRecordedAnswers, type QuestionArtifactReference } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { readQuestionFormAnswers } from '@/components/tools/renderers/workflow/questionFormAnswers';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionDisplayNameSource } from '@/sync/store/hooks';
 import { useKnownAccountActor } from '@/components/account/useKnownAccountActor';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
@@ -20,7 +22,10 @@ export type DecisionAnswerer = Readonly<{ kind: 'you' }> | Readonly<{ kind: 'oth
 export function useDecisionAnswerer(row: DecisionHistoryRow, automationName: string | null | undefined): DecisionAnswerer | null {
     const { answeredBy } = row;
     const { serverId, accountId } = row.source.scope;
-    const session = useSessionDisplayNameSource(answeredBy?.kind === 'session' ? answeredBy.sessionId : '', serverId);
+    const sessionId = answeredBy?.kind === 'session' ? answeredBy.sessionId : '';
+    const address = normalizeSessionAddress(serverId, sessionId);
+    useSessionContentDemand(address ? [address] : [], { tag: 'inbox.readDecisionAnswerer', hydrate: 'unsettled', contentDemand: 'list-display' });
+    const session = useSessionDisplayNameSource(sessionId, serverId);
     const { viewerScope, actor } = useKnownAccountActor(serverId, answeredBy?.kind === 'person' ? answeredBy.accountId : undefined);
     if (answeredBy?.kind === 'session') {
         return { kind: 'other', name: (session ? getSessionName(session, serverId)?.trim() : '') || t('message.provenanceSession') };

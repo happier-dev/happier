@@ -66,6 +66,8 @@ const STOP_MARKER_FRESH_MS = 30_000;
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { WorkerUpdateCard } from '@/components/sessions/work/WorkerUpdateCard';
 import { useSessionDisplayNameSource, useSessionListRenderableWithServerScope } from '@/sync/domains/state/storage';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { describeFollowInputLine, describeFollowInputSource } from './followInputWords';
@@ -148,6 +150,10 @@ export function TranscriptFollowSourceNotice(props: Readonly<{
 }>) {
     const { original } = props.followInput;
     const sourceSessionId = 'sourceSessionId' in original ? original.sourceSessionId : '';
+    const transcript = useSessionTranscriptSource();
+    const serverId = props.serverId ?? transcript.serverId;
+    const address = transcript.kind === 'app' ? normalizeSessionAddress(serverId, sourceSessionId) : null;
+    useSessionContentDemand(address ? [address] : [], { tag: 'transcript.readFollowSource', hydrate: 'unsettled', contentDemand: 'list-display' });
     const source = useSessionDisplayNameSource(sourceSessionId, props.serverId);
     const title = sessionDisplayTitle(source, props.serverId);
     const ask = useFollowAsk(props.followInput, props.serverId);

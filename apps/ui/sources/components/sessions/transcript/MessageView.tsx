@@ -2,7 +2,7 @@ import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pe
 import { TRANSCRIPT_STREAMING_SETTLE_DELAY_MS } from './transcriptSessionCommon';
 import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript/source/TranscriptWorkflowRunAnswer';
-import { sync } from '@/sync/sync';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import * as React from "react";
 import { useShallow } from 'zustand/react/shallow';
@@ -330,34 +330,16 @@ function MessageProvenanceAttributionLabel(props: Readonly<{
   );
 }
 
-// Senders already demanded by a mounted transcript, so every row a sender delivered shares one read.
-const demandedProvenanceSenders = new WeakMap<object, Set<string>>();
-
-/**
- * The byline of a message another Session produced: its name, or no name where this person
- * can't see it. An archived or never-opened sender is not held by
- * a cold view, so the exact by-id owner is asked once per distinct sender for this transcript: no
- * turns, no messages, and static/public transcripts never read.
- */
+/** Names a sender through the same display-content demand as any visible Session title. */
 function useSessionProvenanceLabel(sourceSessionId: string, serverId?: string | null): string {
   const transcript = useOptionalSessionTranscriptSource();
+  // Static/public transcripts never name or read a private Session.
+  const publicPage = transcript?.kind === 'readOnly';
   const homeServerId = serverId ?? transcript?.serverId ?? null;
-  const source = useSessionDisplayNameSource(sourceSessionId, homeServerId);
-  const held = source !== null;
-  React.useEffect(() => {
-    if (held || transcript?.kind !== 'app') return;
-    const demanded = demandedProvenanceSenders.get(transcript) ?? new Set<string>();
-    demandedProvenanceSenders.set(transcript, demanded);
-    const key = `${homeServerId ?? ''}\u0000${sourceSessionId}`;
-    if (demanded.has(key)) return;
-    demanded.add(key);
-    void sync.ensureSessionVisibleForMessageRoute(sourceSessionId, {
-      ...(homeServerId ? { serverId: homeServerId } : {}), hydrateMessages: false, includeTurnsProjection: false,
-    }).then((result) => {
-      // A transient failure may be asked again by a later row; an unreadable sender keeps the generic name.
-      if (result.kind === 'retryable_failure' || result.kind === 'awaiting_push') demanded.delete(key);
-    }, () => { demanded.delete(key); });
-  }, [held, homeServerId, sourceSessionId, transcript]);
+  const address = publicPage ? null : normalizeSessionAddress(homeServerId, sourceSessionId);
+  const source = useSessionDisplayNameSource(publicPage ? '' : sourceSessionId, homeServerId);
+  useSessionContentDemand(address ? [address] : [],
+    { tag: 'transcript.readProvenanceSender', hydrate: 'unsettled', contentDemand: 'list-display' });
   const title = readableSessionDisplayTitle(source);
   return title ? t('message.provenanceFrom', { source: title }) : t('message.provenanceFromOtherSession');
 }

@@ -46,6 +46,7 @@ import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { t } from '@/text';
 import { findKnownModelName } from '@/sync/domains/models/knownModelName';
 import { deriveTranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
@@ -149,8 +150,11 @@ export function projectWorkerUpdateFindText(update: WorkerUpdateV1, options: Rea
 }
 
 /** A session worker is named by its own title when this device knows it; a run by the name its Session gave it, else its producer's headline. */
-function useWorkerTitle(update: WorkerUpdateV1, serverId: string | null | undefined, runName?: string): string {
-    const source = useSessionDisplayNameSource(update.workerKind === 'session' ? update.workerId : '', serverId);
+function useWorkerTitle(update: WorkerUpdateV1, serverId: string | null, app: boolean, runName?: string): string {
+    const sessionId = update.workerKind === 'session' ? update.workerId : '';
+    const address = app ? normalizeSessionAddress(serverId, sessionId) : null;
+    useSessionContentDemand(address ? [address] : [], { tag: 'transcript.readWorkerTitle', hydrate: 'unsettled', contentDemand: 'list-display' });
+    const source = useSessionDisplayNameSource(sessionId, serverId);
     return update.workerKind === 'session' && source ? sessionDisplayTitle(source, serverId) : runName || workerUpdateFallbackTitle(update);
 }
 
@@ -448,7 +452,7 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
     const experiment = run?.summary?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN ? run.summary : null;
     const progress = run?.summary && experiment === null ? describeWorkflowRunProgress(run.summary.stepProgress) : null;
     // A run is named by its workflow when this device reads it, so the state word says the outcome once.
-    const workerTitle = useWorkerTitle(update, props.serverId, props.runName);
+    const workerTitle = useWorkerTitle(update, serverId, transcriptSource.kind === 'app', props.runName);
     const title = run?.metadata?.kind === 'available' ? run.metadata.value.title : workerTitle;
     // Transcript order owns currentness: a worker's latest notice asks and answers in place; an
     // earlier one keeps its result and says it needed you, in the past tense and neutral.

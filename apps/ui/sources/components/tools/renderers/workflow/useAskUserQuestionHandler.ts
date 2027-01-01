@@ -20,13 +20,20 @@ import { hasAuthoritativeSessionRouteData, isHydratedSessionCurrentForListState 
 import { readSessionFullPublicationUpdatedAt } from '@/sync/domains/session/sessionRuntimeObservation';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useSessionDisplayNameSource } from '@/sync/store/hooks';
 import { resolveAskUserQuestionAnsweredByLabel, type AskUserQuestionHandler } from './askUserQuestionCardState';
 
 /** Uses only the applied Home's already-authorized Account/profile projection. */
 export function useAskUserQuestionAnsweredByLabel(answeredBy: SessionQuestionHandlerV1 | undefined, serverId: string | null): string | null {
   // A completed answer needs only its actor's display name, never role/stop metadata.
-  const session = useSessionDisplayNameSource(answeredBy?.kind === 'session' && serverId ? answeredBy.sessionId : '', serverId);
+  const transcript = useOptionalSessionTranscriptSource();
+  const sessionId = answeredBy?.kind === 'session' && serverId ? answeredBy.sessionId : '';
+  const address = transcript?.kind === 'app' ? normalizeSessionAddress(serverId, sessionId) : null;
+  useSessionContentDemand(address ? [address] : [], { tag: 'transcript.readQuestionAnswerer', hydrate: 'unsettled', contentDemand: 'list-display' });
+  const session = useSessionDisplayNameSource(sessionId, serverId);
   const { viewerScope, actor } = useKnownAccountActor(serverId, answeredBy?.kind === 'person' ? answeredBy.accountId : undefined);
   return resolveAskUserQuestionAnsweredByLabel({ answeredBy, serverId: viewerScope?.serverId ?? serverId, viewerScope, answeringAccountActor: actor,
     answeringSession: answeredBy?.kind === 'session' && session

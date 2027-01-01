@@ -54,6 +54,12 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 
+/** The card reads its worker's name; nothing that came back is read before it is opened. */
+const workerNameRead = { path: '/v2/sessions/read-batch',
+    body: { sessionIds: ['worker'], includeSnapshot: true, includeTurns: false, includeMessages: false } };
+const cardReads = () => readerBoundaries.fetch.mock.calls.map(([url, init]) => ({
+    path: new URL(String(url)).pathname, body: init?.body ? JSON.parse(String(init.body)) : null }));
+
 let restoreHomeStorage: (() => Promise<void>) | undefined;
 afterEach(async () => {
     standardCleanup();
@@ -183,7 +189,7 @@ describe('WorkerUpdateCard deliverable readers', () => {
             artifactViewRoute('page', { serverId: 'source-home', bodyVersion: 1 }),
             artifactViewRoute('prices', { serverId: 'source-home', bodyVersion: 3 }),
         ]);
-        expect(readerBoundaries.fetch).not.toHaveBeenCalled();
+        expect(cardReads()).toEqual([workerNameRead]);
     });
 });
 
@@ -216,7 +222,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
         expect(push).toHaveBeenCalledWith(buildScopedSessionRouteHref({
             sessionId: 'worker', serverId: 'source-home', suffix: '/file', query: { path: 'docs/result.md' },
         }));
-        expect(readerBoundaries.fetch).not.toHaveBeenCalled();
+        expect(cardReads()).toEqual([workerNameRead]);
         expect(readerBoundaries.machineRpc).not.toHaveBeenCalled();
     });
 
