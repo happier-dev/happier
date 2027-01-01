@@ -91,6 +91,7 @@ import {
   type DesignImageInsertResult,
   type DesignShareChoice,
 } from './editor/DesignCanvasEditor.js';
+import { copyDesignText } from './editor/DesignExport.js';
 import { createDesignFillDraft, type DesignFillControls, type DesignFillCreateRequest, type DesignFilledFormat } from './editor/DesignFill.js';
 import type { DesignInsertSources, DesignInsertTemplate, DesignInsertTemplateWork } from './editor/DesignInsertPanel.js';
 import type { DesignBulkRow, DesignParameterValue } from './editor/designBulkRows.js';
@@ -214,7 +215,7 @@ export type DesignEditorMountInput = Readonly<{
   initialDiscussions?: ReturnType<typeof readDesignCanvasDiscussions>;
   openBuiltFromDetails?(number: number, viewId?: string): Promise<void>;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction' | 'readComposer' | 'applyComposer'>
-    & Partial<Pick<PluginUiHostApi, 'readSession' | 'watchSession' | 'watchResource' | 'readResource' | 'openSurface' | 'openResource' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'deviceState' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
+    & Partial<Pick<PluginUiHostApi, 'readSession' | 'watchSession' | 'watchResource' | 'readResource' | 'openSurface' | 'openResource' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'deviceState' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack' | 'writeClipboard'>>;
   waitForMarkupApproval?: WaitForDesignMarkupApproval;
   waitForHandoffApproval?: WaitForDesignMarkupApproval;
   sessionInputCaller?: Readonly<{ pluginId: string; contributionLocalId: string }>;
@@ -448,6 +449,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     ? { request: draftDevice, key: `designWaitingEdits:${JSON.stringify([input.serverId, artifact.ref.artifactId])}` } : undefined);
   const stopped = () => !root || input.signal.aborted;
   const options = { signal: input.signal };
+  const hostClipboard = input.hostApi?.writeClipboard?.bind(input.hostApi);
+  const copyText = hostClipboard ? (text: string) => hostClipboard(text, options) : copyDesignText;
   let committed: DesignWorkV1 | undefined = input.opened.work;
   let work = input.opened.work;
   const fillDraft = createDesignFillDraft(() => work.parameters);
@@ -3670,6 +3673,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           onEdit={edit}
           onEditError={input.onStatus}
           readCode={readCode}
+          copyText={copyText}
           presentExportFailure={presentExportFailure}
           {...(!input.frozenPreview ? { renderExports } : {})}
           {...(input.figmaImport && !input.readOnly ? { onImportFigma: (file: File) => { void importFigma(file); } } : {})}
@@ -4486,7 +4490,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function copyWaitingText(text: string): Promise<boolean> {
-    try { await navigator.clipboard.writeText(text); } catch { return false; }
+    try { await copyText(text); } catch { return false; }
     return true;
   }
 

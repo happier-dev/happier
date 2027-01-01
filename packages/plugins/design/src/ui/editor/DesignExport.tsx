@@ -195,12 +195,16 @@ function DownloadMenu({ files, download, tone = 'primary' }: {
   );
 }
 
+export function copyDesignText(text: string): Promise<void> {
+  return navigator.clipboard.writeText(text);
+}
+
 /**
  * Code: one format menu over every `designExport.ts` output, Selection or Frame scope, and the exact file, scope, mode,
  * size and revision it was read at. A failed read leaves the Work as it is and offers Try again in place.
  */
 export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewportId, viewportSize, nodeId, scopeName, revision, filledWork,
-  readCode, presentFailure, download, implement, scope, sourceNote, layout }: {
+  readCode, copyText = copyDesignText, presentFailure, download, implement, scope, sourceNote, layout }: {
   frameId: string;
   frameTitle?: string;
   modeId?: string;
@@ -212,6 +216,7 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
   revision?: DesignCanvasEditorProps['exportRevision'];
   filledWork?: DesignWorkV1;
   readCode: DesignCanvasEditorProps['readCode'];
+  copyText?: DesignCanvasEditorProps['copyText'];
   presentFailure?: DesignCanvasEditorProps['presentExportFailure'];
   download?(file: CodeFile): Promise<void>;
   /** The button that hands this frame to a Session. */
@@ -252,7 +257,7 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
   const copy = async () => {
     if (code === null) return;
     try {
-      await navigator.clipboard.writeText(code);
+      await copyText(code);
       setCopyFailed(false);
     } catch {
       setCopyFailed(true);
@@ -385,7 +390,7 @@ export function DesignExportMenu({ disabled, children }: Pick<ComponentProps<typ
   );
 }
 
-export function DesignExport({ work, placement, modeForFrame, revision, readCode, presentFailure, rasterMedia, repoTokenModes, resolveAsset, fonts,
+export function DesignExport({ work, placement, modeForFrame, revision, readCode, copyText, presentFailure, rasterMedia, repoTokenModes, resolveAsset, fonts,
   renderExports, nodeId, implement, olderVersion, filledPreview, sourceNote, onIssue, canFixAlt, onFixAlt, onUndo }: {
   work: DesignWorkV1;
   placement: DesignFramePlacement;
@@ -393,6 +398,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
   nodeId?: string;
   revision?: DesignCanvasEditorProps['exportRevision'];
   readCode: DesignCanvasEditorProps['readCode'];
+  copyText?: DesignCanvasEditorProps['copyText'];
   presentFailure?: DesignCanvasEditorProps['presentExportFailure'];
   rasterMedia?: DesignCanvasEditorProps['rasterMedia'];
   repoTokenModes?: DesignCanvasEditorProps['repoTokenModes'];
@@ -657,7 +663,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
     return shell(
       <DesignCodeSection frameId={frameId} frameTitle={placement.title} revision={revision} filledWork={filledPreview ? work : undefined} viewportId={viewport.id}
         viewportSize={`${viewport.width} × ${viewport.height}`} modeId={modeId} modeName={modeName}
-        nodeId={exportNodeId} scopeName={nodeName} readCode={readCode} presentFailure={presentFailure} download={downloadCode} implement={implement} sourceNote={sourceNote}
+        nodeId={exportNodeId} scopeName={nodeName} readCode={readCode} copyText={copyText} presentFailure={presentFailure} download={downloadCode} implement={implement} sourceNote={sourceNote}
         scope={<Segmented name={say('plugins.design.ui.codeScope', 'Code scope')} value={nodeId ? codeScope : 'frame'} disabled={!nodeId}
           options={[['selection', say('plugins.design.ui.selection', 'Selection')], ['frame', say('plugins.design.ui.frame', 'Frame')]]} onPick={setCodeScope} />}
         layout={(body, actions) => paneBody(<div className="dce-xcode">{body}</div>, actions)} />,

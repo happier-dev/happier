@@ -256,13 +256,14 @@ function FramePreview(props: {
 }
 
 /** The design Fill shows, in the Export panel of the Studio. In Bulk it is the selected row's one format. */
-function FilledExport({ work, media, values, frameId, viewportId, oneFrame, filledExports, modeId, resolveAsset, fonts }: {
+function FilledExport({ work, media, values, frameId, viewportId, oneFrame, filledExports, modeId, resolveAsset, fonts, copyText }: {
   work: DesignWorkV1;
   media: DesignParameterMedia | undefined;
   values: DesignBulkRow['values'];
   frameId: string;
   viewportId: string;
   oneFrame: boolean;
+  copyText?: ((text: string) => Promise<void>) | undefined;
   filledExports: DesignFillControls['filledExports'];
   modeId: string | null;
   resolveAsset?: ((assetId: string) => string | null) | undefined;
@@ -281,7 +282,7 @@ function FilledExport({ work, media, values, frameId, viewportId, oneFrame, fill
     .find(candidate => candidate.frameId === frameId && candidate.viewport.id === viewportId);
   return placement ? (
     <DesignExport work={filled.work} placement={placement} modeForFrame={saved => saved ?? modeId ?? work.themeModes[0]?.id}
-      readCode={exports.readCode} presentFailure={exports.presentFailure} renderExports={exports.renderExports}
+      readCode={exports.readCode} copyText={copyText} presentFailure={exports.presentFailure} renderExports={exports.renderExports}
       filledPreview sourceNote={say('plugins.design.ui.withYourFillValues', 'With your Fill values')}
       {...(filled.media ? { rasterMedia: filled.media } : {})}
       {...(filledAsset ? { resolveAsset: filledAsset } : {})} {...(fonts ? { fonts } : {})} />
@@ -1610,6 +1611,7 @@ export function DesignFill(props: {
   title: string;
   controls: DesignFillControls;
   chrome: 'studio' | 'touch';
+  copyText?: ((text: string) => Promise<void>) | undefined;
   /** Start a new format from the frame selected before opening Fill. */
   sourceFrameId?: string | undefined;
   /** The editor's theme mode, for a frame whose row sets none. */
@@ -1924,7 +1926,7 @@ export function DesignFill(props: {
     const sourceBatch = exportsRow ? batch : undefined;
     return format ? <FilledExport work={exportsRow ? bulkWork : work} media={exportsRow ? bulkMedia : media}
       values={values} frameId={format.sourceFrameId} viewportId={format.viewport.id} oneFrame={exportsRow}
-      filledExports={sourceBatch?.filledExports ?? controls.filledExports} modeId={props.modeId}
+      filledExports={sourceBatch?.filledExports ?? controls.filledExports} copyText={props.copyText} modeId={props.modeId}
       resolveAsset={exportsRow ? bulkResolveAsset : props.resolveAsset} fonts={exportsRow ? bulkFonts : props.fonts} /> : null;
   };
   const availableFormats = useMemo(() => {

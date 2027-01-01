@@ -391,6 +391,7 @@ export type DesignCanvasEditorProps = Readonly<{
   rasterMedia?: Pick<Parameters<typeof rasterizeMountedDesignFrame>[1], 'assets' | 'fontFaces'>;
   exportRevision?: number | DesignRepoSaveBasis;
   renderExports?: DesignRenderExports;
+  copyText?: (text: string) => Promise<void>;
   /** Fill a parameterised Work (Fill | Design): its media and Create through `template/apply`; absent where it cannot create. */
   fill?: DesignFillControls;
   /** What was built of this design, beside it (Design | Built 3); absent where there is nothing and none can be made. */
@@ -1700,7 +1701,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     ? retainedPlacements.find(placement => placement.frameId === activeFrameId) ?? retainedPlacements[0]
     : exportPlacement;
   const exportBody = (close: () => void) => shownExportPlacement && (
-    <DesignExport key={historical?.revision.bodyVersion} work={exportWork} placement={shownExportPlacement} readCode={historical?.readCode ?? props.readCode} presentFailure={props.presentExportFailure} revision={historical?.revision.bodyVersion ?? props.exportRevision} olderVersion={historical?.revision.bodyVersion}
+    <DesignExport key={historical?.revision.bodyVersion} work={exportWork} placement={shownExportPlacement} readCode={historical?.readCode ?? props.readCode} copyText={props.copyText} presentFailure={props.presentExportFailure} revision={historical?.revision.bodyVersion ?? props.exportRevision} olderVersion={historical?.revision.bodyVersion}
       modeForFrame={historical ? () => exportWork.themeModes.find(mode => mode.id === modeId)?.id ?? exportWork.themeModes[0]?.id : modeForFrame}
       rasterMedia={historical ? historical.rasterMedia : props.rasterMedia} repoTokenModes={historical ? undefined : props.repoTokenModes}
       resolveAsset={historical ? historical.preview.resolveAsset : props.resolveAsset} fonts={historical ? historical.preview.fonts : props.fonts}
@@ -1850,6 +1851,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       onMode={setModeId}
       onEdit={editable ? countedEdit : null}
       readCode={live ? props.readCode : undefined}
+      copyText={props.copyText}
       presentExportFailure={props.presentExportFailure}
       resolveAsset={props.resolveAsset}
       exportRevision={props.exportRevision}
@@ -2113,7 +2115,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     return (
       <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance} style={headerEndInset}>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS} />
-        <DesignFill work={work} title={props.title} controls={props.fill!} chrome="touch" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
+        <DesignFill work={work} title={props.title} controls={props.fill!} copyText={props.copyText} chrome="touch" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
           {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
           modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} {...(shareNow ? { onShare: () => shareNow() } : {})} />
         {sheet === 'share' && share ? <DesignSheet label={say('plugins.design.ui.share', 'Share')} detent="fit" onClose={() => setSheet(null)}>
@@ -2572,7 +2574,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         />
       ) : null}
       {builtPage ? null : filling ? (
-        <DesignFill work={work} title={props.title} controls={props.fill!} chrome="studio" modeId={modeId} sourceFrameId={activeFrameId ?? undefined} exportSlot={fillExportSlot}
+        <DesignFill work={work} title={props.title} controls={props.fill!} copyText={props.copyText} chrome="studio" modeId={modeId} sourceFrameId={activeFrameId ?? undefined} exportSlot={fillExportSlot}
           {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
           modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} />
       ) : (
@@ -4713,6 +4715,7 @@ type InspectorProps = {
   onSetTokens: DesignCanvasEditorProps['onSetTokens'];
   onPreviewToken: (token: string, value: string) => void;
   readCode: DesignCanvasEditorProps['readCode'] | undefined;
+  copyText: DesignCanvasEditorProps['copyText'];
   presentExportFailure?: DesignCanvasEditorProps['presentExportFailure'];
   exportRevision?: DesignCanvasEditorProps['exportRevision'];
   viewportId: string | undefined;
@@ -4821,7 +4824,7 @@ function InspectorBody(props: InspectorProps) {
         {props.tab === 'code' && props.readCode && frameId && frame && (props.exportFrame || layer) ? (
           <DesignCodeSection frameId={frameId} nodeId={layer ? layerId ?? undefined : undefined}
             modeId={props.modeId ?? undefined} viewportId={props.viewportId}
-            revision={props.exportRevision} readCode={props.readCode} presentFailure={props.presentExportFailure} />
+            revision={props.exportRevision} readCode={props.readCode} copyText={props.copyText} presentFailure={props.presentExportFailure} />
         ) : props.tab === 'tokens' ? (
           <DesignTokensBody
             work={work}

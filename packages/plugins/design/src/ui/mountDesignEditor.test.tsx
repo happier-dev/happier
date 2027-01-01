@@ -6561,7 +6561,8 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ blank = false, duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, fill, infer, beforeEdit, beforePersist, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding, mountOptions }: {
+    async function studio({ blank = false, duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, fill, infer, beforeEdit, beforePersist, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding, mountOptions, writeClipboard }: {
+        writeClipboard?: import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['writeClipboard'];
         blank?: boolean; mountOptions?: Pick<DesignEditorMountInput, 'appearanceSource' | 'editorOptions' | 'hostApi'>; orderedPadding?: 'frame' | 'layer'; template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
         openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>; duplicateLock?: 'root' | 'descendant';
         onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; beforePersist?: () => void; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
@@ -6764,6 +6765,7 @@ describe('Studio editing commands', () => {
             ...(browseMedia ? { hostApi: { browseMedia, version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
                 publishCurrentUiContext: async () => {} } as unknown as NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
             ...(device || observeSaves ? { hostApi: { ...(device ? { deviceState } : {}),
+                ...(writeClipboard ? { writeClipboard } : {}),
                 ...(handoffs ? { openSideChat: handoffs.openSideChat } : {}), publishCurrentUiContext,
                 watchCurrentUiAction: async (listener: NonNullable<typeof receiveAction>) => {
                     receiveAction = listener;
@@ -8247,8 +8249,13 @@ describe('Studio editing commands', () => {
         expect(f.persist).toHaveBeenCalledOnce();
     });
 
-    it('gives back every waiting text when copies of one template share a layer', async () => {
-        const f = await studio({ device: true, sameLayersInCheckout: true });
+    it.each(['direct browser', 'hosted frame'] as const)('copies every waiting text from template copies in %s', async clipboard => {
+        const writeClipboard = vi.fn(async (_text: string, _options?: { signal?: AbortSignal }) => {});
+        const f = await studio({
+            device: true,
+            sameLayersInCheckout: true,
+            ...(clipboard === 'hosted frame' ? { writeClipboard } : {}),
+        });
         const type = (frame: string, text: string) => act(async () => {
             const layer = [...f.host.querySelectorAll(`[data-dce-placement^="${frame}:"]`)]
                 .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
@@ -8263,11 +8270,30 @@ describe('Studio editing commands', () => {
         f.recover();
         await f.editFromAnotherStudio([{ op: 'delete', nodeId: f.layerId }]);
         await f.editFromAnotherStudio([{ op: 'delete', nodeId: f.layerId }], 'checkout');
+        const expected = 'Pricing, waiting\n\nCheckout, waiting';
         const writeText = vi.fn(async (_text: string) => {});
+        if (clipboard === 'hosted frame') {
+            writeText.mockRejectedValue(new DOMException('Clipboard policy denied the write', 'NotAllowedError'));
+            writeClipboard.mockRejectedValueOnce(new DOMException('Clipboard is unavailable', 'NotAllowedError'));
+        }
         vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
         await f.reload();
-        await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
-        expect(writeText).toHaveBeenLastCalledWith('Pricing, waiting\n\nCheckout, waiting');
+        const copy = () => act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        if (clipboard === 'hosted frame') {
+            const beforeFailedCopy = f.waitingEditCount();
+            await copy();
+            expect(writeClipboard).toHaveBeenCalledExactlyOnceWith(expected, { signal: expect.any(AbortSignal) });
+            expect(f.waitingEditCount()).toBe(beforeFailedCopy);
+            writeClipboard.mockClear();
+        }
+        await copy();
+        if (clipboard === 'hosted frame') {
+            expect(writeClipboard).toHaveBeenCalledExactlyOnceWith(expected, { signal: expect.any(AbortSignal) });
+        } else {
+            expect(writeText).toHaveBeenCalledExactlyOnceWith(expected);
+        }
+        if (clipboard === 'hosted frame') expect(writeText).not.toHaveBeenCalled();
+        expect(f.waitingEditCount()).toBe(0);
     });
 
     it('offers the deleted layer text after a second Retry saves another layer', async () => {
@@ -9969,6 +9995,27 @@ describe('Studio editing commands', () => {
         await act(async () => { f.key('y', { ctrlKey: true }); });
         expect(f.nodes()[f.layerId]).toEqual(unlocked);
         expect(f.confirm).not.toHaveBeenCalled();
+    });
+
+    it.each(['Design', 'Fill'] as const)('copies the hosted %s Code through the host clipboard', async surface => {
+        const writeClipboard = vi.fn(async (_text: string, _options?: { signal?: AbortSignal }) => {});
+        const writeText = vi.fn(async (_text: string) => { throw new DOMException('Clipboard policy denied the write', 'NotAllowedError'); });
+        vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+        const f = await studio({ device: true, fill: true, writeClipboard });
+        const execute = f.executeAction.getMockImplementation()!;
+        f.executeAction.mockImplementation(async (id, value, options) => {
+            if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<main>Pricing</main>' };
+            return execute(id, value, options);
+        });
+        const press = (label: string) => act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => button.textContent?.trim() === label || button.getAttribute('aria-label') === label)!.click());
+        if (surface === 'Fill') await press('Fill');
+        await press('Export / Code');
+        const code = f.host.querySelector('pre.dce-code')?.textContent;
+        expect(code).toBe('<main>Pricing</main>');
+        await press('Copy');
+        expect(writeClipboard).toHaveBeenCalledExactlyOnceWith(code, { signal: expect.any(AbortSignal) });
+        expect(writeText).not.toHaveBeenCalled();
     });
 
     it('waits for a pending scene save before previewing code, downloading it or checking the frame', async () => {
