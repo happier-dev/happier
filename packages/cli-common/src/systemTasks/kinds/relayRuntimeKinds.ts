@@ -29,6 +29,8 @@ import type { PreviousPersonalHomeVersion } from '../../firstPartyRuntime/person
 export interface SystemTaskSshConnectionConfig {
   target: string;
   port?: number;
+  /** Resolved by OpenSSH during host trust. Public task parameters do not set it. */
+  hostName?: string;
   auth: 'agent' | 'keyfile' | 'password';
   identityFile?: string;
   password?: string;

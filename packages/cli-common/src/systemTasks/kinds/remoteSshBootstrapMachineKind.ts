@@ -295,7 +295,9 @@ export interface RemoteBootstrapMachineParams {
   }>;
 }
 
-export type RemoteHostTrustResolution =
+type TrustedOpenSshEndpoint = Pick<SystemTaskSshConnectionConfig, 'target' | 'port' | 'hostName'>;
+
+export type RemoteHostTrustResolution = Readonly<{ endpoint?: TrustedOpenSshEndpoint }> & (
   | Readonly<{ status: 'trusted' }>
   | Readonly<{
       status: 'prompt';
@@ -304,7 +306,8 @@ export type RemoteHostTrustResolution =
       promptData: SystemTaskJsonObject;
       accept: () => Promise<void>;
       decline?: () => Promise<void>;
-    }>;
+    }>
+);
 
 export type RemoteSshBootstrapMachineDeps = Readonly<{
   /** In-process admitted Create or Retry; public task params cannot supply this proof. */
@@ -472,7 +475,8 @@ export function createRemoteSshBootstrapMachineTaskKind(
         knownHostsMode,
         ...(ctx.signal ? { signal: ctx.signal } : {}),
       });
-      await settleRemoteSshHostTrust(ctx, trustResolution, parsedRemote);
+      const endpoint = await settleRemoteSshHostTrust(ctx, trustResolution, parsedRemote);
+      if (endpoint) parsedRemote = { ...parsedRemote, ssh: { ...parsedRemote.ssh, ...endpoint } };
 
         let initialAdminAccess: MachineAdminAccessV1 | undefined;
         if (!deps.resumeMachineId) {
@@ -1393,7 +1397,7 @@ export function createRemoteNativeBootstrapMachineTaskKind(input: Readonly<{
 
 /** Settle the existing SSH host question without installing or enrolling a machine. */
 export async function settleRemoteSshHostTrust(ctx: Pick<InteractiveSystemTaskContext, 'prompt'>,
-  trustResolution: RemoteHostTrustResolution, parsed: Pick<RemoteBootstrapMachineParams, 'promptResolution'> = {}): Promise<void> {
+  trustResolution: RemoteHostTrustResolution, parsed: Pick<RemoteBootstrapMachineParams, 'promptResolution'> = {}): Promise<TrustedOpenSshEndpoint | undefined> {
   const trust = trustResolution.status === 'prompt'
     ? normalizeRemoteHostTrustResolution(trustResolution)
     : trustResolution;
@@ -1416,4 +1420,5 @@ export async function settleRemoteSshHostTrust(ctx: Pick<InteractiveSystemTaskCo
     }
   }
 
+  return trust.endpoint;
 }

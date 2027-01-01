@@ -31,11 +31,11 @@ export function createOpenSshRemoteCliTransport(input: Readonly<{
   exec?: DedicatedDaemonBootstrapExec;
   emit?: InteractiveSystemTaskContext['emit'];
 }>): RemoteCliInstallTransport {
-  const failureContext = { login: { target: input.ssh.target, mode: input.auth.mode } };
+  const failureContext = { login: { target: input.ssh.target, hostName: input.ssh.hostName, mode: input.auth.mode } };
   const execute: DedicatedDaemonBootstrapExec = async request => {
     try {
       const result = await runOpenSshRemoteCommand({
-        target: input.ssh.target, port: input.ssh.port, sshConfigFile: input.ssh.sshConfigFile,
+        target: input.ssh.target, port: input.ssh.port, hostName: input.ssh.hostName, sshConfigFile: input.ssh.sshConfigFile,
         knownHostsPath: input.knownHostsPath, knownHostsMode: input.knownHostsMode, auth: input.auth,
         remoteCommand: ['bash', '-lc', safeBashSingleQuote(request.command)],
         connectTimeoutSec: 10, serverAliveIntervalSec: 15, serverAliveCountMax: 2,
@@ -101,7 +101,7 @@ export function createOpenSshRemoteCliTransport(input: Readonly<{
             await transferOpenSshFile({
               direction: 'upload', target: input.ssh.target, localPath, remotePath: temporary ?? remotePath, recursive: true,
               sshConfigFile: input.ssh.sshConfigFile, knownHostsPath: input.knownHostsPath, knownHostsMode: input.knownHostsMode,
-              auth: input.auth, port: input.ssh.port, connectTimeoutSec: 10, serverAliveIntervalSec: 15, serverAliveCountMax: 2,
+              auth: input.auth, port: input.ssh.port, hostName: input.ssh.hostName, connectTimeoutSec: 10, serverAliveIntervalSec: 15, serverAliveCountMax: 2,
               signal: signal ?? input.signal, timeoutMs: null,
             });
           } catch (error) {

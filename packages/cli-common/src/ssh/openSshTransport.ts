@@ -3,7 +3,7 @@ import { isIPv6 } from 'node:net';
 import { parseTimeoutSeconds } from './keyscanInvocation.js';
 import { buildSshAskpassEnv } from './sshAskpass.js';
 import { readSshHostKeyFailure, SSH_COMMAND_FAILURE_MESSAGES, type SshCommandFailureCode } from '@happier-dev/protocol/ssh/commandFailure';
-import { buildSshTarget, parseSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
+import { buildSshTarget, parseSshTarget, splitSshHostPort } from '@happier-dev/protocol/ssh/sshTarget';
 
 export type OpenSshAuth =
   | Readonly<{ mode: 'agent' }>
@@ -17,6 +17,7 @@ export type OpenSshKnownHostsMode = 'app' | 'system';
 export function readOpenSshSignInFailure(diagnostic: string, login?: Readonly<{
   target: string;
   mode: OpenSshAuth['mode'];
+  hostName?: string;
 }>): Readonly<{ code: SshCommandFailureCode; message: string }> | undefined {
   let code: SshCommandFailureCode;
   const hostKeyFailure = readSshHostKeyFailure(diagnostic);
@@ -25,7 +26,8 @@ export function readOpenSshSignInFailure(diagnostic: string, login?: Readonly<{
   } else if (/password (?:has expired|change required)|required to change your password/iu.test(diagnostic)) {
     code = 'ssh_password_expired';
   } else if (login) {
-    const { username, host } = parseSshTarget(login.target);
+    const { username, host: writtenHost } = normalizeOpenSshDestination(login);
+    const host = login.hostName ?? writtenHost;
     // OpenSSH lowercases DNS names, while leaving the username and colon-bearing address as written.
     const prefix = `${buildSshTarget({ username, host: host.includes(':') ? host : host.toLowerCase() })}: `;
     if (!diagnostic.split('\n').some(line => line.startsWith(prefix)
@@ -53,6 +55,15 @@ function validateOpenSshTarget(target: string): string {
   return normalized;
 }
 
+export function normalizeOpenSshDestination(input: Readonly<{ target: string; port?: number }>) {
+  const { username, host: writtenHost } = parseSshTarget(input.target);
+  const written = splitSshHostPort(writtenHost);
+  const host = written.host.replace(/^\[(.+)\]$/u, '$1');
+  const requestedPort = input.port ?? Number(written.port);
+  const port = Number.isFinite(requestedPort) && requestedPort > 0 ? Math.floor(requestedPort) : undefined;
+  return { target: buildSshTarget({ username, host }), username, host, port };
+}
+
 function buildOpenSshTransportArgs(params: Readonly<{
   sshConfigFile?: string;
   logLevel?: 'VERBOSE';
@@ -60,6 +71,7 @@ function buildOpenSshTransportArgs(params: Readonly<{
   knownHostsMode?: OpenSshKnownHostsMode;
   auth: OpenSshAuth;
   port?: number;
+  hostName?: string;
   connectTimeoutSec?: number;
   serverAliveIntervalSec?: number;
   serverAliveCountMax?: number;
@@ -77,6 +89,9 @@ function buildOpenSshTransportArgs(params: Readonly<{
   if (params.sshConfigFile) {
     args.push('-F', params.sshConfigFile);
   }
+
+  // Keep the original target for ssh config matching while connecting to the host that was verified.
+  if (params.hostName) args.push('-o', `HostName=${params.hostName}`);
 
   if (typeof params.port === 'number' && Number.isFinite(params.port) && params.port > 0) {
     args.push(params.portFlag, String(Math.floor(params.port)));
@@ -142,6 +157,7 @@ export function buildOpenSshCommand(params: Readonly<{
   knownHostsMode?: OpenSshKnownHostsMode;
   auth: OpenSshAuth;
   port?: number;
+  hostName?: string;
   connectTimeoutSec?: number;
   serverAliveIntervalSec?: number;
   serverAliveCountMax?: number;
@@ -152,14 +168,17 @@ export function buildOpenSshCommand(params: Readonly<{
   redactedLabel: string;
   env?: NodeJS.ProcessEnv;
 }> {
-  const target = validateOpenSshTarget(params.target);
+  validateOpenSshTarget(params.target);
+  const { target, port } = normalizeOpenSshDestination(params);
+  validateOpenSshTarget(target);
   const { args, env } = buildOpenSshTransportArgs({
     sshConfigFile: params.sshConfigFile,
     logLevel: params.logLevel,
     knownHostsMode: params.knownHostsMode,
     knownHostsPath: params.knownHostsPath,
     auth: params.auth,
-    port: params.port,
+    port,
+    hostName: params.hostName,
     connectTimeoutSec: params.connectTimeoutSec,
     serverAliveIntervalSec: params.serverAliveIntervalSec,
     serverAliveCountMax: params.serverAliveCountMax,
@@ -192,6 +211,7 @@ export function buildOpenScpCommand(params: Readonly<{
   knownHostsMode?: OpenSshKnownHostsMode;
   auth: OpenSshAuth;
   port?: number;
+  hostName?: string;
   connectTimeoutSec?: number;
   serverAliveIntervalSec?: number;
   serverAliveCountMax?: number;
@@ -201,20 +221,22 @@ export function buildOpenScpCommand(params: Readonly<{
   redactedLabel: string;
   env?: NodeJS.ProcessEnv;
 }> {
-  const target = validateOpenSshTarget(params.target);
+  validateOpenSshTarget(params.target);
+  const { target, username, host, port } = normalizeOpenSshDestination(params);
+  validateOpenSshTarget(target);
   const { args, env } = buildOpenSshTransportArgs({
     sshConfigFile: params.sshConfigFile,
     knownHostsMode: params.knownHostsMode,
     knownHostsPath: params.knownHostsPath,
     auth: params.auth,
-    port: params.port,
+    port,
+    hostName: params.hostName,
     connectTimeoutSec: params.connectTimeoutSec,
     serverAliveIntervalSec: params.serverAliveIntervalSec,
     serverAliveCountMax: params.serverAliveCountMax,
     portFlag: '-P',
   });
 
-  const { username, host } = parseSshTarget(target);
   const remoteTarget = isIPv6(host) ? buildSshTarget({ username, host: `[${host}]` }) : target;
   const remoteOperand = `${remoteTarget}:${params.remotePath}`;
   const direction = params.direction ?? 'upload';

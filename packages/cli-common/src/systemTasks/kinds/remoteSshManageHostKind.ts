@@ -14,6 +14,7 @@ import { parseSystemTaskSshConfig, readRelayRuntimeTaskChannel, type SystemTaskS
 import {
   preflightRemoteBackgroundServiceReplacement,
   readRemoteSshTaskChannel,
+  settleRemoteSshHostTrust,
   type RemoteHostTrustResolution,
   type RemoteSshTaskChannel,
 } from './remoteSshBootstrapMachineKind.js';
@@ -427,7 +428,7 @@ export function createRemoteSshManageHostTaskKind(
 ): InteractiveSystemTaskKind<SystemTaskJsonObject> {
   return {
     async run(ctx): Promise<SystemTaskJsonObject> {
-      const parsed = parseRemoteSshManageHostParams(ctx.params);
+      let parsed = parseRemoteSshManageHostParams(ctx.params);
       const knownHostsMode = parsed.knownHostsMode;
       let cleanupTempIdentityFile: (() => Promise<void>) | null = null;
 
@@ -443,23 +444,8 @@ export function createRemoteSshManageHostTaskKind(
           knownHostsMode,
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         });
-        const trust = trustResolution.status === 'prompt'
-          ? normalizeRemoteHostTrustResolution(trustResolution)
-          : trustResolution;
-
-        if (trust.status === 'prompt') {
-          const answer = await ctx.prompt({
-            kind: trust.promptKind,
-            stepId: 'ssh.hostTrust',
-            message: trust.promptMessage,
-            data: trust.promptData,
-          }) as { trusted?: boolean };
-          if (answer?.trusted !== true) {
-            await trust.decline?.();
-            throw new SystemTaskExecutionError('host_trust_declined', 'SSH host trust was declined.');
-          }
-          await trust.accept();
-        }
+        const endpoint = await settleRemoteSshHostTrust(ctx, trustResolution);
+        if (endpoint) parsed = { ...parsed, ssh: { ...parsed.ssh, ...endpoint } };
 
         const authResolution = await resolveRemoteSshAuth({
           ctx,
@@ -988,28 +974,6 @@ export function createRemoteSshManageHostTaskKind(
       }
     },
   };
-}
-
-type CanonicalRemoteHostTrustPromptKind = 'ssh.trustHost' | 'ssh.replaceHostKey';
-type RemoteHostTrustPromptKind = CanonicalRemoteHostTrustPromptKind | 'sshHostTrust';
-
-function normalizeRemoteHostTrustResolution(
-  trust: Extract<RemoteHostTrustResolution, { status: 'prompt' }>,
-): Extract<RemoteHostTrustResolution, { status: 'prompt' }> {
-  return {
-    ...trust,
-    promptKind: normalizeRemoteHostTrustPromptKind(trust.promptKind as RemoteHostTrustPromptKind),
-  };
-}
-
-function normalizeRemoteHostTrustPromptKind(value: RemoteHostTrustPromptKind): CanonicalRemoteHostTrustPromptKind {
-  if (value === 'sshHostTrust') {
-    return 'ssh.trustHost';
-  }
-  if (value === 'ssh.trustHost' || value === 'ssh.replaceHostKey') {
-    return value;
-  }
-  throw new SystemTaskExecutionError('invalid_params', 'Unsupported SSH host trust prompt kind.');
 }
 
 type DaemonServiceAction = 'installOrUpdate' | 'start' | 'stop' | 'restart';
