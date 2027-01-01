@@ -3,7 +3,7 @@ import { z } from 'zod/mini';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
-import { isWorkflowRunSummaryActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isWorkflowRunReadingActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { createDailyHealthDigestWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/backupExamples';
 import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
@@ -153,7 +153,7 @@ describe('workflow executing-machine Action catalog', () => {
         const eligible = listActionSpecs().filter((spec) => spec.id === REVIEW_SETTLE_ROUND_ACTION_ID_V1
             || spec.id === WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1
             || spec.surfaces.agent && spec.executionPlacement !== 'client'
-            && (!spec.id.startsWith('workflow.run.') || isWorkflowRunSummaryActionIdV1(spec.id)));
+            && (!spec.id.startsWith('workflow.run.') || isWorkflowRunReadingActionIdV1(spec.id)));
         expect(specs.map((spec) => spec.id).sort()).toEqual(eligible.map((spec) => spec.id).sort());
         expect(specs.slice(0, 2).map(spec => spec.id)).toEqual(['notifications.notify_me', 'review.start']);
         expect(specs.some((spec) => spec.id === 'notifications.notify_me')).toBe(true);
@@ -183,7 +183,7 @@ describe('workflow executing-machine Action catalog', () => {
         expect(specs.some((spec) => ['example.tools/actions/missing', 'example.tools/actions/ui-only',
             'example.tools/actions/client-only'].includes(spec.id))).toBe(false);
         expect(specs.some((spec) => spec.id === 'review.start')).toBe(true);
-        expect(specs.filter(spec => spec.id.startsWith('workflow.run.')).map(spec => spec.id)).toEqual(['workflow.run.summaries']);
+        expect(specs.filter(spec => spec.id.startsWith('workflow.run.')).map(spec => spec.id)).toEqual(['workflow.run.list', 'workflow.run.summaries']);
     });
     it('describes an Action with the line written for people, not the text agents receive', () => {
         const spec = getActionSpec('session.handoff');

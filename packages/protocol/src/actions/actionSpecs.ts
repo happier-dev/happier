@@ -189,7 +189,7 @@ import {
   isRuntimeActionIdV1,
   isSessionPreparationRootActionIdV1,
   isWorkflowRunActionIdV1,
-  isWorkflowRunSummaryActionIdV1,
+  isWorkflowRunReadingActionIdV1,
 } from './actionIds.js';
 import {
   HUMAN_SECRET_API_EXCLUSION_ACTION_IDS,
@@ -2595,7 +2595,7 @@ export function isWorkflowStepActionSpecV1(spec: Readonly<{
   if (!spec.surfaces.agent) return false;
   return parseQualifiedPluginActionId(spec.id)
     ? spec.executionPlacement === 'machine' || spec.executionPlacement === 'account'
-    : !isWorkflowRunActionIdV1(spec.id) || isWorkflowRunSummaryActionIdV1(spec.id);
+    : !isWorkflowRunActionIdV1(spec.id) || isWorkflowRunReadingActionIdV1(spec.id);
 }
 
 export function isVoiceSdkSafeActionSpec(spec: Pick<ActionSpec, 'sideEffectClass'>): boolean {
