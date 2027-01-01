@@ -32,6 +32,7 @@ import type { ExternalAuthStartInput, TeamOAuthRequestContext, TeamOAuthStart } 
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { type AccountHomeAuthenticationContinuation, type AuthCredentials, type PendingExternalAuth, TokenStorage } from '@/auth/storage/tokenStorage';
 import { readTeamSignInContinuationOrigin } from '@/components/teams/entry/teamSignInPath';
+import { reviewSavedAccountKeyBeforeCreation } from '@/components/account/confirmAccountKeyDiscard';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { encodeBase64 } from '@/encryption/base64';
@@ -387,6 +388,7 @@ async function runExecutableHomeAuthentication(
         let secret: Uint8Array | undefined;
         let credentials: Awaited<ReturnType<typeof authGetTokenAtEndpoint>> | undefined;
         let mode: 'plain' | 'e2ee' | undefined;
+        let reviewedCredentials: AuthCredentials | null | undefined;
         let signedIn = false;
         // The Home got this key but its answer was lost: the Account may exist, and an invitation may be used up.
         let unanswered = false;
@@ -408,6 +410,12 @@ async function runExecutableHomeAuthentication(
                     if (!mayStart) return;
                     secret ??= await getRandomBytesAsync(32);
                     const transport = await acquireHomeTransport(resolvedTarget);
+                    if (reviewedCredentials === undefined) {
+                        const review = await reviewSavedAccountKeyBeforeCreation(persistenceTarget, () => !options.signal?.aborted);
+                        if (!review) return;
+                        reviewedCredentials = review.reviewedCredentials;
+                    }
+                    if (options.signal?.aborted) return;
                     const verifiedServerFeaturesSnapshot = resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
                         verified: options.verifiedServerFeatures,
                         endpointUrl: resolvedTarget.endpointUrl,
@@ -481,7 +489,11 @@ async function runExecutableHomeAuthentication(
                     if (options.signal?.aborted) return;
                     await presentFirstKeyCredentialLifecycle({
                         // A generated key is how this device signs in from now on.
-                        run: () => options.loginWithCredentials(committedCredentials, { target: persistenceTarget, signInMethodId: request.method.id }),
+                        run: () => options.loginWithCredentials(committedCredentials, {
+                            target: persistenceTarget,
+                            signInMethodId: request.method.id,
+                            reviewedCredentials,
+                        }),
                         onCompleted: async () => {
                             signedIn = true;
                             await options.onProvisioned?.();
@@ -856,7 +868,7 @@ async function runExecutableHomeAuthentication(
                 signal: options.signal,
             });
             if (!completion) return;
-            const { answer, recoverySecret: secret } = completion;
+            const { answer, recoverySecret: secret, reviewedCredentials } = completion;
             try {
                 let teamId: string | null | undefined;
                 if ('response' in answer) {
@@ -870,7 +882,7 @@ async function runExecutableHomeAuthentication(
                 const token: string = 'token' in answer ? answer.token : answer.json.token;
                 const credentials = { token, secret: encodeBase64(secret, 'base64url') };
                 await completeHomeCredentialAuthentication({
-                    outcome: { credentials, recoverySecret: secret },
+                    outcome: { credentials, recoverySecret: secret, reviewedCredentials },
                     signInMethodId: request.method.id,
                     target: persistenceTarget,
                     loginWithCredentials: options.loginWithCredentials,
@@ -1062,11 +1074,16 @@ async function runExecutableHomeAuthentication(
         let { response, payload } = await signIn();
         if (options.signal?.aborted) return;
         if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+        let reviewedCredentials: AuthCredentials | null | undefined;
         const creationChallenge = readCertificateAccountCreationChallenge(response.status, payload);
         if (creationChallenge) {
             if (options.automatic) return { kind: 'certificate_failed', reason: 'consent_required' };
             if (!await confirmCertificateAccountCreation('plain', options.signal, creationChallenge) || options.signal?.aborted) return;
             if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+            const review = await reviewSavedAccountKeyBeforeCreation(persistenceTarget,
+                () => !options.signal?.aborted && targetIsCurrent());
+            if (!review) return;
+            reviewedCredentials = review.reviewedCredentials;
             ({ response, payload } = await signIn(true));
             if (options.signal?.aborted) return;
             if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
@@ -1110,7 +1127,11 @@ async function runExecutableHomeAuthentication(
         await presentFirstKeyCredentialLifecycle({
             run: () => options.signal?.aborted
                 ? Promise.resolve({ kind: 'kept' as const })
-                : options.loginWithCredentials(credentials, { target: persistenceTarget, signInMethodId: request.method.id }),
+                : options.loginWithCredentials(credentials, {
+                    target: persistenceTarget,
+                    signInMethodId: request.method.id,
+                    ...(reviewedCredentials !== undefined ? { reviewedCredentials } : {}),
+                }),
             onCompleted: complete,
         });
     } catch (error) {

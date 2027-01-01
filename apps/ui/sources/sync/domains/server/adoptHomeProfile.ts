@@ -274,9 +274,13 @@ export async function adoptHomeProfileWithCredentials(
  */
 export async function readHomeCredentialsBeforeAdoption(
     target: Readonly<{ serverUrl: string; serverId?: string }>,
+    storageReadFailure?: 'surface',
 ): Promise<AuthCredentials | null> {
     return await withHomeMutationAuthority(undefined, (authority) =>
-        readHomeCredentialsBeforeAdoptionUnderMutationAuthority(authority, target.serverUrl, { serverId: target.serverId }),
+        readHomeCredentialsBeforeAdoptionUnderMutationAuthority(authority, target.serverUrl, {
+            serverId: target.serverId,
+            storageReadFailure,
+        }),
     );
 }
 

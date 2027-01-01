@@ -12,6 +12,7 @@ import { readReportedHomeAddress } from '@/auth/flows/challenge';
 import { readContactedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import { completeMtlsIdentityBrowserReturn, MTLS_IDENTITY_BROWSER_RETURN_PARAM } from '@/auth/flows/mtlsBrowserHandoff';
 import { resolveHomeAuthenticationTarget, resolveHomeKeyChallengeExpectedAudience } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { reviewSavedAccountKeyBeforeCreation } from '@/components/account/confirmAccountKeyDiscard';
 import { completeHomeCredentialAuthentication, discloseProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { encodeBase64 } from '@/encryption/base64';
 import { createAuthenticationFailure, isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
@@ -421,14 +422,18 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                 let res = await claim();
                 let { json, bodyFailure } = await readClaimBody(res);
                 if (!await ownsContinuation() || currentProfileAddress() !== address) return;
+                let reviewedCredentials: AuthCredentials | null | undefined;
                 const creationChallenge = !keyedEnrollment && readCertificateAccountCreationChallenge(res.status, json);
                 if (creationChallenge) {
                     const accepted = await confirmCertificateAccountCreation('plain', controller.signal, creationChallenge);
                     if (!await ownsContinuation() || currentProfileAddress() !== address) return;
-                    if (!accepted) {
-                        if (await clearExact() && mounted) replaceAdmitted(admitInternalRouteHref(failureReturnTo));
+                    const isCurrent = async () => currentProfileAddress() === address && await ownsContinuation();
+                    const review = accepted ? await reviewSavedAccountKeyBeforeCreation(target, isCurrent) : null;
+                    if (!review) {
+                        if (await isCurrent() && await clearExact() && mounted) replaceAdmitted(admitInternalRouteHref(failureReturnTo));
                         return;
                     }
+                    reviewedCredentials = review.reviewedCredentials;
                     res = await claim(true);
                     ({ json, bodyFailure } = await readClaimBody(res));
                     if (!await ownsContinuation() || currentProfileAddress() !== address) return;
@@ -472,6 +477,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         signal: controller.signal,
                     });
                     if (!completion) return;
+                    reviewedCredentials = completion.reviewedCredentials;
                     if ('response' in completion.answer) {
                         ({ response: res, json } = completion.answer);
                         // The answer is final here: an unreadable one was already followed by a sign-in with the new key.
@@ -566,7 +572,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     // Credential completion now owns disclosure, including an adoption failure.
                     committedRecovery = undefined;
                     await completeHomeCredentialAuthentication({
-                        outcome: { credentials, recoverySecret },
+                        outcome: { credentials, recoverySecret, reviewedCredentials },
                         signInMethodId: 'mtls',
                         target,
                         loginWithCredentials: signIn,
@@ -575,7 +581,9 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     });
                 } else await presentFirstKeyCredentialLifecycle({
                     run: async () =>
-                        await signIn(credentials, { target, signInMethodId: 'mtls' }),
+                        await signIn(credentials, {
+                            target, signInMethodId: 'mtls', ...(reviewedCredentials !== undefined ? { reviewedCredentials } : {}),
+                        }),
                     onCompleted: finishCredentialCustody,
                     onFinishCompleted: finishCredentialCustody,
                 });

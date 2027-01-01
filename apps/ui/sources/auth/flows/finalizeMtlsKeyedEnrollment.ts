@@ -11,6 +11,8 @@ import { createAuthenticationFailure } from '@/auth/flows/authenticationFailure'
 import { signInWithUnansweredKey, type UnansweredKeySignInEndpoint } from '@/auth/flows/signInWithUnansweredKey';
 import { confirmAlternateIssuedHomeAddress, prepareHomeChallengePath } from '@/auth/flows/homeAddressTrust';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { reviewSavedAccountKeyBeforeCreation } from '@/components/account/confirmAccountKeyDiscard';
 import { describeSignInError } from '@/components/account/auth/accountServiceFailurePresentation';
 import { discloseProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
@@ -55,7 +57,11 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
     signal?: AbortSignal;
     confirmTeamInvitation?: boolean;
     onDeclined?: () => Promise<void>;
-}>): Promise<Readonly<{ answer: ClaimAnswer | Readonly<{ token: string }>; recoverySecret: Uint8Array }> | null> {
+}>): Promise<Readonly<{
+    answer: ClaimAnswer | Readonly<{ token: string }>;
+    recoverySecret: Uint8Array;
+    reviewedCredentials?: AuthCredentials | null;
+}> | null> {
     const directory = 'kind' in input.target && input.target.kind === 'account_service';
     const credentialKind = directory ? 'account_directory' : 'account';
     const hostedTermsRequired = isHappierCloudServerUrl(input.home.canonicalServerUrl);
@@ -118,6 +124,13 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
             secret.fill(0);
             return null;
         }
+        const isCurrent = async () => !input.signal?.aborted && await input.current() && !input.signal?.aborted;
+        const review = 'kind' in target ? {} : await reviewSavedAccountKeyBeforeCreation(target, isCurrent);
+        if (!review) {
+            secret.fill(0);
+            if (await isCurrent()) await input.onDeclined?.();
+            return null;
+        }
         // Once sent the Home may commit. Keep reading the result after a screen is retired so the recovery key can be kept.
         const claim = directory
             ? { purpose: 'account_directory', provisionE2ee: true, code: input.claim.code, proof: input.claim.proof }
@@ -137,10 +150,10 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
             const token = await recoverUnansweredEnrollment({
                 ...input, endpoint: { ...input.endpoint, ...(directory ? { credentialTarget: 'account_directory' } : {}) },
             }, secret);
-            if (token !== null) return { answer: { token }, recoverySecret: secret };
+            if (token !== null) return { answer: { token }, recoverySecret: secret, ...review };
             if ('failure' in answer) throw answer.failure;
         }
-        return { answer, recoverySecret: secret };
+        return { answer, recoverySecret: secret, ...review };
     } catch (error) {
         secret.fill(0);
         throw error;

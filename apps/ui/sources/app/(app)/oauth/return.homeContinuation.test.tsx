@@ -36,7 +36,7 @@ import { buildNewSessionDraftContinueRoute } from '@/components/sessions/drafts/
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('auth-home-return', { preserveGenerations: true });
 const boundary = vi.hoisted(() => ({ request: vi.fn(), entryParams: undefined as Record<string, string> | undefined, params: {
-    provider: 'github', flow: 'auth', pending: 'provider-handle', purpose: '', admissionReference: '', accountMode: 'plain', code: 'mtls-code', error: '', error_description: '',
+    provider: 'github', flow: 'auth', pending: 'provider-handle', purpose: '', admissionReference: '', accountMode: 'plain', provisioning: '', provisioningModes: '', code: 'mtls-code', error: '', error_description: '',
     status: '', username: '', teamId: '', target: '', mode: '', credentialTarget: '', endpointUrl: '', endpointServerIdentityId: '', canonicalServerUrl: '',
 } }));
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness'))
@@ -101,6 +101,8 @@ afterEach(async () => {
     boundary.params.purpose = '';
     boundary.params.admissionReference = '';
     boundary.params.accountMode = 'plain';
+    boundary.params.provisioning = '';
+    boundary.params.provisioningModes = '';
     boundary.params.code = 'mtls-code';
     boundary.params.error = '';
     boundary.params.error_description = '';
@@ -965,6 +967,128 @@ it('goes back to where the person started when they keep the key a provider sign
     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(saved);
     expect(await TokenStorage.getPendingExternalAuth()).toBeNull();
     asked.mockRestore();
+});
+
+it.each(['callback', 'hosted terms'] as const)('keeps the saved Home key before finalizing when %s identifies a new provider Account', async (step) => {
+    const { home } = await adoptHomeAtKeptAddress();
+    if (step === 'callback') {
+        Object.assign(boundary.params, { accountMode: '', provisioning: 'required', provisioningModes: 'plain' });
+    }
+    const answer = boundary.request.getMockImplementation()!;
+    const account = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.sig`;
+    const finalizePath = '/v1/auth/external/github/finalize-keyless';
+    boundary.request.mockImplementation(async (origin: string, path: string, init?: RequestInit) => {
+        if (path !== finalizePath) return await answer(origin, path, init);
+        if (step === 'hosted terms' && !JSON.parse(String(init?.body)).termsAcceptance) {
+            return Response.json({ error: 'terms_acceptance_required' }, { status: 403 });
+        }
+        return Response.json({ token: account('new-provider-account'), accountCreated: true });
+    });
+    const target = { serverUrl: home.serverUrl, serverId: home.id };
+    const saved = { token: account('saved-provider-account'), secret: Buffer.alloc(32, 7).toString('base64url') };
+    expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, saved)).toBe(true);
+    createdCredentialTarget = target;
+    expect(await TokenStorage.setPendingExternalAuth({ provider: 'github', proof: 'one-time-proof',
+        returnTo: '/setup/wizard', intent: 'signup', ...target }, target)).toBe(true);
+    const asked = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+    try {
+        screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+        if (step === 'hosted terms') {
+            await vi.waitFor(() => expect(screen?.findByTestId('oauth-terms-accept')).toBeTruthy());
+            await screen.pressByTestIdAsync('oauth-terms-accept');
+            await screen.pressByTestIdAsync('oauth-terms-continue');
+        }
+        await vi.waitFor(() => expect(asked).toHaveBeenCalledWith(t('settingsAccount.accountKeyReplacement.title'), expect.anything(), expect.anything()));
+        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/setup/wizard'));
+        expect(boundary.request.mock.calls.filter(([, path]) => path === finalizePath)).toHaveLength(step === 'callback' ? 0 : 1);
+        const stored = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
+        expect(stored?.token === saved.token && 'secret' in stored && stored.secret === saved.secret).toBe(true);
+    } finally {
+        asked.mockRestore();
+    }
+});
+
+it('asks once about the saved key when Terms follow the answer for a new provider Account', async () => {
+    const { home } = await adoptHomeAtKeptAddress();
+    Object.assign(boundary.params, { accountMode: '', provisioning: 'required', provisioningModes: 'plain' });
+    const answer = boundary.request.getMockImplementation()!;
+    const account = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.sig`;
+    boundary.request.mockImplementation(async (origin: string, path: string, init?: RequestInit) => {
+        if (path !== '/v1/auth/external/github/finalize-keyless') return await answer(origin, path, init);
+        return JSON.parse(String(init?.body)).termsAcceptance
+            ? Response.json({ token: account('new-provider-account'), accountCreated: true })
+            : Response.json({ error: 'terms_acceptance_required' }, { status: 403 });
+    });
+    const target = { serverUrl: home.serverUrl, serverId: home.id };
+    expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId },
+        { token: account('saved-provider-account'), secret: Buffer.alloc(32, 7).toString('base64url') })).toBe(true);
+    createdCredentialTarget = target;
+    expect(await TokenStorage.setPendingExternalAuth({ provider: 'github', proof: 'one-time-proof',
+        returnTo: '/setup/wizard', intent: 'signup', ...target }, target)).toBe(true);
+    const asked = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    asked.mockClear();
+    try {
+        screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+        await vi.waitFor(() => expect(screen?.findByTestId('oauth-terms-accept')).toBeTruthy());
+        expect(asked).toHaveBeenCalledTimes(1);
+        await screen.pressByTestIdAsync('oauth-terms-accept');
+        await screen.pressByTestIdAsync('oauth-terms-continue');
+        await vi.waitFor(async () => expect((await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }))?.token)
+            .toBe(account('new-provider-account')));
+        expect(asked).toHaveBeenCalledTimes(1);
+    } finally {
+        asked.mockRestore();
+    }
+});
+
+it('shows the recovery key of a new Account when the person keeps the saved key after a keyed provider return', async () => {
+    const serverUrl = 'https://oauth-kept-key.example.test';
+    const serverIdentityId = 'srv_oauth_kept_key';
+    const home = await adoptHomeProfile({
+        descriptor: { serverUrl, canonicalServerUrl: serverUrl, displayName: 'Kept key Home', homeServerIdentityId: serverIdentityId },
+        source: 'manual',
+    });
+    await setActiveServerId(home.id, { scope: 'device' });
+    const target = { serverUrl, serverId: home.id };
+    createdCredentialTarget = target;
+    boundary.params.accountMode = '';
+    const newSecret = Buffer.alloc(32, 9);
+    const saved = { token: createAccountTokenForTests('saved-keyed'), secret: Buffer.alloc(32, 7).toString('base64url') };
+    expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, saved)).toBe(true);
+    expect(await TokenStorage.setPendingExternalAuth({ provider: 'github', proof: 'one-time-proof', returnTo: '/setup/wizard',
+        secret: newSecret.toString('base64url'), ...target }, target)).toBe(true);
+    boundary.request.mockImplementation(async (_origin: string, path: string) => {
+        if (path.startsWith('/v1/features')) return Response.json(createRootLayoutFeaturesResponse({
+            capabilities: { server: { canonicalServerUrl: serverUrl }, serverIdentity: { serverIdentityId } },
+        }));
+        if (path === '/v1/auth/challenge') return Response.json({
+            challengeId: 'kept-challenge', nonce: 'bm9uY2U', audience: { origin: serverUrl, serverIdentityId },
+            issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+        if (path === '/v1/auth/external/github/finalize') {
+            return Response.json({ success: true, accountCreated: true, token: createAccountTokenForTests('new-keyed') });
+        }
+        return Response.json({ error: 'not_found' }, { status: 404 });
+    });
+    const asked = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+    let shownKey: string | undefined;
+    const shown = vi.spyOn(Modal, 'show').mockImplementation((config) => {
+        const props = config.props as unknown as { secret?: Uint8Array; onSaved?: () => Promise<void> } | undefined;
+        if (props?.secret) {
+            shownKey = Buffer.from(props.secret).toString('base64url');
+            void props.onSaved?.();
+        }
+        return 'recovery-key';
+    });
+    try {
+        screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/setup/wizard'));
+        expect(shownKey === newSecret.toString('base64url')).toBe(true);
+        expect((await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: home.id }))?.token).toBe(saved.token);
+    } finally {
+        shown.mockRestore();
+        asked.mockRestore();
+    }
 });
 
 it('offers exact Home recovery when the provider callback POST loses its connection', async () => {

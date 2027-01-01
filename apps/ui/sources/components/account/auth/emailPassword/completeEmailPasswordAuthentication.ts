@@ -17,7 +17,7 @@ export async function completeEmailPasswordAuthentication(params: Readonly<{
     signal?: AbortSignal;
     loginWithCredentials: (
         credentials: AuthCredentials,
-        options: Readonly<{ target: HomeCredentialTarget; signInMethodId: string }>,
+        options: Readonly<{ target: HomeCredentialTarget; signInMethodId: string; reviewedCredentials?: AuthCredentials | null }>,
     ) => Promise<AuthCredentialLifecycleResult>;
     onCompleted: () => void | Promise<void>;
 }>): Promise<EmailPasswordAuthenticationCompletion> {

@@ -66,6 +66,10 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { TeamInvitationAcceptResultV1Schema, TeamInvitationPreviewResultV1Schema, createTeamInvitationTargetBindingV1 } from '@happier-dev/protocol/teams';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
 import { t } from '@/text';
+import { Modal } from '@/modal';
+import { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChallengeFixtures';
 import { resolveCompactAppDestinations, hrefForDestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { createWorkspaceNavigationAdapter } from '@/components/appShell/workspace/workspaceNavigationAdapter';
 import { createWorkspaceState, reduceWorkspaceState } from '@/components/appShell/workspace/workspaceState';
@@ -1448,4 +1452,131 @@ describe('certificate browser return with a held Team invitation', () => {
             await app.close();
         }
     });
+});
+
+it.each([
+    'cancel', 'confirm', 'renewed-at-question', 'renewed-at-registration', 'replaced-at-question', 'replaced-at-registration',
+] as const)('reviews the saved sign-in before creating an invited Account (%s)', async (scenario) => {
+    const identity = 'srv_invitation_peer_key';
+    const origin = 'https://invitation-peer-key.test';
+    const home = await homeBoundary.addHome({
+        name: 'Acme', serverUrl: origin, serverIdentityId: identity, accountId: null,
+        accountEncryptionMode: 'plain', teamsEnabled: true,
+    });
+    await setActiveServerId(home, { scope: 'device' });
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+        serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: origin }, auth: { keyChallenge: { v2: true } },
+    } });
+    tryWriteServerEnabledBitInPlace(features, 'teams', true);
+    homeBoundary.answer(home, '/v1/features', { body: features });
+    homeBoundary.answer(home, '/v1/auth/challenge', { body: createKeyChallengeIssueFixture(origin, identity) });
+    const newCredentials = { token: tokenForSub('created-account') };
+    let changeDuringRegistration = () => {};
+    homeBoundary.answer(home, '/v1/auth', { select: () => {
+        changeDuringRegistration();
+        const record = homeBoundary.findByServerUrl(origin);
+        if (!record) throw new Error('Expected the invitation Home');
+        record.accountId = 'created-account';
+        record.token = newCredentials.token;
+        return { body: newCredentials };
+    } });
+    runtimeFetchMock.mockImplementation(async (input: string) => {
+        const { pathname } = new URL(input);
+        if (pathname === '/v1/team-invitations/preview') return Response.json(TeamInvitationPreviewResultV1Schema.parse({
+            outcome: 'ok', preview: teamInvitationPreviewFixture({ home: { serverId: identity } }),
+        }));
+        if (pathname === '/v1/auth/entry') return Response.json(AuthEntryProjectionV1Schema.parse({
+            v: 1, state: 'admission_required', scope: { kind: 'invitation' },
+            home: { serverId: identity, displayName: 'Acme', storageMode: null },
+            team: { teamId: 'team-1', name: 'Acme Team', logo: null },
+            invitationEmailVerificationRequired: false,
+            actions: [{ kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed',
+                origin: 'home', presentation: { displayName: 'Device key' } }],
+            autoRedirect: null,
+        }));
+        return new Response(null, { status: 404 });
+    });
+
+    const saved = {
+        token: createAccountTokenForTests('already-signed-in', { currentAccount: true, signInId: 'invitation-test-sign-in' }),
+        secret: Buffer.alloc(32, 7).toString('base64url'),
+        refreshCredential: 'initial-refresh-credential',
+    };
+    const replaced = scenario.startsWith('replaced');
+    const changed = replaced
+        ? { token: tokenForSub('different-account'), secret: Buffer.alloc(32, 8).toString('base64url') }
+        : { ...saved, token: createAccountTokenForTests('already-signed-in', {
+            currentAccount: true, signInId: 'invitation-test-sign-in', expiresAtSeconds: 4_102_444_801,
+        }), refreshCredential: 'renewed-refresh-credential' };
+    expect(resolveAuthCredentialsScopeKey(changed) === resolveAuthCredentialsScopeKey(saved)).toBe(!replaced);
+    const target = { serverId: identity };
+    const snapshot = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!)
+        .filter(key => key.startsWith('auth_credentials__srv_'))
+        .map(key => ({ key, value: localStorage.getItem(key)! }));
+    const replay = (written: ReturnType<typeof snapshot>) => {
+        for (const { key, value } of written) localStorage.setItem(key, value);
+    };
+    // Capture valid storage bytes for emulating a peer's writes before this window has heard about them.
+    expect(await TokenStorage.setCredentialsForServerUrl(origin, target, changed)).toBe(true);
+    const peerChange = snapshot();
+    expect(await TokenStorage.setCredentialsForServerUrl(origin, target, saved)).toBe(true);
+    const peerWrite = snapshot();
+    expect(peerWrite.length).toBeGreaterThan(0);
+    for (const { key } of peerWrite) localStorage.removeItem(key);
+    const rendered = await renderScreen(<TeamJoinScreen token={TOKEN} {...boundTarget(identity)} />);
+    await waitForTestId(rendered, 'team-auth-entry-action:key_challenge');
+
+    // The other tab has saved its sign-in, and this tab has yet to receive the storage event.
+    replay(peerWrite);
+    if (scenario.endsWith('at-registration')) changeDuringRegistration = () => replay(peerChange);
+    const decision = createDeferred<boolean>();
+    const confirm = vi.spyOn(Modal, 'confirm').mockReturnValueOnce(decision.promise).mockResolvedValue(false);
+    let disclosedRecovery = false;
+    const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        if ('component' in config && config.component === SecretKeyBackupModal) {
+            disclosedRecovery = config.props?.secret instanceof Uint8Array
+                && config.props.secret.length === 32
+                && Buffer.from(config.props.secret).toString('base64url') !== changed.secret;
+            queueMicrotask(() => { void config.props.onSaved(); });
+        }
+        return 'recovery-modal';
+    });
+    try {
+        act(() => { rendered.pressByTestId('team-auth-entry-action:key_challenge'); });
+        await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledWith(
+            t('settingsAccount.accountKeyReplacement.title'), expect.any(String), expect.any(Object),
+        ));
+        expect(homeBoundary.requestsFor('/v1/auth')).toHaveLength(0);
+        if (scenario.endsWith('at-question')) replay(peerChange);
+        await act(async () => { decision.resolve(scenario !== 'cancel'); });
+        if (scenario === 'replaced-at-registration') {
+            await waitForHomeGovernance(() => expect(disclosedRecovery).toBe(true));
+            expect(homeBoundary.requestsFor('/v1/auth')).toHaveLength(1);
+            expect(confirm).toHaveBeenCalledOnce();
+            const stored = await TokenStorage.getCredentialsForServerUrl(origin, target);
+            expect(stored?.token === changed.token && 'secret' in stored && stored.secret === changed.secret).toBe(true);
+        } else if (scenario !== 'cancel' && scenario !== 'replaced-at-question') {
+            await waitForTestId(rendered, 'team-auth-entry-admission-complete-action');
+            expect(homeBoundary.requestsFor('/v1/auth')).toHaveLength(1);
+            expect(confirm).toHaveBeenCalledOnce();
+        } else {
+            if (scenario === 'replaced-at-question') {
+                await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledTimes(2));
+            }
+            await waitForHomeGovernance(() => {
+                const action = rendered.findByTestId('home-auth-key_challenge-provision-keyed');
+                expect(action).not.toBeNull();
+                expect(action?.props.accessibilityState?.busy).not.toBe(true);
+            });
+            expect(homeBoundary.requestsFor('/v1/auth')).toHaveLength(0);
+            const stored = await TokenStorage.getCredentialsForServerUrl(origin, target);
+            const kept = scenario === 'cancel' ? saved : changed;
+            expect(stored?.token === kept.token && 'secret' in stored && stored.secret === kept.secret).toBe(true);
+        }
+        expect(runtimeFetchMock.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/team-invitations/accept')).toBe(false);
+    } finally {
+        decision.resolve(false);
+        confirm.mockRestore();
+        show.mockRestore();
+    }
 });

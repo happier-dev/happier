@@ -22,6 +22,7 @@ import {
     TokenStorage,
     homeAccountCredentialScope,
     normalizeAccountDirectoryEndpoint,
+    type AuthCredentials,
     type PendingAccountDirectoryAuth,
     type AccountHomeAuthenticationContinuation,
     type PendingExternalAuth,
@@ -31,7 +32,8 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { ProviderResetConfirmationRequiredSchema, type ProviderResetConfirmation } from '@happier-dev/protocol/auth/externalOAuth';
 import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
 import { readContactedHomeAddress } from '@/auth/flows/homeAddressTrust';
-import { discloseUnconfirmedProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
+import { reviewSavedAccountKeyBeforeCreation } from '@/components/account/confirmAccountKeyDiscard';
+import { discloseProvisionedRecoveryKey, discloseUnconfirmedProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
@@ -403,6 +405,8 @@ function OAuthProviderReturnBody() {
         accountMode: string | null;
         username: string | null;
         chosenMode: 'plain' | 'e2ee' | null;
+        /** The saved sign-in this attempt already asked about, so Terms or a username can't ask again. */
+        reviewedCredentials?: AuthCredentials | null;
     }>>(null);
 
     const resolvedProviderId =
@@ -579,6 +583,23 @@ function OAuthProviderReturnBody() {
                         return;
                     }
                 }
+                const target = base ? { serverUrl: base, ...(ctx.serverId ? { serverId: ctx.serverId } : {}) } : undefined;
+                const provisioningRequired = (ctx.provisioning === 'required' && !ctx.accountMode) || params.termsAcceptance !== undefined;
+                const review = ctx.reviewedCredentials !== undefined
+                    ? { reviewedCredentials: ctx.reviewedCredentials }
+                    : target && provisioningRequired && ctx.intent !== 'reset'
+                        ? await reviewSavedAccountKeyBeforeCreation(target, ownsContinuation)
+                        : undefined;
+                if (review === null) {
+                    if (!await ownsContinuation()) return;
+                    await clearTeamContinuationCustody();
+                    pendingAuthContextRef.current = null;
+                    replaceAdmitted(admitInternalRouteHref(admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/'));
+                    return;
+                }
+                if (review && pendingAuthContextRef.current) {
+                    pendingAuthContextRef.current = { ...pendingAuthContextRef.current, ...review };
+                }
                 const sendFinalize = async (body: object) => await request(finalizePath, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(body), signal,
@@ -701,12 +722,8 @@ function OAuthProviderReturnBody() {
                         retainPostAuthInvitation = true;
                     }
                     const persistenceOptions = {
-                        ...(base ? {
-                            target: {
-                                serverUrl: base,
-                                ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
-                            },
-                        } : {}),
+                        ...(target ? { target } : {}),
+                        ...review,
                         signInMethodId: ctx.providerId,
                     } as const;
                     credentialCommitStartedRef.current = true;
@@ -767,6 +784,14 @@ function OAuthProviderReturnBody() {
                         },
                     });
                     if (kept) {
+                        if (target && secret && params.mode === 'e2ee' && json.accountCreated === true) {
+                            const recoverySecret = decodeBase64(secret, 'base64url');
+                            try {
+                                await discloseProvisionedRecoveryKey(recoverySecret, target, true);
+                            } finally {
+                                recoverySecret.fill(0);
+                            }
+                        }
                         // The person kept the sign-in this device has. This one is spent, so go back to where they started.
                         await clearTeamContinuationCustody();
                         pendingAuthContextRef.current = null;

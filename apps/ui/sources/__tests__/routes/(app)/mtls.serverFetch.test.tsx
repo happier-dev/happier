@@ -240,6 +240,44 @@ describe('MtlsCallbackScreen', () => {
         else expect(login).not.toHaveBeenCalled();
     });
 
+    it.each(['plain', 'e2ee'] as const)('keeps the saved key before finalizing new certificate enrollment (%s)', async (mode) => {
+        const target = { serverId: home.id, serverUrl: home.serverUrl };
+        const stored = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'earlier-account' })).toString('base64url')}.sig`,
+            secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
+        expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, stored)).toBe(true);
+        const pending = await seedPending();
+        if (mode === 'e2ee') {
+            expect(await TokenStorage.setPendingExternalAuth({ ...pending, intent: 'signup' }, target)).toBe(true);
+        }
+        const respond = request.getMockImplementation()!;
+        request.mockImplementation(async (input, init) => {
+            const { pathname } = new URL(String(input));
+            if (pathname === '/v1/auth/challenge') return json({
+                challengeId: 'enrollment-challenge', nonce: 'nonce', audience: { origin: home.serverUrl, serverIdentityId: 'srv_home_a' },
+                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            });
+            if (pathname !== '/v1/auth/mtls/claim') return await respond(input, init);
+            const body = JSON.parse(String(init?.body));
+            if (body.challengeId || body.provisionPlain === true) return json({ token });
+            return mode === 'e2ee'
+                ? json({ success: true, pending: body.code })
+                : json({ error: 'keyed-authentication-required' }, 403);
+        });
+        const confirm = vi.mocked(Modal.confirm);
+        if (mode === 'plain') confirm.mockResolvedValueOnce(true);
+        confirm.mockImplementation((title) => Promise.resolve(title !== 'settingsAccount.accountKeyReplacement.title'));
+        try {
+            await mountRoute();
+            await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith('settingsAccount.accountKeyReplacement.title', expect.anything(), expect.anything()));
+            expect(claimCalls()).toHaveLength(1);
+            await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/setup/wizard'));
+            const current = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
+            expect(current?.token === stored.token && 'secret' in current && current.secret === stored.secret).toBe(true);
+        } finally {
+            confirm.mockReset();
+        }
+    });
+
     it('goes back to where the person started when they keep the key this certificate sign-in would replace', async () => {
         const stored = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'earlier-account' })).toString('base64url')}.sig`,
             secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };

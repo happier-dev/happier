@@ -3,6 +3,7 @@ import { Modal } from '@/modal';
 import type { IModal } from '@/modal/types';
 import { t } from '@/text';
 import { credentialsForAuthenticationRefresh, holdsAccountE2eeMaterial, isLegacyAuthCredentials, type AuthCredentials, type LegacyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { usesPhoneUnlock, withLocalHomeRecoveryKey } from '@/components/settings/account/useRecoveryKeyDisclosure';
 import { readHomeCredentialsBeforeAdoption } from '@/sync/domains/server/adoptHomeProfile';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -63,8 +64,9 @@ export async function confirmAccountKeyDiscard(params: Readonly<{
 }
 
 /** Another Account's sign-in, or the same Account's with a paired device's key in place of its recovery key. */
-function findSavedKeyRemoval(previous: AuthCredentials, next: AuthCredentials): 'other_account' | 'same_account' | null {
+function findSavedKeyRemoval(previous: AuthCredentials, next: AuthCredentials | 'new_account'): 'other_account' | 'same_account' | null {
     if (!holdsAccountE2eeMaterial(previous)) return null;
+    if (next === 'new_account') return 'other_account';
     const saved = credentialsForAuthenticationRefresh(previous, next);
     // A refused write removes nothing.
     if (!saved) return null;
@@ -84,7 +86,7 @@ export async function confirmAccountKeyReplacement(
 
 export async function confirmSavedAccountKeyReplacement(
     previous: AuthCredentials | null,
-    next: AuthCredentials,
+    next: AuthCredentials | 'new_account',
 ): Promise<boolean> {
     if (!previous) return true;
     const removal = findSavedKeyRemoval(previous, next);
@@ -99,6 +101,27 @@ export async function confirmSavedAccountKeyReplacement(
         message: withholdsKey ? `${message}\n\n${t('settingsAccount.accountKeyReplacement.saveLater')}` : message,
         confirmText: t('settingsAccount.accountKeyReplacement.confirm'),
     });
+}
+
+/**
+ * Review the saved Home sign-in during creation. Re-read after the answer so a renewal can
+ * use the current credential and a different sign-in gets its own question.
+ */
+export async function reviewSavedAccountKeyBeforeCreation(
+    target: Parameters<typeof readHomeCredentialsBeforeAdoption>[0],
+    isCurrent: () => boolean | Promise<boolean>,
+): Promise<Readonly<{ reviewedCredentials: AuthCredentials | null }> | null> {
+    let previous = await readHomeCredentialsBeforeAdoption(target, 'surface');
+    while (await isCurrent()) {
+        if (!await confirmSavedAccountKeyReplacement(previous, 'new_account') || !await isCurrent()) return null;
+        const latest = await readHomeCredentialsBeforeAdoption(target, 'surface');
+        if (!await isCurrent()) return null;
+        if ((latest && resolveAuthCredentialsScopeKey(latest)) === (previous && resolveAuthCredentialsScopeKey(previous))) {
+            return { reviewedCredentials: latest };
+        }
+        previous = latest;
+    }
+    return null;
 }
 
 /** The person decides whether to continue signing in with a key on a Plain Account. */
