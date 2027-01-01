@@ -8942,6 +8942,7 @@ const replayOwnAgentTarget = (definitionId: string) => ({
 
 async function answerPressedWorkflowReplay(params: {
     account: NonNullable<typeof account>; machineId: string; secret?: Uint8Array; discussionId?: string; ownAgents?: boolean; deletedPresetInstallationId?: string;
+    sourceArtifactId?: string;
 }) {
     const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
     const { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } =
@@ -9013,7 +9014,7 @@ async function answerPressedWorkflowReplay(params: {
     }));
     const mode = secret ? 'e2ee' : 'plain';
     homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { body: {
-        run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId, machineId }), acceptedEnvelope,
+        run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId, machineId, sourceArtifactId: params.sourceArtifactId ?? null }), acceptedEnvelope,
         checkpointEnvelope: null, resultEnvelope: null,
         keyCensus: { runId, ownerAccountId, visibleTeamId: null, encryptionMode: mode, access: 'owner',
             ownerAccountCurrentness: { mode, version: 1, contentKeyFingerprint: secret
@@ -9410,7 +9411,7 @@ it.each([
 it.each([
     { title: 'starts a Run', actionId: EXECUTION_RUN_START_ACTION_ID_V1 },
     { title: 'starts a Review', actionId: REVIEW_START_ACTION_ID_V1 },
-    { title: 'returns the typed Project Source refusal', actionId: EXECUTION_RUN_START_ACTION_ID_V1, companyLocked: false },
+    { title: 'holds at Team when the Project Source that identifies it is unreadable', actionId: EXECUTION_RUN_START_ACTION_ID_V1, companyLocked: false },
     { title: 'returns the Company lock when the Project Source is unreadable', actionId: EXECUTION_RUN_START_ACTION_ID_V1, companyLocked: true },
 ])('Restricted plain Run $title', async ({ actionId, companyLocked }) => {
     if (!account) throw new Error('Expected the plain Account');
@@ -9464,6 +9465,10 @@ it.each([
         expect(executionAuthorization?.requesterAccountContext).toBeUndefined();
         if (checkQuietReport) {
             if (envelope.v !== 1 || !envelope.runManagedDefaults) throw new Error('Expected the requester’s settings');
+            expect(envelope.runManagedDefaults.readFailures).toMatchObject({
+                project: { ok: false, errorCode: 'source_unavailable' },
+                team: { ok: false, errorCode: 'source_unavailable' },
+            });
             const { quietReport } = resolveSessionBirthSettingsV1({ ...envelope.runManagedDefaults,
                 ...(companyLocked ? { policyDefaults: { locked: true, organization: 'Example Company',
                     values: { settings: { coordinationHelperQuietReport: { afterMinutes: 15 } } },
@@ -9484,7 +9489,7 @@ it.each([
     if (checkQuietReport) {
         expect(result).toMatchObject({ ok: true, result: { runId: outcome.runId, quietReport: companyLocked
             ? { status: 'available', source: 'policy', value: { afterMinutes: 15 }, lock: { organization: 'Example Company' } }
-            : { status: 'unavailable', source: 'project', failure: { ok: false, errorCode: 'source_unavailable' } },
+            : { status: 'unavailable', source: 'team', failure: { ok: false, errorCode: 'source_unavailable' } },
         } });
         return;
     }
@@ -9671,8 +9676,9 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     });
     if (!installationBinding) throw new Error('Expected the signed installation fixture');
     const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
+    const sourceArtifactId = '5b0c0f7e-8f43-4a53-9f5f-0b2a7a4b8c11';
     const replay = signer === 'encrypted occurrence replay'
-        ? await answerPressedWorkflowReplay({ account: captured, machineId, secret }) : undefined;
+        ? await answerPressedWorkflowReplay({ account: captured, machineId, secret, sourceArtifactId }) : undefined;
     const ownAgentReplay = signer.startsWith('requester custom Agent full replay')
         ? await answerPressedWorkflowReplay({ account: captured, machineId, secret, ownAgents: true,
             ...(signer.endsWith('deleted Preset') ? { deletedPresetInstallationId: installationId } : {}) }) : undefined;
@@ -9797,7 +9803,7 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
             ...(answersDiscussion ? { origin: { kind: 'discussion',
             discussion: { serverId: homeId, discussionId }, addressingMessageId: 'question' },
             inputs: { reviewRound: { reviewId: 'signed-review', roundOrdinal: 1 } } } : {}), source: presetSource ?? { kind: 'inline',
-            ...(replay ? { sourceArtifactId: '5b0c0f7e-8f43-4a53-9f5f-0b2a7a4b8c11', replay: {
+            ...(replay ? { sourceArtifactId, replay: {
                 runId: replay.runId, intent: 'from_occurrence', fromOccurrencePath: { scope: [], blockId: 'check' },
                 sourceAttemptId: 'check-attempt',
             } } : {}),
