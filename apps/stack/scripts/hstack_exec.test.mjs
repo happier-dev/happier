@@ -1772,7 +1772,8 @@ test('runs send each content once, side by side', { skip, timeout: 90_000 }, asy
 });
 
 test('a worker whose disk gets short removes the contents that no run used for hours', { skip }, async t => {
-  const { base, repo, run, write, worker } = checkout(t);
+  const { base, env, repo, run, write, worker } = checkout(t);
+  env.TMPDIR = base;
   write('gone.txt', 'used once');
   const id = execFileSync('git', ['hash-object', join(repo, 'gone.txt')], { encoding: 'utf8' }).trim();
   const kept = join(worker, '.happier-stack/run/files', id.slice(0, 2), id);
@@ -1783,17 +1784,20 @@ test('a worker whose disk gets short removes the contents that no run used for h
   rmSync(join(worker, '.happier-stack/run/trimmed-files'), { force: true });
   // What test computers compiled goes two days after it was read last.
   const compiled = join(worker, '.happier-stack/cache/qa-node-compile-cache-1/v1');
-  mkdirSync(compiled, { recursive: true });
-  for (const [name, days] of [['old', 3], ['new', 1]]) {
-    writeFileSync(join(compiled, name), ''); utimesSync(join(compiled, name), Date.now() / 1000 - days * 86_400, 0);
+  const loaded = join(base, `tsx-${process.getuid()}`), translated = [compiled, loaded];
+  for (const folder of translated) {
+    mkdirSync(folder, { recursive: true });
+    for (const [name, days] of [['old', 3], ['new', 1]]) {
+      writeFileSync(join(folder, name), ''); utimesSync(join(folder, name), Date.now() / 1000 - days * 86_400, 0);
+    }
   }
   // The time of the last use can't be set, so the look for it is turned around: what was used within an hour goes.
   writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 50000000 0% /\n', { mode: 0o755 });
   writeFileSync(join(base, 'worker-bin/find'), '#!/bin/sh\nPATH="${PATH#*:}"\ncase "$*" in "files -type f -links 1 -cmin +60 -delete") exec find files -type f -links 1 -cmin -60 -delete ;; esac\nexec find "$@"\n', { mode: 0o755 });
   const { status, stderr } = run('--target=w', '--', 'true'); assert.equal(status, 0, stderr);
-  for (let tries = 0; tries < 50 && (existsSync(kept) || existsSync(join(compiled, 'old'))); tries += 1) await new Promise(resolve => setTimeout(resolve, 100));
+  for (let tries = 0; tries < 50 && (existsSync(kept) || translated.some(folder => existsSync(join(folder, 'old')))); tries += 1) await new Promise(resolve => setTimeout(resolve, 100));
   assert.ok(!existsSync(kept));
-  assert.deepEqual(readdirSync(compiled), ['new']);
+  assert.deepEqual(translated.map(folder => readdirSync(folder)), [['new'], ['new']]);
 });
 
 test('a worker with little disk left keeps only the newest of what runs translated', { skip }, async t => {

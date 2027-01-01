@@ -463,7 +463,8 @@ trim_kept() {
     nice find files -type f -links 1 -cmin +60 -delete </dev/null >/dev/null 2>&1 &
     # What test computers on this machine compiled (stack/cli_identities.mjs). Each version of the code adds its own, and
     # nothing took it away: 1.5 million files and 16 GB after 12 days. The system notes at least one reading a day.
-    nice find ../cache/qa-node-compile-cache-* -type f -atime +1 -delete </dev/null >/dev/null 2>&1 &
+    # So does what the TypeScript loader translated outside of runs: 900,000 files and 15 GB on 1 January 2027.
+    nice find ../cache/qa-node-compile-cache-* "${TMPDIR:-/tmp}/tsx-$(id -u)" -type f -atime +1 -delete </dev/null >/dev/null 2>&1 &
   fi
   # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
   trim_cache trimmed-cache "${most}000000" cache
