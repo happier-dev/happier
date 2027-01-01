@@ -51,6 +51,7 @@ export function OfferedPlanTasks({ save, titles, fromEarlierPlan, onSaveAsNew }:
     return <PlanTaskSave
         state={fromEarlierPlan && save.state.kind === 'saved' ? { ...save.state, fromEarlierPlan } : save.state}
         count={titles.length}
+        savedCount={save.saved?.tasks.length}
         titles={titles}
         onOpen={open}
         onCheck={async () => { await save.check(); }}

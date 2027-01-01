@@ -13,9 +13,10 @@ export const PLAN_STEP_WHO_ICON = { atStart: 'sparkle', bot: 'robot', person: 'u
 
 export function readPlanStepAgent(step: PlanCardStep, leadMark?: React.ReactNode) {
     const who = step.who;
-    const label = who === undefined ? undefined : 'name' in who ? who.name
+    if (!who || who.kind === 'loading') return { label: undefined, mark: undefined };
+    const label = 'name' in who ? who.name
         : t(who.kind === 'lead' ? 'session.planOutput.thisChat' : 'session.planOutput.chosenAtStart');
-    const mark = who === undefined ? undefined : who.kind === 'agent' ? who.mark : who.kind === 'lead' ? leadMark
+    const mark = who.kind === 'agent' ? who.mark : who.kind === 'lead' ? leadMark
         : React.createElement(Icon, { name: PLAN_STEP_WHO_ICON[who.kind], size: 16 });
     return { label, mark };
 }

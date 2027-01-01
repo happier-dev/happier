@@ -324,6 +324,11 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     const readOfferedPlan = React.useEffectEvent(async () => {
         const reply = await ask(makePlan(), true);
         const presented = presentReply(reply, 'lookup');
+        if (answered && kind === 'session_plan_offer'
+            && (reply?.status === 'refused' && reply.reason === 'task_plan_not_saved'
+                || reply?.status === 'plan_applied' && !reply.tasks.length)) {
+            return { ...(presented ?? UNSAVED), savedAssignments: new Map<string, SavedPlanStepAssignment>() };
+        }
         if (!presented || reply?.status !== 'plan_applied' || !reply.tasks.length) return presented;
         try {
             const { selected, outside, assignments } = await readPlanStartTasks(executeValue, reply.tasks.map(({ taskId }) => taskId), reply.scope, sessionId);
@@ -489,7 +494,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         }
         const inFlight: Presentation = comparing
             ? { state: { kind: 'changed', look: 'reading' }, openTaskId: prior.openTaskId }
-            : { state: { kind: reading ? 'checking' : 'saving' }, stepAssignments: prior.stepAssignments };
+            : { state: { kind: reading ? 'checking' : 'saving' }, saved: reading ? saved : undefined, stepAssignments: prior.stepAssignments };
         publish(inFlight);
         const account = pressedAccount ?? readServerAccountScopeOwnerLifetime(binding);
         let sendTrackerCopy: (() => void) | undefined;
@@ -541,7 +546,9 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                 if (await offer.checkUnconfirmedTake()) offer.checkUnconfirmedTake = undefined;
                 else result = UNSURE;
             }
-            if (operation === 'check') result = { ...result, stepAssignments: prior.stepAssignments };
+            if (operation === 'check') {
+                result = result.state.kind === 'unsure' ? prior : { ...result, stepAssignments: prior.stepAssignments };
+            }
             // Another offer or Account never gets this answer. Leaving the page keeps it, so a pressed Start still goes on.
             if ((active.current !== null && active.current !== offer) || !account.isCurrent()) return null;
             if (comparing && offer.presented !== inFlight) return null;
@@ -563,7 +570,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                     key: `saved_as_tasks:${bytesToHex(sha256(utf8ToBytes(identity)))}`,
                 });
             }
-            return result.saved ?? null;
+            return result.state.kind === 'unsure' ? null : savedWork ?? null;
         }).finally(() => {
             offer.pending = undefined;
             if (sendTrackerCopy) {
@@ -590,12 +597,6 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         offer.lastWrite = undefined;
         publish(request.prior);
     }, [isCurrent, offer, publish]);
-
-    const markTakeUnconfirmed = React.useCallback((check: () => Promise<boolean>) => {
-        if (active.current !== null && active.current !== offer) return;
-        offer.checkUnconfirmedTake = check;
-        publish({ ...UNSURE, stepAssignments: offer.presented.stepAssignments });
-    }, [offer, publish]);
 
     const runPlanTakes = React.useCallback(async (
         account: ServerAccountScopeLifetime, ownsSession: boolean, rows: SavedPlanTasks['tasks'],
@@ -678,7 +679,13 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                     : await executeCaptured(account, action, input, { confirmed: true, retainEffectResult: true });
                 requireActionSuccess(result);
                 return result.result;
-            }, sessionId, { kind, id }, ownsSession, rows.map(({ taskId }) => taskId), markTakeUnconfirmed, routeSteps);
+            }, sessionId, { kind, id }, ownsSession, rows.map(({ taskId }) => taskId), check => {
+                if (active.current !== null && active.current !== offer) return;
+                offer.checkUnconfirmedTake = check;
+                const { saved, stepAssignments } = offer.presented;
+                // Start on an offer has the save receipt even if the lead Take reply is lost.
+                publish({ ...UNSURE, saved: deferBots ? saved : undefined, stepAssignments });
+            }, routeSteps);
             if (!taken) return null;
             return { ...taken, startBots: deferBots && startBots ? async () => {
                 const release = new AbortController();
@@ -692,7 +699,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         } finally {
             retirement.dispose();
         }
-    }, [executeCaptured, id, kind, markTakeUnconfirmed, offer, publish, sessionId]);
+    }, [executeCaptured, id, kind, offer, publish, sessionId]);
 
     const canRetryStepAssignment = (stepId: string) => {
         const { saved, stepAssignments } = offer.presented;
@@ -729,9 +736,13 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     ) => {
         const accepted = startKind === 'offer';
         const unavailable = () => {
-            const { state } = offer.presented;
+            const { state, saved } = offer.presented;
             if (!accepted || state.kind === 'choosing') return null;
-            if (state.kind === 'unsure') throw new Error(t('session.planOutput.saveUnsure'));
+            if (state.kind === 'unsure') {
+                if (saved) throw taskFailure('task_take_unavailable');
+                // The Tasks row already explains the unconfirmed save.
+                return null;
+            }
             if (state.kind === 'refused') throw taskFailure(state.reason);
             throw new Error(t('errors.operationFailed'));
         };

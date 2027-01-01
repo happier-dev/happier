@@ -11,6 +11,7 @@ import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource, s
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { t } from '@/text';
 
 import { CORPUS_SESSION_LINKS_COLLECTION_ID, CORPUS_SOURCE_INSTANCES_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../../../../../packages/plugins/triage/src/corpus/collections/ids';
 import { toCorpusStoredValue } from '../../../../../../../packages/plugins/triage/src/corpus/collections/rowCodec';
@@ -149,4 +150,74 @@ it('makes one issue for the job and one for its part when Start is pressed on th
     await screen.pressByTestIdAsync('plan-card-retry');
     await vi.waitFor(() => expect(screen.findByTestId('plan-card-retry')).toBeTruthy());
     expect(writes).toHaveLength(2);
+});
+
+it.each([
+    { errorCode: 'plan_offer_response_invalid', error: 'plan_offer_response_invalid', expected: t('session.planOutput.failedToAdopt') },
+    { errorCode: 'plan_offer_response_invalid', error: 'The plan is missing its start instructions.', expected: 'The plan is missing its start instructions.' },
+    { errorCode: 'held_by_person', error: 'held_by_person', expected: t('session.planOutput.failedToAdopt') },
+    { errorCode: 'held_by_person', error: 'The lead is editing the plan.', expected: 'The lead is editing the plan.' },
+])('shows a person-facing sentence when the source refuses Start ($error)', async ({ errorCode, error, expected }) => {
+    replies.set(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, () => ({ errorCode, error }));
+    const home = await mountPlanSaveHome({ versioned: true });
+    const screen = await renderWaitingOffer(home);
+    await screen.pressByTestIdAsync('plan-card-start');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(expected));
+    expect(screen.getTextContent()).not.toContain(errorCode);
+});
+
+async function renderWaitingOffer(home: Awaited<ReturnType<typeof mountPlanSaveHome>>) {
+    const serverId = home.offer.serverId!;
+    const plan = { summary: 'Open the shop', sections: [], tasks: [{ id: 'build', title: 'Build the shop page' }] };
+    const offer = { offerId: 'shop-work', mode: 'wait', held: true, status: 'waiting', plan } as const;
+    const agentState = AgentStateSchema.parse({ controlledByUser: false, waitingSessionPlanOfferV1: { createdAt: 2, offer } });
+    const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState });
+    storage.getState().applySessions([session]);
+    const transcript = createTestSessionTranscriptSource({
+        serverId, sessionId: 'lead', agentState, navigate: vi.fn(), interaction: deriveTranscriptInteractionFromSession(session),
+    });
+    const screen = await renderWithSessionTranscriptSource(<ModalProvider>
+        <SessionPlanOfferMessageCard offer={offer} sessionId="lead" serverId={serverId} canSendMessages />
+    </ModalProvider>, { ...transcript, kind: 'app' });
+    await vi.waitFor(() => expect(screen.findByTestId('plan-card-start')).toBeTruthy());
+    return screen;
+}
+
+it('explains an unconfirmed save once when Start cannot save the Tasks', async () => {
+    replies.set(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, () => ({ ok: true }));
+    const home = await mountPlanSaveHome({ versioned: true });
+    home.onNextWrite(() => { throw new TypeError('Connection lost before the save receipt'); });
+    const screen = await renderWaitingOffer(home);
+    await screen.pressByTestIdAsync('plan-card-start');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.planOutput.saveUnsureDetail')));
+    const heading = t('session.planOutput.saveUnsure');
+    expect(screen.getTextContent().split(heading)).toHaveLength(2);
+    expect(home.writes).toBe(1);
+});
+
+it('says the Tasks are saved when Start cannot confirm the lead Take', async () => {
+    const responses: unknown[] = [];
+    replies.set(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, params => {
+        responses.push(params);
+        return { ok: true };
+    });
+    const home = await mountPlanSaveHome({ versioned: true });
+    home.loseNextTakeReply();
+    const screen = await renderWaitingOffer(home);
+    await screen.pressByTestIdAsync('plan-card-start');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.planOutput.tasksSavedSentence', { count: 1 })));
+    expect(screen.getTextContent()).toContain(t('session.planOutput.tasksUnavailable'));
+    expect(screen.getTextContent()).not.toContain(t('session.planOutput.saveUnsureDetail'));
+    expect(home.writes).toBe(1);
+    expect(responses).toEqual([expect.objectContaining({ decision: 'check_start' })]);
+
+    await screen.pressByTestIdAsync('plan-task-save-check');
+    expect(screen.getTextContent()).toContain(t('session.planOutput.tasksSavedSentence', { count: 1 }));
+    expect(screen.getTextContent()).not.toContain(t('session.planOutput.saveUnsureDetail'));
+
+    home.restoreTakeRead();
+    await screen.pressByTestIdAsync('plan-task-save-check');
+    await vi.waitFor(() => expect(screen.findByTestId('plan-task-save-check')).toBeNull());
+    expect(home.writes).toBe(1);
+    expect(responses).toEqual([expect.objectContaining({ decision: 'check_start' })]);
 });

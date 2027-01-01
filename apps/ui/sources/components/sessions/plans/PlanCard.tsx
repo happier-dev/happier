@@ -12,6 +12,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { SURFACE_CARD_PADDING_PX, SURFACE_CARD_RADIUS_PX } from '@/components/ui/cards/surfaceCardMetrics';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -87,14 +88,6 @@ export type PlanCardProps = Readonly<{
 
 /** The one card for a plan, wherever the plan comes from. */
 export function PlanCard(props: PlanCardProps) {
-    const { savedJob, ...card } = props;
-    // A frame has its own place for the Tasks.
-    return savedJob && props.model.state.kind === 'started' && !props.framed && !props.renderFrame
-        ? <View style={stylesheet.withJob}><PlanCardForSource {...card} tasks={null} /><PlanSavedJobCard job={savedJob} testID={`${props.testID ?? 'plan-card'}-job`} /></View>
-        : <PlanCardForSource {...card} />;
-}
-
-function PlanCardForSource(props: PlanCardProps) {
     const source = useOptionalSessionTranscriptSource();
     if (source?.kind === 'readOnly') return <PlanCardBody {...props} />;
     const session = source ?? props.goalSession;
@@ -119,6 +112,12 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
     const testID = props.testID ?? 'plan-card';
     const open = model.state.kind === 'waiting' || model.state.kind === 'continuing' || model.state.kind === 'notSent';
     const settled = model.state.kind === 'started';
+    // Frames provide their own place for the Tasks.
+    const job = settled && !props.framed && !props.renderFrame ? props.savedJob : undefined;
+    const tasks = job ? null : props.tasks;
+    const withJob = (body: React.ReactNode) => job
+        ? <View style={styles.withJob}>{body}<PlanSavedJobCard job={job} testID={`${testID}-job`} /></View>
+        : body;
     const content = open && draft ? draft : model.content;
     const editing = open && draft !== null;
     const saved = model.state.kind === 'waiting' ? props.saved : undefined;
@@ -155,18 +154,17 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                         </View>
                     </View>
                 ))}</View> : null}
-                {model.taskSaveNews ? props.tasks : null}
+                {model.taskSaveNews ? tasks : null}
                 {props.supplement}
                 {props.settlementNotice}
             </SurfaceCard>
         );
-        return props.renderFrame ? props.renderFrame(body) : body;
+        return props.renderFrame ? props.renderFrame(body) : withJob(body);
     }
 
     const field = props.renderField ?? ((_id, value, textProps) => <Text {...textProps}>{value}</Text>);
     const text = (value: string) => props.renderText ? props.renderText(value) : <MarkdownView markdown={value} profile="document" />;
 
-    const tasks = saved ? null : props.tasks;
     const tasksWithStart = props.framed && model.taskSaveNews && !saved;
     const people = [...new Map(content.steps.flatMap(({ who }) => who?.kind === 'person' ? [[who.id, who] as const] : [])).values()];
     // A step for a person becomes a Task of theirs, so starting saves too.
@@ -195,7 +193,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
             onHide={closable ? () => setShown(false) : undefined}
         />
     );
-    const footer = tasksWithStart && !editing ? <View style={styles.footerBlock}>{tasks}{planFooter}</View> : planFooter;
+    const footer = tasksWithStart && !editing ? <View style={styles.footerBlock}>{!saved ? tasks : null}{planFooter}</View> : planFooter;
     // A long plan scrolls behind its answers, so they stay in reach while any of it is in view.
     const answersInView = open && !props.framed && !props.renderFrame;
     // On a phone the row below belongs to the two answers and what stands beside them.
@@ -204,6 +202,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
         {startEditing ? <IconButton testID={`${testID}-edit`} iconName="pencil-simple" variant="plain" accessibilityLabel={t('common.edit')} onPress={() => startEditing()} /> : null}
     </> : null;
     // Every step this chat doesn't do itself gets an Agent of its own.
+    const assignmentsPending = content.steps.some(step => step.who?.kind === 'loading');
     const helpers = model.lead?.helpers ?? content.steps.filter(({ who }) => who && who.kind !== 'lead' && who.kind !== 'person').length;
     const canShowFlow = !props.findActive && content.steps.some(step => step.blockedBy?.length);
     const flowShown = canShowFlow && stepView === 'flow';
@@ -239,7 +238,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                 {model.lead ? (
                     <View style={styles.markRow}>
                         <View style={styles.mark}>{model.lead.mark}</View>
-                        <Text style={[styles.quiet, styles.grow]}>
+                        {assignmentsPending ? <View style={styles.grow}><PlanAssignmentSkeleton /></View> : <Text style={[styles.quiet, styles.grow]}>
                             {!helpers && people.length === 1 && people[0]?.self
                                 ? t('session.planOutput.leadsWithYou', { name: model.lead.name })
                                 : people.length ? t('session.planOutput.leadsWithPeople', {
@@ -251,7 +250,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                                 }) : helpers
                                     ? t('session.planOutput.leadsWithHelpers', { name: model.lead.name, count: helpers })
                                     : t('session.planOutput.leads', { name: model.lead.name })}
-                        </Text>
+                        </Text>}
                     </View>
                 ) : null}
             </View>}
@@ -284,7 +283,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
             )}
 
             {!editing && model.options.length > 0 ? <PlanOptions options={model.options} testID={testID} fixed={!open} phone={phone} /> : null}
-            {!editing && !tasksWithStart ? tasks : null}
+            {!editing && !tasksWithStart && !saved ? tasks : null}
 
             {props.supplement}
             {props.settlementNotice}
@@ -294,7 +293,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
     const body = props.framed
         ? <View testID={testID} style={styles.card}>{contents}</View>
         : <PlanCardEdge.Provider value={CARD_PADDING_PX}><SurfaceCard testID={testID} padding="md" style={styles.card}>{contents}</SurfaceCard></PlanCardEdge.Provider>;
-    return props.renderFrame ? props.renderFrame(body, footer, phoneHead) : body;
+    return props.renderFrame ? props.renderFrame(body, footer, phoneHead) : withJob(body);
 }
 
 // Marks are drawn, never edited; only the words decide whether the plan changed.
@@ -340,6 +339,7 @@ function PlanStepRow({ step, number, marked, leadMark, renderField, renderAgentP
     const [open, setOpen] = React.useState(false);
     const { label: name, mark } = readPlanStepAgent(step, leadMark);
     const picker = name ? renderAgentPicker?.(step.id, name) : null;
+    const loading = step.who?.kind === 'loading';
     const test = step.howTested ? `${t('session.planOutput.howTested')}: ${step.howTested}` : null;
     const field: PlanFieldRenderer = renderField ?? ((_id, value, textProps) => <Text {...textProps}>{value}</Text>);
     const quiet = { selectable: true, style: styles.quiet };
@@ -351,8 +351,9 @@ function PlanStepRow({ step, number, marked, leadMark, renderField, renderAgentP
             {marked ? <View style={styles.mark}>{mark}</View> : null}
             <View style={[styles.grow, styles.stepWords]}>
                 {field(step.id, step.title, { selectable: true, style: styles.stepTitle })}
-                {renderField || picker || toggle ? (
-                    <StepFacts who={picker ?? (name ? <Text selectable style={styles.quiet}>{name}</Text> : null)}
+                {loading || renderField || picker || toggle ? (
+                    <StepFacts who={loading ? <View style={styles.assignmentSkeleton}><PlanAssignmentSkeleton /></View>
+                        : picker ?? (name ? <Text selectable style={styles.quiet}>{name}</Text> : null)}
                         detail={step.detail ? field(`${step.id}:details`, step.detail, quiet) : null} parts={toggle} />
                 ) : name || step.detail ? <Text selectable style={styles.quiet}>{[name, step.detail].filter(Boolean).join(' · ')}</Text> : null}
                 <PlanStepAssignmentRow step={step} />
@@ -361,6 +362,10 @@ function PlanStepRow({ step, number, marked, leadMark, renderField, renderAgentP
             </View>
         </View>
     );
+}
+
+function PlanAssignmentSkeleton() {
+    return <SkeletonTitle line="meta" lineHeight={Typography.variant('body').lineHeight} />;
 }
 
 /** Who does the step, what comes out of it and how many parts it has: one line while they fit, otherwise each takes the line below. */
@@ -695,6 +700,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     indented: { paddingLeft: MARK_PX + theme.space.s10 },
     steps: { gap: theme.space.s10 },
     stepWords: { gap: theme.space.s2 },
+    assignmentSkeleton: { width: '30%' },
     stepTitle: { color: theme.colors.text.primary, ...Typography.variant('label') },
     // The dot stands in the gap before the details. Once they wrap it lies outside the row, which cuts it off.
     facts: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, marginHorizontal: -4, paddingHorizontal: 4, ...CUT_BESIDE },

@@ -10,6 +10,7 @@ export type PlanCardStepWho =
     | Readonly<{ kind: 'lead' }>
     | Readonly<{ kind: 'agent'; name: string; mark: React.ReactNode }>
     | Readonly<{ kind: 'atStart' }>
+    | Readonly<{ kind: 'loading' }>
     | Extract<PlanStepAssignment, { kind: 'bot' }>
     | (Extract<PlanStepAssignment, { kind: 'person' }> & Readonly<{ self?: true }>);
 

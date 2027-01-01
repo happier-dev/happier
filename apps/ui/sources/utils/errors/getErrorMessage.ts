@@ -7,10 +7,14 @@ import { ConnectedAccountCatalogOperationError } from '@/sync/api/account/connec
 import { resolveConnectedServiceSettingsErrorMessage } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import { resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 
-export function getErrorMessage(err: unknown): string {
+export function getErrorMessage(err: unknown, options?: Readonly<{ bareCodeFallback: string }>): string {
     if (err === null || err === undefined) return '';
 
     const code = readRpcErrorCode(err) ?? (typeof err === 'object' && 'code' in err ? err.code : undefined);
+    if (options && typeof code === 'string' && typeof err === 'object' && 'message' in err && err.message === code) {
+        return options.bareCodeFallback;
+    }
+
     const cause = isRpcError(err) || err instanceof HappyError ? err.failureCause : undefined;
     const requesterMaterialCopy = resolveRequesterAccountMaterialCauseCopy(code, cause);
     if (requesterMaterialCopy) return requesterMaterialCopy;

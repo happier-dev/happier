@@ -2252,7 +2252,17 @@ it.each(['Save', 'Take'] as const)('keeps the live source waiting if the Home re
     if (refusal === 'Take') plan.refuseNextTake();
     const computer = plan.computer!;
     await plan.screen.pressByTestIdAsync('plan-card-start');
-    await waitForHomeGovernance(() => expect(plan.screen.getTextContent()).toContain('session.planOutput.saveUnsure'));
+    await waitForHomeGovernance(() => {
+        const words = plan.screen.getTextContent();
+        if (refusal === 'Take') {
+            expect(words).toContain('session.planOutput.tasksSavedSentence');
+            expect(words).toContain('session.planOutput.tasksUnavailable');
+            expect(words).not.toContain('session.planOutput.saveUnsureDetail');
+        } else {
+            expect(words).toContain('session.planOutput.saveUnsureDetail');
+            expect(words.split('session.planOutput.saveUnsure ')).toHaveLength(2);
+        }
+    });
 
     expect(computer.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('waiting');
     expect(readAcpSessionModeIntentFromMetadata(computer.getMetadataSnapshot() ?? {})?.modeId).toBe('plan');

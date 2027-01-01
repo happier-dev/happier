@@ -49,7 +49,7 @@ export function usePlanStepAgents(
     tasks: PlanOutputV1['tasks'], serverId: string | null | undefined, scope: ServerAccountScope | undefined, onChoose: PlanStepAgentChoice | undefined, stepIdOf = planTaskStepId,
     /** The plan as its Agent wrote it, before anybody chose. */
     authored: PlanOutputV1['tasks'], sessionId: string, assignments: PlanStepAssignments,
-    taskSave: ReturnType<typeof usePlanTaskSave> | null, begunTaskIds?: ReadonlySet<string>,
+    taskSave: ReturnType<typeof usePlanTaskSave> | null, begunTaskIds?: ReadonlySet<string>, savedAssignmentsPending?: boolean,
 ) {
     const { entries } = useRoleEngineCatalog(serverId, scope);
     const identityScope = { machineId: null, serverId: serverId ?? null, current: scope !== undefined };
@@ -92,6 +92,7 @@ export function usePlanStepAgents(
             return { ...step, who: { kind: 'agent', name, mark: null },
                 assignment: saved.kind === 'returned' ? { kind: 'returned' } : { kind: 'given' } };
         }
+        if (savedAssignmentsPending && !assignment) return { ...step, who: { kind: 'loading' } };
         if (picked) return {
             ...step,
             who: picked.kind === 'person' && picked.id === scope?.accountId ? { ...picked, self: true } : picked,
@@ -135,12 +136,13 @@ function accountDrafts(account: ServerAccountScopeLifetime) {
 }
 
 /** One press-time Task projection for the label, Save and Start. An edit of the plan's words starts from it too. */
-export function usePlanStepAgentDraft({ tasks, taskSave, serverId, sessionId, editable, version, stepIdOf, begunTaskIds }: Readonly<{
+export function usePlanStepAgentDraft({ tasks, taskSave, serverId, sessionId, editable, version, stepIdOf, begunTaskIds, savedAssignmentsPending }: Readonly<{
     tasks: PlanOutputV1['tasks'];
     taskSave: ReturnType<typeof usePlanTaskSave> | null;
     serverId?: string | null;
     sessionId: string;
     editable: boolean;
+    savedAssignmentsPending?: boolean;
     begunTaskIds?: ReadonlySet<string>;
     version?: number | readonly [requestId: string, createdAt?: number | null];
     stepIdOf?: typeof planTaskStepId;
@@ -175,7 +177,7 @@ export function usePlanStepAgentDraft({ tasks, taskSave, serverId, sessionId, ed
             return savedTask ? { ...task, agent: savedTask.agent } : task;
         });
     }, [copying, draftTasks, saved]);
-    return { ...usePlanStepAgents(shownTasks, serverId, account?.scope, choose, stepIdOf, tasks, sessionId, assignments, taskSave, begunTaskIds), draftTasks, assignments };
+    return { ...usePlanStepAgents(shownTasks, serverId, account?.scope, choose, stepIdOf, tasks, sessionId, assignments, taskSave, begunTaskIds, savedAssignmentsPending), draftTasks, assignments };
 }
 
 const agentKey = (agent: PlanStepAgentV1 | undefined) => agent === undefined || typeof agent === 'string' ? agent ?? 'at_start' : formatBackendTargetKeyV2(agent);

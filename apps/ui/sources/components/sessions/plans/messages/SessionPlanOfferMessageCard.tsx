@@ -87,6 +87,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     const stepAgents = usePlanStepAgentDraft({
         tasks, taskSave, serverId, sessionId, begunTaskIds,
         editable: canSendMessages && (offer.status === 'waiting' || continuing),
+        savedAssignmentsPending: offer.status === 'started' && canSendMessages && taskSave.savedAssignments === undefined,
     });
     const operation = usePlanStart(offerId);
     const sentDecision = React.useRef<OfferDecision>('start');
@@ -281,7 +282,8 @@ function planOfferFailureMessage(error: unknown): string {
         if (reason.kind === 'directory_missing') return t('errors.workspaceFolderMissing');
         return 'message' in reason ? reason.message : t('session.resumeFailed');
     }
-    return getErrorMessage(error) || t('session.planOutput.failedToAdopt');
+    const fallback = t('session.planOutput.failedToAdopt');
+    return getErrorMessage(error, { bareCodeFallback: fallback }) || fallback;
 }
 
 /** One quiet line about the Agent, on the card's own two columns. */

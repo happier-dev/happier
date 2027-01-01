@@ -45,6 +45,8 @@ export function PlanTaskSave(props: Readonly<{
     of?: 'plan' | 'work';
     /** How many Tasks it becomes. */
     count: number;
+    /** A confirmed save can still be shown while the outcome of taking the Tasks is checked. */
+    savedCount?: number;
     /** Their titles, named before they are saved. */
     titles?: readonly string[];
     /** The place around it draws the edge. */
@@ -65,7 +67,9 @@ export function PlanTaskSave(props: Readonly<{
     const { theme } = useUnistyles();
     const { state } = props;
     const testID = props.testID ?? 'plan-task-save';
-    const line = lineFor(state, props.count, props.titles ?? [], props.of ?? 'plan');
+    const line: Line = props.savedCount !== undefined && (state.kind === 'unsure' || state.kind === 'checking')
+        ? { icon: 'check-square', title: t('session.planOutput.tasksSavedSentence', { count: props.savedCount }) }
+        : lineFor(state, props.count, props.titles ?? [], props.of ?? 'plan');
     const comparing = state.kind === 'changed' && state.look === 'reading';
     // Starting is the card's one main button, so these stay quieter.
     const check = state.kind === 'unsure' && props.onCheck
