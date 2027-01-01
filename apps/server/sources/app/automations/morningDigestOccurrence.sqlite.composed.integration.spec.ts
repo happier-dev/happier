@@ -4,8 +4,9 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import { ActionIdSchema, ActionSessionAddressV1Schema, createActionExecutor, createWorkflowAccountRunActionOwner, getActionSpec } from '@happier-dev/protocol';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { prepareMorningDigestScheduleV1, readMorningDigestV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -40,36 +41,37 @@ import { admitAutomationRunTx } from './automationRunAdmissionService';
 import { decodeAutomationRunCause } from './automationRunCauseCodec';
 import { runAutomationScheduleWorkerPass } from './automationScheduleWorker';
 import { cancelAutomationRun } from './automationRunService';
+import appAuthoredBotSessionReport from './morningDigestBotSession.app-authored.fixture.json';
 
 const origin = 'http://morning-digest-home.test';
 let harness: LightSqliteHarness;
 beforeAll(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'morning-digest-occurrence-', initAuth: true,
         env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_SERVER_IDENTITY_ID: 'srv_bot_limit_fixture' } });
 }, 120_000);
 afterEach(() => { vi.useRealTimers(); });
 afterAll(async () => { await harness?.close(); });
 
 it.each([
     { title: 'reopens the first two-lead Morning brief and skips unreadable history for a later occurrence', scoped: false, lateDelivery: null },
-    { title: 'pauses only the spending-limited report scheduled inside a Session', scoped: true, lateDelivery: null },
+    { title: 'pauses and resumes only the App-limited report in a shared Bot Session', scoped: true, lateDelivery: null },
     { title: 'finishes a one-time report on its first claim after delayed delivery of its queued event', scoped: false, lateDelivery: 'queued' },
     { title: 'stops a one-time report when Home cancels its first claim', scoped: false, lateDelivery: 'cancelled' },
 ] as const)('$title', async ({ scoped, lateDelivery }) => {
-    const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const { id: accountId } = await db.account.create({ data: { ...(scoped ? { id: 'account-a' } : {}), publicKey: randomUUID(), encryptionMode: 'plain' } });
     const keys = installationKeyPairFixture();
     const identity = { version: 1 as const, installationId: randomUUID(), createdAt: Date.now(),
         publicKey: encodeBase64(keys.secretKey.slice(32), 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
-    const { id: machineId } = await db.machine.create({ data: { id: randomUUID(), accountId, active: true, metadata: '{}',
+    const { id: machineId } = await db.machine.create({ data: { id: scoped ? 'm1' : randomUUID(), accountId, active: true, metadata: '{}',
         installationId: identity.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
-    const directory = process.cwd();
-    const { id: sessionId } = await db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: 'plain',
+    const directory = scoped ? '/repo' : process.cwd();
+    const { id: sessionId } = await db.session.create({ data: { ...(scoped ? { id: 'bot-limit-session' } : {}), accountId, tag: randomUUID(), encryptionMode: 'plain',
         metadata: JSON.stringify({ t: 'plain', v: { path: directory, host: 'worker', machineId } }) } });
-    const { id: otherSessionId } = await db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: 'plain',
+    const { id: otherSessionId } = await db.session.create({ data: { ...(scoped ? { id: 'bot-limit-second-lead' } : {}), accountId, tag: randomUUID(), encryptionMode: 'plain',
         metadata: JSON.stringify({ t: 'plain', v: { path: directory, host: 'worker', machineId } }) } });
     const serverId = await getOrCreateServerIdentityId();
-    const everyMs = 30 * 60_000;
+    const everyMs = scoped ? 3_600_000 : 30 * 60_000;
     vi.setSystemTime(scoped ? new Date('2026-12-15T12:00:00Z') : new Date(Date.now() - 3 * everyMs));
     const schedule = prepareMorningDigestScheduleV1({ project: { machineId, directory },
         leads: [{ serverId, sessionId }, { serverId, sessionId: otherSessionId }],
@@ -77,21 +79,21 @@ it.each([
             ? { kind: 'once', scheduledAt: Date.now() + 60_000 }
             : { kind: 'interval', everyMs, scheduleExpr: null, timezone: null } } });
     if (schedule.target?.kind !== 'inline') throw new Error('Expected the Morning brief starter');
-    const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+    // The scoped case consumes the editor's saved workflow body. Only runtime identities are supplied by this harness.
+    const appDefinition = AutomationStoredWorkflowDefinitionV2Schema.parse(appAuthoredBotSessionReport);
+    const triggerId = AutomationTriggerIdSchema.parse(scoped ? Object.keys(appDefinition.spendingLimits ?? {})[0] : randomUUID());
     const siblingId = AutomationTriggerIdSchema.parse(randomUUID());
     const automation = await createAutomation({ accountId, input: AutomationDefinitionCreateRequestSchema.parse({
         automationId: randomUUID(), name: 'Morning digest', enabled: true, assignments: [{ machineId }],
         ...(scoped ? { scopeSessionId: sessionId } : {}),
         triggers: [{ triggerId, trigger: schedule.trigger }, ...(scoped ? [{
             triggerId: siblingId, trigger: { kind: 'schedule', enabled: true, schedule: {
-                kind: 'interval', everyMs: 3 * everyMs, scheduleExpr: null, timezone: null,
+                kind: 'cron', everyMs: null, scheduleExpr: '30 13,15 * * *', timezone: 'UTC',
             } },
         }] : [])],
-        executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: {
+        executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: scoped ? appDefinition : {
             inlineDefinition: schedule.target.definition, workspace: { directory }, executionTarget: { kind: 'session' },
             inputs: schedule.inputs,
-            ...(scoped ? { spendingLimits: { [triggerId]: { basis: 'money_billed', unit: 'cost_usd', amount: '1',
-                response: 'pause', period: { kind: 'month', timeZoneOffsetMinutes: 0 } } } } : {}),
         } } },
     }) });
     const where = { accountId, automationId: automation.id };
@@ -242,10 +244,12 @@ it.each([
                 await execute(claimed);
 
                 if (scoped) {
-                    expect(await inTx(tx => recordWorkflowPaidWorkUsageInTx(tx, {
-                        accountId, workflowRunId: claimed.run.id, sessionId, machineId,
-                        observation: { id: randomUUID(), observedAt: dueAt.getTime(), reportedCostUsd: 2 },
-                    }))).toMatchObject({ ok: true });
+                    const recordSpend = async (workflowRunId: string) => {
+                        expect(await inTx(tx => recordWorkflowPaidWorkUsageInTx(tx, {
+                            accountId, workflowRunId, sessionId, machineId,
+                            observation: { id: randomUUID(), observedAt: Date.now(), reportedCostUsd: 7 },
+                        }))).toMatchObject({ ok: true });
+                    };
                     const scheduleAndClaim = async (selected: string) => {
                         const { nextRunAt } = await db.automationTrigger.findUniqueOrThrow({ where: { id: selected } });
                         if (!nextRunAt) throw new Error('Expected the next schedule');
@@ -257,10 +261,61 @@ it.each([
                         expect(next.run.cause).toMatchObject({ kind: 'trigger', triggerKind: 'schedule', triggerId: selected });
                         return next;
                     };
-                    await execute(await scheduleAndClaim(triggerId), { state: 'skipped', errorCode: 'work_spending_limit_reached' });
-                    await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } }))
-                        .resolves.toMatchObject({ nextRunAt: new Date('2027-01-01T00:00:00Z') });
+                    const sibling = await scheduleAndClaim(siblingId);
+                    await execute(sibling);
+                    await recordSpend(sibling.run.id);
+                    const selected = await scheduleAndClaim(triggerId);
+                    await execute(selected);
+                    await recordSpend(selected.run.id);
+
+                    const limitReached = { state: 'skipped', errorCode: 'work_spending_limit_reached' };
+                    await execute(await scheduleAndClaim(triggerId), limitReached);
+                    const monthEnd = Date.parse('2026-12-31T22:00:00Z');
+                    const url = `/v3/automations/${automation.id}`;
+                    const headers = { authorization: `Bearer ${token}` };
+                    const paused = await app.inject({ method: 'GET', url, headers });
+                    expect(paused.statusCode, paused.body).toBe(200);
+                    const triggers = AutomationDefinitionDetailSchema.parse(paused.json()).triggers;
+                    const pausedTrigger = triggers.find(trigger => trigger.id === triggerId)!;
+                    expect(pausedTrigger).toMatchObject({ pausedUntil: monthEnd, pauseSource: 'spending_limit', nextRunAt: monthEnd });
+                    expect(triggers.find(trigger => trigger.id === siblingId)).not.toHaveProperty('pausedUntil');
                     await execute(await scheduleAndClaim(siblingId));
+
+                    const usage = await app.inject({ method: 'GET', headers,
+                        url: `${url}/triggers/${triggerId}/spending-usage?basis=money_billed&timeZoneOffsetMinutes=120` });
+                    expect(usage.statusCode, usage.body).toBe(200);
+                    expect(usage.json()).toEqual({ amount: { units: '7', scale: 0 }, bound: 'at_least' });
+
+                    const resumed = await app.inject({ method: 'PATCH', url: `${url}/triggers`, headers,
+                        payload: { triggerId, expectedRevision: pausedTrigger.revision, pausedUntil: null } });
+                    expect(resumed.statusCode, resumed.body).toBe(200);
+                    const resumedTrigger = AutomationDefinitionDetailSchema.parse(resumed.json()).triggers.find(trigger => trigger.id === triggerId);
+                    if (resumedTrigger?.kind !== 'schedule' || resumedTrigger.nextRunAt == null) throw new Error('Expected a resumed schedule');
+                    expect(resumedTrigger).not.toHaveProperty('pausedUntil');
+                    expect(resumedTrigger.nextRunAt).toBeLessThan(monthEnd);
+                    await execute(await scheduleAndClaim(triggerId), limitReached);
+
+                    const latest = await app.inject({ method: 'GET', url, headers });
+                    expect(latest.statusCode, latest.body).toBe(200);
+                    const beforeEdit = AutomationDefinitionDetailSchema.parse(latest.json());
+                    const savedLimit = appDefinition.spendingLimits?.[triggerId];
+                    if (!savedLimit) throw new Error('Expected the App-authored limit');
+                    const edited = await app.inject({ method: 'PUT', url, headers, payload: {
+                        expectedTemplateVersion: beforeEdit.templateVersion, name: beforeEdit.name,
+                        description: beforeEdit.description, enabled: beforeEdit.enabled,
+                        executionRecipe: { v: 2, templateVersion: beforeEdit.templateVersion + 1, triggerEvidence: null,
+                            workflow: { t: 'plain', v: { ...appDefinition,
+                                spendingLimits: { [triggerId]: { ...savedLimit, amount: '8' } } } } },
+                        assignments: beforeEdit.assignments.map(({ machineId, enabled, priority }) => ({ machineId, enabled, priority })),
+                        triggers: beforeEdit.triggers.map(item => ({ kind: 'existing', triggerId: item.id, expectedRevision: item.revision,
+                            ...(item.id === triggerId ? { clearSpendingLimitPause: true } : {}) })),
+                        removedTriggers: [],
+                    } });
+                    expect(edited.statusCode, edited.body).toBe(200);
+                    const editedTrigger = AutomationDefinitionDetailSchema.parse(edited.json()).triggers.find(trigger => trigger.id === triggerId);
+                    expect(editedTrigger).toBeDefined();
+                    expect(editedTrigger).not.toHaveProperty('pausedUntil');
+                    await execute(await scheduleAndClaim(triggerId));
                     return;
                 }
 

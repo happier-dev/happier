@@ -86,7 +86,7 @@ import {
     hasPendingAutomationBackfill,
     listAutomationRuns,
     listAutomationDefinitionsPage,
-    hasVisibleStandaloneWorkflowSpendingTriggerInTx,
+    hasVisibleWorkflowSpendingTriggerInTx,
     reconcileAutomationDefinition,
     resolveAutomationTriggerSuccessor,
     runAutomationNow,
@@ -1754,7 +1754,7 @@ export function registerAutomationV3Routes(
         const { basis, timeZoneOffsetMinutes } = request.query;
         const dateRange = resolveMonthlyWorkSpendingLimitPeriodV1(timeZoneOffsetMinutes, Date.now());
         const usage = await inReadSnapshot(async tx => {
-            if (!await hasVisibleStandaloneWorkflowSpendingTriggerInTx(tx, scope)) return null;
+            if (!await hasVisibleWorkflowSpendingTriggerInTx(tx, scope)) return null;
             return readStandaloneWorkflowSpendingUsageInTx(tx, { ...scope, dateRange });
         }, { transactionClass: "workflow-scheduled-spending-usage" });
         if (!usage) return reply.code(404).send({ error: "automation_schedule_not_found" });

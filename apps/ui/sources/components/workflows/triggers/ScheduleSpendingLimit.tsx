@@ -50,9 +50,9 @@ export function canLimitWhen(when: TriggerWhenValue): boolean {
     return when.kind === 'schedule' && when.once === undefined;
 }
 
-/** A schedule in a Session's own chat, and one its Home runs itself, don't count towards a limit of their own. */
+/** Machine-run Workflows, including inline chat prompts, attribute Usage to their schedule. */
 export function canLimitScheduleSpending(set: WorkflowTriggerSetV1): boolean {
-    return set.health === 'available' && !set.scopeSessionId && set.executionPlacement !== 'cloud' && !set.legacy;
+    return set.health === 'available' && set.target !== undefined && set.executionPlacement !== 'cloud' && !set.legacy;
 }
 
 /** What this schedule used this month, read once while Options is open. */

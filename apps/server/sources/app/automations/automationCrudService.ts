@@ -1550,21 +1550,21 @@ function visibleAutomationWhere(params: Readonly<{ accountId: string; automation
     } satisfies Prisma.AutomationWhereInput;
 }
 
-/** Admit a retained spending read for a visible standalone Workflow trigger. */
-export async function hasVisibleStandaloneWorkflowSpendingTriggerInTx(
+/** Admit a retained spending read for a visible Workflow trigger that can have a limit of its own. */
+export async function hasVisibleWorkflowSpendingTriggerInTx(
     tx: Tx, params: Readonly<{ accountId: string; automationId: string; triggerId: string }>,
 ): Promise<boolean> {
     const trigger = await tx.automationTrigger.findFirst({
         where: {
             id: params.triggerId, automationId: params.automationId, deletedAt: null,
-            automation: { ...visibleAutomationWhere(params), scopeSessionId: null, cloudJobKind: null },
+            automation: { ...visibleAutomationWhere(params), cloudJobKind: null },
         },
-        select: { kind: true, eventPluginId: true, eventLocalId: true },
+        select: { kind: true, eventPluginId: true, eventLocalId: true, automation: { select: { scopeSessionId: true } } },
     });
     return trigger !== null && supportsStandaloneWorkflowSpendingLimitV1({
         kind: trigger.kind,
         eventRef: { pluginId: trigger.eventPluginId, localId: trigger.eventLocalId },
-    });
+    }, trigger.automation.scopeSessionId !== null);
 }
 
 function hostedDataViewAutomationTargetWhere(targetIds: string[]) {
@@ -7034,10 +7034,10 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         for (const item of params.input.triggers) {
             if (item.kind === 'existing' && item.clearSpendingLimitPause) {
                 const trigger = existingTriggersById.get(item.triggerId)!;
-                if (!params.input.executionRecipe || !currentDefinition?.changed || effectiveAutomation.scopeSessionId !== null
+                if (!params.input.executionRecipe || !currentDefinition?.changed
                     || trigger.kind !== 'schedule' || !isCanonicalScheduleKind(trigger.scheduleKind)
                     || (item.trigger && item.trigger.kind !== 'schedule')) {
-                    throw new AutomationValidationError('A changed standalone schedule definition is required to clear its spending-limit pause');
+                    throw new AutomationValidationError('A changed schedule definition is required to clear its spending-limit pause');
                 }
                 const updated = await updateAutomationSchedulePauseTx({ tx, automation: existing, trigger,
                     scheduleKind: trigger.scheduleKind, now, change: { kind: 'spending_limit', pausedUntil: null } });

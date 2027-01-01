@@ -59,10 +59,10 @@ const all = t('workflows.start.tests.all', { count: 3 });
 const labelled = (value: string) => `${t('workflows.start.tests.title')}: ${value}`;
 const changed = t('workflows.start.tests.changedFiles');
 
-it('clears the monthly limit through the saved schedule’s Options', async () => {
+it.each([undefined, 'report-bot'] as const)('clears the monthly limit through the saved schedule’s Options (Session %s)', async (scopeSessionId) => {
     const limit = { basis: 'money_billed', unit: 'cost_usd', amount: '20',
         period: { kind: 'month', timeZoneOffsetMinutes: 0 }, response: 'pause' } as const;
-    const set = { ...savedSet(),
+    const set = { ...savedSet(), scopeSessionId,
         context: { executionTarget: { kind: 'detached_run' as const }, workspace: { directory: project.directory },
             spendingLimits: { nightly: limit } } };
     let draft = EMPTY_WORKFLOW_TRIGGER_DRAFT;

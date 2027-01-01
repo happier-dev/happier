@@ -679,7 +679,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     });
     const startNote = (when: TriggerWhenValue | null) => repositoryFile && when?.kind === 'pluginEvent'
         ? { startNote: t('workflows.destination.repository.pullRequestNote') } : {};
-    const limitsSpending = props.workflowDefinitionId !== undefined && !repositoryFile && lifetimeSessionId === undefined
+    const limitsSpending = props.workflowDefinitionId !== undefined && !repositoryFile
         && (props.set === null ? props.status === 'ready' : canLimitScheduleSpending(props.set));
     const blocks = [
         ...rows.map((row, index) => {

@@ -195,10 +195,31 @@ it('keeps standalone monthly limits with the stored Workflow and clears only the
   expect(reconcile.mock.lastCall?.[1].triggers.some(item => 'clearSpendingLimitPause' in item)).toBe(false);
   expect((await reloaded.list(list, caller)).sets[0]?.context?.spendingLimits).toEqual({ [homeAddress.triggerId]: raisedLimit });
 
-  expect(WorkflowTriggerAddRequestV1Schema.safeParse({ workflow, trigger, spendingLimit: limit,
-    lifetimeSession: { sessionId: 'session' } }).success).toBe(false);
   expect(WorkflowTriggerAddRequestV1Schema.safeParse({ workflow, project, trigger,
     spendingLimit: { ...limit, period: { kind: 'job' } } }).success).toBe(false);
+});
+
+it('saves a named Workflow schedule with a Session limit and reopens it only for the present user', async () => {
+  const { deps } = fixture();
+  const actions = createWorkflowTriggerActions({ ...deps, resolveSession: async () => ({ project, nativeGoalOwner: false }) });
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const lifetimeSession = { sessionId: 'session-one' };
+  const agent = { ...ownCaller, authority: 'account_automation', actionCaller: ownCaller.agentStartContext.caller } as const;
+  const spendingLimit = { basis: 'tokens', unit: 'total_tokens', amount: '20',
+    period: { kind: 'month', timeZoneOffsetMinutes: 30 }, response: 'pause' } as const;
+  const saved = await actions.add({ workflow, lifetimeSession, trigger, spendingLimit }, caller);
+  expect(saved.set.scopeSessionId).toBe(lifetimeSession.sessionId);
+  expect(saved.set.context?.spendingLimits).toEqual({ [saved.triggerId!]: spendingLimit });
+  const selection = { lifetimeSession, automationId: saved.set.automationId };
+  const read = await actions.list(selection, caller);
+  expect(read.sets[0]?.context?.spendingLimits).toEqual({ [saved.triggerId!]: spendingLimit });
+  const listed = await actions.list({ lifetimeSession }, caller, { triggerSetsOnly: true });
+  expect(listed.sets[0]?.context?.spendingLimits).toEqual({ [saved.triggerId!]: spendingLimit });
+  const hidden = await actions.list(selection, agent);
+  expect(hidden.sets[0]?.context).toBeDefined();
+  expect(hidden.sets[0]?.context).not.toHaveProperty('spendingLimits');
+  await expect(actions.list(selection, { ...agent,
+    actionCaller: { ...agent.actionCaller, sessionId: 'other-session' } })).rejects.toMatchObject({ code: 'target_unavailable' });
 });
 
 it('arms a Project schedule on definition creation, preserving Home refusal and retry identity', async () => {

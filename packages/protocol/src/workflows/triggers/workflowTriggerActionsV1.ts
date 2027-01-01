@@ -395,9 +395,9 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   actionApproval: z.optional(z.enum(['automatic', 'ask'])),
   spendingLimit: z.optional(StandaloneScheduleSpendingLimitV1Schema),
 }).check(z.superRefine((value, ctx) => {
-  if (value.spendingLimit !== undefined && (!supportsStandaloneWorkflowSpendingLimitV1(value.trigger) || value.lifetimeSession !== undefined
+  if (value.spendingLimit !== undefined && (!supportsStandaloneWorkflowSpendingLimitV1(value.trigger, value.lifetimeSession !== undefined)
     || value.cloudGrowth !== undefined)) {
-    ctx.addIssue({ code: 'custom', path: ['spendingLimit'], message: 'A spending limit needs a standalone Workflow schedule or Home check' });
+    ctx.addIssue({ code: 'custom', path: ['spendingLimit'], message: 'A spending limit needs a Workflow schedule or standalone Home check' });
   }
   if (value.armingIssuer !== undefined && value.armingCustody !== 'hosted') {
     ctx.addIssue({ code: 'custom', path: ['armingIssuer'], message: 'A private provision issuer requires hosted custody' });
@@ -571,7 +571,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   if (patch.spendingLimit !== undefined && (value.triggerId === undefined
     || (patch.trigger !== undefined && !supportsStandaloneWorkflowSpendingLimitV1(patch.trigger))
     || patch.cloudGrowth !== undefined)) {
-    ctx.addIssue({ code: 'custom', path: ['patch', 'spendingLimit'], message: 'A spending limit needs the exact standalone Workflow schedule or Home check trigger' });
+    ctx.addIssue({ code: 'custom', path: ['patch', 'spendingLimit'], message: 'A spending limit needs the exact Workflow schedule or standalone Home check trigger' });
   }
   if (value.patch.trigger !== undefined && value.triggerId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['triggerId'], message: 'A trigger definition update needs its trigger id' });
@@ -898,8 +898,8 @@ export type WorkflowTriggerListRequestV1 = z.infer<typeof WorkflowTriggerListReq
 export function supportsStandaloneWorkflowSpendingLimitV1(trigger: Readonly<{
   kind: string;
   eventRef?: Readonly<{ pluginId?: unknown; localId?: unknown }>;
-}>): boolean {
-  return trigger.kind === 'schedule' || (trigger.kind === 'pluginEvent' && trigger.eventRef !== undefined
+}>, sessionScoped = false): boolean {
+  return trigger.kind === 'schedule' || (!sessionScoped && trigger.kind === 'pluginEvent' && trigger.eventRef !== undefined
     && isHomeViewCheckReachedEventV1(trigger.eventRef));
 }
 

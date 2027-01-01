@@ -1,3 +1,4 @@
+import appAuthoredBotSessionReport from '../../../../../server/sources/app/automations/morningDigestBotSession.app-authored.fixture.json';
 import { createSavedWorkflowPlacementProjectionFixture } from '../../../../../server/sources/app/automations/automationApiProjection.testFixtures';
 import { WorkflowTriggerSection } from './WorkflowTriggerSection';
 import 'fake-indexeddb/auto';
@@ -3136,6 +3137,99 @@ describe('Account Workflow Library and settings', () => {
         if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected a canonical plain recipe');
         expect(AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v).inlineDefinition).toEqual(target.definition);
         expect(rows[0]?.executionRecipe).toEqual(recipe);
+        await screen.unmount();
+    });
+
+    it('saves and reopens a monthly limit for a report in a Bot Session', async () => {
+        const { FieldSelect } = await import('./TriggerPopover');
+        const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const { prepareMorningDigestScheduleV1 } = await import('@happier-dev/protocol/workflows');
+        const sessionId = 'bot-limit-session';
+        storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, active: false, encryptionMode: 'plain',
+            metadataLayoutVersion: 1, ownerMetadataView: { name: 'Report Bot', path: project.directory, host: 'test',
+                homeDir: '/home/test', machineId: project.machineId, flavor: 'claude' } })]);
+        const report = prepareMorningDigestScheduleV1({ project, leads: [{ serverId: 'srv_bot_limit_fixture', sessionId },
+            { serverId: 'srv_bot_limit_fixture', sessionId: 'bot-limit-second-lead' }],
+            trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 3_600_000,
+                scheduleExpr: null, timezone: null } } });
+        const created = await addWorkflowTrigger({ ...report, lifetimeSession: { sessionId }, executionTarget: { kind: 'session' } });
+        const id = created.set.automationId;
+        const triggerId = created.set.triggers[0]!.id;
+        expect(rows[0]).toMatchObject({ id, scopeSessionId: sessionId, triggers: [{ id: triggerId }] });
+
+        const { SubjectTriggersSection } = await import('./SubjectTriggersSection');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const subject = { kind: 'session' as const, serverId, sessionId };
+        home.answer(serverId, 'POST /v3/automations/query', { select: input => ({ body:
+            input !== null && typeof input === 'object' && 'subject' in input
+                ? AutomationDefinitionListResponseSchema.parse({ automations: [], nextCursor: null, skippedNotSharedCount: 0,
+                    attached: rows.flatMap(row => row.triggers.flatMap(trigger => trigger.kind !== 'schedule' ? [] : [{
+                        automationId: row.id, triggerId: trigger.id, workflowDefinitionId: row.workflowDefinitionId, relation: 'direct',
+                        enabled: row.enabled && trigger.enabled, revision: trigger.revision,
+                        summary: { kind: trigger.kind, schedule: trigger.schedule },
+                        setUpBy: { accountId: 'account-a', displayName: 'Owner' },
+                    }])) })
+                : input !== null && typeof input === 'object' && 'details' in input && input.details === true
+                    ? selectWorkflowAutomationDetailsFixture(rows, input) : selectWorkflowAutomationListFixture(rows, input),
+        }) });
+        const screen = await renderAccountScreen(<PluginSurfaceFocusEligibilityProvider active>
+            <SubjectTriggersSection subject={subject} subjectName="Report Bot" />
+        </PluginSurfaceFocusEligibilityProvider>);
+        const row = `subject-triggers:${id}:${triggerId}`;
+        home.answer(serverId, `GET /v3/automations/${id}/triggers/${triggerId}/spending-usage`, {
+            body: { amount: { units: '7', scale: 0 }, bound: 'at_least' },
+        });
+        await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+        const openLimit = async () => {
+            await screen.pressByTestIdAsync(row);
+            await waitForHomeGovernance(() => expect(screen.findByType(TriggerPopover).props.initial?.when.kind).toBe('schedule'));
+            expect(screen.findByType(AccountTriggerEditorPopover).props.open.set).toMatchObject({
+                automationId: id, scopeSessionId: sessionId, health: 'available', target: { kind: 'inline' },
+            });
+            expect(screen.findByTestId('workflows-column-trigger.options')).not.toBeNull();
+            await screen.pressByTestIdAsync('workflows-column-trigger.options');
+        };
+        const field = () => screen.findAllByType(FieldSelect).find(node => node.props.testID === 'workflows-column-trigger-limit');
+        const save = async () => {
+            const count = writes().length;
+            await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+            await waitForHomeGovernance(() => expect(writes()).toHaveLength(count + 1));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-trigger-popover-submit')).toBeNull());
+        };
+        const savedDefinition = () => {
+            const recipe = rows[0]?.executionRecipe;
+            if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the saved plain definition');
+            return AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
+        };
+
+        await openLimit();
+        expect(field()?.props.selectedId).toBe('none');
+        const offset = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-120);
+        try {
+            await act(async () => field()!.props.onSelect('money_billed'));
+        } finally {
+            offset.mockRestore();
+        }
+        await screen.pressByTestIdAsync('workflows-column-trigger-limit-more');
+        await save();
+        const definition = savedDefinition();
+        const limit = definition.spendingLimits?.[triggerId];
+        const [capturedLimit] = Object.values(appAuthoredBotSessionReport.spendingLimits);
+        // Compare the captured writer output after substituting this run's generated trigger id.
+        expect(definition).toEqual({ ...appAuthoredBotSessionReport, spendingLimits: { [triggerId]: capturedLimit } });
+        expect(limit).toEqual({ basis: 'money_billed', unit: 'cost_usd', amount: '6', response: 'pause',
+            period: { kind: 'month', timeZoneOffsetMinutes: 120 } });
+
+        await openLimit();
+        expect(field()?.props.selectedId).toBe('money_billed');
+        const { describeMonthlySpendingLimit, describeMonthlySpendingUsed } = await import('@/components/sessions/stayInCharge/spendingLimitTerms');
+        if (!limit) throw new Error('Expected the saved limit');
+        expect(screen.findByTestId('workflows-column-trigger-limit-amount')?.props.children).toBe(describeMonthlySpendingLimit(limit));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-trigger-limit-used')?.props.children)
+            .toBe(describeMonthlySpendingUsed(7, 'at_least', limit)));
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-toggle');
+        await waitForHomeGovernance(() => expect(rows[0]?.triggers[0]?.enabled).toBe(false));
+        expect(savedDefinition().spendingLimits?.[triggerId]).toEqual(limit);
         await screen.unmount();
     });
 

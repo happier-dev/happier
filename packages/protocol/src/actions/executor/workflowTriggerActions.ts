@@ -3075,9 +3075,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const { target: nextTarget, project: nextProject, cloudDataView: _cloudDataView, cloudGrowth, enabled, trigger, deployment, actionApproval, managedGithubRepositoryId: registrationRepository, priority, maxActiveRuns, spendingLimit, ...contextPatch } = patch;
       const previousTrigger = row.triggers.find(item => item.id === input.triggerId);
       const nextTrigger = trigger ?? previousTrigger;
-      const nextTriggerSupportsLimit = nextTrigger !== undefined && supportsStandaloneWorkflowSpendingLimitV1(nextTrigger);
-      if (spendingLimit !== undefined && (row.scopeSessionId != null || scope || !previousTrigger
-        || !nextTriggerSupportsLimit || row.executionPlacement === 'cloud')) {
+      const nextTriggerSupportsLimit = nextTrigger !== undefined
+        && supportsStandaloneWorkflowSpendingLimitV1(nextTrigger, row.scopeSessionId != null);
+      if (spendingLimit !== undefined && (!previousTrigger || !nextTriggerSupportsLimit || row.executionPlacement === 'cloud')) {
         refuse('invalid_input');
       }
       const nextSpendingLimit = trigger !== undefined && !nextTriggerSupportsLimit ? null : spendingLimit;
@@ -3551,20 +3551,21 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (resolved.nativeGoalOwner === null) refuse('target_unavailable');
     if (rolePolicy !== undefined && resolved.rolePolicy?.status === 'refused') refuse(resolved.rolePolicy.code);
   };
-  const readSessionSets = async (sessionId: string, keepGoingOnly = false) => {
+  const readSessionSets = async (sessionId: string, caller?: Caller, keepGoingOnly = false) => {
     const rows = (await automationRows(deps.automations.listDetails, { scopeSessionId: sessionId }))
       .filter(row => row.scopeSessionId === sessionId && (!keepGoingOnly || (row.workflowDefinitionId != null
         && isKeepGoingTriggerTargetV1({ kind: 'workflow', ref: row.workflowDefinitionId }))));
     const resolveWorkflow = resolveWorkflowSourcesForList(rows.flatMap(row =>
       row.workflowDefinitionId && !row.hostedWorkflow ? [row.workflowDefinitionId] : []));
-    const sets = await Promise.all(rows.map(row => projection(row, undefined, undefined, { resolveWorkflow })));
+    const sets = await Promise.all(rows.map(row => projection(row, undefined, undefined, { resolveWorkflow, caller })));
     return keepGoingOnly ? sets.filter(set => isKeepGoingTriggerTargetV1(set.target)) : sets;
   };
-  const addSessionTrigger = async (raw: SessionTriggerAddRequestV1, caller?: Caller, review?: Readonly<{
-    mode: NonNullable<Parameters<typeof prepareActionConsent>[0]['mode']>;
-    accountInput: WorkflowTriggerAddRequestV1;
+  const addSessionTrigger = async (raw: SessionTriggerAddRequestV1, caller?: Caller, account?: Readonly<{
+    mode?: NonNullable<Parameters<typeof prepareActionConsent>[0]['mode']>;
+    input: WorkflowTriggerAddRequestV1;
   }>) => {
     const { sessionId, onComplete, project: selectedProject, ...input } = SessionTriggerAddRequestV1Schema.parse(raw);
+    const spendingLimit = account && 'spendingLimit' in account.input ? account.input.spendingLimit : undefined;
     const authorized = await session(sessionId, caller);
     // Judge and the optional Second opinion both use this same detached, read-only Run on the Session Agent.
     await assertContinuationOwner(input.target, sessionId, caller, {
@@ -3573,10 +3574,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     assertScopedTrigger(input.trigger, sessionId);
     const trigger = await resolveScopedTrigger(input.trigger, sessionId, caller);
     const result = await actions.add({ ...input, trigger, project: selectedProject ?? authorized.project,
-      ...(review === undefined ? {} : { actionApproval: review.mode }) }, caller, {
+      ...(spendingLimit === undefined ? {} : { spendingLimit }),
+      ...(account?.mode === undefined ? {} : { actionApproval: account.mode }) }, caller, {
       scope: { sessionId, onComplete, project: authorized.project, authority: authorized.authority },
       // An approval replay binds to the Account request, including the Session lifetime and the person's placement choice.
-      ...(review === undefined ? {} : { reviewedInput: review.accountInput }),
+      ...(account?.mode === undefined ? {} : { reviewedInput: account.input }),
     });
     try {
       await attachPullRequest(sessionId, result, caller);
@@ -3671,13 +3673,14 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if ('automationId' in input) {
         await assertSessionAdmission(input.lifetimeSession.sessionId, caller);
         const row = await findRetained(input.automationId, caller);
-        const sets = row?.scopeSessionId === input.lifetimeSession.sessionId ? [await projection(row)] : [];
+        const sets = row?.scopeSessionId === input.lifetimeSession.sessionId
+          ? [await projection(row, undefined, undefined, { caller })] : [];
         caller?.signal?.throwIfAborted();
         return { lifetimeSession: input.lifetimeSession, sets };
       }
       if (options?.triggerSetsOnly) {
         await assertSessionAdmission(input.lifetimeSession.sessionId, caller);
-        const sets = await readSessionSets(input.lifetimeSession.sessionId, options.triggerSetsOnly === 'keepGoing');
+        const sets = await readSessionSets(input.lifetimeSession.sessionId, caller, options.triggerSetsOnly === 'keepGoing');
         caller?.signal?.throwIfAborted();
         return { lifetimeSession: input.lifetimeSession, sets };
       }
@@ -3687,12 +3690,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     add: async (raw: WorkflowTriggerAddRequestV1, caller?: Caller, readRunActionStep?: ReadRunActionStep) => {
       const input = WorkflowTriggerAddRequestV1Schema.parse(raw);
       if (!('lifetimeSession' in input) || input.lifetimeSession === undefined) return actions.add(input, caller, { readRunActionStep });
-      const { lifetimeSession, workflow, target, project: selectedProject, actionApproval, fixedReadReview: _fixedReadReview, ...fields } = input;
+      const { lifetimeSession, workflow, target, project: selectedProject, actionApproval, fixedReadReview: _fixedReadReview, spendingLimit: _spendingLimit, ...fields } = input;
       return addSessionTrigger({ ...fields, ...(selectedProject ? { project: selectedProject } : {}),
         target: target ?? { kind: 'workflow', ref: workflow! },
         sessionId: lifetimeSession.sessionId,
         ...(lifetimeSession.onComplete === undefined ? {} : { onComplete: lifetimeSession.onComplete }) }, caller,
-        actionApproval === undefined ? undefined : { mode: actionApproval, accountInput: input });
+        { mode: actionApproval, input });
     },
     update: async (raw: WorkflowTriggerUpdateRequestV1, caller?: Caller) => {
       const input = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
@@ -3812,7 +3815,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }
         return pullRequestLinks;
       };
-      const [sets, pullRequestLinks] = await Promise.all([readSessionSets(input.sessionId), readPullRequestLinks()]);
+      const [sets, pullRequestLinks] = await Promise.all([readSessionSets(input.sessionId, caller), readPullRequestLinks()]);
       caller?.signal?.throwIfAborted();
       return { sessionId: input.sessionId, sets, pullRequestLinks };
     },
