@@ -5,6 +5,7 @@ import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { MachineResourcesPolicyGetResultV1Schema, MachineResourcesPolicyMutationResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
@@ -547,7 +548,9 @@ it('runs each Worktree finding under the Account that started its Service', asyn
       }
       await stopGuestService(offTarget);
       await enableGuestProjectCapture(false, true);
-      const onTarget = await startService(guest, await readService(guest, guestRoot, { workspaceRef: guestScope.workspaceRef }));
+      const standaloneScope = { workspaceRef: guestScope.workspaceRef };
+      const standaloneService = await readService(guest, guestRoot, standaloneScope);
+      const onTarget = await startService(guest, standaloneService);
       const personEndpoint = await awaitEndpoint(guest, guestRoot, guestScope);
       expect(await readDatabasePort(personEndpoint)).not.toBe(originalPort);
       if (!fixture.requestProxy) throw new Error('Worktree Event requires Home transport observation');
@@ -606,14 +609,20 @@ it('runs each Worktree finding under the Account that started its Service', asyn
         context: 'Machine access loss stops the guest Session Service',
       });
       expect(await readRuns(guestAutomation, guest)).toHaveLength(2);
+      const withdrawnStart = await guest.executeAsPerson('localServices.launcher.start', {
+        machineId: project.machineId,
+        targetId: standaloneService.id,
+        workspace: standaloneService.workspace,
+        declaration: standaloneService.declaration,
+      });
+      expect(withdrawnStart).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
       await grantPublisher(guest, guestId);
       expect(await capture(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
         { source: guestSource, traceId: guestTrace, page: { limit: 20 } }, guest)).toMatchObject({
         ok: true, findings: [{ kind: 'suspected_n_plus_one' }],
       });
-      const exitScope = { workspaceRef: guestScope.workspaceRef };
-      await startService(guest, await readService(guest, guestRoot, exitScope));
-      const exitEndpoint = await awaitEndpoint(guest, guestRoot, exitScope);
+      await startService(guest, await readService(guest, guestRoot, standaloneScope));
+      const exitEndpoint = await awaitEndpoint(guest, guestRoot, standaloneScope);
       const exitResponse = await fetch(new URL('/f7/exit', exitEndpoint), { method: 'POST' });
       expect(exitResponse.ok).toBe(true);
       expect(await exitResponse.text()).toBe('exiting');
