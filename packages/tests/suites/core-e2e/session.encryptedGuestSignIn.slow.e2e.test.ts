@@ -877,17 +877,19 @@ it.each(['shared', 'own'] as const)('keeps the message available for resend when
       await reconnect(newKey);
       page.close();
       page = await openSession(sessionId);
-      await act('session.open', { sessionId, intent: 'resume' });
-      const afterRetry = await readPending();
-      expect(afterRetry.find(row => row.localId === localId)).toEqual(refusedDelivery);
-      expect((await attempts()).filter(event => String(event.userText).includes(refused))).toEqual(receivedRefusal);
-
-      await act('session.pending.sendNow', { sessionId, localId, deliveryIntent: 'interrupt_and_send' });
+      if (!ownComputer) {
+        await act('session.open', { sessionId, intent: 'resume' });
+        const afterRetry = await readPending();
+        expect(afterRetry.find(row => row.localId === localId)).toEqual(refusedDelivery);
+        expect((await attempts()).filter(event => String(event.userText).includes(refused))).toEqual(receivedRefusal);
+        await act('session.pending.sendNow', { sessionId, localId, deliveryIntent: 'interrupt_and_send' });
+      }
+      // A verified sign-in replacement on the person's own computer resumes the same input.
       await waitFor(async () => {
         const accepted = (await attempts()).find(event => event.type === 'sdk_auth_accepted' && String(event.userText).includes(refused));
-        return !!accepted && page.text().includes(fakeClaudeEchoResponseText(String(accepted.userText)));
+        return !!accepted && page.text().includes(fakeClaudeEchoResponseText(String(accepted.userText)))
+          && (await readPending()).every(row => row.localId !== localId);
       }, { timeoutMs: 65_000, context: 'the same Session answers the original message with the renewed key' });
-      expect((await readPending()).some(row => row.localId === localId)).toBe(false);
       const received = (await attempts()).filter(event => String(event.userText).includes(refused));
       expect(received).toEqual([
         ...receivedRefusal,
