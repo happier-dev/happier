@@ -1208,6 +1208,56 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it('honors the provider interval across failed pull history reports and recovery', async () => {
+    const subscriptionId = 'pull-gap-cadence';
+    const checkpointStore = createInMemoryCheckpointStore();
+    await checkpointStore.saveCursor(subscriptionId, 'cur-before');
+    const requests: Array<string | null | undefined> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: 'alert.fired', delivery: ['poll'] }],
+      pollEvents({ cursor }) {
+        requests.push(cursor);
+        return cursor === 'cur-before'
+          ? { events: [], cursor: 'cur-after', truncated: true, hasMore: false, nextPollMs: 60_000 }
+          : { events: [], cursor, hasMore: false, nextPollMs: 60_000 };
+      },
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    let homeAvailable = false;
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async () => ({ kind: 'checkpointSafe' }),
+      onStatus: async status => {
+        if (status.code === 'historyGap' && !homeAvailable) throw new Error('Home did not accept history report');
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      await manager.reconcileSubscriptions([{
+        subscriptionId, serverId: 'pager-mcp', eventName: 'alert.fired', mode: 'poll', enabled: true,
+      }]);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(requests).toEqual(['cur-before']);
+      expect(await checkpointStore.loadCursor(subscriptionId)).toBe('cur-before');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(requests).toEqual(['cur-before', 'cur-before']);
+      expect(await checkpointStore.loadCursor(subscriptionId)).toBe('cur-before');
+
+      homeAvailable = true;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests).toEqual(['cur-before', 'cur-before', 'cur-before']);
+      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before', 'cur-after']);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(requests.at(-1)).toBe('cur-after');
+      expect(requests).toHaveLength(4);
+    } finally {
+      await manager.dispose();
+      vi.useRealTimers();
+      await pair.close();
+    }
+  });
+
   it('asks a server that refuses the stream less and less often, and quickly again once it has answered', async () => {
     const attempts: number[] = [];
     let answers = false;
@@ -3023,6 +3073,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     const gapReportStarted = Promise.withResolvers<void>();
     const failGapReport = Promise.withResolvers<void>();
     let homeRejectsPollGap = false;
+    const laterGapReport = Promise.withResolvers<void>();
     const finishReplayGapReport = Promise.withResolvers<void>();
     const replayGapReportStarted = Promise.withResolvers<void>();
     const peerHandlers: Parameters<typeof createStubSep3415McpPair>[0] = {
@@ -3038,6 +3089,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         if (pollCursors.length === 3) return secondGap.promise;
         if (scenario === 'poll with a failed history gap report' && pollCursors.length === 5) {
           return { events: [], cursor: 'cur-after-second-gap', truncated: true, hasMore: false, nextPollMs: 60_000 };
+        }
+        if (scenario === 'poll with a failed history gap report' && pollCursors.length === 4) {
+          // The upstream can serve the saved position again, but Home still has not seen the earlier gap.
+          return { events: [], cursor: 'cur-later-page', truncated: false, hasMore: false, nextPollMs: 60_000 };
         }
         if (pollCursors.length > 3) return { events: [], cursor, hasMore: false, nextPollMs: 60_000 };
         return {
@@ -3108,7 +3163,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
           throw new Error('Home did not accept the gap report');
         }
         if (status.kind === 'source' && status.code === 'historyGap') {
-          if (homeRejectsPollGap) throw new Error('Home did not accept the poll gap report');
+          if (homeRejectsPollGap) {
+            if (pollCursors.length === 4) laterGapReport.resolve();
+            throw new Error('Home did not accept the poll gap report');
+          }
           if (restartedPair) {
             replayGapReportStarted.resolve();
             await finishReplayGapReport.promise;
@@ -3241,7 +3299,8 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       if (scenario === 'poll with a failed history gap report') {
         homeRejectsPollGap = true;
         secondGap.resolve({ events: [], cursor: 'cur-after-second-gap', truncated: true, hasMore: true });
-        await vi.waitFor(() => expect(pollCursors).toHaveLength(4), { timeout: 2_500 });
+        await laterGapReport.promise;
+        expect(pollCursors).toHaveLength(4);
         expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-release']);
         expect(pollCursors[3]).toBe('cur-release');
         expect(statuses.at(-1)).toMatchObject({ state: 'baselined', code: 'none' });

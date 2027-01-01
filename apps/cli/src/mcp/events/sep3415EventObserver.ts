@@ -45,6 +45,11 @@ import {
 
 const McpEventsStreamAckSchema = z.looseObject({});
 
+function readPollIntervalMs(result: McpEventsPollResult | undefined): number | undefined {
+  const ms = result?.nextPollMs;
+  return typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+}
+
 const DEFAULT_POLL_INTERVAL_MS = 15_000;
 const MAX_RECENT_OCCURRENCES = 10_000;
 const DEFAULT_INITIAL_BACKOFF_MS = 1_000;
@@ -1332,11 +1337,11 @@ export function createSep3415EventObserverManager(
         let backoffMs = initialBackoffMs;
         try {
           while (!signal.aborted) {
-            let pollCompleted = false;
+            let result: McpEventsPollResult | undefined;
             try {
               await loadPosition();
               const requestedCursor = lastCursor;
-              const result = await transport.pollEvents(
+              result = await transport.pollEvents(
                 {
                   name: spec.eventName,
                   ...(spec.input ? { arguments: spec.input } : {}),
@@ -1347,10 +1352,12 @@ export function createSep3415EventObserverManager(
               );
               if (signal.aborted) break;
 
-              pollCompleted = true;
-              backoffMs = initialBackoffMs;
               if (result.truncated) {
                 const gapReport = reportHistoryGap();
+                if (gapReport) await gapReport;
+              } else if (historyGapAt !== null) {
+                // Publish the retained gap before a recovered page can move the saved position.
+                const gapReport = reportStatus({ state: 'attention', code: 'historyGap', cursor: lastCursor });
                 if (gapReport) await gapReport;
               }
 
@@ -1392,7 +1399,7 @@ export function createSep3415EventObserverManager(
                 }
               }
 
-              if (batchCheckpointSafe && !signal.aborted && !result.truncated) {
+              if (batchCheckpointSafe && !signal.aborted && !result.truncated && historyGapAt === null) {
                 const statusReport = reportStatus({ state: 'observing', cursor: lastCursor });
                 if (statusReport) await statusReport;
               }
@@ -1400,24 +1407,25 @@ export function createSep3415EventObserverManager(
               const cursorAdvanced = lastCursor !== requestedCursor;
               // New IDs can drive immediate draining for cursorless sources. A replayable backlog must move its cursor.
               const pollMadeNoProgress = !cursorAdvanced && (!batchHandledEvent || (result.hasMore && requestedCursor !== null));
+              const suggestedIntervalMs = readPollIntervalMs(result);
+              const pollIntervalMs = suggestedIntervalMs === 0 && pollMadeNoProgress ? undefined : suggestedIntervalMs;
               const nextDelayMs = batchCheckpointSafe && result.hasMore && !pollMadeNoProgress
                 // A page larger than the remembered occurrences can't tell its own repeats from new events.
                 && (cursorAdvanced || result.events.length <= MAX_RECENT_OCCURRENCES)
                 ? 0
-                : (typeof result.nextPollMs === 'number' && Number.isFinite(result.nextPollMs) && result.nextPollMs >= 0
-                    && (result.nextPollMs > 0 || !pollMadeNoProgress)
-                    ? result.nextPollMs
-                    : (spec.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS));
+                : (pollIntervalMs ?? spec.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
+              backoffMs = initialBackoffMs;
               await abortableDelay(nextDelayMs, signal);
             } catch (error) {
               if (signal.aborted) break;
               const gapReport = reportObservationFailure(
-                pollCompleted || !positionLoaded ? undefined : await readPeerRefusal(error),
-                pollCompleted || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE,
+                result || !positionLoaded ? undefined : await readPeerRefusal(error),
+                result || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE,
               );
               // A failed status report must not stop polling from the last saved cursor.
               if (gapReport) await gapReport.catch(() => undefined);
-              await abortableDelay(backoffMs, signal);
+              const retryDelayMs = Math.max(backoffMs, result?.hasMore ? 0 : (readPollIntervalMs(result) ?? 0));
+              await abortableDelay(retryDelayMs, signal);
               backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
             }
           }
