@@ -18,6 +18,8 @@ import { computeWorkspaceSyncRootFingerprint, readWorkspaceSyncRootObjectIdentit
 import { removeStoragePath, readStoragePathIdentity } from '@/storage/trash/removeStoragePath';
 import { filesystemPathComparisonKey, isFilesystemPathAbsolute } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { captureOwnServerImageArchiveDisposal, readOwnServerImageArchiveOriginHint, retireOwnServerImageArchiveForHost } from './releaseProvenance';
+import { isDeploymentFolderSnapshotHolder } from './folderSnapshot';
+import { findOwnServerRetainedFolderSource } from './ownServerTargetAdmission';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { resolveContainedWorkspaceMaterializationPath } from '@/scm/workspace/workspaceMaterializationSafety';
 import { createDeploymentManifestInputReader, resolveDeploymentSourcePathForHost } from './exactCommitRelease';
@@ -487,11 +489,16 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
         const expiredIds = new Set(expired.expiredDeploymentIds);
         const unsettledArtifacts = new Set(history.filter(({ deployment }) => !isDeploymentSettledV1(deployment.state))
             .map(({ deployment }) => deployment.contentArtifactId));
+        const localInstallation = { serverId: homeServerIdentityId, machineId: input.machineId, installationId: input.installationId };
         const folderSnapshots = history.flatMap(({ deployment, content }) => {
             if (content.platform || unsettledArtifacts.has(deployment.contentArtifactId)
                 || !(uniform && deployment.id === snapshot.receipt.deployment.id || expiredIds.has(deployment.id))) return [];
-            const digests = new Set([content.folderSnapshot?.sha256, content.servingFolderSnapshot?.sha256]
-                .filter(digest => digest !== undefined));
+            const { folderSnapshot, servingFolderSnapshot } = content;
+            const keepHolderArchive = !expiredIds.has(deployment.id) && folderSnapshot
+                && isDeploymentFolderSnapshotHolder(folderSnapshot, localInstallation)
+                && !findOwnServerRetainedFolderSource(content, localInstallation);
+            const digests = new Set([folderSnapshot?.sha256, servingFolderSnapshot?.sha256]
+                .filter((digest): digest is string => digest !== undefined && (!keepHolderArchive || digest !== folderSnapshot.sha256)));
             return [...digests].map(sha256 => ({ artifactId: deployment.contentArtifactId, sha256 }));
         });
         if (folderSnapshots.length) {

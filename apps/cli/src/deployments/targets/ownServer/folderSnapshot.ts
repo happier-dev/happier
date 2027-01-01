@@ -15,6 +15,15 @@ import { readDeploymentSourceManifestForHost, type DeploymentSourceAdmissionForH
 import { prepareOwnServerImageArchiveDestinationForHost, resolveOwnServerImageArchiveForHost, resolveOwnServerImageArchivePathForHost } from './releaseProvenance';
 
 type FolderSnapshot = NonNullable<DeploymentOwnServerContentV1['folderSnapshot']>;
+
+export function isDeploymentFolderSnapshotHolder(
+    snapshot: FolderSnapshot,
+    installation: Pick<FolderSnapshot['holder'], 'serverId' | 'machineId' | 'installationId'>,
+): boolean {
+    const { holder } = snapshot;
+    return holder.serverId === installation.serverId && holder.machineId === installation.machineId
+        && holder.installationId === installation.installationId;
+}
 type FolderExport = NonNullable<DeploymentSourceAdmissionForHost['folderExport']>;
 type SnapshotPlacement = Pick<DeploymentSourceAdmissionForHost, 'deploymentRoot' | 'environmentInstanceId' | 'deploymentId'>;
 const archivePath = (placement: SnapshotPlacement, sha256: string) =>

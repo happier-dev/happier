@@ -75,8 +75,10 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
         { topology: 'split builder', lateJoin: false, changeWhileJoining: false },
         { topology: 'two successive late servers', lateJoin: true, changeWhileJoining: false },
         { topology: 'changed folder during join', lateJoin: true, changeWhileJoining: true },
+        { topology: 'off-link builder followed by two exact joins', lateJoin: true, changeWhileJoining: false, offLink: 'runner-first' },
+        { topology: 'off-link builder joining directly', lateJoin: true, changeWhileJoining: false, offLink: 'builder-first' },
         { topology: 'builder still on the link after the original folder is lost', lateJoin: true, changeWhileJoining: false, joinFirst: true },
-    ])('serves the captured mount through redeploy and retained rollback with a $topology', async ({ lateJoin, changeWhileJoining, joinFirst }) => {
+    ])('serves the captured mount through redeploy and retained rollback with a $topology', async ({ lateJoin, changeWhileJoining, joinFirst, offLink }) => {
         const workflowJoin = lateJoin && !changeWhileJoining;
         if (workflowJoin) {
             workflowFeatures = createEnvKeyScope(['HAPPIER_FEATURE_WORKFLOWS__ENABLED', 'HAPPIER_FEATURE_AUTOMATIONS__ENABLED']);
@@ -130,7 +132,7 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
             return { machineId: machine.id, installationId: machine.installationId, directory, happyHomeDir, docker };
         };
         const controller = await startMachine('runner-a');
-        const builder = lateJoin ? controller : await startMachine('builder');
+        const builder = lateJoin && !offLink ? controller : await startMachine('builder');
         const runners = [controller];
         if (!lateJoin) runners.push(await startMachine('runner-b'));
         const placements = () => runners.map(({ machineId, installationId }) => ({ machineId, installationId }));
@@ -297,7 +299,8 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
                             machineId: runner.machineId, installationId: runner.installationId, state: 'joining',
                         })]) }));
                 };
-                const runner = await startJoiningMachine('runner-b');
+                const runner = offLink === 'builder-first' ? builder : await startJoiningMachine('runner-b');
+                if (runner === builder) runners.push(builder);
                 if (!changeWhileJoining) {
                     const selectedRelease = joinFirst ? first : second;
                     const metadata = DeploymentReceiptGetResultV1Schema.parse(await invoke(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
@@ -360,6 +363,16 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
                         expect(await Promise.all(existingRunners.map(member => member.docker.readContainerIds()))).toEqual(containerIds);
                     };
                     await joinServing(runner);
+                    if (offLink === 'runner-first') {
+                        runners.push(builder);
+                        await joinServing(builder);
+                    }
+                    if (offLink) {
+                        const calls = await builder.docker.readInvocations();
+                        expect(calls.filter(call => call.args[0] === 'buildx' && call.args[1] === 'bake'
+                            && !call.args.includes('--print'))).toHaveLength(2);
+                        return;
+                    }
                     if (!joinFirst) {
                         await joinServing(await startJoiningMachine('runner-c'));
                         await enableStartFirst();

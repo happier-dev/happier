@@ -283,7 +283,8 @@ beforeEach(async () => {
 });
 
 describe('own-server installed host acquisition', () => {
-    it.each(['missing original root', 'kept original root', 'original file access refused'] as const)(
+    it.each(['missing original root', 'kept original root', 'original file access refused',
+        'holder archive', 'missing holder archive'] as const)(
         'stages exact rollback bytes with %s', async original => {
         const builder = { machineId: 'machine', installationId: 'installation' };
         const survivor = { machineId: 'nl3', installationId: 'nl3-installation' };
@@ -291,11 +292,14 @@ describe('own-server installed host acquisition', () => {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: builder.installationId, createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const environmentId = 'split-folder-rollback';
         const placement = await resolveOwnServerDeploymentIdentityForHost({
             happierHomeDir: configuration.happyHomeDir, serverId: 'home', environmentId });
         const joinArtifact = { ...placement, deploymentId: 'nl3-join-artifact' };
+        const releaseArtifact = { ...placement, deploymentId: 'release-v1-artifact' };
         const candidateArtifact = { ...placement, deploymentId: 'new-rollback-artifact' };
+        const useHolderArchive = original === 'holder archive' || original === 'missing holder archive';
         const directory = await mkdtemp(join(tmpdir(), 'split-folder-rollback-'));
         const signal = new AbortController().signal;
         const assertCurrent = async () => { signal.throwIfAborted(); };
@@ -318,7 +322,7 @@ describe('own-server installed host acquisition', () => {
             fileCount: manifestEntries.length, totalBytes: manifestEntries.reduce((total, entry) => total + entry.sizeBytes, 0), excludedPaths: [],
             compose: { path: 'compose.yaml', profiles: [], services: [] } };
         const folderSnapshot = await publishDeploymentFolderSnapshot({
-            placement: joinArtifact, holder: { ...builder, serverId: placement.homeServerIdentityId },
+            placement: useHolderArchive ? releaseArtifact : joinArtifact, holder: { ...builder, serverId: placement.homeServerIdentityId },
             source: { workspaceExportArtifacts: { manifest: { entries: manifestEntries, fingerprint: manifestFingerprint } },
                 blobProvider: { getBlobFilePath: digest => join(directory, digest.slice(7)) }, dispose: async () => {} },
             assertCurrent, signal,
@@ -326,12 +330,12 @@ describe('own-server installed host acquisition', () => {
         // The captured bytes now live only in the archive and the working folder has moved on.
         await writeFile(join(directory, entries[1]!.digest.slice(7)), v2);
         const originalRoot = resolveDeploymentSourcePathForHost({ ...placement, deploymentId: 'release-v1' });
-        if (original !== 'missing original root') {
+        if (!useHolderArchive && original !== 'missing original root') {
             await mkdir(originalRoot, { recursive: true });
             for (const entry of entries) await writeFile(join(originalRoot, entry.relativePath), entry.bytes);
         }
         const originalSource = { ...builder, role: 'runtime' as const, deploymentId: 'release-v1',
-            rootFingerprint: original === 'missing original root'
+            rootFingerprint: useHolderArchive || original === 'missing original root'
                 ? 'removed-original-runtime-root' : await computeWorkspaceSyncRootFingerprint(originalRoot),
             manifestFingerprint, manifestEntries, sharedBinds: [] };
         const images = [{ service: 'web', platform: 'linux/amd64', configDigest: `sha256:${'1'.repeat(64)}`, manifestDigest: `sha256:${'2'.repeat(64)}` }];
@@ -339,11 +343,12 @@ describe('own-server installed host acquisition', () => {
             targetLinkId: 'link', targetLinkRevision: 1, sourceIntent, manifestFingerprint, configInputDigests: [],
             physicalProjectName: 'qa-site', toolVersion: '2.40.1', services: ['web'], profiles: [], members: [builder], bindings: [], images } };
         const retained: OwnServerDeploymentReceipt = {
-            deployment: { ...receipt.deployment, id: 'release-v1', environmentId, contentArtifactId: 'release-v1-artifact',
+            deployment: { ...receipt.deployment, id: 'release-v1', environmentId, contentArtifactId: releaseArtifact.deploymentId,
                 state: 'running_unverified', settledAtMs: 2 },
             content: { ...receipt.content, sourceIntent,
                 images,
-                ownServer: { ...provenance, sources: [originalSource] } },
+                ...(useHolderArchive ? { folderSnapshot } : {}),
+                ownServer: { ...provenance, sources: useHolderArchive ? [{ ...originalSource, ...survivor }] : [originalSource] } },
         };
         const joined: OwnServerDeploymentReceipt = {
             deployment: { ...retained.deployment, id: 'nl3-join', predecessorDeploymentId: retained.deployment.id,
@@ -363,6 +368,17 @@ describe('own-server installed host acquisition', () => {
         const input = { retained, builder, contentArtifactId: candidateArtifact.deploymentId,
             context: { ...request.context, signal }, history: history(),
         };
+        if (original === 'missing holder archive') {
+            await rm(folderSnapshot.holder.path);
+            await expect(runtime.publishRetainedFolderSnapshot!({ ...input, history: undefined }))
+                .rejects.toMatchObject({ code: 'deployment_source_unavailable' });
+            const selectedEnvironment = { ...environment, environment: { ...environment.environment, id: environmentId } };
+            await expect(runtime.acquireCandidate!({ environmentId, targetLinkId: 'link', sourceIntent,
+                retainedFolderReceipt: retained, context: input.context,
+                async stageContent() { throw new Error('Missing capture must fail before staging'); } }, selectedEnvironment))
+                .rejects.toMatchObject({ code: 'deployment_source_unavailable' });
+            return;
+        }
         if (original === 'original file access refused') {
             const nativeError = Object.assign(new Error('Cannot read the retained file'), { code: 'EACCES' });
             const open = filesystem.open;

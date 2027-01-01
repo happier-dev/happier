@@ -2006,6 +2006,13 @@ installation, Docker engine and project. The native renderer checks the exact
 service, source, destination and mount mode on that project before reusing a
 bind outside the captured folder.
 
+In 0.3 development, a folder release's archive stays on the computer that
+captured it for as long as the release is kept, unless that computer also runs
+the release and so keeps the folder itself. A server that joins later and a
+rollback take the folder from there. `releaseRetention.ts` removes the archive
+with its release. Deleting the Environment clears the computers that run it; on
+a builder that runs none of its releases, the archives stay behind.
+
 In 0.3 development, native Compose resolves relative build contexts from the
 first selected Compose file's directory. Dockerfiles resolve from their build
 context, following [Docker Compose's path rules](https://docs.docker.com/reference/compose-file/build/).

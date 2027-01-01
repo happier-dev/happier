@@ -527,9 +527,6 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     actionId: typedActionId,
                     input: semanticInput,
                     ...buildActionExecutorContextHints(semanticInput),
-                    // The finite archive copy carries the reviewed Home without the requester’s local profile.
-                    ...(deploymentArchiveAdmission && typedActionId === 'daemon.filesystem.copy'
-                        ? { serverId: deploymentArchiveAdmission.proof.externalActionExecution.authorization.binding.serverIdentityId } : {}),
                     // The caller's invoking Session travels as transport context, never as Action input.
                     ...(envelopeDefaultSessionId ? { defaultSessionId: envelopeDefaultSessionId } : {}),
                     ...(externalActionTarget ? { externalActionTarget } : {}),
@@ -593,6 +590,9 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                         // The verified finite child already spent the deploy's admission.
                         execute: (id, input, executorContext) => executor.execute(id, input, {
                             ...executorContext, bypassApprovals: true, deploymentArchiveAdmission,
+                            serverId: deploymentArchiveAdmission.proof.externalActionExecution.authorization.binding.serverIdentityId,
+                            // The Workflow target is the controller. Byte transfers run at the validated RPC target.
+                            ...(externalActionTarget ? { externalActionTarget } : {}),
                         }),
                     } : executor,
                 });

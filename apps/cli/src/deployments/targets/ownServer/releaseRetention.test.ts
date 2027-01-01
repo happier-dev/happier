@@ -61,6 +61,7 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
     const imageIds: string[] = [];
     const departedProjects: string[] = [];
     const archivePaths: string[] = [];
+    const folderPaths: string[] = [];
     let receipt = initial;
     try {
         const tools = await createOwnServerDockerBoundary(join(root, 'tools'));
@@ -123,7 +124,8 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
             historyBodyReads = 0;
             receipt = structuredClone(initial);
             const deploymentId = `release-${index}`;
-            receipt.deployment = { ...receipt.deployment, id: deploymentId, requestedAtMs: index + 1 };
+            receipt.deployment = { ...receipt.deployment, id: deploymentId, requestedAtMs: index + 1,
+                contentArtifactId: `artifact-${deploymentId}` };
             receipt.content.images = [await tools.registerImage('app', deploymentId)];
             receipt.content.machineResults = receipt.content.machineResults.map(row => ({ ...row, currentDeploymentId: deploymentId }));
             receipt.deployment = { ...receipt.deployment, environmentId: environment.environment.id, targetLinkId: link.id };
@@ -138,6 +140,24 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
             receipt.content.ownServer = { approvedInputBasis, imageArchives: [{ sha256: archiveHash, image,
                 sizeBytes: deploymentId.length, holder: { ...archive, serverId: identity.homeServerIdentityId,
                     machineId: 'machine-a', installationId: 'installation-a' } }] };
+            const builder = { machineId: 'machine-a', installationId: 'installation-a' };
+            const hasRuntimeFolder = scenario === 'promoted-to-production' && index === 0;
+            const candidate = resolveOwnServerImageArchivePathForHost({ ...identity,
+                deploymentId: receipt.deployment.contentArtifactId, candidateFolder: true }, archiveHash);
+            await mkdir(candidate.rootPath, { recursive: true });
+            await writeFile(candidate.path, deploymentId);
+            folderPaths.push(candidate.path);
+            receipt.content.sourceIntent = { kind: 'folder', workspaceId: 'builder-folder', manifestFingerprint: 'manifest',
+                fileCount: 0, totalBytes: 0, excludedPaths: [], compose: { path: 'compose.yaml', profiles: [], services: ['app'] } };
+            receipt.content.folderSnapshot = { sha256: archiveHash, sizeBytes: deploymentId.length,
+                holder: { ...candidate, ...builder, serverId: identity.homeServerIdentityId } };
+            if (hasRuntimeFolder) {
+                const runtimeFolder = resolveDeploymentSourcePathForHost({ ...identity, deploymentId });
+                await mkdir(runtimeFolder, { recursive: true });
+                receipt.content.ownServer.sources = [{ ...builder, role: 'runtime', deploymentId,
+                    rootFingerprint: await computeWorkspaceSyncRootFingerprint(runtimeFolder), manifestFingerprint: 'manifest',
+                    manifestEntries: [], sharedBinds: [] }];
+            }
             const refs = resolveNativeComposeDeploymentImageReferences({ environmentInstanceId: identity.environmentInstanceId,
                 deploymentId, image });
             imageIds.push(await tools.setImagePruneState(image.configDigest, { repoTags: [refs.ownedTag, refs.activationRef], repoDigests: [] }));
@@ -193,6 +213,14 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
             // disappears, the next deployment must still consider the old project.
             expect([...await tools.readNetworkIds()].sort()).toEqual(scenario === 'staging-only' && index === windowSize + 3
                 ? [...networksBefore, heldNetworkId].sort() : networksBefore);
+            for (const [releaseIndex, folder] of folderPaths.entries()) {
+                const expired = releaseIndex <= expiredIndex && !liveReferences.includes(history[releaseIndex]!.deployment.id);
+                if (expired || scenario === 'promoted-to-production' && releaseIndex === 0) {
+                    await expect.soft(readFile(folder)).rejects.toMatchObject({ code: 'ENOENT' });
+                } else {
+                    await expect.soft(readFile(folder, 'utf8')).resolves.toBe(history[releaseIndex]!.deployment.id);
+                }
+            }
             for (const [releaseIndex, archive] of archivePaths.entries()) {
                 if (releaseIndex <= expiredIndex && !liveReferences.includes(history[releaseIndex]!.deployment.id)) {
                     await expect.soft(readFile(archive)).rejects.toMatchObject({ code: 'ENOENT' });

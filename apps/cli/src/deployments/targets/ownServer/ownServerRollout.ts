@@ -355,16 +355,18 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
     let servingFolderSnapshot: OwnServerDeploymentReceipt['content']['servingFolderSnapshot'];
     if ((request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1)
         && servingRelease?.content.sourceIntent.kind === 'folder'
-        && builder?.machineId === host.machineId && builder.machineId === accepted?.controller.machineId
-        && builder.installationId === accepted.controller.installationId
-        && findOwnServerRetainedFolderSource(servingRelease.content, builder)
         && admitted.link.members.some(member => !findOwnServerRetainedFolderSource(servingRelease.content, member))) {
         try {
-            const staged = isDeepStrictEqual(receipt.content.sourceIntent, servingRelease.content.sourceIntent)
-                ? receipt.content.folderSnapshot : undefined;
-            servingFolderSnapshot = staged ?? await host.runtime.publishRetainedFolderSnapshot?.({
-                retained: servingRelease, builder, contentArtifactId: receipt.deployment.contentArtifactId, context,
-            });
+            if (isDeepStrictEqual(receipt.content.sourceIntent, servingRelease.content.sourceIntent)) {
+                servingFolderSnapshot = receipt.content.folderSnapshot;
+            }
+            if (!servingFolderSnapshot && builder?.machineId === host.machineId && builder.machineId === accepted?.controller.machineId
+                && builder.installationId === accepted.controller.installationId
+                && findOwnServerRetainedFolderSource(servingRelease.content, builder)) {
+                servingFolderSnapshot = await host.runtime.publishRetainedFolderSnapshot?.({
+                    retained: servingRelease, builder, contentArtifactId: receipt.deployment.contentArtifactId, context,
+                });
+            }
         } catch (error) {
             if (initial.signal.aborted) return finishCancelled('restore');
             const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'deployment_failed';
