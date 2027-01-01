@@ -2599,10 +2599,10 @@ async function runHostedSessionRuntime(
       (first.finishedAtMs ?? 0) - (second.finishedAtMs ?? 0));
     const workerItems = workerCandidates.flatMap((candidate) => {
       if (candidate.localId === contextOnlyWorkerLocalId) return [];
-      const update = fitWorkerUpdateWithinHostContextAllowance(candidate.update, Math.max(0, remainingBytes - 2));
+      const update = fitWorkerUpdateWithinHostContextAllowance(candidate.promptUpdate ?? candidate.update, Math.max(0, remainingBytes - 2));
       if (!update) return [];
       remainingBytes -= measureSessionFollowUtf8Bytes(renderWorkerUpdatePromptBlockV1(update)) + 2;
-      return [{ ...candidate, update }];
+      return [candidate.promptUpdate ? { ...candidate, promptUpdate: update } : { ...candidate, update }];
     });
     const preparedExecutionRunReports = followDeliveries?.length && workerItems.length
       ? new Map(workerItems.flatMap(item => item.update.workerKind === 'execution_run' ? [[item.localId, item] as const] : []))
@@ -2629,7 +2629,8 @@ async function runHostedSessionRuntime(
       : workerItems;
     const workerUpdateEvents = [...independentWorkerItems.map(({ localId, update }) => ({ localId, update })), ...followEvents];
     const workerUpdates = [
-      ...independentWorkerItems.map(({ update, finishedAtMs }) => finishedAtMs === undefined ? update : { ...update, finishedAtMs }),
+      ...independentWorkerItems.map(({ update, promptUpdate = update, finishedAtMs }) =>
+        finishedAtMs === undefined ? promptUpdate : { ...promptUpdate, finishedAtMs }),
       ...(follow?.workerUpdates ?? []),
     ];
     return {
@@ -3255,10 +3256,12 @@ async function runHostedSessionRuntime(
         }
         return {
           message: { text: '', localId, ...startedBy, ...authority, hostContextOnly: {
-            kind: source.kind, update: source.update, recheckAdmission: source.recheckAdmission,
+            kind: source.kind, update: source.promptUpdate ?? source.update, recheckAdmission: source.recheckAdmission,
             ...(source.requestLocalId ? { requestLocalId: source.requestLocalId } : {}),
             acknowledgeAccepted: source.acknowledgeAccepted,
-            commitHostEvent: (events) => commitContextOnlyWorkerEvents(localId, events ?? [{ localId, update: source.update }], { type: 'worker-update', update: source.update }),
+            commitHostEvent: (events) => commitContextOnlyWorkerEvents(localId,
+              events?.map(event => source.promptUpdate && event.localId === localId ? { ...event, update: source.update } : event)
+                ?? [{ localId, update: source.update }], { type: 'worker-update', update: source.update }),
           } },
           mode, isolate: true, hash: localId,
         };

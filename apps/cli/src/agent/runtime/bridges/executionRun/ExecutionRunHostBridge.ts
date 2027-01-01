@@ -4765,7 +4765,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   async deliverWorkflowRunReturn(offer: WorkflowRunReturnOffer, signal: AbortSignal): Promise<'accepted' | 'openable' | 'unavailable'> {
     const session = this.sessionInteractionHost?.session;
-    const { starter, update, finishedAtMs, actionRequestAttributionV1 } = offer;
+    const { starter, update, promptUpdate, finishedAtMs, actionRequestAttributionV1 } = offer;
     if (signal.aborted || session?.sessionId !== starter.sessionId || !session.enqueueSessionUserMessageWithDisposition) return 'unavailable';
     const requester = actionRequestAttributionV1?.requester;
     if (!requester) return 'openable';
@@ -4789,6 +4789,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!delivery) return 'unavailable';
     return await this.enqueueExecutionRunReturn(session.enqueueSessionUserMessageWithDisposition.bind(session), runId, delivery, {
       ...offer, sessionId: starter.sessionId, localId, update: route.meantFor ? { ...update, meantFor: route.meantFor } : update,
+      ...(promptUpdate && route.meantFor ? { promptUpdate: { ...promptUpdate, meantFor: route.meantFor } } : {}),
     }, {
       startedWork,
       ...(route.meantFor ? { meantFor: route.meantFor }
@@ -4905,7 +4906,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     enqueue: NonNullable<NonNullable<ExecutionRunHostBridge['sessionInteractionHost']>['session']['enqueueSessionUserMessageWithDisposition']>,
     runId: string | undefined,
     requestedAction: PendingMessageRequestedActionV1,
-    input: RetainedExecutionRunWorkerUpdate,
+    input: RetainedExecutionRunWorkerUpdate & Pick<WorkflowRunReturnOffer, 'promptUpdate'>,
     returnedAnswer: SessionInputReturnedAnswerV1 | undefined,
     source: ExecutionRunState | undefined,
   ): Promise<'accepted' | 'unavailable'> {
@@ -4919,7 +4920,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     } : undefined;
     const result = await enqueue({
       localId: input.localId,
-      text: renderWorkerUpdatePromptBlockV1(input.update),
+      text: renderWorkerUpdatePromptBlockV1(input.promptUpdate ?? input.update),
       meta: { happier: { kind: WORKER_UPDATE_META_KIND_V1, payload: input.update } },
       ...(runId ? { recipient: { kind: 'execution_run' as const, runId } } : {}),
       requestedAction,

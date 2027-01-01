@@ -250,6 +250,55 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         },
     );
 
+    it('shows a finished Workflow’s returned title and version in an openable row', async () => {
+        const artifactId = 'returned-page-address';
+        const finalResult = {
+            kind: 'happier.workflow-final-result.v1',
+            result: { kind: 'text', value: `Finished\nReturned cedar, version 2 (Artifact ${artifactId})` },
+            producerInvocation: { recordId: 'return-page' },
+            report: { summary: 'Finished', deliverables: [{ kind: 'artifact', artifactId, bodyVersion: 2, title: 'Returned cedar' }] },
+        } as const;
+        const update = composeWorkflowRunWorkerUpdateV1({
+            run: createWorkflowRunSummaryFixture({ state: 'succeeded', attentionRequired: false }),
+            finalResult: { ...finalResult, report: { ...finalResult.report, deliverables: [...finalResult.report.deliverables] } },
+        });
+        if (!update) throw new Error('Expected a finished Workflow worker update');
+        const { serverId } = getActiveServerSnapshot();
+        const navigate = vi.fn();
+        const card = await renderCard(update, serverId, navigate);
+        expect(card.getTextContent()).toContain('Returned cedar');
+        expect(card.getTextContent()).toContain(t('artifacts.browser.history.version', { n: 2 }));
+        expect(card.getTextContent()).not.toContain(artifactId);
+        await card.pressByTestIdAsync('worker-deliverable:0');
+        expect(navigate).toHaveBeenCalledWith(`/artifacts/${artifactId}?serverId=${encodeURIComponent(serverId)}&bodyVersion=2`);
+    });
+
+    it.each([
+        ['artifact_action_failed', 'sessionWork.cameBack.notKept.notListed'],
+        ['artifact_owner_mismatch', 'sessionWork.cameBack.notKept.notYours'],
+    ] as const)('opens a finished Workflow’s page with a return warning (%s)', async (code, messageKey) => {
+        const artifactId = 'returned-page-address';
+        const finalResult = {
+            kind: 'happier.workflow-final-result.v1',
+            result: { kind: 'text', value: `Finished\nReturned cedar, version 2 (Artifact ${artifactId}): It couldn’t be added to the results.` },
+            producerInvocation: { recordId: 'return-page' },
+            report: { summary: 'Finished', deliverables: [{ kind: 'artifact', artifactId, bodyVersion: 2, title: 'Returned cedar', notKept: { code } }] },
+        } as const;
+        const update = composeWorkflowRunWorkerUpdateV1({
+            run: createWorkflowRunSummaryFixture({ state: 'succeeded', attentionRequired: false }),
+            finalResult: { ...finalResult, report: { ...finalResult.report, deliverables: [...finalResult.report.deliverables] } },
+        });
+        if (!update) throw new Error('Expected a finished Workflow worker update');
+        const { serverId } = getActiveServerSnapshot();
+        const navigate = vi.fn();
+        const card = await renderCard(update, serverId, navigate);
+        expect(card.findByTestId('worker-deliverable:0:problem')?.props.children).toBe(t(messageKey));
+        expect(card.getTextContent()).toContain('Returned cedar');
+        expect(card.getTextContent()).not.toContain(artifactId);
+        await card.pressByTestIdAsync('worker-deliverable:0');
+        expect(navigate).toHaveBeenCalledWith(`/artifacts/${artifactId}?serverId=${encodeURIComponent(serverId)}&bodyVersion=2`);
+    });
+
     it('says why the Home refused to start a Workflow step, with the bare code only under Details', async () => {
         const code = 'home_refused_session_request';
         const update = composeWorkflowRunWorkerUpdateV1({

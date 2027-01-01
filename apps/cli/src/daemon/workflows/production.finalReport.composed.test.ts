@@ -18,6 +18,7 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -28,6 +29,7 @@ import { WORKFLOW_CONTINUATION_REVISION_RESULT_V1, WORKFLOW_FINAL_REPORT_RESULT_
 import { openWorkflowFinalResultStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 
+import { createWorkflowOriginContextInputPort } from '@/agent/runtime/session/contextOnly/workflowOriginInput';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createKeepingArtifactHome, createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -147,7 +149,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
     const invalidReport = scenario === 'returned report invalid';
     const continuation = { [WORKFLOW_CONTINUATION_REVISION_RESULT_V1]: '3'.repeat(40), counter: 2, outcomes: ['kept'] };
     const nullRequester = scenario === 'null requester';
-    const reportRequesterSession = scenario === 'nested report restart' ? 'requesting-session' : undefined;
+    const reportRequesterSession = nested ? 'requesting-session' : undefined;
     const existing = nullRequester ? await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
       const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
       const { artifactId } = await store.create(createDocument);
@@ -159,7 +161,8 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
     const scheduled = scenario === 'automation scheduled';
     const automationCause = scheduled ? scheduledCause
       : scenario === 'automation manual' ? { kind: 'manual' as const, invokedAt: 1 } : undefined;
-    const origin = automationCause ? { kind: 'automation' as const, automationId, cause: automationCause } : { kind: 'direct' as const };
+    const origin = automationCause ? { kind: 'automation' as const, automationId, cause: automationCause }
+      : { kind: 'direct' as const, ...(reportRequesterSession ? { originSessionId: reportRequesterSession } : {}) };
     const acceptedOrigin = { kind: 'direct' as const,
       ...(reportRequesterSession ? { originSessionId: reportRequesterSession } : {}),
       ...(scheduled ? {} : { authenticatedStarterV1: { requestRef: 'start-report', requester: { accountId, serverId } } }),
@@ -195,6 +198,8 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
     const accepted = await materializeWorkflowAcceptedSnapshotV1({
       definition, context: { source: automationCause ? { kind: 'automation', automationId } : { kind: 'inline' },
         inputs: {}, machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project }, origin: acceptedOrigin,
+        ...(reportRequesterSession ? { resultDelivery: { kind: 'originating_session', originSessionId: reportRequesterSession },
+          actionCaller: { kind: 'session', sessionId: reportRequesterSession, starterDepth: 0, turnDepth: 0 } } : {}),
         authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'yolo' } },
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
         readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === middleRef
@@ -220,6 +225,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       acceptedSnapshot: { ...accepted.snapshot, ...(approvedOperation ? { approvedOperation } : {}) },
     }));
     const boundary = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin, acceptedEnvelope,
+      ...(reportRequesterSession ? { originDeliveryAckRevision: 0 } : {}),
       keyCensus: { ...census, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope } });
     const readApprovedOperation = createWorkflowApprovedOperationReader({
       storage: boundary, nativeAccountId: accountId,
@@ -425,12 +431,40 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
         return readArtifactReturnedV1(artifact.provenance);
       };
       const expectedText = `Finished\nThe document, version 2 (Artifact ${artifactId})`;
+      if (!reportRequesterSession) throw new Error('Missing originating Session');
+      const originInput = createWorkflowOriginContextInputPort({
+        accountId, originSessionId: reportRequesterSession, machineId,
+        sessionEncryptionMode: accountCurrentness.mode,
+        resolveEncryption: async () => accountEncryption,
+        storage: { execute: async operation => operation.operation === 'delivery.pull'
+          ? { runs: [await boundary.execute({ operation: 'get', runId })] }
+          : boundary.execute(operation) },
+        readDispatchFact: async () => 'not_dispatched',
+        onDispatchedInput: () => { throw new Error('The report should not dispatch a Workflow step'); },
+        onError: error => { throw error; },
+      });
+      const wake = await originInput.take(new AbortController().signal);
+      if (wake?.kind !== 'worker_update') throw new Error('Missing Workflow return to originating Agent');
+      const { report: _report, ...legacyFinalResult } = persisted.content;
+      const legacyUpdate = composeWorkflowRunWorkerUpdateV1({ run: boundary.run(), finalResult: legacyFinalResult });
+      if (!legacyUpdate) throw new Error('Missing legacy update');
+      expect(renderWorkerUpdatePromptBlockV1(wake.promptUpdate ?? wake.update))
+        .toBe(renderWorkerUpdatePromptBlockV1(legacyUpdate));
+      expect(wake.update).toMatchObject({ result: 'Finished', deliverables: [
+        { artifactId, bodyVersion: 2, title: 'The document' },
+      ] });
       expect(persisted.content.result).toEqual({ kind: 'text', value: expectedText });
       expect(interrupt).toBe(false);
       expect(reportInvocationId).toBeDefined();
       expect(persisted.content.producerInvocation.recordId).toBe(reportInvocationId);
       expect(composeWorkflowRunWorkerUpdateV1({ run: boundary.run(), finalResult: persisted.content }))
-        .toMatchObject({ result: expectedText, transcriptPointer: { invocationRecordId: reportInvocationId } });
+        .toMatchObject({ result: 'Finished', deliverables: [
+          { kind: 'artifact', artifactId, bodyVersion: 2, title: 'The document' },
+        ], transcriptPointer: { invocationRecordId: reportInvocationId } });
+      if (encrypted) {
+        expect(boundary.resultEnvelope()).not.toContain(artifactId);
+        expect(boundary.resultEnvelope()).not.toContain('The document');
+      }
       expect(outcome).toMatchObject({ finalOutput: expectedText, finalResult: persisted.content });
       expect(artifacts.rows.get(artifactId)?.bodyVersion).toBe(3);
       const returned = await readReturned();
@@ -455,6 +489,13 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       expect(reopened).toMatchObject({ state: 'succeeded', finalOutput: expectedValue, finalResult: persisted.content });
       expect(projectWorkflowFinalResultDeliverableTextV1(persisted.content)).toBe(invalidReport ? null : expectedText);
       const returned = readArtifactReturnedV1(details());
+      const update = composeWorkflowRunWorkerUpdateV1({ run: boundary.run(), finalResult: persisted.content });
+      if (!alreadySettled && !invalidReport) {
+        expect(update).toMatchObject({ result: 'Finished', deliverables: [
+          { kind: 'artifact', artifactId, bodyVersion: 1, title: 'The document',
+            ...(refused ? { notKept: { code: 'artifact_owner_mismatch' } } : {}) },
+        ] });
+      }
       if (refused || alreadySettled || invalidReport) {
         expect(returned).toBeFalsy();
         if (refused) expect(log).toHaveBeenCalledWith('[Artifacts] Could not record return', { code: 'artifact_owner_mismatch' });

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import type { ArtifactReturnedV1, ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -198,6 +198,39 @@ describe('existing entries listed in a worker report', () => {
     const next = await store().update({ artifactId: id, header: checked!.header!, body: 'version 2', savedBy, expectedRevision: checked!.revision });
     expect(next).toMatchObject({ ok: true });
     expect((await reopen(id))?.provenance).not.toHaveProperty('checks');
+  });
+
+  it.each(['plain', 'e2ee'] as const)('reports a first return and the same report’s replay as recorded in %s', async encryption => {
+    mode = encryption;
+    const { id, original } = await publish({ latest: 1, returned: false });
+    expect(original.provenance?.returned).toBeUndefined();
+    const owner = store();
+    const returned: ArtifactReturnedV1 = { v: 1, at: 2, by: { kind: 'workflow_run', id: 'report-run' }, forSessionId: 'report-session' };
+    const record = (marker: ArtifactReturnedV1) => owner.recordReturn({ artifactId: id, bodyVersion: 1, returned: marker });
+
+    await expect(record(returned)).resolves.toEqual({ ok: true, recorded: true });
+    expect((await reopen(id))?.provenance?.returned).toEqual({ ...returned, bodyVersion: 1 });
+    await expect(record({ ...returned, at: 3 })).resolves.toEqual({ ok: true, recorded: true });
+    await expect(record({ ...returned, by: { kind: 'workflow_run', id: 'report-run', sessionId: 'step-session' } }))
+      .resolves.toEqual({ ok: true, recorded: false });
+    expect(attempted).toHaveLength(1);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('reports checks-only and older returns as unrecorded in %s', async encryption => {
+    mode = encryption;
+    const { id, original } = await publish({ latest: 1, savedBy });
+    const owner = store();
+    const returned: ArtifactReturnedV1 = { v: 1, at: 2, by: { kind: 'workflow_run', id: 'report-run' }, forSessionId: 'report-session' };
+    const checkedOnly = await owner.recordReturn({ artifactId: id, bodyVersion: 1, returned, checks: [phone], savedBy });
+    const checked = await reopen(id);
+    expect(checkedOnly).toEqual({ ok: true, recorded: false });
+    expect(checked?.provenance?.checks?.items).toEqual([phone]);
+    expect(checked?.provenance?.returned).toEqual(original.provenance?.returned);
+    expect(await owner.update({ artifactId: id, header: checked!.header!, body: 'version 2', savedBy,
+      expectedRevision: checked!.revision })).toMatchObject({ ok: true });
+    await expect(owner.recordReturn({ artifactId: id, bodyVersion: 2, returned })).resolves.toEqual({ ok: true, recorded: true });
+    await expect(owner.recordReturn({ artifactId: id, bodyVersion: 1, returned })).resolves.toEqual({ ok: true, recorded: false });
+    expect((await reopen(id))?.provenance?.returned).toEqual({ ...returned, bodyVersion: 2 });
   });
 
   it('does not attach checks to the newer version when a report races with a save', async () => {

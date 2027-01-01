@@ -2333,17 +2333,22 @@ export function createAccountArtifactStore(params: Readonly<{
         const { header } = openHeader(opened, basis.header, basis.id);
         if (!getArtifactKindPolicyV1(header.kind).browserListed
           || refuseGenericTypedArtifactWriteV1(ARTIFACT_UPDATE_ACTION_ID_V1, header.kind, { surface: 'agent' })) {
-          // A Review or a Workflow never carries a return: nothing to record, and nothing went wrong.
-          return;
+          // A Review or a Workflow never carries a return.
+          return { ok: true, recorded: false } as const;
         }
         const { provenance: details } = await readStoredDetails(opened, basis, history);
         const previous = details?.returned;
         const returnedNow = !previous || bodyVersion > readReturnedBodyVersionV1(previous);
+        // A final Action report is identified by its Workflow Run and receiving Session.
+        // Reports from the Run's Session steps also carry the reporting Session in `by`.
+        const sameReturn = !!previous && bodyVersion === readReturnedBodyVersionV1(previous)
+          && previous.by.kind === returned.by.kind && previous.by.id === returned.by.id
+          && previous.by.sessionId === returned.by.sessionId && previous.forSessionId === returned.forSessionId;
         const currentChecks = details?.checks;
         const checks = input.savedBy && bodyVersion === basis.bodyVersion
           && !(isDeepStrictEqual(input.checks, currentChecks?.items) && isDeepStrictEqual(input.savedBy, currentChecks?.by))
           ? input.checks : undefined;
-        if (!returnedNow && !checks) return;
+        if (!returnedNow && !checks) return { ok: true, recorded: sameReturn } as const;
         const filing = returnedNow && projectKey && details?.projectKey === undefined
           ? { projectKey, projectSourceId: details?.projectSourceId } : undefined;
 
@@ -2356,11 +2361,11 @@ export function createAccountArtifactStore(params: Readonly<{
           ...(returnedNow ? { returned: { ...returned, bodyVersion } } : {}),
           ...(filing ? { filing } : {}),
         }, stored, codec, true);
-        return result.ok ? undefined : result;
+        return result.ok ? { ok: true, recorded: returnedNow || sameReturn } as const : result;
       });
     };
     const first = await write();
-    return first?.errorCode === 'version_mismatch' ? await write() : first;
+    return !first.ok && first.errorCode === 'version_mismatch' ? await write() : first;
   };
   const prepareJsonUpdate = async (input: UpdateInput, storedBasis?: StoredArtifact,
     openedCodec?: Codec): Promise<AccountArtifactPreparedJsonUpdate> => {

@@ -14,6 +14,7 @@ export type HostContextOnlySourceInput = Readonly<{
 }> & (
   | Readonly<{
       kind: 'worker_update'; localId: string; update: WorkerUpdateV1;
+      promptUpdate?: WorkerUpdateV1;
       /** Absent only on an update an older host retained. */
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
       recheckAdmission: (signal: AbortSignal) => Promise<boolean>;
@@ -33,6 +34,7 @@ export type PreparedWorkerContextItem = Readonly<{
   finishedAtMs?: number;
   localId: string;
   update: WorkerUpdateV1;
+  promptUpdate?: WorkerUpdateV1;
   recheckAdmission: (signal: AbortSignal) => Promise<boolean>;
   acknowledgeAccepted: () => void;
 }>;

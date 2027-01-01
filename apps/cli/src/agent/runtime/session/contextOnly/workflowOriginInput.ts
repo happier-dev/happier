@@ -47,6 +47,7 @@ type Offer = Readonly<{ runId: string; invocationRecordId: string }>;
 type FrozenStep = Omit<Extract<HostContextOnlySourceInput, { kind: 'workflow_step' }>, 'kind' | 'acknowledgeAccepted'>;
 type WorkerOffer = Readonly<{
   update: Extract<WorkerUpdateV1, { workerKind: 'workflow_run' }>;
+  promptUpdate?: WorkerUpdateV1;
   revision: number;
   attentionRequired: boolean;
   wake: boolean;
@@ -55,7 +56,7 @@ type WorkerOffer = Readonly<{
   actionRequestAttributionV1?: HostContextOnlySourceInput['actionRequestAttributionV1'];
   causalPermissionAuthority?: HostContextOnlySourceInput['causalPermissionAuthority'];
 }>;
-export type WorkflowRunReturnOffer = Pick<WorkerOffer, 'update' | 'finishedAtMs' | 'actionRequestAttributionV1' | 'causalPermissionAuthority'>
+export type WorkflowRunReturnOffer = Pick<WorkerOffer, 'update' | 'promptUpdate' | 'finishedAtMs' | 'actionRequestAttributionV1' | 'causalPermissionAuthority'>
   & Readonly<{ starter: HostedRunStartedByV1 }>;
 
 type WorkerRevision = Readonly<{
@@ -253,10 +254,12 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
         const final = finalResult?.kind === 'available' ? finalResult.content : undefined;
         const producer = final ? await readRow(run.id, final.producerInvocation.recordId, encryption, signal) : null;
         const { failure, heldInStepSessions } = await readFailure(run, encryption, signal);
-        const update = composeWorkflowRunWorkerUpdateV1({ run, ...(final ? { finalResult: final } : {}),
+        const composition = { run, ...(final ? { finalResult: final } : {}),
           ...(failure ? { failure } : {}),
-          ...(producer?.progress.review === undefined ? {} : { finalProducerReview: producer.progress.review }) });
+          ...(producer?.progress.review === undefined ? {} : { finalProducerReview: producer.progress.review }) };
+        const update = composeWorkflowRunWorkerUpdateV1(composition);
         if (update?.workerKind !== 'workflow_run') continue;
+        const promptUpdate = final?.report ? composeWorkflowRunWorkerUpdateV1({ ...composition, forAgent: true }) : undefined;
         // A trigger's Run reports to this Session; only an Agent's start makes it the Session's own worker.
         const ownWorker = isWorkflowRunStartedByOriginAgentV1(accepted);
         const cancellationCheckpoint = ownWorker && run.state === 'cancelled' && source.checkpointEnvelope != null
@@ -274,7 +277,8 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
         const starter = accepted.origin?.executionRunStarter;
         if (starter) {
           if (handedOver || starter.sessionId !== options.originSessionId) throw new Error('workflow_delivery_binding_mismatch');
-          if (owedResult) workers.push({ update, revision: run.revision, attentionRequired: run.attentionRequired,
+          if (owedResult) workers.push({ update, ...(promptUpdate ? { promptUpdate } : {}),
+            revision: run.revision, attentionRequired: run.attentionRequired,
             ...ended, wake: false, starter, ...startedBy });
           continue;
         }
@@ -283,8 +287,10 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
             ? { policies: [accepted.resultDelivery.reportPolicy] } : {}),
         });
         if (!owedResult && !delivery?.selected) continue;
-        const addressedUpdate = handedOver ? { ...update, meantFor: { kind: 'session' as const, sessionId: originSessionId } } : update;
-        workers.push({ update: addressedUpdate, revision: run.revision, attentionRequired: run.attentionRequired,
+        const meantFor = handedOver ? { kind: 'session' as const, sessionId: originSessionId } : undefined;
+        workers.push({ update: meantFor ? { ...update, meantFor } : update,
+          ...(promptUpdate ? { promptUpdate: meantFor ? { ...promptUpdate, meantFor } : promptUpdate } : {}),
+          revision: run.revision, attentionRequired: run.attentionRequired,
           ...ended,
           wake: owedResult || delivery?.session.wake === true && heldInStepSessions !== true, ...startedBy });
       } catch (error) {
@@ -379,18 +385,18 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
           options.onError(error);
         }
       }
-      for (const { update, revision, attentionRequired, wake, finishedAtMs, starter, actionRequestAttributionV1, causalPermissionAuthority } of page.workers) {
+      for (const { update, promptUpdate, revision, attentionRequired, wake, finishedAtMs, starter, actionRequestAttributionV1, causalPermissionAuthority } of page.workers) {
         const runId = update.workerId;
         if ((pendingAcks.get(runId) ?? 0) >= revision) continue;
         if (starter) {
-          const outcome = await options.deliverRunReturn?.({ starter, update, ...(finishedAtMs === undefined ? {} : { finishedAtMs }), actionRequestAttributionV1, causalPermissionAuthority }, signal);
+          const outcome = await options.deliverRunReturn?.({ starter, update, ...(promptUpdate ? { promptUpdate } : {}), ...(finishedAtMs === undefined ? {} : { finishedAtMs }), actionRequestAttributionV1, causalPermissionAuthority }, signal);
           if (outcome === 'accepted') {
             pendingAcks.set(runId, revision);
             acceptedRunReturn = true;
           } else if (outcome !== 'openable') failed = true;
           continue;
         }
-        const worker = { localId: `workflow-run:${runId}:${revision}`, update,
+        const worker = { localId: `workflow-run:${runId}:${revision}`, update, ...(promptUpdate ? { promptUpdate } : {}),
           ...(finishedAtMs === undefined ? {} : { finishedAtMs }),
           recheckAdmission: (recheckSignal: AbortSignal) => owner.isWorkerCurrent({
             runId, revision, attentionRequired, state: update.ownerState,

@@ -75,7 +75,7 @@ export function workerDeliverablesBelongToSessionV1(deliverables: readonly Worke
 /** What the worker wrote. The address the host adds must never push an admitted report over its bound. */
 const measureWorkerDeliverablesV1 = (refs: readonly WorkerDeliverableReferenceV1[]): number => JSON.stringify(refs,
   (key, value) => key === 'bodyVersion' || key === 'mime' || key === 'sourcePath' || key === 'notKept' ? undefined : value).length;
-const WorkerDeliverablesV1Schema = lazyZodSchema(() => z.array(WorkerDeliverableReferenceV1Schema).check(z.refine(refs => measureWorkerDeliverablesV1(refs) <= EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
+export const WorkerDeliverablesV1Schema = lazyZodSchema(() => z.array(WorkerDeliverableReferenceV1Schema).check(z.refine(refs => measureWorkerDeliverablesV1(refs) <= EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
 
 /** References share the existing result budget; no second retained payload. */
 export function workerDeliverableResultMaxLengthV1(

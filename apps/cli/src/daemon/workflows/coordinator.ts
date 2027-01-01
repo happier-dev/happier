@@ -1514,7 +1514,7 @@ function createWorkflowFinalResult(
   value: WorkflowJsonValue,
   producer: Pick<WorkflowCoordinatorInvocation, 'runId' | 'recordId'>,
   runId: string,
-  settledReport?: WorkflowFinalResultV1['result'],
+  settledReport?: Pick<WorkflowFinalResultV1, 'result' | 'report'>,
 ): WorkflowFinalResultV1 {
   const kind = step?.result.kind ?? 'json';
   const readResult = (): WorkflowFinalResultV1['result'] => {
@@ -1524,7 +1524,8 @@ function createWorkflowFinalResult(
   };
   return {
     kind: 'happier.workflow-final-result.v1',
-    result: settledReport ?? readResult(),
+    result: settledReport?.result ?? readResult(),
+    ...(settledReport?.report ? { report: settledReport.report } : {}),
     producerInvocation: { recordId: producer.recordId },
     ...(producer.runId === runId ? {} : { producerRunId: producer.runId }),
   };
@@ -1702,7 +1703,7 @@ export type WorkflowCoordinatorDependencies = Readonly<{
     recordId: string;
     result: WorkflowJsonValue;
     signal?: AbortSignal;
-  }>) => Promise<WorkflowFinalResultV1['result'] | undefined>;
+  }>) => Promise<Pick<WorkflowFinalResultV1, 'result' | 'report'> | undefined>;
   action?: WorkflowActionExecutor;
   /** Opens this top-level source's newest completed look at the same Automation trigger. */
   readPriorWorkflowActionLook?: (blockId: string, actionId: string, input: Readonly<Record<string, WorkflowJsonValue>>,

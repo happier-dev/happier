@@ -20,6 +20,8 @@ export function resolveWorkflowRunFollowEventV1(run: Pick<WorkflowRunSummaryV1, 
 export function composeWorkflowRunWorkerUpdateV1(input: Readonly<{
   run: Pick<WorkflowRunSummaryV1, 'id' | 'state' | 'attentionRequired'>;
   finalResult?: WorkflowFinalResultV1;
+  /** Prompt composition preserves the result text the Agent already receives. */
+  forAgent?: true;
   finalProducerReview?: WorkflowReviewV1;
   failure?: Readonly<{ recordId: string; reason: NonNullable<WorkflowProgressEnvelopeV1['reason']> }>;
 }>): WorkerUpdateV1 | null {
@@ -30,8 +32,9 @@ export function composeWorkflowRunWorkerUpdateV1(input: Readonly<{
   const failure = event === 'failed_or_stopped' || event === 'needs_you' ? input.failure : undefined;
   const delivered = input.finalResult && typeof selected?.value !== 'string'
     ? projectWorkflowFinalResultDeliverableTextV1(input.finalResult) : undefined;
-  const text = selected?.kind === 'json' ? delivered ?? JSON.stringify(selected.value) : selected?.value
-    ?? failure?.reason.runtimeIssueV1?.sanitizedPreview ?? failure?.reason.message ?? failure?.reason.code;
+  const report = input.forAgent ? undefined : input.finalResult?.report;
+  const text = report?.summary ?? (selected?.kind === 'json' ? delivered ?? JSON.stringify(selected.value) : selected?.value
+    ?? failure?.reason.runtimeIssueV1?.sanitizedPreview ?? failure?.reason.message ?? failure?.reason.code);
   const decision = input.finalProducerReview?.decision;
   const followUp = decision?.kind === 'use_result' ? decision.followUp : undefined;
   const followUpText = followUp?.kind === 'run_started'
@@ -53,6 +56,7 @@ export function composeWorkflowRunWorkerUpdateV1(input: Readonly<{
     ...(result === undefined ? {} : { result: truncated
       ? `${(text ?? '').slice(0, maxResultLength - suffix.length)}${suffix}` : result }),
     ...(truncated ? { truncated: true } : {}),
+    ...(report ? { deliverables: report.deliverables } : {}),
     transcriptPointer: { kind: 'workflow_run', runId: input.run.id, ...(invocationRecordId === undefined ? {} : { invocationRecordId }) },
     canInspect: true,
   });

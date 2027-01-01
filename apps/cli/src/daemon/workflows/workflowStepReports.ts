@@ -9,6 +9,7 @@ import {
   readWorkerReportTextV1,
   workerDeliverablesBelongToSessionV1,
   type SessionUpdatePostInputV1,
+  type WorkerDeliverableReferenceV1,
 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { readWorkflowStepResult, storeWorkflowStepResult } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 
@@ -92,6 +93,7 @@ function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
   failureCode?: string;
   unconfirmedFiles?: ReadonlySet<number>;
   incomplete?: boolean;
+  reportArtifacts?: ReadonlySet<WorkerDeliverableReferenceV1>;
 }>): string {
   const artifacts: string[] = [];
   const unconfirmed: string[] = [];
@@ -103,9 +105,10 @@ function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
     switch (item.kind) {
       case 'artifact':
       case 'screenshot': {
+        if (options?.reportArtifacts?.has(item)) break;
         const label = item.title ?? item.sourcePath ?? (item.kind === 'artifact' ? 'Artifact' : 'Picture');
         const version = item.bodyVersion === undefined ? '' : `, version ${item.bodyVersion}`;
-        const address = `${label}${version} (Artifact ${item.artifactId})`;
+        const address = options?.reportArtifacts ? `${label}${version}` : `${label}${version} (Artifact ${item.artifactId})`;
         artifacts.push(item.kind === 'artifact' && item.bodyVersion !== undefined && item.notKept
           ? `${address}: It couldn’t be added to the results.` : address);
         break;
@@ -156,7 +159,7 @@ function unavailable(errorCode: string): Publication {
 
 async function settleReport(report: SessionUpdatePostInputV1,
   { runId, recordId, signal, sessionId, origin }: Pick<StepReportInput, 'runId' | 'recordId' | 'signal' | 'sessionId' | 'origin'>,
-  open: () => Promise<ReturnPublication & Partial<Pick<Publication, 'publish'>>>): Promise<string> {
+  open: () => Promise<ReturnPublication & Partial<Pick<Publication, 'publish'>>>) {
   let publication: Awaited<ReturnType<typeof open>>;
   try {
     signal?.throwIfAborted();
@@ -166,7 +169,7 @@ async function settleReport(report: SessionUpdatePostInputV1,
     if (!signal?.aborted) logger.infoFile('[Artifacts] Could not open report publication', { code });
     publication = unavailable(code);
   }
-  const kept = await keepReportFiles({
+  return keepReportFiles({
     ...publication,
     publish: (sessionId ? publication.publish : undefined) ?? unavailable('session_required').publish,
     report,
@@ -175,7 +178,6 @@ async function settleReport(report: SessionUpdatePostInputV1,
     eventId: JSON.stringify([runId, recordId]),
     publicationSignal: signal,
   });
-  return renderReport(kept.report, { unconfirmedFiles: kept.unconfirmedFiles });
 }
 
 type PublicationAccount = Readonly<{
@@ -197,13 +199,13 @@ export function createWorkflowFinalActionReportSettlement(params: PublicationAcc
   buildContext: (input: ReportInput) => ActionExecutorContext;
   resolveProjectKey: (signal?: AbortSignal) => Promise<string | undefined>;
 }>) {
-  return async (input: ReportInput): Promise<WorkflowFinalResultV1['result'] | undefined> => {
+  return async (input: ReportInput): Promise<Pick<WorkflowFinalResultV1, 'result' | 'report'> | undefined> => {
     const { result, signal } = input;
     if (!isWorkflowJsonObject(result)) return undefined;
     const nested = Object.hasOwn(result, WORKFLOW_FINAL_REPORT_RESULT_V1);
     const report = readVersionedArtifactReportV1(nested ? result[WORKFLOW_FINAL_REPORT_RESULT_V1] : result);
     if (!report) return undefined;
-    const text = await settleReport(report, { ...input, origin: params.origin }, async () => {
+    const kept = await settleReport(report, { ...input, origin: params.origin }, async () => {
       const context = params.buildContext(input);
       const attribution = readWorkflowOriginRequester(params.origin);
       const requester = attribution ? attribution.requester?.accountId ?? null : params.origin?.authenticatedStarterV1?.requester.accountId;
@@ -219,9 +221,16 @@ export function createWorkflowFinalActionReportSettlement(params: PublicationAcc
           { ...context, signal: publication.signal }),
       };
     });
-    return nested
-      ? { kind: 'json', value: { ...result, [WORKFLOW_FINAL_REPORT_RESULT_V1]: text } }
-      : { kind: 'text', value: text };
+    const { report: settled, unconfirmedFiles, reportArtifacts } = kept;
+    const text = renderReport(settled, { unconfirmedFiles });
+    return {
+      result: nested ? { kind: 'json', value: { ...result, [WORKFLOW_FINAL_REPORT_RESULT_V1]: text } }
+        : { kind: 'text', value: text },
+      ...(reportArtifacts ? { report: {
+        summary: renderReport(settled, { unconfirmedFiles, reportArtifacts: new Set(reportArtifacts) }),
+        deliverables: reportArtifacts,
+      } } : {}),
+    };
   };
 }
 
@@ -278,8 +287,11 @@ export function createWorkflowStepReportPreparation(openPublication: OpenPublica
     }
     if (!directory) return { result: storeText(renderReport(report, { failureCode: 'requester_account_context_unavailable' })) };
 
-    return { storeText, wait: () => settleReport(report, { runId, recordId, sessionId, origin, signal },
-      () => openPublication({ sessionId, runId, recordId, directory, origin }, signal)) };
+    return { storeText, wait: async () => {
+      const kept = await settleReport(report, { runId, recordId, sessionId, origin, signal },
+        () => openPublication({ sessionId, runId, recordId, directory, origin }, signal));
+      return renderReport(kept.report, { unconfirmedFiles: kept.unconfirmedFiles });
+    } };
   };
 }
 

@@ -1,3 +1,4 @@
+import { isVersionedArtifact, WorkerDeliverablesV1Schema } from '../sessions/relations/workerUpdateV1.js';
 import { WorkStartPreferencesV1Schema } from '../sessions/workStartPreferencesV1.js';
 import { AutomaticCheckStartRefusalV1Schema } from '../actions/actionFailurePresentation.js';
 import { AccountNoticeListItemsV1Schema } from '../activity/usageNoticeArtifactV1.js';
@@ -2080,6 +2081,12 @@ export const WorkflowFinalOutputSelectionV1Schema = lazyZodSchema(() => Workflow
 export const WorkflowFinalResultV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow-final-result.v1'),
   result: WorkflowResultRefV1Schema,
+  /** Card words and versioned pages from the final report, including return recording warnings. */
+  report: z.optional(z.strictObject({
+    summary: z.string(),
+    deliverables: WorkerDeliverablesV1Schema.check(z.minLength(1),
+      z.refine(refs => refs.every(isVersionedArtifact))),
+  })),
   /** Exact persisted producer selected by the authored final-output binding. */
   producerInvocation: WorkflowInvocationRefV1Schema,
   /** Present when the producer belongs to a seeded source Run. */

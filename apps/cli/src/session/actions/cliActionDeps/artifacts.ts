@@ -56,7 +56,8 @@ export function createCliArtifactsActionDeps(
     projectHomeAdmission: CliProjectAdmission['projectHomeAdmission'];
   }>,
 ): Pick<ActionExecutorDeps, 'allocateLibraryArtifactId' | 'artifactAction' | 'artifactAccessAction' | 'sharedArtifactFolderAction' | 'prepareArtifactWorkspacePublication'> & {
-  recordArtifactReturn: (input: Omit<Parameters<AccountArtifactStore['recordReturn']>[0], 'savedBy'>, context: ActionExecutorContext) => Promise<unknown>;
+  recordArtifactReturn: (input: Omit<Parameters<AccountArtifactStore['recordReturn']>[0], 'savedBy'>, context: ActionExecutorContext) =>
+    Promise<Awaited<ReturnType<AccountArtifactStore['recordReturn']>> | Readonly<{ ok: false; errorCode: string; error: string }>>;
 } {
   const resolveArtifactCaller = async (caller: ActionExecutorContext, actionId: ArtifactHostActionInvocationV1['actionId'], isReturnedFile = false) => {
     const callerContext = artifactCallerContext(caller);

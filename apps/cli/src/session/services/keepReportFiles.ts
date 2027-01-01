@@ -19,7 +19,12 @@ const checked = ({ checks }: Pick<VersionedWorkerArtifactV1, 'checks'>) => check
 type WorkspaceFile = Extract<WorkerDeliverableReferenceV1, { kind: 'workspace_file' }>;
 type FileNotKept = NonNullable<SessionUpdatePostOutputV1['filesNotKept']>[number];
 /** `unconfirmed`: Stop ended the wait after the file was sent, so its Home may have kept it. */
-type KeptReference = Readonly<{ reference: WorkerDeliverableReferenceV1; failure?: FileNotKept; unconfirmed?: true }>;
+type KeptReference = Readonly<{
+  reference: WorkerDeliverableReferenceV1;
+  failure?: FileNotKept;
+  unconfirmed?: true;
+  reportArtifact?: VersionedWorkerArtifactV1;
+}>;
 
 export function reportHasFilesToKeep(
   deliverables: readonly WorkerDeliverableReferenceV1[] | undefined,
@@ -46,7 +51,13 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
   publish: (file: Readonly<{ path: string; title?: string; checks?: ReturnedCheckV1[] }>, returnPublication: ArtifactReturnPublicationV1,
     signal?: AbortSignal) => Promise<unknown>;
   recordReturn: (input: Readonly<{ artifactId: string; bodyVersion: number; returned: ArtifactReturnedV1; checks?: readonly ReturnedCheckV1[]; signal: AbortSignal }>) => Promise<unknown>;
-}>): Promise<Readonly<{ report: Report; eventId?: string; filesNotKept?: FileNotKept[]; unconfirmedFiles?: ReadonlySet<number> }>> {
+}>): Promise<Readonly<{
+  report: Report;
+  eventId?: string;
+  filesNotKept?: FileNotKept[];
+  unconfirmedFiles?: ReadonlySet<number>;
+  reportArtifacts?: VersionedWorkerArtifactV1[];
+}>> {
   const { report } = params;
   const { deliverables } = report;
   if (!reportHasFilesToKeep(deliverables)) return { report, eventId: params.eventId };
@@ -92,6 +103,7 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
   const project = params.projectKey ? { projectKey: params.projectKey } : {};
   const record = async ({ artifactId, bodyVersion, ...item }: VersionedWorkerArtifactV1) => {
     let code: string | undefined;
+    let recorded = false;
     const timeout = AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs);
     const recordSignal = publication ? AbortSignal.any([publication, timeout]) : timeout;
     try {
@@ -99,6 +111,7 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
       const result = await raceWithAbort(params.recordReturn({ artifactId, bodyVersion, returned, ...checked(item), signal: recordSignal }), recordSignal);
       signal?.throwIfAborted();
       code = readActionFailureEnvelope(result)?.errorCode;
+      recorded = !code && !!result && typeof result === 'object' && 'recorded' in result && result.recorded === true;
     } catch (error) {
       signal?.throwIfAborted();
       const cause = publication?.aborted ? publication.reason : error;
@@ -106,23 +119,26 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
         ?? readActionFailureEnvelope(cause)?.errorCode ?? readErrorCode(cause) ?? 'artifact_action_failed';
     }
     if (code) logger.infoFile('[Artifacts] Could not record return', { code });
-    return code;
+    return { code, recorded };
   };
   const kept = await Promise.all(deliverables.map(async (item, outputIndex): Promise<KeptReference> => {
     if (item.kind === 'workspace_file' && eventId !== undefined) return keep(item, { returned, eventId, outputIndex, ...project });
     if (isVersionedArtifact(item)) {
-      const { notKept: _earlier, ...reference } = item;
-      const code = await record(reference);
-      return { reference: code ? { ...reference, notKept: { code } } : reference };
+      const { notKept: _earlier, ...candidate } = item;
+      const { code, recorded } = await record(candidate);
+      const reference = code ? { ...candidate, notKept: { code } } : candidate;
+      return { reference, ...(code || recorded ? { reportArtifact: reference } : {}) };
     }
     return { reference: item };
   }));
   const unconfirmedFiles = new Set(kept.flatMap((item, index) => item.unconfirmed ? [index] : []));
   const filesNotKept = kept.flatMap(item => item.failure ? [item.failure] : []);
+  const reportArtifacts = kept.flatMap(item => item.reportArtifact ? [item.reportArtifact] : []);
   return {
     report: { ...report, deliverables: kept.map(item => item.reference) },
     eventId,
     ...(filesNotKept.length > 0 ? { filesNotKept } : {}),
     ...(unconfirmedFiles.size ? { unconfirmedFiles } : {}),
+    ...(reportArtifacts.length ? { reportArtifacts } : {}),
   };
 }
