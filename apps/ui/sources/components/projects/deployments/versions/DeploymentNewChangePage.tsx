@@ -127,7 +127,9 @@ function NewChangePage({ lifetime, projectSourceId, environmentId, kind, goalEve
     const drafts = useVisitorChangeDrafts(lifetime);
     const renderComposer = React.useCallback((say: NewChangeSay, around: NewChangeAround) =>
         <VisitorChangeComposer lifetime={lifetime} drafts={drafts} input={{ projectSourceId, environmentId, ...say }} {...around} />, [drafts, environmentId, lifetime, projectSourceId]);
-    const toList = () => open(deploymentInsightsPath(address, lens));
+    const fromEvent = kind === 'test' ? goalEvent : undefined;
+    const backLabel = t(fromEvent ? 'visitorVersions.events' : kind === 'test' ? 'visitorVersions.tests' : 'visitorVersions.flags');
+    const toList = () => open(fromEvent ? deploymentInsightsPath(address, 'events', fromEvent) : deploymentInsightsPath(address, lens));
     if (!environment) {
         const loading = snapshot.status !== 'unavailable';
         return <SurfaceStateCard kind={loading ? 'loading' : 'unavailable'} title={loading ? t('common.loading') : t('projects.deployments.allLoadErrorTitle')}
@@ -135,11 +137,11 @@ function NewChangePage({ lifetime, projectSourceId, environmentId, kind, goalEve
     }
     if (environment.environment.capabilities.deploy !== true) {
         return <SurfaceStateCard testID="new-change.noRight" kind="denied" title={t('visitorVersions.noRight', { environment: closedEnvironments.find((candidate) => candidate.environmentId === environmentId)?.environmentName ?? environment.content?.name ?? environmentId })}
-            action={{ label: t(kind === 'test' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: toList }} />;
+            action={{ label: backLabel, onPress: toList }} />;
     }
     return <NewChangeView kind={kind} first={first} asked={asked} pages={pages} outOfReach={reach === 'yes' ? null : reach} ready={ready} values={values} designs={designs} pictures={pictures} onPagesInView={setInView}
         places={places} placeId={environmentId} onPlace={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'newFlag'))}
-        onBack={toList} onChangePage={(pageAddress) => void changePage(pageAddress)}
+        onBack={toList} backLabel={backLabel} onChangePage={(pageAddress) => void changePage(pageAddress)}
         {...(environment.environment.capabilities.manage ? { onOpenDomains: () => router.pushRetainingCurrent(deploymentEnvironmentRoute({ serverId, projectSourceId, environmentId, tab: 'domains' })) } : {})} onStartReady={(entry) => void start(entry)}
         onOpenValue={(entry) => open(deploymentInsightsPath(address, 'flags', entry.change.key))} onBuildDesign={(designId) => void buildDesign(designId)}
         onTurnOnInsights={() => open(deploymentInsightsPath(address, 'enable'))} renderComposer={renderComposer} />;

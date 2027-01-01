@@ -347,6 +347,23 @@ it('uses the arriving event as the editable goal when starting a ready change', 
     }
 });
 
+it('returns from New test to the event that opened it', async () => {
+    const { screen, arrive, close } = await openPage('events', true, [readyRow], undefined, true, null, true);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('visitor-events.Order confirmed')).not.toBeNull());
+        await arrive();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('visitor-events.Order confirmed.use')).not.toBeNull());
+        await screen.pressByTestIdAsync('visitor-events.Order confirmed.use');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('new-change.ask')).not.toBeNull());
+        expect.soft(screen.findByTestId('new-change.back')?.props.accessibilityLabel).toBe(t('visitorVersions.events'));
+        await screen.pressByTestIdAsync('new-change.back');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('visitor-events.Order confirmed')).not.toBeNull());
+        expect(screen.findByTestId('visitor-events.Signup completed')).toBeNull();
+    } finally {
+        await close();
+    }
+});
+
 it('opens the test that counts on the event and returns to that event', async () => {
     const { screen, close } = await openPage('events', true, [readyRow], undefined, true, null, true);
     try {

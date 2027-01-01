@@ -42,7 +42,7 @@ const PICTURED_PAGES = 6;
 const COLUMN_PX = { ask: 1016, pageForVersions: 820, pageToChange: 820, have: 820, value: 820, say: 700 } as const;
 
 /** One question after the other, until it is clear what to change and how. Nothing is saved on the way. */
-export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, values, designs: designInput, pictures = NO_PICTURES, onPagesInView, places, placeId, onPlace, onBack, onChangePage, onOpenDomains, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null, asked = null }: Readonly<{
+export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, values, designs: designInput, pictures = NO_PICTURES, onPagesInView, places, placeId, onPlace, onBack, backLabel, onChangePage, onOpenDomains, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null, asked = null }: Readonly<{
     kind: 'test' | 'flag';
     pages: DeploymentPages;
     outOfReach: PageOutOfReach;
@@ -59,6 +59,7 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     placeId: string;
     onPlace: (environmentId: string) => void;
     onBack: () => void;
+    backLabel?: string;
     /** Opens the live page in Happier's Browser, ready to be changed. */
     onChangePage?: (address: string) => void;
     /** Leads to where this website gets an address; absent for somebody who may not add one. */
@@ -92,7 +93,7 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     const toAsk = () => { setStep('ask'); setPath(null); setWish(null); setTold(null); };
     const phone = useDeviceType() === 'phone';
     // The first Back returns to the list, every later one to the question before it.
-    const backWords = step === 'ask' ? t(flag ? 'visitorVersions.flags' : 'visitorVersions.tests')
+    const backWords = step === 'ask' ? backLabel ?? t(flag ? 'visitorVersions.flags' : 'visitorVersions.tests')
         : phone ? t(flag ? 'visitorVersions.newFlag' : 'visitorVersions.newTest') : t('common.back');
     const back = usePageBackControl('new-change.back', step === 'ask' ? onBack
         : step === 'say' && !flag ? () => setStep('pageForVersions') : step === 'say' && wish !== null ? () => { setWish(null); setStep('value'); } : toAsk, backWords);
