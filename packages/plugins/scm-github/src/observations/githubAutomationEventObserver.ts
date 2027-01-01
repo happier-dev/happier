@@ -28,6 +28,7 @@ import {
   GITHUB_AUTOMATION_EVENT_LOCAL_IDS,
   normalizeGithubAutomationEvent,
   type GithubAutomationEventLocalIdV1,
+  type GithubAutomationEventPayloadV1,
   type GithubAutomationEventRefV1,
 } from '../githubAutomationEvents.js';
 import { readValidatedGithubFollowUpPage } from '../triage/scan/link.js';
@@ -1178,14 +1179,28 @@ async function readGroupProviderCandidate(input: Readonly<{
 }
 
 function observesPullRequestHeads(source: GithubAutomationObservedSourceV1): boolean {
-  const { eventRef, filter, observationTransport } = source.definition;
-  if (source.previewTemplate || observationTransport.kind !== 'checkpointedPull'
-    || eventRef.localId !== GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle) return false;
-  // Only an action clause can rule out every synchronize event before reading
-  // the PR. Admission still evaluates the complete saved filter.
-  return filter?.all.every(clause => clause.field !== '/pullRequest/action'
-    || (clause.op === 'eq' && clause.value === 'synchronize')
-    || (clause.op === 'in' && clause.values.includes('synchronize'))) ?? true;
+  const { eventRef, observationTransport } = source.definition;
+  return !source.previewTemplate && observationTransport.kind === 'checkpointedPull'
+    && eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle
+    && acceptsPullRequestAction(source, 'synchronize');
+}
+
+// Only an action clause can rule out every event of this action before reading
+// the PR. Admission still evaluates the complete saved filter.
+function acceptsPullRequestAction(source: GithubAutomationObservedSourceV1, action: string): boolean {
+  return source.definition.filter?.all.every(clause => clause.field !== '/pullRequest/action'
+    || (clause.op === 'eq' && clause.value === action)
+    || (clause.op === 'in' && clause.values.includes(action))) ?? true;
+}
+
+function readTimelinePullRequestOpening(payload: JsonValue): Readonly<{
+  action: 'opened' | 'reopened'; id: string; number: number; headSha: string;
+}> | null {
+  if (!isRecord(payload) || !isRecord(payload.pullRequest)) return null;
+  const { action, id, number, headSha } = payload.pullRequest;
+  if ((action !== 'opened' && action !== 'reopened') || typeof id !== 'string'
+    || typeof number !== 'number' || typeof headSha !== 'string') return null;
+  return { action, id, number, headSha };
 }
 
 type GithubOpenPullRequestsV1 = Awaited<ReturnType<ReturnType<typeof createGithubOpenPreviewPullRequestReader>['readAll']>>;
@@ -1258,10 +1273,15 @@ function projectOpenPullRequestHeads(input: Readonly<{
   };
 }
 
-// A comment or repository rename can change the evidence for an already admitted head
-// transition. Home still reports the conflict; this observer can checkpoint that transition.
-function checkpointOnPullRequestHeadConflict(observation: PluginEventObservationV1): true | undefined {
-  return isGithubPullRequestHeadOccurrenceId(observation.occurrenceId) ? true : undefined;
+// A comment, repository rename or refreshed opening can change the evidence
+// after Home recorded an occurrence. Keep Home's result and checkpoint the provider identity.
+function checkpointOnPullRequestHeadConflict(
+  observation: PluginEventObservationV1,
+  refreshTimelineOpenings = false,
+): true | undefined {
+  return isGithubPullRequestHeadOccurrenceId(observation.occurrenceId)
+    || (refreshTimelineOpenings && readTimelinePullRequestOpening(observation.payload) !== null)
+    ? true : undefined;
 }
 
 function withOpenPullRequestHeads(
@@ -1495,7 +1515,8 @@ async function runObservedSource(input: Readonly<{
     const candidate = await input.readCandidate();
     if (candidate?.kind !== 'repository') throw new GithubRepositoryEventsSourceContractError('Repository candidate is unavailable');
     const polled = candidate.polled;
-    const readOpenPullRequests = async () => observesPullRequestHeads(input.source)
+    const watchHeads = observesPullRequestHeads(input.source);
+    const readOpenPullRequests = async (needed = watchHeads) => needed
       ? (await Promise.allSettled([candidate.readOpenPreviewPullRequest.readAll()]))[0] : undefined;
     input.context.signal.throwIfAborted();
     // The response completion is the provider receipt fact. Do not reuse the
@@ -1660,6 +1681,22 @@ async function runObservedSource(input: Readonly<{
         }));
       }
     }
+    const refreshTimelineOpenings = !template && transport.kind === 'checkpointedPull'
+      && (eventLocalId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle
+        || eventLocalId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened);
+    const openPullRequests = await readOpenPullRequests(watchHeads || (refreshTimelineOpenings
+      && matchingObservations.some(({ payload }) => {
+        const opening = readTimelinePullRequestOpening(payload);
+        return opening !== null && acceptsPullRequestAction(input.source, opening.action);
+      })));
+    const listedPullRequests = openPullRequests?.status === 'fulfilled' ? openPullRequests.value.pullRequests : undefined;
+    const { filter, maximumObservationAgeMs } = input.source.definition;
+    // Both native IDs stay in the cursor. An opening that refreshed to the
+    // listed head covers a following synchronize for that head when only the
+    // action determines matching. Leave other matching and freshness to Home.
+    const actionOnly = maximumObservationAgeMs === null
+      && (filter === null || filter.all.every(clause => clause.field === '/pullRequest/action'));
+    const openingHeads = watchHeads && actionOnly ? new Map<string, string>() : undefined;
     for (const observation of matchingObservations) {
       if (template && 'pullRequest' in observation.payload
         && 'action' in observation.payload.pullRequest) {
@@ -1668,21 +1705,37 @@ async function runObservedSource(input: Readonly<{
         if ((action === 'opened' || action === 'reopened' || action === 'synchronize')
           && !openPreviewCache.get(`${number}:${id}`)) continue;
       }
+      let payload: GithubAutomationEventPayloadV1 = observation.payload;
+      if (openingHeads && 'pullRequest' in payload && 'action' in payload.pullRequest
+        && payload.pullRequest.action === 'synchronize'
+        && openingHeads.get(payload.pullRequest.id) === payload.pullRequest.headSha) continue;
+      const opening = refreshTimelineOpenings && listedPullRequests ? readTimelinePullRequestOpening(payload) : null;
+      const listed = opening ? listedPullRequests?.get(opening.number)?.pullRequest : undefined;
+      if (opening && listed?.id === opening.id && listed.headSha !== opening.headSha) {
+        payload = normalizeGithubAutomationEvent({
+          kind: eventLocalId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened ? 'pullRequestOpened' : 'pullRequestLifecycle',
+          repository: payload.repository,
+          pullRequest: { ...listed, action: opening.action },
+        }).payload;
+        if (openingHeads && acceptsPullRequestAction(input.source, opening.action)) {
+          openingHeads.set(opening.id, listed.headSha);
+        }
+      }
       observations.push({
         eventRef: observation.eventRef, sourceInstanceId: input.source.definition.sourceInstanceId,
         sourceContractVersion: input.source.definition.sourceContractVersion,
         occurrenceId: observation.occurrenceId, occurredAt: observation.occurredAtMs,
-        observationReceivedAt: observedAtMs, observedDelta: 1, payload: observation.payload,
+        observationReceivedAt: observedAtMs, observedDelta: 1, payload,
       });
     }
     const heads = projectOpenPullRequestHeads({
-      source: input.source, openPullRequests: await readOpenPullRequests(), previous, timeline: observations, observedAtMs,
+      source: input.source, openPullRequests: watchHeads ? openPullRequests : undefined, previous, timeline: observations, observedAtMs,
     });
     observations.push(...preview.observations, ...heads.observations);
     const retained = existing;
     const disposition = await processCheckpointedPluginEventAttemptV1({
       context: input.context, definitions: [input.source.definition], observations, complete: failedOpenReads.length === 0, isCurrent: input.isDefinitionCurrent,
-      checkpointOnOccurrenceConflict: checkpointOnPullRequestHeadConflict,
+      checkpointOnOccurrenceConflict: observation => checkpointOnPullRequestHeadConflict(observation, refreshTimelineOpenings),
       save: async () => { await putCheckpointRow(collection, createCheckpointRow({
         source: input.source,
         cursor: withOpenPullRequestHeads(withGithubRepositoryEventsPreviewSyncIds(classified.checkpoint, preview.activeOccurrenceIds), heads.heads),

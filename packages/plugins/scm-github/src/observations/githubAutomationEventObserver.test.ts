@@ -1667,8 +1667,8 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
         return { results: [{ kind: 'admitted', runId: 'pr-run', checkpointSafe: true }] }; }
       throw new Error(`Unexpected Action ${action}`);
     }) };
-    const http = { request: vi.fn(async () => ({ status: 200, headers: { etag: 'current-pr' },
-      body: new TextEncoder().encode(JSON.stringify([
+    const http = { request: vi.fn(async ({ url }: { url: string }) => ({ status: 200, headers: { etag: 'current-pr' },
+      body: new TextEncoder().encode(JSON.stringify(new URL(url).pathname.endsWith('/pulls') ? [] : [
         { id: 'old', type: 'OtherEvent', created_at: '1970-01-01T00:00:00.900Z', repo: { id: 77, name: 'acme/widgets' }, payload: {} },
         { id: 'push', type: 'PushEvent', created_at: '1970-01-01T00:00:01.050Z', repo: { id: 77, name: 'acme/widgets' },
           payload: { ref: 'refs/heads/main', before: 'b'.repeat(40), head: 'c'.repeat(40) } },
@@ -1684,7 +1684,9 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(admissions.find(value => value.eventRef.localId === lifecycle.eventRef.localId)?.payload).toMatchObject({
       pullRequest: { action: 'opened', headSha: 'a'.repeat(40) },
     });
-    expect(http.request).toHaveBeenCalledTimes(1);
+    expect(http.request.mock.calls.map(([{ url }]) => new URL(url).pathname)).toEqual([
+      '/repos/acme/widgets/events', '/repos/acme/widgets/pulls',
+    ]);
   });
 
   it.each(['checkpointedPull', 'durablePush'] as const)(
@@ -2275,10 +2277,10 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(admissions).toHaveLength(1);
     expect(admissions[0]).toMatchObject({ eventRef: source.eventRef, payload: {
       repository: { repositoryId: '77', nameWithOwner: 'acme/widgets' },
-      pullRequest: { id: '455', number: 33, action: 'opened', headSha: 'a'.repeat(40),
+      pullRequest: { id: '455', number: 33, action: 'opened', headSha: 'b'.repeat(40),
         baseRepository: { kind: 'github', repository: 'acme/widgets' },
         headRepository: { kind: 'github', repository: kind === 'fork' ? 'fork/widgets' : 'acme/widgets' },
-        author: { id: '99', login: 'fixture-actor', kind: 'unsupported' } },
+        author: { id: '99', login: 'fixture-actor', kind: 'human' } },
     } });
     expect(http.request).toHaveBeenCalledTimes(4);
   });
@@ -3037,6 +3039,153 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       observedRevision: '8', adoptedRevision: '7', state: 'reconciling' })]);
   });
 
+  it.each([
+    { scenario: 'all active actions' },
+    { scenario: 'opened only', only: 'opened' },
+    { scenario: 'reopened', action: 'reopened' },
+    { scenario: 'a fork', fork: true },
+    { scenario: 'both native events', sync: true },
+    { scenario: 'synchronize only', sync: true, only: 'synchronize' },
+    { scenario: 'a failed open listing', listingFailed: true },
+    { scenario: 'a different pull request id in the listing', otherId: true },
+    { scenario: 'a checkpoint retry after Home admitted A', retry: true },
+    { scenario: 'two pushes between polls', pushes: true },
+  ] as const satisfies readonly {
+    scenario: string;
+    action?: 'reopened';
+    only?: 'opened' | 'synchronize';
+    fork?: true;
+    sync?: true;
+    listingFailed?: true;
+    otherId?: true;
+    retry?: true;
+    pushes?: true;
+  }[])('settles the opening and current PR head for $scenario', async (testCase) => {
+    const { action = 'opened', only, fork, sync, listingFailed, otherId, retry, pushes }:
+      { action?: string; only?: string; fork?: boolean; sync?: boolean; listingFailed?: boolean;
+        otherId?: boolean; retry?: boolean; pushes?: boolean } = testCase;
+    const source: SourceDefinition = {
+      ...definition({ automationId: 'repository-start', sourceSelectorId: sourceSelectorA,
+        eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle }),
+      filterPolicy: 'activePullRequest',
+      filter: { v: 1, all: [only ? { field: '/pullRequest/action', op: 'eq', value: only }
+        : { field: '/pullRequest/action', op: 'in', values: ['opened', 'reopened', 'synchronize'] }] },
+      observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef, observationStartsAt: 1_000 },
+    };
+    let failCheckpoint = retry === true;
+    const checkpoints = createCheckpointCollection([], { beforePut: async () => {
+      if (!failCheckpoint) return;
+      failCheckpoint = false;
+      throw new PluginError({ code: 'plugin_collection_conflict' });
+    } });
+    const captured = structuredClone(capturedRepositoryPullRequestEvent);
+    const pr = captured.payload.pull_request;
+    const headA = pr.head.sha;
+    const headB = 'c'.repeat(40);
+    const headC = 'd'.repeat(40);
+    const headRepository = fork ? 'fork/widgets' : 'acme/widgets';
+    if (fork) pr.head.repo = { id: 78, name: 'widgets', url: 'https://api.github.com/repos/fork/widgets' };
+    const opening = { ...captured, payload: { ...captured.payload, action } };
+    const synchronize = { ...opening, id: '109', created_at: '1970-01-01T00:00:01.500Z',
+      payload: { action: 'synchronize', pull_request: { ...pr, head: { ...pr.head, sha: headB } } } };
+    let head = retry || pushes ? headA : headB;
+    let now = 2_000;
+    let events: readonly unknown[] = sync ? [synchronize, opening] : [opening];
+    let etag = 'opening';
+    const http = createPluginHttpFixture({ async request({ url, headers }) {
+      const path = new URL(url).pathname;
+      const response = (value: unknown) => ({ status: 200, headers: {},
+        body: new TextEncoder().encode(JSON.stringify(value)) });
+      if (path.endsWith('/events')) return headers?.['If-None-Match'] === etag
+        ? { status: 304, headers: {}, body: new Uint8Array() }
+        : { ...response(events), headers: { etag } };
+      expect(path).toBe('/repos/acme/widgets/pulls');
+      if (listingFailed) return { status: 503, headers: {}, body: new Uint8Array() };
+      return response([{ ...pr, id: otherId ? pr.id + 1 : pr.id,
+        state: 'open', updated_at: '1970-01-01T00:00:01.600Z', user: captured.actor,
+        base: { ...pr.base, repo: { ...pr.base.repo, full_name: 'acme/widgets' } },
+        head: { ...pr.head, sha: head, repo: { ...pr.head.repo, full_name: headRepository } } }]);
+    } });
+    const presented: AutomationEventAdmitInput[] = [];
+    const runs = new Map<string, AutomationEventAdmitInput>();
+    const refused: string[] = [];
+    const actions = { async execute(id: string, input: unknown) {
+      if (id === 'automation.event.sources.list') return sourceListResult(input, '7', [source]);
+      if (id === 'automation.event.source.status.report') return {};
+      if (id !== 'automation.event.admit') throw new Error(`Unexpected Action ${id}`);
+      const request = AutomationEventAdmitInputV1Schema.parse(input);
+      const pull = (request.payload as { pullRequest: { action: string; headSha: string } }).pullRequest;
+      presented.push(request);
+      if (runs.has(request.occurrenceId)) return { results: [{ kind: 'blocked', reason: 'occurrenceConflict', checkpointSafe: false }] };
+      if (only && pull.action !== only) return { results: [{ kind: 'skipped', reason: 'filtered', checkpointSafe: true }] };
+      if (pull.headSha !== (otherId ? headA : head)) {
+        refused.push(request.occurrenceId);
+        return { results: [{ kind: 'skipped', reason: 'occurrenceRejected', checkpointSafe: true }] };
+      }
+      runs.set(request.occurrenceId, request);
+      return { results: [{ kind: 'admitted', runId: `run-${runs.size}`, checkpointSafe: true }] };
+    } };
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
+    const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http });
+    const poll = () => observer.runCycle(sourceAttemptContext(observer, context));
+    const nativeIdentity = (event: Pick<typeof opening, 'id' | 'created_at'>) => ({
+      occurrenceId: `github:repository:77:event:${event.id}`, occurredAt: Date.parse(event.created_at),
+    });
+    const expectedHead = listingFailed || otherId ? headA : head;
+    const admittedEvent = only === 'synchronize' ? synchronize : opening;
+    await poll();
+    const admitted = listingFailed ? presented[0] : [...runs.values()][0];
+    expect(admitted).toMatchObject({
+      ...nativeIdentity(admittedEvent), eventRef: source.eventRef, payload: {
+        pullRequest: { action: admittedEvent.payload.action, headSha: expectedHead,
+          headRepository: { kind: 'github', repository: headRepository } },
+        reviewTarget: {
+          comparisonSource: { locator: { headOid: expectedHead } },
+          occurrenceNativeRevision: expectedHead,
+        },
+      },
+    });
+    expect(runs.size).toBe(listingFailed ? 0 : 1);
+    expect(refused).toEqual(listingFailed ? [nativeIdentity(opening).occurrenceId] : []);
+    if (sync && !only) {
+      expect(presented).toHaveLength(1);
+      expect(checkpoints.put.mock.lastCall?.[0].payload.cursor).toMatchObject({
+        seenEventIds: expect.arrayContaining([opening.id, synchronize.id]),
+      });
+    }
+    if (retry) {
+      expect(checkpoints.rowCount()).toBe(0);
+      head = headB;
+      now += 60_000;
+      await poll();
+      expect(presented).toHaveLength(2);
+      expect(presented[1]).toMatchObject({
+        ...nativeIdentity(opening), payload: { pullRequest: { action, headSha: headB } },
+      });
+      expect(runs.size).toBe(1);
+    }
+    if (pushes) {
+      const push = (id: string, before: string, after: string) => ({
+        ...captured, id, type: 'PushEvent', created_at: '1970-01-01T00:00:03.000Z',
+        payload: { ref: 'refs/heads/preview', before, head: after },
+      });
+      events = [push('110', headB, headC), push('109', headA, headB), opening];
+      etag = 'two-pushes';
+      head = headC;
+      now += 60_000;
+      await poll();
+      expect([...runs.values()].map(({ payload }) => payload)).toEqual([
+        expect.objectContaining({ pullRequest: expect.objectContaining({ action: 'opened', headSha: headA }) }),
+        expect.objectContaining({ pullRequest: expect.objectContaining({ action: 'synchronize', headSha: headC }) }),
+      ]);
+    }
+    expect(checkpoints.rowCount()).toBe(1);
+    const total = presented.length;
+    now += 60_000;
+    await poll();
+    expect(presented).toHaveLength(total);
+  });
+
   it.each([false, true])('admits only newer pull requests after enabling (retained checkpoint: %s)', async retained => {
     const eventLocalId = GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle;
     const identity = { automationId: 'automation-a', sourceSelectorId: sourceSelectorA, eventLocalId };
@@ -3321,7 +3470,11 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     });
     let requestCount = 0;
     const http = {
-      request: vi.fn(async (request: Readonly<{ headers?: Readonly<Record<string, string>> }>) => {
+      request: vi.fn(async (request: Readonly<{ url: string; headers?: Readonly<Record<string, string>> }>) => {
+        if (new URL(request.url).pathname.endsWith('/pulls')) {
+          const headers: Readonly<Record<string, string>> = {};
+          return { status: 200, headers, body: new TextEncoder().encode('[]') };
+        }
         requestCount += 1;
         if (requestCount === 1) {
           expect(request.headers?.['If-None-Match']).toBeUndefined();
@@ -3436,7 +3589,10 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => nextEventAt + 1_000 });
     await observer.runCycle(sourceAttemptContext(observer, observerContext));
 
-    expect(http.request).toHaveBeenCalledTimes(2);
+    expect(http.request.mock.calls.map(([{ url }]) => new URL(url).pathname)).toEqual([
+      '/repos/acme/widgets/events', '/repos/acme/widgets/events',
+      ...(eventLocalId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened ? ['/repos/acme/widgets/pulls'] : []),
+    ]);
     expect(admitted).toContainEqual(expect.objectContaining({
       eventRef: source.eventRef,
       occurrenceId: 'github:repository:77:event:new-after-baseline',
