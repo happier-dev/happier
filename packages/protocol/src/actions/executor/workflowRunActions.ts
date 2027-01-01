@@ -703,6 +703,10 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   const { keyCensus: census } = snapshot;
   if (snapshot.run.id !== runId || census.runId !== runId) throw workflowError('content_unavailable');
   if (encryption.witness.mode === 'e2ee' && census.encryptionMode !== 'e2ee') return undefined;
+  const source = params.request?.source;
+  if (source && readWorkflowOccurrenceSeedAddress(source)) {
+    assertWorkflowOccurrenceSeedSource(source, snapshot.run, { externalActionTarget: { kind: 'machine', machineId: targetMachineId } });
+  }
   const { enc, accepted } = await openRequesterReplayContent(params, runId, snapshot);
   if (accepted.machineId !== targetMachineId) return undefined;
   const key = enc.runCrypto.mode === 'e2ee' ? { runId, runDataKey: encodeBase64(enc.runCrypto.runDataKey) } : undefined;
@@ -874,6 +878,22 @@ function assertRunMachineRestriction(
   const target = context.externalActionTarget;
   if (target && (target.kind !== 'machine' || target.machineId !== machineId)) throw workflowError('target_unavailable',
     { code: 'target_unavailable', reason: 'target_binding_mismatch' });
+}
+
+function readWorkflowOccurrenceSeedAddress(source: WorkflowRunStartRequestV1['source']) {
+  if (source.kind !== 'inline') return undefined;
+  const replay = source.replay;
+  return replay?.intent === 'from_occurrence' && replay.sourceAttemptId
+    ? { seededFromRunId: replay.runId, sourceAttemptId: replay.sourceAttemptId } : source.testStep?.seed;
+}
+
+function assertWorkflowOccurrenceSeedSource(
+  source: WorkflowRunStartRequestV1['source'],
+  run: Pick<WorkflowRunSummaryV1, 'sourceArtifactId' | 'machineId'>,
+  context: Pick<RunArgs['context'], 'externalActionTarget'>,
+): void {
+  if (source.kind !== 'inline' || run.sourceArtifactId !== source.sourceArtifactId) throw workflowError('invalid_input');
+  assertRunMachineRestriction(context, run.machineId);
 }
 
 function assertRunResourceRestriction(
@@ -2028,8 +2048,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const testStep = rawSource.kind === 'inline' ? rawSource.testStep : undefined;
     const eventSourceRunId = testStep?.eventSourceRunId;
     const fromOccurrencePath = occurrenceReplay?.fromOccurrencePath ?? testStep?.fromOccurrencePath;
-    const seedAddress = occurrenceReplay && occurrenceReplay.sourceAttemptId
-      ? { seededFromRunId: occurrenceReplay.runId, sourceAttemptId: occurrenceReplay.sourceAttemptId } : testStep?.seed;
+    const seedAddress = readWorkflowOccurrenceSeedAddress(rawSource);
     const executionAdmission: WorkflowRunExecutionAdmissionV1 | undefined = occurrenceReplay && seedAddress
       ? { kind: 'replay', ...seedAddress, ...(occurrenceReplay.targetRevision ? { targetRevision: occurrenceReplay.targetRevision } : {}) }
       : testStep ? { kind: 'test_step', ...(seedAddress ? { seed: seedAddress } : {}) } : undefined;
@@ -2065,10 +2084,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       : undefined;
     if (seed?.kind === 'existing') return seed.existing;
     const seedSnapshot = seed?.source;
-    if (seedSnapshot) {
-      if (rawSource.kind !== 'inline' || seedSnapshot.run.sourceArtifactId !== rawSource.sourceArtifactId) throw workflowError('invalid_input');
-      assertRunMachineRestriction(args.context, seedSnapshot.run.machineId);
-    }
+    if (seedSnapshot) assertWorkflowOccurrenceSeedSource(rawSource, seedSnapshot.run, args.context);
     const seedAccount = seedSnapshot ? await readStartAccount() : undefined;
     const seedDestination = seedAccount && await readStartDestination(seedAccount[0],
       testStep ? seedSnapshot?.run.machineId ?? undefined : requestedTarget?.machineId);

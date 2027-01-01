@@ -68,7 +68,7 @@ import * as workflowStoredContent from '../../workflows/workflowStoredContentV1.
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowResultRecipientStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '../../account/settings/sessionAgentStartAllowListsV1.js';
-import { createWorkflowAccountRunActionOwner, prepareWorkflowReplaySourceV1, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
+import { createWorkflowAccountRunActionOwner, prepareWorkflowReplaySourceV1, prepareWorkflowReplayStartV1, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { createWorkflowDefinitionActions } from './workflowDefinitions.js';
 import { createActionExecuteFailureError, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '../actionExecutionResult.js';
@@ -8040,12 +8040,30 @@ definition:
     });
     const openAccepted = vi.spyOn(workflowStoredContent, 'openWorkflowRunAcceptedContentStoredEnvelopeV1');
     try {
+      if (kind === 'replay' && (scenario === 'allowed' || scenario === 'machine_mismatch' || scenario === 'artifact_mismatch')) {
+        const prepare = prepareWorkflowReplayStartV1({
+          runId, targetMachineId: target.machineId, request: input, destinationRunId: nextRunId,
+          requesterAccountId, encryption: requesterEncryption, storage: { execute: executeStorage },
+        });
+        if (scenario === 'allowed') {
+          await expect(prepare).resolves.toMatchObject({ kind: 'source', source: { key: replaySource?.key } });
+          expect(openAccepted).toHaveBeenCalledTimes(1);
+        } else {
+          const outcome = await prepare.catch(error => error);
+          expect(openAccepted.mock.calls).toHaveLength(0);
+          expect(outcome).toMatchObject({ code: scenario === 'machine_mismatch' ? 'target_unavailable' : 'invalid_input' });
+        }
+        openAccepted.mockClear();
+        executeStorage.mockClear();
+      }
       const start = owner.execute({ actionId: 'workflow.run.start', input,
         context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
           externalActionTarget: target, externalActionExecutionAuthorization: authorization } });
       if (scenario === 'allowed') {
         await expect(start).resolves.toMatchObject({ admission: 'created', run: { id: nextRunId, ownerAccountId: requesterAccountId } });
-        const admitted = executeStorage.mock.calls.find(([operation]) => operation.operation === 'admit')?.[0];
+        const admits = executeStorage.mock.calls.filter(([operation]) => operation.operation === 'admit');
+        expect(admits).toHaveLength(1);
+        const admitted = admits[0]?.[0];
         if (kind === 'test_step') {
           expect(admitted).toMatchObject({
             visibleTeamId: null, executionAdmission: { kind: 'test_step', seed: { seededFromRunId: runId, sourceAttemptId: earlier.index.id } },
