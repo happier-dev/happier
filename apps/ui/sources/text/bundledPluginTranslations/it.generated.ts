@@ -11990,6 +11990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "Il prompt di questa azione non contiene testo, quindi non è stato avviato nulla. Modificalo prima di riprovare.",
   "plugins.triage.surface.session.promptMissing": "Il prompt di questa azione non esiste più nella libreria, quindi non è stato avviato nulla. Scegline un altro in Configura azioni.",
   "plugins.triage.surface.session.promptUnavailable": "Happier non è riuscito a leggere il prompt di questa azione, quindi non è stato avviato nulla. Riprova tra poco.",
+  "plugins.triage.surface.session.pullRequestMoved": "Questa pull request ha nuovi commit, quindi non è stato avviato nulla. Avvia di nuovo la revisione per esaminarli.",
   "plugins.triage.surface.session.refusedArchived": "Non è stato inviato nulla: questa sessione è archiviata. Scegline un’altra o avviane una nuova.",
   "plugins.triage.surface.session.refusedMessage": "Non è stato inviato nulla: la sessione non ha accettato il messaggio. Premi il pulsante per riprovare.",
   "plugins.triage.surface.session.refusedNoAccess": "Non è stato inviato nulla: non puoi scrivere in questa sessione. Avvia invece una nuova sessione sul tuo computer.",

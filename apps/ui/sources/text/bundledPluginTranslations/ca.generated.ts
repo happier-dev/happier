@@ -11990,6 +11990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "El prompt d’aquesta acció no conté text, així que no s’ha iniciat res. Edita’l abans de tornar-ho a provar.",
   "plugins.triage.surface.session.promptMissing": "El prompt d’aquesta acció ja no existeix a la teva biblioteca, així que no s’ha iniciat res. Tria’n un altre a Configura accions.",
   "plugins.triage.surface.session.promptUnavailable": "Happier no ha pogut llegir el prompt d’aquesta acció, així que no s’ha iniciat res. Torna-ho a provar d’aquí a un moment.",
+  "plugins.triage.surface.session.pullRequestMoved": "Aquesta pull request té commits nous, així que no s’ha iniciat res. Torna a iniciar la revisió per revisar-los.",
   "plugins.triage.surface.session.refusedArchived": "No s’ha enviat res: aquesta sessió està arxivada. Tria’n una altra o inicia una sessió nova.",
   "plugins.triage.surface.session.refusedMessage": "No s’ha enviat res: la sessió no ha acceptat el missatge. Prem el botó per tornar-ho a provar.",
   "plugins.triage.surface.session.refusedNoAccess": "No s’ha enviat res: no pots escriure en aquesta sessió. Inicia una sessió nova al teu ordinador.",

@@ -11990,6 +11990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "このアクションのプロンプトに内容がないため、何も開始されませんでした。プロンプトを編集してから再試行してください。",
   "plugins.triage.surface.session.promptMissing": "このアクションのプロンプトはライブラリに存在しなくなったため、何も開始されませんでした。「アクションを設定」で別のものを選んでください。",
   "plugins.triage.surface.session.promptUnavailable": "Happier はこのアクションのプロンプトを読み取れなかったため、何も開始されませんでした。しばらくしてからもう一度お試しください。",
+  "plugins.triage.surface.session.pullRequestMoved": "このプルリクエストに新しいコミットがあるため、何も開始されていません。もう一度レビューを開始すると、新しいコミットがレビューされます。",
   "plugins.triage.surface.session.refusedArchived": "何も送信されていません。このセッションはアーカイブ済みです。別のセッションを選ぶか、新しく開始してください。",
   "plugins.triage.surface.session.refusedMessage": "何も送信されていません。セッションがメッセージを受け付けませんでした。ボタンを押してもう一度お試しください。",
   "plugins.triage.surface.session.refusedNoAccess": "何も送信されていません。このセッションには書き込めません。代わりに自分のコンピューターで新しいセッションを開始してください。",

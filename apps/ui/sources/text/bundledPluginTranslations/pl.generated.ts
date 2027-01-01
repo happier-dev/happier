@@ -11990,6 +11990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "Prompt tej akcji nie zawiera treści, więc nic nie uruchomiono. Edytuj prompt przed ponowną próbą.",
   "plugins.triage.surface.session.promptMissing": "Prompt tej akcji już nie istnieje w bibliotece, więc nic nie uruchomiono. Wybierz inny w „Skonfiguruj akcje”.",
   "plugins.triage.surface.session.promptUnavailable": "Happier nie mógł odczytać promptu tej akcji, więc nic nie uruchomiono. Spróbuj ponownie za chwilę.",
+  "plugins.triage.surface.session.pullRequestMoved": "Ten pull request ma nowe commity, więc nic nie zostało uruchomione. Uruchom przegląd ponownie, aby je sprawdzić.",
   "plugins.triage.surface.session.refusedArchived": "Nic nie wysłano: ta sesja jest zarchiwizowana. Wybierz inną lub rozpocznij nową.",
   "plugins.triage.surface.session.refusedMessage": "Nic nie wysłano: sesja nie przyjęła wiadomości. Naciśnij przycisk, aby spróbować ponownie.",
   "plugins.triage.surface.session.refusedNoAccess": "Nic nie wysłano: nie możesz pisać w tej sesji. Rozpocznij nową sesję na własnym komputerze.",

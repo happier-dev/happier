@@ -1131,6 +1131,7 @@ export type PluginActionWorkflowStepV1 = {
     discussionReplyTo?: ActionDtoShape_44dd1415e39ef7f1;
     timeoutMs?: number | undefined;
     pauseForReview?: boolean | undefined;
+    showProvisionalResult?: boolean | undefined;
     onlyWhen?: PluginActionWorkflowConditionV1 | undefined;
     runWhen?: 'always' | 'failure' | 'success' | undefined;
 };
@@ -2119,6 +2120,7 @@ export type PluginActionWorkflowRepetitionV1<Input extends boolean = false> = In
         };
         timeoutMs?: number | undefined;
         pauseForReview?: boolean | undefined;
+        showProvisionalResult?: boolean | undefined;
         onlyWhen?: PluginActionWorkflowConditionV1<true> | undefined;
         runWhen?: "always" | "failure" | "success" | undefined;
     };
@@ -3117,6 +3119,7 @@ export type PluginActionWorkflowRepetitionV1<Input extends boolean = false> = In
         };
         timeoutMs?: number | undefined;
         pauseForReview?: boolean | undefined;
+        showProvisionalResult?: boolean | undefined;
         onlyWhen?: PluginActionWorkflowConditionV1 | undefined;
         runWhen?: "always" | "failure" | "success" | undefined;
     };
@@ -4955,6 +4958,7 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
     };
     timeoutMs?: number | undefined;
     pauseForReview?: boolean | undefined;
+    showProvisionalResult?: boolean | undefined;
     onlyWhen?: PluginActionWorkflowConditionV1<true> | undefined;
     runWhen?: "always" | "failure" | "success" | undefined;
 } | {
@@ -7292,6 +7296,7 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
     };
     timeoutMs?: number | undefined;
     pauseForReview?: boolean | undefined;
+    showProvisionalResult?: boolean | undefined;
     onlyWhen?: PluginActionWorkflowConditionV1 | undefined;
     runWhen?: "always" | "failure" | "success" | undefined;
 } | {
@@ -7934,6 +7939,7 @@ export type PluginActionWorkflowIngressBlockV1 = (Omit<Readonly<{
     discussionReplyTo?: ActionDtoShape_44dd1415e39ef7f1;
     timeoutMs?: number | undefined;
     pauseForReview?: boolean | undefined;
+    showProvisionalResult?: boolean | undefined;
     onlyWhen?: PluginActionWorkflowConditionV1 | undefined;
     runWhen?: 'always' | 'failure' | 'success' | undefined;
 } | {

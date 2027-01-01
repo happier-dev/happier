@@ -11990,6 +11990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "此動作的提示詞沒有內容，因此未啟動任何內容。請先編輯提示詞再重試。",
   "plugins.triage.surface.session.promptMissing": "此動作的提示詞已不在提示詞庫中，因此未啟動任何內容。請在「設定動作」中另選一個。",
   "plugins.triage.surface.session.promptUnavailable": "Happier 無法讀取此動作的提示詞，因此未啟動任何內容。請稍後再試。",
+  "plugins.triage.surface.session.pullRequestMoved": "此拉取請求有新的提交，因此未啟動任何內容。請再次開始審查以審查這些提交。",
   "plugins.triage.surface.session.refusedArchived": "未傳送任何內容：此工作階段已封存。請選擇其他工作階段或開始新的工作階段。",
   "plugins.triage.surface.session.refusedMessage": "未傳送任何內容：工作階段未接受你的訊息。請按按鈕重試。",
   "plugins.triage.surface.session.refusedNoAccess": "未傳送任何內容：你無法在此工作階段中傳送訊息。請在自己的電腦上開始新的工作階段。",

@@ -11990,6 +11990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "Der Prompt dieser Aktion enthält keinen Inhalt. Es wurde nichts gestartet. Bearbeite den Prompt, bevor du es erneut versuchst.",
   "plugins.triage.surface.session.promptMissing": "Der Prompt dieser Aktion existiert nicht mehr in deiner Prompt Library. Es wurde nichts gestartet. Wähle unter „Aktionen konfigurieren“ einen anderen aus.",
   "plugins.triage.surface.session.promptUnavailable": "Happier konnte den Prompt dieser Aktion nicht lesen. Es wurde nichts gestartet. Versuche es gleich noch einmal.",
+  "plugins.triage.surface.session.pullRequestMoved": "Dieser Pull Request hat neue Commits, deshalb wurde nichts gestartet. Starte das Review noch einmal, um sie zu prüfen.",
   "plugins.triage.surface.session.refusedArchived": "Nichts wurde gesendet: Diese Session ist archiviert. Wähle eine andere oder starte eine neue.",
   "plugins.triage.surface.session.refusedMessage": "Nichts wurde gesendet: Die Session hat deine Nachricht nicht angenommen. Drücke den Button, um es erneut zu versuchen.",
   "plugins.triage.surface.session.refusedNoAccess": "Nichts wurde gesendet: Du kannst in dieser Session nicht schreiben. Starte stattdessen eine neue Session auf deinem eigenen Computer.",

@@ -11990,6 +11990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "O prompt desta ação não contém texto, por isso nada foi iniciado. Edite-o antes de tentar novamente.",
   "plugins.triage.surface.session.promptMissing": "O prompt desta ação já não existe na sua biblioteca, por isso nada foi iniciado. Escolha outro em Configurar ações.",
   "plugins.triage.surface.session.promptUnavailable": "O Happier não conseguiu ler o prompt desta ação, por isso nada foi iniciado. Tente novamente daqui a pouco.",
+  "plugins.triage.surface.session.pullRequestMoved": "Este pull request tem novos commits, por isso nada foi iniciado. Inicie a revisão novamente para os rever.",
   "plugins.triage.surface.session.refusedArchived": "Nada foi enviado: esta sessão está arquivada. Escolha outra ou inicie uma nova sessão.",
   "plugins.triage.surface.session.refusedMessage": "Nada foi enviado: a sessão não aceitou a mensagem. Prima o botão para tentar novamente.",
   "plugins.triage.surface.session.refusedNoAccess": "Nada foi enviado: não pode escrever nesta sessão. Inicie uma nova sessão no seu próprio computador.",
