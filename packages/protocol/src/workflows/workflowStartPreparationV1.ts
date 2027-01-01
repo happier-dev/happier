@@ -136,6 +136,16 @@ export async function resolveWorkflowRunTestSelectionV1(params: Readonly<{
 }
 
 
+export async function readWorkflowContinuationFromOutcomesV1(
+  definition: Pick<WorkflowDefinitionV1, 'starterOrigin'>, outcomes: readonly unknown[],
+) {
+  if (definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN) {
+    const { readWorkflowExperimentRoundContextV1 } = await import('./workflowExperimentV1.js');
+    const { decision } = readWorkflowExperimentRoundContextV1(outcomes);
+    if (decision?.status === 'kept') return decision.revision;
+  }
+}
+
 /** Authored support only; access, terminal state and control eligibility remain caller facts. */
 export function supportsWorkflowAnotherRoundV1(definition: Pick<WorkflowDefinitionV1, 'inputs'>): boolean {
   return definition.inputs.some(input => input.name === WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 && input.valueType === 'json');

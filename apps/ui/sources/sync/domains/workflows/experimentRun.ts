@@ -14,7 +14,7 @@ import {
     type WorkflowGoalVerdictV1,
 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import {
-    readWorkflowExperimentIdeasV1, readWorkflowExperimentKeepDecisionV1, WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1, WORKFLOW_EXPERIMENT_RANK_IDEAS_BLOCK_V1,
+    readWorkflowExperimentIdeasV1, readWorkflowExperimentKeepDecisionV1, readWorkflowExperimentRoundContextV1, WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1, WORKFLOW_EXPERIMENT_RANK_IDEAS_BLOCK_V1,
     WORKFLOW_EXPERIMENT_VERSION_LIMIT_ARM_V1, workflowExperimentCandidateBlocks, workflowExperimentCheckBlocks, WorkflowExperimentConfirmationStatusV1Schema,
 } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { WorkflowRevisionAddressedReadingV1Schema, type WorkflowAddressedReadingV1, type WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
@@ -485,7 +485,14 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
         })));
     const baselineReadings = baselineRows.length > 0 ? orderedReports(baselineRows)
         : comparedVersions.get(0)?.readings ?? [];
-    const decision = readWorkflowExperimentKeepDecisionV1(settledResult(finalResult), settledResult(confirmation));
+    const final = settledResult(finalResult);
+    const unfinished = run.state === 'cancelled' || run.state === 'failed'
+        || run.state === 'interrupted' || run.state === 'outcome_uncertain';
+    const decision = unfinished && !final
+        ? readWorkflowExperimentRoundContextV1(currentRows.filter(({ index }) => index.lifecycle === 'completed')
+            .sort((left, right) => compareInvocationOrder(left.index, right.index))
+            .map(({ index, progress }) => ({ blockId: progress.invocationPath.blockId, lifecycle: index.lifecycle, result: progress.result }))).decision
+        : readWorkflowExperimentKeepDecisionV1(final, settledResult(confirmation));
     const retained = readStep(retainedRows.find(row => row.index.lifecycle === 'failed') ?? retainedRows[0]);
     const starting = jsonObject(settledResult(readBaseline)?.starting);
     const previousConfirmation = WorkflowExperimentConfirmationStatusV1Schema.safeParse(jsonObject(starting?.incumbent)?.confirmationStatus).data;

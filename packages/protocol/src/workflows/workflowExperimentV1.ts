@@ -316,6 +316,45 @@ const admittedRuleSchema = lazyZodSchema(() => z.strictObject({
   note: z.optional(z.string()),
 }));
 
+/** Read decisions from the committed rows shared by the experiment page and the next round. */
+export function readWorkflowExperimentRoundContextV1(outcomes: readonly unknown[]) {
+  let final: unknown;
+  let confirmation: unknown;
+  let evaluation: Record<string, unknown> | undefined;
+  let rule: unknown;
+  let evaluatedRule: unknown;
+  let leftOut = false;
+  for (const row of outcomes) {
+    if (!isObject(row) || row.lifecycle !== 'completed') continue;
+    switch (row.blockId) {
+      case 'experiment-result': final = row.result; break;
+      case 'confirm': confirmation = row.result; break;
+      case 'what-counts-now': rule = row.result; break;
+      case 'evaluate':
+        evaluation = isObject(row.result) ? row.result : undefined;
+        evaluatedRule = rule;
+        leftOut = false;
+        break;
+      case 'ask-me': leftOut = row.result === 'leave_out'; break;
+    }
+  }
+  const lessons = lessonsSchema.safeParse(evaluation).data;
+  const decision = readWorkflowExperimentKeepDecisionV1(final, confirmation)
+    ?? readWorkflowExperimentKeepDecisionV1(confirmation, confirmation);
+  if (decision || !evaluation) return { decision, lessons };
+
+  // A settled round already chose its incumbent. A later Leave out restores the one admitted to that round.
+  const admitted = leftOut ? admittedRuleSchema.safeParse(evaluatedRule).data : undefined;
+  const incumbent = leftOut ? admitted?.previous?.incumbent : workspaceVersion.safeParse(evaluation.incumbent).data;
+  const best = WorkflowAcceptedInvocationAddressV1Schema.safeParse(evaluation.best).data;
+  const reading = leftOut && admitted && incumbent ? primaryReading(admitted.conditions, incumbent.readings)
+    : best && incumbent?.readings.find(item => sameStrictJsonValue(item.source.invocation, best));
+  const revision = WorkflowCommittedRevisionV1Schema.safeParse(reading?.source.revision).data;
+  if (!reading || !revision) return { decision: undefined, lessons };
+  return { decision: { status: 'kept' as const, revision, invocation: reading.source.invocation,
+    confirmationStatus: incumbent?.confirmationStatus }, lessons };
+}
+
 const confirmationSelection = lazyZodSchema(() => z.strictObject({
   conditions: z.array(WorkflowGoalConditionWithoutSourceV1Schema),
   repeats: positive,
@@ -628,16 +667,10 @@ export async function executeWorkflowExperimentV1(
     if (failure) return failure;
     const conditions = input.conditions ?? [];
     const incumbent = retained && version(conditions, retained);
-    const outcome = (blockId: string) => {
-      const row = input.priorOutcomes?.filter(row => isObject(row)
-        && row.blockId === blockId && row.lifecycle === 'completed').at(-1);
-      return isObject(row) ? row.result : undefined;
-    };
-    const previousKeep = readWorkflowExperimentKeepDecisionV1(outcome('experiment-result'), outcome('confirm'));
+    const { decision: previousKeep, lessons } = readWorkflowExperimentRoundContextV1(input.priorOutcomes ?? []);
     const revision = primaryReading(conditions, retained ?? [])?.source.revision;
     const previousStatus = previousKeep?.status === 'kept' && previousKeep.revision === revision
       ? previousKeep.confirmationStatus : undefined;
-    const lessons = lessonsSchema.safeParse(outcome('evaluate')).data;
     const retainedIncumbent = incumbent && retained
       ? { readings: retained, verdict: evaluateWorkflowGoalV1({ ...incumbent, conditions }),
           ...(previousStatus === undefined ? {} : { confirmationStatus: previousStatus }) } : undefined;

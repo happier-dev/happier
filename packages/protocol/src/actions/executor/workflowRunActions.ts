@@ -168,7 +168,7 @@ import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1,
   projectWorkflowFinalResultProducerV1, readWorkflowTestOutcomeV1, readWorkflowTestSettlementV1 } from '../../workflows/workflowProgressV1.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 import { createWorkflowEnclosingSuiteTestLocatorV1, createWorkflowSuiteTestLocatorV1, prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, WorkflowInputErrorV1, resolveWorkflowRunStartInputsV1 as resolveInputs, resolveWorkflowRunTestSelectionV1,
-  supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../../workflows/workflowStartPreparationV1.js';
+  readWorkflowContinuationFromOutcomesV1, supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../../workflows/workflowStartPreparationV1.js';
 import { readOtherPersonRecordRefusal, resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
@@ -2062,6 +2062,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const originalStartInputs = proposal && replaySource
       ? readWorkflowReplayInputsV1(fullReplay, replaySource.accepted.inputs, originalInputs, input.runId) : originalInputs;
     let startInputs = replayInputs ?? input.inputs;
+    let previousOutcomes: readonly unknown[] = [];
     if (replayRequest && replaySource && replayInputs && startsAnotherRound) {
       const { state } = replaySource.snapshot.run;
       // An interrupted Run executes nothing (a reviewer that hit its usage limit leaves one): a person may start anew.
@@ -2117,7 +2118,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const graph = !document && workflowReadsPreviousRoundField([replaySource.accepted.definition,
         ...Object.values(replaySource.accepted.frozenChildren)], 'outcomes')
         ? await readInvocationGraph(replayRequest.runId, replaySource, args.context.signal) : undefined;
-      const outcomes = graph ? [...graph.values()]
+      previousOutcomes = graph ? [...graph.values()]
         .filter(row => !isStructuralRecoveryFrame(row.progress.blockKind) && isCurrentInvocation(graph, row))
         .sort((a, b) => BigInt(a.index.sequence) < BigInt(b.index.sequence) ? -1 : BigInt(a.index.sequence) > BigInt(b.index.sequence) ? 1 : 0)
         .map(({ index, progress }) => ({ invocationRecordId: index.id, attempt: index.attempt,
@@ -2127,7 +2128,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         })) : [];
       startInputs = { ...previousInputs, ...continuationInputs,
         [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: StrictJsonValueSchema.parse({ runId: replayRequest.runId,
-          state: replaySource.snapshot.run.state, outcomes,
+          state: replaySource.snapshot.run.state, outcomes: previousOutcomes,
           ...(replayRequest.scope === undefined ? {} : { scope: replayRequest.scope }),
           ...(replayRequest.tryItScope ? { tryItScope: replayRequest.tryItScope } : {}),
           ...(replayRequest.reviewerIds ? { reviewerIds: replayRequest.reviewerIds } : {}) }) };
@@ -2171,9 +2172,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         // Resolved inputs can appear during approval; carry only the committed revision from the result.
         const publishedRevision = result?.kind === 'json' ? WorkflowCommittedRevisionV1Schema.safeParse(
           readRecord(result.value)[WORKFLOW_CONTINUATION_REVISION_RESULT_V1]).data : undefined;
+        const recoveredRevision = !resultEnvelope && fullReplay?.intent === 'another_round'
+          ? await readWorkflowContinuationFromOutcomesV1(replaySource.accepted.authoredDefinition, previousOutcomes) : undefined;
+        const keptRevision = publishedRevision ?? recoveredRevision;
         const priorContext = readRecord(replaySource.accepted.inputs[field]);
         const admittedRevision = WorkflowCommittedRevisionV1Schema.safeParse(readRecord(priorContext.continuation).revision).data;
-        const revision = publishedRevision ?? admittedRevision
+        const revision = keptRevision ?? admittedRevision
           ?? (replacementTarget ? replaySource.accepted.workspaceTarget.originalCommittedRevision : undefined);
         if (replacementTarget || revision !== undefined) {
           const basis = revision === undefined ? {} : { revision };

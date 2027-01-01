@@ -362,8 +362,9 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         if (leftOut) return [leftOut.round];
         return attempt.question?.result === 'leave_out' ? [roundOf(attempt)] : [];
     }));
-    // The best one so far is the choice while the evaluator's final result is still pending, and stays so where that result never came: a person ended the tries, or they broke off.
-    const provisional = confirmed !== 'did_not_hold' && ((keptVersion.status === 'pending' && !isTerminalAutomationRunStateV3(run.state)) || (keptVersion.status !== 'kept' && (isEndedByPerson(run) || isBrokenOff(run, labels.paused))))
+    const stillRunning = !isTerminalAutomationRunStateV3(run.state) && run.state !== 'interrupted';
+    const finishedTries = run.state === 'succeeded' && isEndedByPerson(run);
+    const provisional = confirmed !== 'did_not_hold' && keptVersion.status === 'pending' && (stillRunning || finishedTries)
         ? compared ? run.attempts.find((attempt) => attempt.scope.index === comparison?.selectedIndex)
             : findLast(run.attempts, (attempt) => isRoundGain(attempt, read(evaluationSchema, attempt.evaluation))
                 && !leftOutRounds.has(roundOf(attempt)))

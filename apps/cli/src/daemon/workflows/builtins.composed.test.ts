@@ -253,7 +253,7 @@ import { AutomationTriggerDetailSchema } from '@happier-dev/protocol/automations
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
-import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
+import { ScmComparisonCaptureActionInputSchema, ScmComparisonCaptureActionOutputSchema, ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { readWorkflowTriggerActorConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
@@ -454,7 +454,7 @@ type Fixtures = {
   comments?: () => readonly ReviewCommentV1[];
   useReviewCommentListFilters?: boolean;
   scmHead?: () => string;
-  scmComparison?: (input: ReturnType<typeof ScmComparisonCaptureInputSchema.parse>) => Promise<ReturnType<typeof ScmComparisonCaptureOutputSchema.parse>>;
+  scmComparison?: (input: ReturnType<typeof ScmComparisonCaptureActionInputSchema.parse>) => Promise<ReturnType<typeof ScmComparisonCaptureActionOutputSchema.parse>>;
   panelCommentIds?: readonly string[];
   judgeVerdicts?: JsonValue[];
   commentWrite?: (actionId: string, input: unknown, principal?: ReviewCommentPrincipalHeaderV1 | null) => Promise<unknown>;
@@ -1102,9 +1102,9 @@ function harness(fixtures: Fixtures = {}) {
         });
       }
       if (actionId === 'scm.diffSummary.capture') {
+        if (fixtures.scmComparison) return await fixtures.scmComparison(ScmComparisonCaptureActionInputSchema.parse(input));
         const capture = ScmComparisonCaptureInputSchema.parse(input);
         const source = capture.source ?? { kind: 'workingTree' as const };
-        if (fixtures.scmComparison) return await fixtures.scmComparison(capture);
         const id = capture.comparisonId ?? 'c'.repeat(64);
         return ScmComparisonCaptureOutputSchema.parse({ success: true, comparison: { id, source,
           repository: { rootPath: capture.cwd }, endpoints: {}, inventory: { state: 'complete',
@@ -1341,6 +1341,10 @@ function harness(fixtures: Fixtures = {}) {
           ? { originSessionId: snapshot.origin.originSessionId } : {}) });
       terminalWorkflows.set(runId, run);
       return run;
+    } catch (error) {
+      // The Home fixture observes the lost executor while its committed invocation facts survive.
+      if (error instanceof WorkflowRuntimeInterruption) terminalWorkflows.set(runId, { state: 'interrupted', reason: error.message });
+      throw error;
     } finally {
       activeRuns.delete(runId);
     }
@@ -3298,6 +3302,12 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     { target: 'same', intent: undefined },
     { target: 'already kept', intent: 'another_round' },
     { target: 'same without kept', intent: 'another_round' },
+    { target: 'same after early end (Stop)', intent: 'another_round', early: 'cancelled' },
+    { target: 'same after early end (saved Today-first order)', intent: 'another_round', early: 'cancelled' },
+    { target: 'same after early end (failure)', intent: 'another_round', early: 'failed' },
+    { target: 'same after early end (interruption)', intent: 'another_round', early: 'interrupted' },
+    { target: 'same after early end (before any gain)', intent: 'another_round', early: 'empty' },
+    { target: 'same after early end (fresh)', intent: undefined, early: 'cancelled' },
     { target: 'missing commit', intent: 'another_round' },
     { target: 'nothing kept', intent: 'another_round' },
     { target: 'same after a second round keeps nothing', intent: 'another_round',
@@ -3311,6 +3321,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
   ] as const)('reopens an experiment on $target with intent $intent', async scenario => {
     const { target, intent } = scenario;
     const third = 'third' in scenario ? scenario.third : undefined;
+    const early = 'early' in scenario ? scenario.early : undefined;
+    const savedOrder = target === 'same after early end (saved Today-first order)';
     const today = 'a'.repeat(40);
     const kept = 'b'.repeat(40);
     const next = 'c'.repeat(40);
@@ -3332,7 +3344,11 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       ...(withReport ? [{ revision: later, value: fallsBack ? 1.8 : keepEarlier ? 2 : 5 }] : []),
       fallsBack ? { revision: later, value: 2.4 }
         : keepEarlier ? { revision: later, value: 2 } : { revision: kept, value: nothingKept ? 18 : comparesCommands ? 4 : 3 }];
-    const sampleQueue = [...priorSamples];
+    const gains = [
+      { revision: 'e'.repeat(40), value: 7 }, { revision: 'f'.repeat(40), value: 5 }, { revision: kept, value: 3 },
+    ];
+    const blockedSample = { revision: next, value: 2 };
+    const sampleQueue = early ? [priorSamples[0]!, ...(early === 'empty' ? [] : [...gains, blockedSample])] : [...priorSamples];
     const realized: string[] = [];
     let projectHead = today;
     const reports: Array<{ summary: string; deliverables: [{ kind: 'artifact'; artifactId: string; bodyVersion: number }] }> = [];
@@ -3394,6 +3410,16 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         },
         agentResult: { answers: [{ conditionId: 'page-still-works', status: 'met', reason: 'Opened the pricing page.' }] },
       } : {}),
+      ...(early === 'interrupted' ? { beforeInvocationCommit: fact => {
+        if (round === 1 && observed.length === 5 && fact.lifecycle === 'completed') throw new WorkflowRuntimeInterruption();
+      } } : {}),
+      ...(early === 'failed' ? { scmComparison: async ({ source }) => {
+        if (round === 1 && source?.kind === 'revisionRange' && source.headOid === next) {
+          return { success: false, error: 'Cannot read the fourth revision', errorCode: 'DIFF_UNAVAILABLE' };
+        }
+        // The workflow compares only the explicitly protected measuring files.
+        return { success: true, changedPaths: [] };
+      } } : {}),
       settleFinalActionReport: reportSettlement && (input => inReportHome(() => reportSettlement(input))),
       session: async stepId => {
         const answer = { idea: 'Candidate', change: 'Changed the page',
@@ -3419,7 +3445,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         verifyRecordedWorkspace: async () => 'available',
         realizeWorktree: async ({ baseRef, displayName }) => {
           realized.push(baseRef);
-          if ((cannotMeasureRetained || (moved && nothingKept)) && observed.some(row => row.machineId === newMachine) && baseRef === kept) {
+          if ((cannotMeasureRetained || (moved && nothingKept)) && round > 1 && baseRef === kept) {
             throw Object.assign(new Error('missing fixture commit'), { code: 'ref_unavailable' });
           }
           return { directory: '/repo/worktrees/' + displayName, checkoutRootPath: '/repo/worktrees/' + displayName, branchName: displayName };
@@ -3430,7 +3456,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         const machine = context.externalActionTarget;
         if (!sample || machine?.kind !== 'machine') throw new Error('Unexpected measurement');
         observed.push({ machineId: machine.machineId, ...sample });
-        if (third?.stop && sample === rejectedConfirmation) {
+        if (third?.stop && sample === rejectedConfirmation
+          || round === 1 && (early === 'empty' && sample === priorSamples[0] || early === 'cancelled' && sample === blockedSample)) {
           confirming.resolve();
           await confirmReleased.promise;
         }
@@ -3476,12 +3503,21 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         .map(row => h.store.readInvocationBindingRow(row.recordId)));
       return projectExperimentRun(run, current.flatMap(row => row ? [row] : []));
     };
-    const source = { kind: 'catalog', workflow: 'builtin:improve-through-experiments' } as const;
+    const definition = savedOrder ? builtin('improve-through-experiments') : undefined;
+    const todayFirst = definition?.blocks.find(block => block.id === 'baseline-repeats');
+    const retainedSecond = definition?.blocks.find(block => block.id === 'retained-repeats');
+    const opening = definition?.blocks.filter(block => block === todayFirst || block === retainedSecond) ?? [];
+    const source = definition && todayFirst && retainedSecond
+      ? { kind: 'inline', definition: { ...definition, blocks: definition.blocks.map(block =>
+        block === opening[0] ? todayFirst : block === opening[1] ? retainedSecond : block) } } as const
+      : { kind: 'catalog', workflow: 'builtin:improve-through-experiments' } as const;
     const inputs = { objective: 'Reduce price page latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Price page latency',
       measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '12', precision: 2,
       mustStay: false, proof: 'self' }, ...(withSettings ? [{ kind: 'qualitative', id: 'page-still-works',
         name: 'Page still works', words: 'The pricing page opens.', mustStay: true, proof: 'independent' }] : [])], measurement: './latency-suite',
-    mode: withReport ? 'keep_trying' : 'try_one_change', boldness: 'careful', maxTries: withReport ? 2 : 1, maxElapsedMs: 60_000 };
+    mode: withReport || early ? 'keep_trying' : 'try_one_change', boldness: 'careful',
+    maxTries: early ? 4 : withReport ? 2 : 1, maxElapsedMs: 60_000,
+    ...(early === 'failed' ? { measurementFiles: ['latency-suite'] } : {}) };
     const roleOverrides = [
       { roleId: 'builder', engine: { agentTargetKey: otherEngine } },
       { roleId: 'second_opinion', engine: { agentTargetKey: engine } },
@@ -3500,7 +3536,64 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         expect(snapshot.materializedLeaves.find(leaf => leaf.blockId === id)?.selection.helperQuietReport).toMatchObject(expected);
       }
     };
-    const first = await h.runRetained(priorId);
+    const firstRun = h.runRetained(priorId);
+    if (early === 'empty' || early === 'cancelled') {
+      try {
+        await Promise.race([
+          confirming.promise,
+          firstRun.then((result: unknown) => { throw new Error(`The experiment ended before Stop: ${JSON.stringify(result)}`); }),
+        ]);
+        const { run } = await open(priorId);
+        await expect(h.executeAction(WORKFLOW_RUN_CANCEL_ACTION_ID_V1, { runId: priorId, expectedRevision: run.revision }, ui))
+          .resolves.toMatchObject({ ok: true, result: { intent: 'cancel_requested' } });
+      } finally {
+        confirmReleased.resolve();
+      }
+    }
+    const first = early === 'interrupted' ? undefined : await firstRun;
+    if (early === 'interrupted') await expect(firstRun).rejects.toThrow('runtime_interrupted');
+    if (early) {
+      const opened = await open(priorId);
+      expect(observed[0]?.revision).toBe(today);
+      expect(opened.run.state).toBe(early === 'empty' ? 'cancelled' : early);
+      if (first) expect(first.state).toBe(opened.run.state);
+      expect(opened.result).toBeUndefined();
+      const evaluated = h.store.list().filter(row => row.runId === priorId && row.blockId === 'evaluate' && row.lifecycle === 'completed');
+      expect(evaluated, JSON.stringify(h.store.list().filter(row => row.lifecycle === 'failed').map(row => [row.blockId, row.reason]))).toHaveLength(early === 'empty' ? 0 : 3);
+      const continuing = intent === 'another_round' && early !== 'empty';
+      const snapshot = h.openRetainedSnapshot(priorId);
+      const replay = prepareWorkflowRunStartV1({ definition: snapshot.authoredDefinition, acceptedContext: snapshot,
+        replay: { runId: priorId, ...(intent === undefined ? {} : { intent }) } });
+      await start({ runId: newId, source: replay.source, inputs: replay.inputs }, firstBirth);
+      const context = h.openRetainedSnapshot(newId).inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1];
+      if (intent === 'another_round') {
+        const { outcomes } = z.object({ outcomes: z.array(z.object({ invocationRecordId: z.string(), result: z.unknown().optional() })) }).parse(context);
+        const carried = new Map(outcomes.map(row => [row.invocationRecordId, row.result]));
+        for (const row of evaluated) expect(carried.get(row.recordId)).toEqual(row.result);
+      } else {
+        expect(context).toBeNull();
+      }
+      round = 2;
+      realized.length = 0;
+      const before = observed.length;
+      const nextRevision = '1'.repeat(40);
+      const todayReading = { revision: today, value: 9 };
+      const retainedReading = { revision: kept, value: 3 };
+      const starting = !continuing ? [todayReading] : savedOrder ? [todayReading, retainedReading] : [retainedReading, todayReading];
+      sampleQueue.push(...starting, ...Array.from({ length: 5 }, () => ({ revision: nextRevision, value: 1 })));
+      await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+      await expect(h.runRetained(newId)).resolves.toMatchObject({ state: 'succeeded' });
+      const startingRevisions = starting.map(sample => sample.revision);
+      expect(realized.slice(0, starting.length)).toEqual(startingRevisions);
+      expect(observed.slice(before, before + starting.length).map(sample => sample.revision)).toEqual(startingRevisions);
+      const view = await project(opened.run);
+      if (early !== 'empty') {
+        expect(view.keptVersion).toMatchObject({ status: 'kept', revision: kept });
+        expect(view.best).toBeDefined();
+      }
+      if (continuing) expect(realized[2]).toBe(kept);
+      return;
+    }
     expect(first, JSON.stringify(h.store.list().filter(row => row.lifecycle !== 'completed')
       .map(row => ({ blockId: row.blockId, reason: row.reason, issues: row.validationIssues }))))
       .toMatchObject({ state: 'succeeded' });
@@ -3587,7 +3680,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         const replay = prepareWorkflowRunStartV1({ definition: snapshot.authoredDefinition, acceptedContext: snapshot,
           replay: { runId: keepId, intent: 'another_round' } });
         await start({ runId: newId, source: replay.source, inputs: replay.inputs }, firstBirth);
-        sampleQueue.push({ revision: today, value: 14 }, { revision: kept, value: 8 }, { revision: kept, value: 8 });
+        sampleQueue.push({ revision: kept, value: 8 }, { revision: today, value: 14 }, { revision: kept, value: 8 });
         await h.store.commitFrontier({ nextBlockOrdinal: 0 });
         const continued = await h.runRetained(newId);
         expect(continued).toMatchObject({ state: 'succeeded' });
@@ -3616,8 +3709,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const retainedOnTarget = { revision: retainedRevision, value: 8 };
     // Between the Project start and the kept reading: replay must reject this apparent gain.
     const nextOnTarget = { revision: next, value: usesRetained && !moved ? 10 : 5 };
-    const expected = cannotMeasureRetained ? [todayOnTarget]
-      : usesRetained ? [todayOnTarget, retainedOnTarget, nextOnTarget, ...(withReport ? [nextOnTarget] : []), third ? rejectedConfirmation : !moved ? retainedOnTarget : nextOnTarget]
+    const startingSamples = [retainedOnTarget, todayOnTarget];
+    const expected = cannotMeasureRetained ? []
+      : usesRetained ? [...startingSamples, nextOnTarget, ...(withReport ? [nextOnTarget] : []), third ? rejectedConfirmation : !moved ? retainedOnTarget : nextOnTarget]
         : [todayOnTarget, nextOnTarget, nextOnTarget];
     sampleQueue.push(...expected);
     realized.length = 0;
@@ -3656,7 +3750,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(await project(opened.run)).toEqual(oldView);
     const newView = await project(reopened.run);
     expect(newView).toMatchObject({ machineId: newMachine,
-      baselineReadings: [{ reading: { value: 14 }, source: { invocation: { runId: newId } } }] });
+      baselineReadings: cannotMeasureRetained ? [] : [{ reading: { value: 14 }, source: { invocation: { runId: newId } } }] });
     if (usesRetained && !cannotMeasureRetained) {
       expect(newView.retainedBaseline?.readings).toMatchObject([
         { reading: { value: 8 }, source: { revision: retainedRevision, invocation: { runId: newId } } },
@@ -3664,12 +3758,14 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     }
     if (!usesRetained) expect(newView.retainedBaseline).toBeUndefined();
     if (cannotMeasureRetained) {
-      expect(realized).toEqual([today, kept]);
+      expect(realized).toEqual([kept]);
+      expect(reopened.result).toBeUndefined();
       expect(newView.attempts).toEqual([]);
       expect(newView.retainedBaseline?.step.reason).toMatchObject({ code: 'committed_revision_unavailable' });
       expect(h.sessionInputs.filter(row => row.stepId === 'build')).toHaveLength(1);
     } else {
-      expect(realized.slice(0, usesRetained ? 3 : 2)).toEqual(usesRetained ? [today, retainedRevision, retainedRevision] : [today, today]);
+      const startingRevisions = usesRetained ? [...startingSamples.map(sample => sample.revision), retainedRevision] : [today, today];
+      expect(realized.slice(0, startingRevisions.length)).toEqual(startingRevisions);
       const nextBuild = h.sessionInputs.filter(row => row.stepId === 'build')[withReport ? 2 : 1]?.text;
       if (intent === 'another_round') expect(nextBuild).toContain(priorLesson);
       else expect(nextBuild).not.toContain(priorLesson);
@@ -3692,8 +3788,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       const computer = third.moved ? birth('other-machine', 'replacement-computer') : firstBirth;
       await start({ runId: thirdId, source: again.source, inputs: again.inputs }, computer);
 
-      const thirdSamples = [todayOnTarget, ...(third.fresh ? [] : [retainedOnTarget]),
-        { revision: next, value: 5 }, { revision: next, value: 5 }];
+      const thirdStart = third.fresh ? [todayOnTarget] : startingSamples;
+      const thirdSamples = [...thirdStart, { revision: next, value: 5 }, { revision: next, value: 5 }];
       sampleQueue.push(...thirdSamples);
       round = 3;
       realized.length = 0;
@@ -3710,7 +3806,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         ]);
       }
       expect(observed.slice(beforeThird)).toEqual(thirdSamples.map(row => ({ machineId: computer.machineId, ...row })));
-      expect(realized.slice(0, third.fresh ? 2 : 3)).toEqual(third.fresh ? [today, today] : [today, kept, kept]);
+      const thirdRevisions = [...thirdStart.map(sample => sample.revision), third.fresh ? today : kept];
+      expect(realized.slice(0, thirdRevisions.length)).toEqual(thirdRevisions);
       const thirdBuild = h.sessionInputs.filter(row => row.stepId === 'build')[2]?.text;
       if (third.fresh) expect(thirdBuild).not.toContain(secondLesson);
       else expect(thirdBuild).toContain(secondLesson);

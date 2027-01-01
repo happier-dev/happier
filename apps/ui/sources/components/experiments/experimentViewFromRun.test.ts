@@ -213,12 +213,12 @@ function improve({
         round++;
     }
 
-    async function confirm(observations: Observation[]) {
+    async function confirm(observations: Observation[], finishRun = true) {
         const input = { phase: 'select', baseline: await baseline, trials } as const;
         const picked = await run.execute(input);
         run.row('select-for-confirmation', [], { input: json(input), result: json(picked) });
         if (!picked || !('selection' in picked) || !picked.selection || !picked.revision) throw new Error('Expected a selected version');
-        return confirmVersion(run, picked.selection, picked.revision, observations);
+        return confirmVersion(run, picked.selection, picked.revision, observations, picked.revision, finishRun);
     }
 
     /** The retained question after the last try, as the starter's own wait asks it. */
@@ -244,14 +244,14 @@ async function finish(run: ReturnType<typeof occurrence>, keptVersion?: unknown)
 }
 
 async function confirmVersion(run: ReturnType<typeof occurrence>, selection: unknown,
-    revision: string, observed: Observation[], measuredRevision = revision) {
+    revision: string, observed: Observation[], measuredRevision = revision, finishRun = true) {
     const first = await run.measurements('confirm-independent', [], measuredRevision, observed.slice(0, 1), 'confirmation-repeats');
     const pending = run.view('running');
     const rest = await run.measurements('confirm-independent', [], measuredRevision, observed.slice(1), 'confirmation-repeats', 1);
     const result = await run.execute(WorkflowExperimentInputV1Schema.parse({ phase: 'confirm', selection, measurements: [...first, ...rest] }));
     run.row('confirm', [], { result: json(result) });
     if (!result || !('keptVersion' in result)) throw new Error('Expected the evaluator to say which version it kept');
-    await finish(run, result.keptVersion);
+    if (finishRun) await finish(run, result.keptVersion);
     return pending;
 }
 
@@ -622,7 +622,8 @@ describe('experiment Run page evidence', () => {
         await run.trial(samples(speed, 1.4));
         run.ask('completed', 'leave_out');
         run.loop({ kind: 'stop_condition', arm: 3 });
-        for (const state of ['running', 'succeeded'] as const) {
+        expect(run.project('cancelled').keptVersion).toMatchObject({ status: 'kept', revision: revisions[1] });
+        for (const state of ['running', 'succeeded', 'cancelled'] as const) {
             expect(run.view(state)).toMatchObject({ bestId: 'trials:0', tries: [
                 { outcome: 'kept', value: 1.8 }, { outcome: 'left_out', value: 1.4 },
             ] });
@@ -720,6 +721,17 @@ describe('experiment Run page evidence', () => {
         expect(tries[1]).toMatchObject({ value: 1.8, readings: [
             { label: 'before', value: 2.4, values: [2.41, 2.44] },
             { label: 'with', value: 1.8, values: [1.81, 1.84] },
+        ] });
+    });
+
+    it('keeps the previous version if confirmation rejects a gain before a stopped Run writes its result', async () => {
+        const run = improve();
+        await run.trial(samples(speed, 2.4));
+        await run.trial(samples(speed, 1.8));
+        await run.confirm(samples(speed, 2.6), false);
+        expect(run.project('cancelled').keptVersion).toMatchObject({ status: 'kept', revision: revisions[1] });
+        expect(run.view('cancelled')).toMatchObject({ bestId: 'trials:0', tries: [
+            { outcome: 'kept' }, { outcome: 'not_confirmed' },
         ] });
     });
 
