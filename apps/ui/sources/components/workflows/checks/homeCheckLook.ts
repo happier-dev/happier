@@ -1,6 +1,8 @@
 import type { WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { bindReviewedExperimentCommandsV1, readSavedExperimentCommandsV1 } from '@happier-dev/protocol/workflows/builtins/improveThroughExperiments';
 import * as React from 'react';
+import type { z } from 'zod';
+import { AutomationTriggerIdSchema, type AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, type HomeViewCheckBindingV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -27,7 +29,7 @@ import { findExperimentStarter } from '@/components/experiments/experimentStarte
 import { CHECK_LOOK_STEP_ID, readCheckSavedResponse, readCheckWorkflowInputs, splitCheckLookStep, writeCheckSavedResponse, writeCheckWorkflowInputs,
     type CheckLookStep, type CheckOwnWorkflow, type CheckSavedResponse, type ViewCheckSource } from './viewCheck';
 
-type HomeCheckIdentity = Readonly<{ automationId: string; triggerId: string }>;
+type HomeCheckIdentity = Readonly<z.input<typeof AutomationTriggerReferenceV1Schema>>;
 type SavedWorkflow = Awaited<ReturnType<typeof getWorkflowDefinition>>;
 
 export type HomeCheckImprove = Readonly<{ project: WorkflowProjectTargetV1; inputs: WorkflowResolvedInputsV1; roles?: readonly WorkflowRoleV1[] }>;
@@ -180,6 +182,10 @@ function warnHomeCheckLookKept(definitionId: string, error: unknown, accountLife
         message: problem.message, ...(problem.code === null ? {} : { code: problem.code }) });
 }
 
+function bindHomeCheckLook(check: HomeCheckIdentity, source: HomeCheckLookEdit['source']): HomeViewCheckBindingV1 {
+    return { ...check, triggerId: AutomationTriggerIdSchema.parse(check.triggerId), viewRef: source.viewRef, granularity: source.granularity };
+}
+
 /** The check is saved first: only one that is on can start the Workflow. */
 export async function saveHomeCheckLook(check: HomeCheckIdentity, edit: HomeCheckLookEdit, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
     const { stored, step, source, improve, ownWorkflow, savedResponse, homeThreshold } = edit;
@@ -192,7 +198,7 @@ export async function saveHomeCheckLook(check: HomeCheckIdentity, edit: HomeChec
         if (stored) await removeHomeCheckLook(stored.set, trigger ?? undefined, stored.saved, accountLifetime);
         return;
     }
-    const binding = { ...check, viewRef: source.viewRef, granularity: source.granularity };
+    const binding = bindHomeCheckLook(check, source);
     const recipe = improve ? checkImproveRecipe() : undefined;
     const prepared = improve && recipe ? bindReviewedExperimentCommandsV1({ ...recipe, roles: improve.roles ?? recipe.roles }, improve.inputs) : undefined;
     if ((ownWorkflow || savedResponse) && !homeThreshold) throw new WorkflowActionError({ rawCode: 'source_unavailable', message: 'source_unavailable' });
@@ -260,7 +266,8 @@ export async function prepareHomeCheckLookRemoval(check: HomeCheckIdentity, acco
         remove: () => removeHomeCheckLook(set, trigger, { definitionId, title: metadata.title }, accountLifetime)
             .catch(error => warnHomeCheckLookKept(definitionId, error, accountLifetime)),
         restore: (restored: HomeCheckIdentity) => createHomeCheckLook(restored, {
-            definition, metadata, source, machineId, enabled: set.enabled && trigger.enabled, ...(improve ? { improve: { ...improve, inputs: set.context?.inputs ?? {} } } : {}),
+            definition: { ...definition, homeViewCheck: bindHomeCheckLook(restored, source) },
+            metadata, source, machineId, enabled: set.enabled && trigger.enabled, ...(improve ? { improve: { ...improve, inputs: set.context?.inputs ?? {} } } : {}),
         }, accountLifetime),
     };
 }
@@ -269,9 +276,8 @@ type HomeCheckLookArming = Pick<HomeCheckLookEdit, 'source' | 'machineId' | 'imp
 
 async function createHomeCheckLook(check: HomeCheckIdentity, look: Pick<SavedWorkflow, 'metadata'> & HomeCheckLookArming & Readonly<{ definition: WorkflowDefinitionV1 }>,
     accountLifetime: ServerAccountScopeLifetime): Promise<void> {
-    const { definition, metadata, source } = look;
-    const { definitionId } = await createWorkflowDefinition({ accountLifetime, metadata,
-        definition: { ...definition, homeViewCheck: { ...check, viewRef: source.viewRef, granularity: source.granularity } } });
+    const { definition, metadata } = look;
+    const { definitionId } = await createWorkflowDefinition({ accountLifetime, metadata, definition });
     try {
         await addHomeCheckLookTrigger(check, definitionId, look, accountLifetime);
     } catch (error) {
