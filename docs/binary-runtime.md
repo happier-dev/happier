@@ -2620,8 +2620,9 @@ availability is still checked before sudo.
 Agent isolation (Separate users) uses the identity's installed managed CLI
 (`<install home>/cli/current/happier`) for the elevated setup interpreter. The
 reviewed setup publishes the CLI and its companion files to a root-owned Linux
-runtime for member `agent-launch`. The shared Agent uses the same runtime when
-the managed CLI lives under a private daemon or user home. Each RunAs rule names
+runtime for member `agent-launch`. Its generation omits Linux device numbers,
+which can change across boots. The shared Agent uses the same runtime when the
+managed CLI lives under a private daemon or user home. Each RunAs rule names
 the selected installed launch path exactly. In 0.3 development, the Agent's
 Happier MCP relay runs the Session holder shipped beside that selected CLI.
 Isolation requires a managed CLI

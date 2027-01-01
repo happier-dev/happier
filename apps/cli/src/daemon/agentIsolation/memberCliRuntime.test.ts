@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
+import * as fsPromises from 'node:fs/promises';
 import { chmod, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -29,6 +30,8 @@ import {
   resolveAgentIsolationMemberMutagenAgent,
   resolveAgentIsolationMemberNativeAgent,
 } from './memberCliRuntime';
+
+vi.mock('node:fs/promises', { spy: true });
 
 const tempDirs: string[] = [];
 
@@ -328,6 +331,59 @@ describe('memberCliRuntime mutagen agent publishing and resolution', () => {
       boundary: mismatched.boundary,
     })).toBeNull();
   });
+
+  it.skipIf(process.platform !== 'linux').each([false, true])(
+    'keeps the published CLI current across Linux device renumbering (with Mutagen: %s)',
+    async (withMutagen) => {
+      const home = await createTempDir('happier-cli-device-');
+      const cliVersion = join(home, 'cli', 'versions', 'v1');
+      const source = join(cliVersion, 'happier');
+      await mkdir(cliVersion, { recursive: true });
+      await writeFile(source, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      await symlink('versions/v1', join(home, 'cli', 'current'));
+
+      const agentBytes = '#!/bin/sh\necho member-agent\n';
+      const sourceMutagenInstallRoot = join(home, 'mutagen');
+      const mutagenVersion = join(sourceMutagenInstallRoot, 'versions', MUTAGEN_ENGINE_VERSION);
+      const installedAgent = withMutagen ? await writeValidMutagenPayload(mutagenVersion, agentBytes) : null;
+      if (installedAgent) await symlink(`versions/${MUTAGEN_ENGINE_VERSION}`, join(sourceMutagenInstallRoot, 'current'));
+
+      const sourceCli = join(home, 'cli', 'current', 'happier');
+      const stagingRuntime = resolveAgentIsolationMemberCliRuntime(sourceCli, { sourceMutagenInstallRoot });
+      const steps = await buildAgentIsolationMemberCliRuntimeSteps(stagingRuntime);
+      const step = steps.find(candidate => candidate.id === 'member-cli-payload');
+      if (step?.kind !== 'script') throw new Error('Missing member CLI payload step');
+      const generation = /'([0-9a-f]{64})'/u.exec(step.body)?.[1];
+      if (!generation) throw new Error('Missing member CLI generation');
+      const published = await createPublishedMemberStore({ generation, withMutagen, agentBytes });
+      const runtime = { ...stagingRuntime, root: published.store, executable: published.executable };
+      expect(await isAgentIsolationMemberCliCurrent(runtime, published.boundary)).toBe(true);
+
+      const statSpy = vi.spyOn(fsPromises, 'stat');
+      const lstatSpy = vi.spyOn(fsPromises, 'lstat');
+      try {
+        // Simulate the filesystem metadata reported after remounting the same payload.
+        if (installedAgent) {
+          const agent = await fsPromises.lstat(installedAgent.agentPath, { bigint: true });
+          lstatSpy.mockResolvedValueOnce(Object.assign(agent, { dev: agent.dev + 1n }));
+          expect(await isAgentIsolationMemberCliCurrent(runtime, published.boundary)).toBe(true);
+        }
+
+        const cli = await fsPromises.stat(source, { bigint: true });
+        statSpy.mockResolvedValueOnce(Object.assign(cli, { dev: cli.dev + 1n }));
+        expect(await isAgentIsolationMemberCliCurrent(runtime, published.boundary)).toBe(true);
+
+        for (const field of ['ino', 'mtimeNs', 'size'] as const) {
+          const changed = await fsPromises.stat(source, { bigint: true });
+          statSpy.mockResolvedValueOnce(Object.assign(changed, { [field]: changed[field] + 1n }));
+          expect(await isAgentIsolationMemberCliCurrent(runtime, published.boundary), field).toBe(false);
+        }
+      } finally {
+        statSpy.mockRestore();
+        lstatSpy.mockRestore();
+      }
+    },
+  );
 
   it.skipIf(process.platform !== 'linux')('marks member CLI stale in isAgentIsolationMemberCliCurrent when mutagen-engine is installed after initial CLI publish', async () => {
     const home = await createTempDir('happier-stale-mutagen-');
