@@ -449,8 +449,9 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
         && nextHandle.finalSegments.length === segmentCountAtRecognizerStart;
       const emptyProviderEnd = providerReason !== undefined && isEmptyRecognitionTerminalReason(providerReason);
       const providerFailed = providerReason !== undefined && !emptyProviderEnd;
-      // A newer interim is unresolved speech in this recognizer or after a restart.
-      if (finalText && !nextHandle.latestInterimText && !(retainedFinal && providerFailed)) return { finalText };
+      // A provider can report new speech before it publishes any interim words.
+      const failedWithUnresolvedSpeech = providerFailed && (retainedFinal || nextHandle.speechCandidateActive);
+      if (finalText && !nextHandle.latestInterimText && !failedWithUnresolvedSpeech) return { finalText };
       if (nextHandle.latestInterimText && (providerReason === undefined || (finalText && emptyProviderEnd))) {
         return {
           error: createVoiceMachineError({
@@ -627,6 +628,7 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
         if (event?.isFinal) {
           nextHandle.finalSegments.push(transcript);
           nextHandle.latestInterimText = '';
+          nextHandle.speechCandidateActive = false;
           const finalText = committedTranscript();
           safelyNotifyObserver(() => sink.onFinal(finalText));
           safelyNotifyObserver(() => sink.onEndpoint('silence'));

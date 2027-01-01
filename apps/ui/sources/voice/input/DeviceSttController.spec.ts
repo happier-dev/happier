@@ -1104,6 +1104,7 @@ describe('createDeviceSttController', () => {
 
   it.each([
     { terminal: 'end', correction: 'interim', reason: 'device_stt_finalization_failed' },
+    { terminal: 'network', correction: 'speechstart', reason: 'network' },
     { terminal: 'network', correction: 'interim', reason: 'network' },
     { terminal: 'no-speech', correction: 'interim', reason: 'device_stt_finalization_failed' },
     { terminal: 'end', correction: 'final', text: 'Send it to Cedar no, Willow' },
@@ -1119,7 +1120,9 @@ describe('createDeviceSttController', () => {
     expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ continuous: true }));
 
     listeners.result?.({ results: [{ transcript: 'Send it to Cedar' }], isFinal: true });
-    if (scenario.correction !== 'none') {
+    if (scenario.correction === 'speechstart') {
+      listeners.speechstart?.({});
+    } else if (scenario.correction !== 'none') {
       listeners.result?.({ results: [{ transcript: 'no, Willow' }], isFinal: false });
     }
     if (scenario.correction === 'final') {

@@ -68,7 +68,7 @@ import {
 import { resolveVoiceSttCapturePlan, supportsRecordedVoiceDuplex } from '@/voice/runtime/input/resolveVoiceSttCapturePlan';
 import { resolveVoiceExecutionMachineIdFromState, resolveVoiceExecutionMachineSelectionFromState } from '@/voice/settings/executionMachine';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
-import type { TurnEndpointSignal } from '@/voice/runtime/input/TurnEndpointController';
+import type { RecordedSpeechPreviewDisposition, TurnEndpointSignal } from '@/voice/runtime/input/TurnEndpointController';
 import { createExpoAudioRecordingMicSession } from '@/voice/runtime/mic/NativeMicSession';
 import { isMicrophoneUnavailableError } from '@/utils/platform/microphonePermissions';
 import {
@@ -212,9 +212,10 @@ const localVoiceCaptureOwner = createLocalVoiceCaptureOwner({
     const admission = readCaptureAdmission(signal.sessionId);
     if (!admission || !isCaptureInputEnabled(admission, admission.captureAttempt)) return;
     const captureAttempt = admission.captureAttempt;
-    if (bargeInController.onInterimTranscript(makePlaybackSpeechSignal(
+    const disposition = bargeInController.onInterimTranscript(makePlaybackSpeechSignal(
       admission, captureAttempt, signal, resolveBargeInSpeakingElapsedMs(signal.detectedAt),
-    )) !== 'rejected') return;
+    ));
+    if (disposition !== 'discarded' && disposition !== 'short' && disposition !== 'rejected') return;
     bargeInController.cancelUserSpeechCandidate({ sessionId: signal.sessionId });
     if (isEndpointDrivenCaptureProvider(captureAttempt.provider)) {
       fireAndForget(discardAndRestartEndpointCapture(admission, captureAttempt, captureAttempt.provider),
@@ -1617,37 +1618,42 @@ function beginRecordedUtterance(sessionId: string) {
   const privacy = readPrivateEntryMediaSignal();
   const canDeliver = () => isCaptureInputEnabled(admission, captureAttempt) && !privacy.aborted;
   let playbackSpeech: ReturnType<typeof bargeInController.capturePlaybackSpeech> | undefined;
-  let speakingElapsedMs = 0;
-  let preview: Promise<'confirmed' | 'rejected' | 'unavailable'> | undefined;
+  let preview: Promise<RecordedSpeechPreviewDisposition> | undefined;
 
   const beginPreview = () => {
     if (!canDeliver() || getCurrentLocalRuntimeCompatState().status !== 'speaking') return;
-    speakingElapsedMs = resolveBargeInSpeakingElapsedMs(Date.now());
+    const onsetElapsedMs = resolveBargeInSpeakingElapsedMs(Date.now());
     const playbackEpoch = playbackController.captureEpoch();
     const speech = bargeInController.capturePlaybackSpeech(() => playbackController.isEpochCurrent(playbackEpoch));
     playbackSpeech = speech;
-    const candidate = bargeInController.onUserSpeechCandidate({ sessionId, speakingElapsedMs });
-    if (candidate.status !== 'candidate') return;
+    const onsetCandidate = bargeInController.onUserSpeechCandidate({ sessionId, speakingElapsedMs: onsetElapsedMs });
+    const canInterrupt = () => onsetCandidate.status === 'candidate' && onsetCandidate.isCurrent() && speech.isPlaybackCurrent();
     preview = undefined;
     return (signal: TurnEndpointSignal, recording: Blob) => {
       let operation: typeof preview;
-      operation = (async (): Promise<'confirmed' | 'rejected' | 'unavailable'> => {
+      operation = (async (): Promise<RecordedSpeechPreviewDisposition> => {
         const text = await transcribeRecordedUtterance(
           admission, captureAttempt, { uri: 'recording.wav', webBlob: recording }, privacy, true,
         );
-        if (!canDeliver() || !candidate.isCurrent()) return 'unavailable';
+        if (!canDeliver()) return 'unavailable';
+        const dismissPreviewCandidate = () => {
+          if (preview === operation && canInterrupt()) bargeInController.cancelUserSpeechCandidate({ sessionId });
+        };
         if (text === undefined) {
-          if (preview === operation) bargeInController.cancelUserSpeechCandidate({ sessionId });
+          dismissPreviewCandidate();
           return 'unavailable';
         }
+        // Even when playback cannot be interrupted, these words still belong to the recording.
         const disposition = bargeInController.onInterimTranscript(
           makePlaybackSpeechSignal(admission, captureAttempt, { ...signal, transcript: text ?? '' },
-            speakingElapsedMs, speechTurnSeq), speech,
+            onsetElapsedMs, speechTurnSeq), { ...speech, isPlaybackCurrent: canInterrupt },
         );
         if (disposition === 'confirmed') return disposition;
-        if (disposition !== 'rejected') return 'unavailable';
-        if (preview === operation) bargeInController.cancelUserSpeechCandidate({ sessionId });
-        return 'rejected';
+        if (disposition === 'defer') return 'retained';
+        if (disposition === 'inactive') return 'unavailable';
+        dismissPreviewCandidate();
+        if (disposition === 'short') return 'retained';
+        return disposition === 'discarded' ? 'discarded' : 'unavailable';
       })();
       preview = operation;
       return operation;
@@ -1658,7 +1664,7 @@ function beginRecordedUtterance(sessionId: string) {
     const precedingTurn = inFlight ?? currentVoiceTurn;
     const operation = (async () => {
       const previewResult = await preview;
-      if (!canDeliver() || previewResult === 'rejected') return;
+      if (!canDeliver()) return;
       if (!playbackSpeech || previewResult === 'confirmed') voiceConversationRuntimeMachine.transitionToTranscribing({ controlSessionId: sessionId });
       const text = await transcribeRecordedUtterance(
         admission, captureAttempt, { uri: 'recording.wav', webBlob: recording }, privacy, !!playbackSpeech && previewResult !== 'confirmed',
@@ -1670,7 +1676,7 @@ function beginRecordedUtterance(sessionId: string) {
       let playbackInput: 'stop_only' | 'submit' | undefined;
       if (playbackSpeech && previewResult !== 'confirmed') {
         const decision = await evaluatePlaybackSpeech(admission, captureAttempt, { ...signal, transcript: text ?? '' },
-          speakingElapsedMs, speechTurnSeq, playbackSpeech);
+          resolveBargeInSpeakingElapsedMs(signal.detectedAt), speechTurnSeq, playbackSpeech);
         if (!canDeliver() || decision === 'ignored') return;
         if (decision === 'held_shared_work') {
           await abortLocalVoiceTurn(sessionId);

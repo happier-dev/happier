@@ -150,8 +150,9 @@ export function createTextualEchoGuard(deps: Readonly<{
         evaluate,
         captureEvaluation: () => {
             const text = ttsText;
-            const elapsedMs = ttsStartedAt === null ? null : now() - ttsStartedAt;
-            return (transcript) => evaluateAgainst(transcript, text, elapsedMs);
+            // A completed recording can be discarded for matching the reply,
+            // not merely for having started close to it.
+            return (transcript) => evaluateAgainst(transcript, text, null);
         },
     };
 }

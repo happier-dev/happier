@@ -1,6 +1,6 @@
 import type { MicSession } from '@/voice/runtime/mic/MicSession';
 
-import type { TurnEndpointSignal } from './TurnEndpointController';
+import type { RecordedSpeechPreviewDisposition, TurnEndpointSignal } from './TurnEndpointController';
 import type { TurnPolicy } from './turnPolicyMachine';
 
 type WebVadControllerDeps = Readonly<{
@@ -8,7 +8,7 @@ type WebVadControllerDeps = Readonly<{
     onEndpointSignal?: (signal: TurnEndpointSignal) => void;
     beginSpeechSegment?: (sessionId: string) => Readonly<{
         finish: (signal: TurnEndpointSignal, audio: Float32Array) => void;
-        beginPreview: () => ((signal: TurnEndpointSignal, audio: Float32Array) => Promise<'confirmed' | 'rejected' | 'unavailable'>) | undefined;
+        beginPreview: () => ((signal: TurnEndpointSignal, audio: Float32Array) => Promise<RecordedSpeechPreviewDisposition>) | undefined;
     }> | undefined;
     onSpeechActivity?: (sessionId: string) => void;
     onAcousticPause?: (signal: TurnEndpointSignal) => void;

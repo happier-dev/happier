@@ -221,6 +221,14 @@ export function createDaemonStreamingSttController(
         sink: SttStartParams['sink'],
         events: readonly DaemonVoiceInferenceSttStreamEvent[],
     ): void => {
+        if ('error' in handle.prefix) {
+            // A replacement hears fresh audio only. Even before finish, its
+            // transcript cannot authorize an interruption or a spoken control.
+            if (active === handle && events.some(event => event.type === 'endpoint' || (event.type === 'partial' && event.isEndpoint))) {
+                sink.onError(handle.prefix.error);
+            }
+            return;
+        }
         for (const event of events) {
             if (active !== handle) {
                 return;
@@ -577,6 +585,10 @@ export function createDaemonStreamingSttController(
         };
         const pending = (async () => {
             try {
+                if ('error' in handle.prefix) {
+                    await cancelActive(handle);
+                    return handle.prefix;
+                }
                 if (handle.sessionId) {
                     endpointController?.clearSession(handle.sessionId);
                 }

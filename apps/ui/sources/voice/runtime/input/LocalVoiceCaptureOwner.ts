@@ -2,6 +2,7 @@ import { isPrivateEntryOpen } from '@/components/ui/forms/privateEntry';
 import { normalizeRecognizedTranscriptText } from '@/voice/transcript/normalizeRecognizedTranscriptText';
 import {
     createTurnEndpointController,
+    type RecordedSpeechPreviewDisposition,
     type TurnEndpointController,
     type TurnEndpointSignal,
 } from '@/voice/runtime/input/TurnEndpointController';
@@ -132,7 +133,7 @@ type LocalVoiceCaptureOwnerDeps = Readonly<{
     onEndpointSignal?: (signal: TurnEndpointSignal) => boolean | void;
     beginRecordedUtterance?: (sessionId: string) => Readonly<{
         finish: (signal: TurnEndpointSignal, recording: Blob) => void;
-        beginPreview: () => ((signal: TurnEndpointSignal, recording: Blob) => Promise<'confirmed' | 'rejected' | 'unavailable'>) | undefined;
+        beginPreview: () => ((signal: TurnEndpointSignal, recording: Blob) => Promise<RecordedSpeechPreviewDisposition>) | undefined;
     }> | undefined;
     onSpeechActivity?: (sessionId: string) => void;
     onAcousticPause?: (signal: TurnEndpointSignal) => void;

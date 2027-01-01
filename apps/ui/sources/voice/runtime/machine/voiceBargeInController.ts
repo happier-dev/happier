@@ -6,6 +6,7 @@ import {
     resolveBackchannelDecision,
     resolveDirectedVoicePlaybackControl,
     type AdaptiveInterruptionConfig,
+    type BackchannelDecision,
     type DirectedVoiceVisualStop,
     type DirectedVoiceSharedWorkControl,
 } from '@/voice/runtime/input/resolveBackchannelDecision';
@@ -94,7 +95,7 @@ export type VoiceBargeInController = Readonly<{
         isCurrent: () => boolean;
     }> | Readonly<{ status: 'ignored' }>;
     noteSpeechActivity: (sessionId: string) => void;
-    onInterimTranscript: (signal: VoiceBargeInSignal, playbackSpeech?: PlaybackSpeech) => 'confirmed' | 'rejected' | 'defer' | 'inactive';
+    onInterimTranscript: (signal: VoiceBargeInSignal, playbackSpeech?: PlaybackSpeech) => 'confirmed' | 'discarded' | 'rejected' | 'short' | 'defer' | 'inactive';
     cancelUserSpeechCandidate: (input: Readonly<{ sessionId: string }>) => void;
     /**
      * Evaluate a user-speech-during-playback signal and, if it is a real
@@ -202,13 +203,13 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
         return true;
     };
 
-    const rejectsBackchannel = (
+    const readBackchannelReason = (
         signal: VoiceBargeInSignal,
         control: ReturnType<typeof resolveDirectedVoicePlaybackControl>,
         controlledSharedWork?: boolean,
-    ): boolean => {
+    ): Extract<BackchannelDecision, { isBackchannel: true }>['reason'] | null => {
         if (controlledSharedWork || control === 'stop' || control === 'stop_speaking' || control === 'stop_then_request'
-            || signal.answersPresentedRequest) return false;
+            || signal.answersPresentedRequest) return null;
         const decision = resolveBackchannelDecision({
             config: adaptiveConfig,
             transcript: signal.transcript,
@@ -216,12 +217,12 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
             confidence: signal.confidence,
             speaking: { speakingElapsedMs: signal.speakingElapsedMs },
         });
-        if (!decision.isBackchannel) return false;
+        if (!decision.isBackchannel) return null;
         telemetry.recordBackchannelSuppressed({
             sessionId: signal.sessionId,
             reason: BACKCHANNEL_REASON_TO_TELEMETRY[decision.reason] ?? 'min_words',
         });
-        return true;
+        return decision.reason;
     };
 
     const confirmPlaybackInterruption = (signal: VoiceBargeInSignal): void => {
@@ -259,13 +260,19 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
             if (candidate?.sessionId === sessionId) candidate.lastSpeechAt = now();
         },
         onInterimTranscript: (signal, playbackSpeech) => {
-            if (signal.bargeInEnabled === false || candidate?.sessionId !== signal.sessionId) return 'inactive';
-            if (rejectsEcho(signal, playbackSpeech)) return 'rejected';
-            candidate.lastSpeechAt = now();
+            const active = candidate?.sessionId === signal.sessionId && (playbackSpeech?.isPlaybackCurrent() ?? true)
+                ? candidate : null;
+            if (signal.bargeInEnabled === false || (!active && !playbackSpeech)) return 'inactive';
+            if (rejectsEcho(signal, playbackSpeech)) return 'discarded';
+            if (active) active.lastSpeechAt = now();
             const control = resolveDirectedVoicePlaybackControl(signal.transcript ?? '');
             // Shared-work controls still execute on the completed utterance.
             if (isDirectedVoiceVisualStop(control) || isDirectedVoiceSharedWorkControl(control)) return 'defer';
-            if (rejectsBackchannel(signal, control)) return 'rejected';
+            const backchannelReason = readBackchannelReason(signal, control);
+            if (backchannelReason === 'phrase_match') return 'discarded';
+            if (backchannelReason === 'min_words' || backchannelReason === 'protected_head') return 'short';
+            if (backchannelReason) return 'rejected';
+            if (!active) return 'defer';
             confirmPlaybackInterruption(signal);
             void rearm(signal.sessionId);
             return 'confirmed';
@@ -313,7 +320,7 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
                 return 'ignored';
             }
             const stopOnly = control === 'stop' || control === 'stop_speaking';
-            if (rejectsBackchannel(signal, control, controlledSharedWork)) {
+            if (readBackchannelReason(signal, control, controlledSharedWork)) {
                 dismissCandidate();
                 return 'ignored';
             }

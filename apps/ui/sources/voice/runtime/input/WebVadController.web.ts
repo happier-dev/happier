@@ -4,7 +4,7 @@ import type { MicSession } from '@/voice/runtime/mic/MicSession';
 import { recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 
-import type { TurnEndpointSignal } from './TurnEndpointController';
+import type { RecordedSpeechPreviewDisposition, TurnEndpointSignal } from './TurnEndpointController';
 import { createTurnPolicyEndpointGate } from './turnPolicyEndpointGate';
 import { loadWebVad } from './loadWebVad.web';
 import type { TurnPolicy } from './turnPolicyMachine';
@@ -32,7 +32,7 @@ type WebVadControllerDeps = Readonly<{
     onEndpointSignal?: (signal: TurnEndpointSignal) => void;
     beginSpeechSegment?: (sessionId: string) => Readonly<{
         finish: (signal: TurnEndpointSignal, audio: Float32Array) => void;
-        beginPreview: () => ((signal: TurnEndpointSignal, audio: Float32Array) => Promise<'confirmed' | 'rejected' | 'unavailable'>) | undefined;
+        beginPreview: () => ((signal: TurnEndpointSignal, audio: Float32Array) => Promise<RecordedSpeechPreviewDisposition>) | undefined;
     }> | undefined;
     onSpeechActivity?: (sessionId: string) => void;
     onAcousticPause?: (signal: TurnEndpointSignal) => void;
@@ -249,13 +249,14 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                         frames: Float32Array[];
                         samples: number;
                         quietMs: number;
+                        firstSample: number;
                         startedAt: number;
                         lastSpeechAt: number;
                     } | undefined;
                     let holdsEndpoint = false;
                     let segmentSamples = 0;
                     let rejectedThrough = 0;
-                    let wordsConfirmed = false;
+                    let wordsRecognized = false;
                     let onsetFrame: Float32Array | undefined;
                     const pauseMs = VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.endpointHysteresis.silenceMs;
 
@@ -268,7 +269,7 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                         endpoint: { reason: 'acoustic_endpoint', confidence: null },
                     });
 
-                    const beginAcousticSpeech = (sessionId: string, firstFrame?: Float32Array) => {
+                    const beginAcousticSpeech = (sessionId: string, firstSample: number, firstFrame?: Float32Array) => {
                         const startedAt = now();
                         const preview = segment?.beginPreview();
                         const admitted = preview || deps.onSpeechCandidateStart?.({ sessionId, source: 'web_vad' });
@@ -278,14 +279,15 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                             frames: preview && firstFrame ? [firstFrame] : [],
                             samples: preview ? firstFrame?.length ?? 0 : 0,
                             quietMs: 0,
+                            firstSample,
                             startedAt,
                             lastSpeechAt: startedAt,
                         };
                     };
 
                     const clearSpeechSegment = () => {
-                        if (wordsConfirmed) vad.setOptions({ minSpeechMs: minSpeech });
-                        wordsConfirmed = false;
+                        if (wordsRecognized) vad.setOptions({ minSpeechMs: minSpeech });
+                        wordsRecognized = false;
                         segment = undefined;
                         acoustic = undefined;
                         holdsEndpoint = false;
@@ -313,7 +315,7 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                             segment = deps.beginSpeechSegment?.(sessionId);
                             // vad-web reports FrameProcessed before SpeechStart for the onset frame.
                             segmentSamples = onsetFrame?.length ?? 0;
-                            beginAcousticSpeech(sessionId, onsetFrame);
+                            beginAcousticSpeech(sessionId, 0, onsetFrame);
                             onsetFrame = undefined;
                         },
                         ...(deps.onSpeechActivity || deps.beginSpeechSegment ? {
@@ -329,7 +331,7 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                                 if (speech) {
                                     deps.onSpeechActivity?.(sessionId);
                                     if (acoustic.quietMs >= pauseMs) {
-                                        beginAcousticSpeech(sessionId);
+                                        beginAcousticSpeech(sessionId, segmentSamples - frame.length);
                                     }
                                     acoustic.quietMs = 0;
                                     acoustic.lastSpeechAt = now();
@@ -358,10 +360,12 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                                 const result = pause(endpoint(sessionId, pending.lastSpeechAt - pending.startedAt), audio);
                                 if (result) void result.then(disposition => {
                                     if (!captured || segment !== captured) return;
-                                    if (disposition === 'rejected') rejectedThrough = Math.max(rejectedThrough, through);
-                                    // These words already stopped the reply, so the length that tells speech from noise no longer applies.
-                                    if (disposition === 'confirmed' && !wordsConfirmed) {
-                                        wordsConfirmed = true;
+                                    if (disposition === 'discarded' && pending.firstSample === rejectedThrough) {
+                                        rejectedThrough = through;
+                                    }
+                                    // Recognised words count even while waiting to decide what they mean.
+                                    if ((disposition === 'confirmed' || disposition === 'retained') && !wordsRecognized) {
+                                        wordsRecognized = true;
                                         vad.setOptions({ minSpeechMs: 0 });
                                     }
                                 });
@@ -372,6 +376,8 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                             if (!sessionId) return;
                             const finish = segment?.finish;
                             const forwardEndpoint = !deps.onAcousticPause || (holdsEndpoint && segmentSamples > 0);
+                            // A later rejection never cuts through an earlier stretch of unclassified or retained speech.
+                            const discarded = acoustic && rejectedThrough > acoustic.firstSample;
                             const trim = rejectedThrough ? Math.max(0, audio.length - segmentSamples + rejectedThrough) : 0;
                             clearSpeechSegment();
                             // False-start debounce: drop a segment shorter than confirmMs.
@@ -380,8 +386,9 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                                 return;
                             }
                             const signal = endpoint(sessionId, turnPolicyEndpointGate.getLastSegmentDurationMs());
-                            if (finish) finish(signal, audio.subarray(trim));
-                            else if (forwardEndpoint) deps.onEndpointSignal?.(signal);
+                            if (finish) {
+                                if (!discarded) finish(signal, audio.subarray(trim));
+                            } else if (forwardEndpoint) deps.onEndpointSignal?.(signal);
                         },
                         onVADMisfire: () => {
                             clearSpeechSegment();
