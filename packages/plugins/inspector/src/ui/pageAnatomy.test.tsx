@@ -73,6 +73,25 @@ describe('Inspector page anatomy', () => {
       expect(executeAction).toHaveBeenCalledTimes(2);
     } finally { await fixture.dispose(); }
   });
+  it('says that the inventory is unavailable without a computer instead of loading without end', async () => {
+    const executeAction = vi.fn(async (): Promise<JsonValue> => ({ plugins: [] }));
+    const context = { ...createContext('appPage'), requesterExecutionReady: true,
+      machineConnectionPending: true, machineExecutionReady: false };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'no-computer', mountNonce: 'no-computer' },
+      authorPlugin: { id: 'happier.inspector', version: '0.0.0' }, surface: renderSurface,
+      surfaceContext: context, adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: { executeAction },
+    });
+    const unavailable = () => document.querySelector('[data-testid="inspector-inventory-unavailable"]');
+    try {
+      expect(unavailable()).toBeNull();
+      await act(async () => { await fixture.updateSurface({ ...context, machineConnectionPending: false }); });
+      expect(unavailable()).not.toBeNull();
+      await act(async () => { await fixture.updateSurface({ ...context, machineConnectionPending: false, machineExecutionReady: true }); });
+      await expect(fixture.getByText('No plugins installed.')).resolves.toBeDefined();
+      expect(unavailable()).toBeNull();
+    } finally { await fixture.dispose(); }
+  });
   it('opens its full page with the public page header and titled sections', async () => {
     const fixture = await mount('appPage');
     try {

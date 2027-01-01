@@ -12,6 +12,7 @@ import {
   CodeBlock,
   ContextMenu,
   EmptyState,
+  ErrorState,
   Heading,
   Icon,
   IconButton,
@@ -753,6 +754,11 @@ export function InspectorSurface({ hostApi, signal, surface, subPath }: Inspecto
     </Card>
   );
 
+  // Nothing is read until the host is ready, so without a list the page says what is missing instead of loading on.
+  const inventoryRefusal = plugins === null && !readiness.pending && readiness.ready === false
+    ? { code: 'unavailable', message: '', ...(readiness.cause === undefined ? {} : { readinessCause: readiness.cause }) } as const
+    : null;
+
   // One scrolling page (or pane): the header, the inventory rows and the gallery move together, so the
   // rows get the room instead of sitting between fixed header and footer chrome.
   return (
@@ -766,7 +772,7 @@ export function InspectorSurface({ hostApi, signal, surface, subPath }: Inspecto
       minDetailWidth={0}
       preferredListRatio={1}
       accessibilityLabel={text('plugins.inspector.surface.inventory', 'Installed plugins')}
-      loading={plugins === null && (loading || !error || readiness.pending)}
+      loading={plugins === null && !inventoryRefusal && (loading || !error || readiness.pending)}
       anatomy={collectionAnatomy}
       useRowActions={useInspectorRowActions}
       {...(plugins && plugins.length > 0 ? { search: {
@@ -779,7 +785,13 @@ export function InspectorSurface({ hostApi, signal, surface, subPath }: Inspecto
       // On the page the page header owns the page edge, top included (as the rows below it do), so the loaded
       // header sits exactly where the host's loading header stood; the pane pads its stack.
       header={<Stack style={onPage ? undefined : { paddingHorizontal: theme.spacing.medium, paddingTop: theme.spacing.medium }}>{surfaceHeader}</Stack>}
-      empty={plugins === null ? null : plugins.length === 0 ? (
+      empty={inventoryRefusal ? (
+        <ErrorState
+          testID="inspector-inventory-unavailable"
+          title={text('plugins.inspector.surface.inventoryUnavailable', 'Plugin inventory unavailable')}
+          resourceError={inventoryRefusal}
+        />
+      ) : plugins === null ? null : plugins.length === 0 ? (
         <EmptyState title={text('plugins.inspector.surface.empty', 'No plugins installed.')} />
       ) : (
         <EmptyState
