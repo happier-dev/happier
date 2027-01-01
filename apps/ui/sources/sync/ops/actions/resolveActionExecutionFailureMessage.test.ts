@@ -426,6 +426,17 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage(refusal, 'fallback')).toBe(t('errors.sessionOnOthersMachineUnavailable'));
     });
 
+    it('names the sharing setting that limits a guest on that computer, and who can change it', () => {
+        const message = resolveActionExecutionFailureMessage(refuseActionOnSessionWithoutRequesterSignInV1(), 'fallback');
+        for (const label of ['grantLabel', 'restricted', 'full'] as const) {
+            expect(message).toContain(t(`machines.sharing.accessClass.${label}`));
+        }
+        expect(message).toContain('owner');
+        // The same code without that cause says nothing about the setting.
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'requester_account_material_unavailable',
+            error: 'requester_account_material_unavailable' }, 'fallback')).not.toContain(t('machines.sharing.accessClass.restricted'));
+    });
+
     it('names a typed Session id that opens no Session, rather than a missing artifact', () => {
         expect(resolveActionExecutionErrorMessage({ errorCode: 'session_not_found' }, '', { closedCodesOnly: true }))
             .toBe(t('errors.sessionNotFound'));

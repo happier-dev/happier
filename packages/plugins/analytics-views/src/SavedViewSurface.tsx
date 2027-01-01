@@ -38,7 +38,8 @@ function sourceFact(sourceKind: 'database-query' | 'product-analytics', trustSta
 
 function resourceFailureText(error: PluginUiResourceError | undefined, t: PluginTranslate): string | undefined {
     if (!error) return undefined;
-    for (const code of [error.failureCause?.errorCode, error.code, ...(error.diagnostics ?? [])]) {
+    const cause = error.failureCause;
+    for (const code of [cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined, cause?.errorCode, error.code, ...(error.diagnostics ?? [])]) {
         if (!code) continue;
         const message = t(`happier.plugin-ui.resource.failure.${code}`);
         if (message) return message;

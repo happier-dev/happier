@@ -8786,7 +8786,7 @@ export const zhHans: TranslationStructure = {
     machineOwnerShareRequired: ({ owner }: { owner: string | null }) => owner ? `${owner} 需要先与你共享这台电脑。` : "所有者需要先与你共享这台电脑。",
     machineOwnerShareWriteIncomplete: "尚未完成，请重试。",
     machineOwnerShareAgain: "再次共享",
-    sessionOnOthersMachineUnavailable: "不可用：这台电脑没有你的登录信息",
+    sessionOnOthersMachineUnavailable: "不可用：这台电脑没有你的登录信息。如果你在这台电脑上的账户访问是“受限”，电脑的所有者可以将其改为“完全”。",
     stoppedSessionOnOthersMachine: "此会话运行时没有使用你的登录信息。如果它已停止，发送一条消息即可继续。",
     apiTokenPresentUserRefusal: "此 API 令牌无法完成此请求，请使用已登录的 Happier 应用。",
     thinkingLevelNotOffered: "此模型不提供该推理强度。请选择其他强度。",

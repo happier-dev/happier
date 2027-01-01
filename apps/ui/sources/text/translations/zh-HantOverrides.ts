@@ -7920,7 +7920,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         machineOwnerShareRequired: ({ owner }: { owner: string | null }) => owner ? `${owner} 需要先與你共享這台電腦。` : "擁有者需要先與你共享這台電腦。",
         machineOwnerShareWriteIncomplete: "尚未完成，請再試一次。",
         machineOwnerShareAgain: "再次分享",
-        sessionOnOthersMachineUnavailable: "無法使用：這台電腦沒有你的登入資訊",
+        sessionOnOthersMachineUnavailable: "無法使用：這台電腦沒有你的登入資訊。如果你在這台電腦上的帳戶存取是「受限」，電腦的擁有者可以將其改為「完整」。",
         stoppedSessionOnOthersMachine: "此工作階段執行時沒有使用你的登入資訊。如果它已停止，傳送一則訊息即可繼續。",
         apiTokenPresentUserRefusal: "此 API 權杖無法完成此請求，請使用已登入的 Happier 應用程式。",
         thinkingLevelNotOffered: "此模型不提供該推理強度。請選擇其他強度。",

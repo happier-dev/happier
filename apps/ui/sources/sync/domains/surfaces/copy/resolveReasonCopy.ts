@@ -461,6 +461,7 @@ export const PLUGIN_RESOURCE_FAILURE_COPY_KEYS = {
     database_connection_wrong_machine: 'plugins.database.failure.database_connection_wrong_machine',
     database_connection_wrong_installation: 'plugins.database.failure.database_connection_wrong_installation',
     deployment_unavailable: 'plugins.database.failure.collection_unavailable',
+    [SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1]: 'errors.sessionOnOthersMachineUnavailable',
 } as const;
 
 /**
@@ -1417,6 +1418,8 @@ export function resolvePluginSurfaceStatePresentation(input: Readonly<{
     reasonCode?: string | null;
     /** Typed Resource replies may carry their cause under a generic envelope code. */
     diagnostics?: readonly string[];
+    /** One code can have several causes; the cause's own reason picks the sentence when there is one for it. */
+    failureCause?: ActionFailureCauseV1;
     /** A renderer may retain its established localized title without owning copy selection. */
     title?: string;
     /** Only the factual content owner may assert that its last-known-good content is retained. */
@@ -1427,7 +1430,10 @@ export function resolvePluginSurfaceStatePresentation(input: Readonly<{
      */
     subjectName?: string | null;
 }>): PluginSurfaceStatePresentation {
-    const reasonCode = input.reasonKind !== 'widget'
+    const causeReason = input.failureCause && 'nativeErrorReason' in input.failureCause
+        ? input.failureCause.nativeErrorReason : undefined;
+    const reasonCode = causeReason && Object.hasOwn(PLUGIN_RESOURCE_FAILURE_COPY_KEYS, causeReason) ? causeReason
+        : input.reasonKind !== 'widget'
         && (!input.reasonCode || input.reasonCode === 'unavailable' || input.reasonCode === 'plugin_resource_unavailable')
         ? input.diagnostics?.find((code) => Object.hasOwn(PLUGIN_RUNTIME_KEYS, code)) ?? input.reasonCode
         : input.reasonCode;

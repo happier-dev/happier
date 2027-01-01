@@ -8802,7 +8802,7 @@ export const ru: TranslationStructure = {
     machineOwnerShareRequired: ({ owner }: { owner: string | null }) => owner ? `${owner} сначала должен предоставить вам доступ к этому компьютеру.` : "Сначала владелец должен предоставить вам доступ к этому компьютеру.",
     machineOwnerShareWriteIncomplete: "Не завершено. Повторите попытку.",
     machineOwnerShareAgain: "Поделиться снова",
-    sessionOnOthersMachineUnavailable: "Недоступно: на этом компьютере нет вашего входа",
+    sessionOnOthersMachineUnavailable: "Недоступно: на этом компьютере нет вашего входа. Если доступ к аккаунту для вас там «Ограниченный», владелец компьютера может изменить его на «Полный».",
     stoppedSessionOnOthersMachine: "Эта сессия работает без вашего входа. Если она остановлена, отправьте сообщение, чтобы продолжить.",
     apiTokenPresentUserRefusal: "Этот токен API не может выполнить запрос, поэтому воспользуйтесь приложением Happier, где вы вошли в аккаунт.",
     thinkingLevelNotOffered: "Эта модель не предлагает такой уровень рассуждений. Выберите другой.",

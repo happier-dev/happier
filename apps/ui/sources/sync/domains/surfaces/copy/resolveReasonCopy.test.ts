@@ -939,6 +939,17 @@ describe('resolveReasonCopy — simulator / stream / plugin-runtime kinds (L0-3)
 });
 
 describe('resolvePluginSurfaceStatePresentation', () => {
+  it('says why another person\'s computer refused a Data View on a Board, and only for that cause', () => {
+    const code = 'requester_account_material_unavailable';
+    const present = (nativeErrorReason?: string) => resolvePluginSurfaceStatePresentation({
+      state: 'unavailable', reasonCode: code, hasRetainedContent: true,
+      failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: code, httpStatus: null,
+        ...(nativeErrorReason ? { nativeErrorReason } : {}) },
+    }).contentNotice?.reason;
+    expect(present('session_runs_without_requester_sign_in')).toBe(t('errors.sessionOnOthersMachineUnavailable'));
+    expect(present()).not.toBe(t('errors.sessionOnOthersMachineUnavailable'));
+  });
+
   it.each([
     ['database_engine_error', 'errors.dataViewQueryFailed'],
     ['database_connection_unavailable', 'plugins.database.failure.database_connection_unavailable'],

@@ -9378,7 +9378,7 @@ localTailscale: {
     machineOwnerShareRequired: ({ owner }: { owner: string | null }) => owner ? `先に ${owner} がこのコンピューターをあなたと共有する必要があります。` : "先に所有者がこのコンピューターをあなたと共有する必要があります。",
     machineOwnerShareWriteIncomplete: "完了していません。もう一度お試しください。",
     machineOwnerShareAgain: "もう一度共有",
-    sessionOnOthersMachineUnavailable: "利用できません：このコンピューターにはあなたのサインイン情報がありません",
+    sessionOnOthersMachineUnavailable: "利用できません：このコンピューターにはあなたのサインイン情報がありません。このコンピューターでのアカウントアクセスが「制限付き」の場合は、コンピューターの所有者が「フル」に変更できます。",
     stoppedSessionOnOthersMachine: "このセッションは、あなたのサインイン情報なしで動作しています。停止している場合は、メッセージを送信すると続けられます。",
     apiTokenPresentUserRefusal: "このAPIトークンではリクエストを完了できないため、サインイン済みのHappierアプリをお使いください。",
     thinkingLevelNotOffered: "このモデルにはその推論レベルがありません。別のレベルを選んでください。",

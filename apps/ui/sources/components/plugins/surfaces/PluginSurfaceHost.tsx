@@ -748,6 +748,7 @@ function DeclarativePluginSurfaceDocumentContent(
             ? 'plugin_declarative_document_invalid'
             : document.resourceError?.code,
         diagnostics: document.resourceError?.diagnostics,
+        failureCause: document.resourceError?.failureCause,
         // The packaged static model paints immediately and remains the valid
         // LKG until a complete dynamic document is atomically adopted.
         hasRetainedContent: true,

@@ -9379,7 +9379,7 @@ const enErrors = {
   machineOwnerShareRequired: ({ owner }: { owner: string | null }) => owner ? `${owner} has to share this computer with you first.` : "The owner has to share this computer with you first.",
   machineOwnerShareWriteIncomplete: "Not finished, try again",
   machineOwnerShareAgain: "Share again",
-  sessionOnOthersMachineUnavailable: "Not available: this computer doesn’t have your sign-in",
+  sessionOnOthersMachineUnavailable: "Not available: this computer doesn’t have your sign-in. If your Account access on it is Restricted, the computer’s owner can change it to Full.",
   stoppedSessionOnOthersMachine: "This session runs without your sign-in. If it has stopped, send a message to continue.",
   apiTokenPresentUserRefusal: API_TOKEN_PRESENT_USER_REFUSAL,
   thinkingLevelNotOffered: "This model doesn’t offer that Thinking level. Choose another one.",

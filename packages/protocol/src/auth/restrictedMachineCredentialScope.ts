@@ -8,12 +8,15 @@ import { isManagedEnrollmentRecoveryChildV1, isManagedStartV1 } from '../machine
 
 /** Why a request about a Session was refused on a Machine that runs this person's Sessions without their sign-in. */
 export const SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 = 'session_runs_without_requester_sign_in';
+/** Which setting decides it. A Full Machine can lack the sign-in too, so this only says what to do if it is Restricted. */
+const RESTRICTED_ACCOUNT_ACCESS_HINT_V1 =
+  "If your Account access on that computer is Restricted, its owner can change it to Full.";
 /** The same refusal for a CLI or SDK caller. The app words it in the person's language. */
 export const SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 =
-  "This Session runs on a computer without your Account sign-in. For a Run started before your access changed, start a new Run to continue from the terminal. To continue a stopped Session with Restricted access, send the Session a message.";
+  `This Session runs on a computer without your Account sign-in. ${RESTRICTED_ACCOUNT_ACCESS_HINT_V1} For a Run started before your access changed, start a new Run to continue from the terminal. To continue a stopped Session with Restricted access, send the Session a message.`;
 /** The same refusal for the Agent of such a Session, which passes it on to the person. */
 const AGENT_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 =
-  "This Session runs on a computer that can't open your Account, so its Agent can't do this for you. You can do it yourself in the app.";
+  `This Session runs on a computer that can't open your Account, so its Agent can't do this for you. ${RESTRICTED_ACCOUNT_ACCESS_HINT_V1} You may be able to do it yourself in the app.`;
 
 /** Nothing was sent: the request would have carried the person's sign-in to that Machine. */
 export function refuseActionOnSessionWithoutRequesterSignInV1() {

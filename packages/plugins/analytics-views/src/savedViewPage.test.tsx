@@ -130,6 +130,19 @@ describe('the page of a saved Data View', () => {
         await vi.waitFor(() => expect(cells()).toContain('Dec 28'));
     });
 
+    it('says why another person’s computer refused the View', async () => {
+        const content = await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays);
+        const message = 'This computer doesn’t have your sign-in.';
+        const code = 'requester_account_material_unavailable';
+        const nativeErrorReason = 'session_runs_without_requester_sign_in';
+        await openPage(content, { waitForRows: false, translations: { [`happier.plugin-ui.resource.failure.${nativeErrorReason}`]: message },
+            beforeRead: () => {
+                throw new PluginError({ code, failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: code,
+                    httpStatus: null, nativeErrorReason } });
+            } });
+        await vi.waitFor(() => expect(document.body.textContent).toContain(message));
+    });
+
     it('asks the person to choose the original computer for a saved connection', async () => {
         const content = await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays);
         await openPage(content, { waitForRows: false, beforeRead: () => {
