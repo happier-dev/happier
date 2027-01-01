@@ -2692,7 +2692,8 @@ jobs:
       - name: Generate the source files the tests import
         run: |
           node packages/protocol/scripts/generate-embedded-feature-policies.mjs
-          pnpm --dir apps/server run test:prepare
+          # The restored preparation holds this commit's page renderers; the next line writes the schemas.
+          [ "${{ steps.shared-build.outcome }}" = success ] || node apps/server/scripts/preparePublicRendererAssets.mjs
           pnpm --dir apps/server run generate:providers
           node apps/ui/scripts/prepareUiBrowserBundles.mjs
 
@@ -4146,7 +4147,9 @@ jobs:
             echo 'The selected slow journeys are owned by Extended Database Tests.'
             exit 0
           fi
-          docker build --tag "$HAPPIER_TEST_SANDBOX_IMAGE" --file packages/tests/fixtures/machines/Dockerfile packages/tests/fixtures/machines
+          if (cd packages/tests && grep -q HAPPIER_TEST_SANDBOX_IMAGE "${files[@]}"); then
+            docker build --tag "$HAPPIER_TEST_SANDBOX_IMAGE" --file packages/tests/fixtures/machines/Dockerfile packages/tests/fixtures/machines
+          fi
           if [[ " $FILES " == *' suites/core-e2e/providers.teamDirect.slow.e2e.test.ts '* ]]; then
             export HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS="${HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS:+$HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS,}happier.provider.openai"
           fi
