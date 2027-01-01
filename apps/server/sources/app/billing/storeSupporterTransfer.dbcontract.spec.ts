@@ -47,11 +47,11 @@ it.each([
     const transactions = [randomUUID(), randomUUID(), randomUUID()] as const;
     const destinationOriginal = randomUUID();
     const destinationRenewal = randomUUID();
-    const subscriber = (month: 0 | 1 | 2, original: Date = periods[0]) => ({
+    const subscriber = (month: 0 | 1 | 2, original: Date = periods[0], transactionId = transactions[month]) => ({
         entitlements: { plus: { product_identifier: product } },
         subscriptions: { [product]: {
             purchase_date: periods[month].toISOString(), original_purchase_date: original.toISOString(),
-            expires_date: periods[month + 1]!.toISOString(), store: "app_store", is_sandbox: false,
+            expires_date: periods[month + 1]!.toISOString(), store: "app_store", is_sandbox: false, store_transaction_id: transactionId,
         } },
         non_subscriptions: {},
     });
@@ -69,7 +69,7 @@ it.each([
     const webhook = async (event: Record<string, unknown>) => {
         const response = await app.inject({
             method: "POST", url: "/v1/billing/revenuecat", headers: { authorization: auth },
-            payload: { event: { environment: "PRODUCTION", ...event } },
+            payload: { event: { environment: "PRODUCTION", is_family_share: false, ...event } },
         });
         expect(response.statusCode, response.body).toBe(200);
     };
@@ -120,7 +120,8 @@ it.each([
         const februaryGrant = { number: original!.number, kind: "plan", grantedAt: periods[1].getTime(), revokedAt: null };
         expect(await supporter(fromHeaders)).toMatchObject(februaryGrant);
 
-        const destinationPeriod = subscriber(2, destinationPaidMarch ? new Date("2026-01-20T00:00:00Z") : periods[0]);
+        const destinationPeriod = subscriber(2, destinationPaidMarch ? new Date("2026-01-20T00:00:00Z") : periods[0],
+            destinationPaidMarch ? destinationRenewal : transactions[2]);
         if (destinationPaidMarch) {
             state.set(to.id, destinationPeriod);
             await notice("RENEWAL", 2, to.id);

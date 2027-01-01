@@ -653,56 +653,85 @@ const latestNativeCorrection = {
     select: { kind: true },
 } satisfies NonNullable<Prisma.BillingRevenueEntrySelect['corrections']>;
 
-/**
- * Match a middle grant and the destination's selected Store period to charges paid by
- * the signed transfer's predecessor. The selected period may have since been refunded.
- */
-export async function hasRevenueCatTransferredPlanGrantInTx(tx: Tx, input: Readonly<{
-    accountId: string;
-    productId: string;
-    grantAt: Date;
-    latestPurchaseAt: Date;
-}>): Promise<boolean> {
-    const receipts = await tx.billingRevenueEntry.findMany({
-        where: {
-            accountId: input.accountId, provider: 'revenuecat', kind: SETTLED_REVENUECAT_PURCHASE,
-            grossCents: { gt: 0 }, featureKey: input.productId,
-            occurredAt: { in: [input.grantAt, input.latestPurchaseAt] },
-        },
-        select: { occurredAt: true, corrections: latestNativeCorrection },
-    });
-    const paidGrant = receipts.some(receipt => receipt.occurredAt.getTime() === input.grantAt.getTime()
-        && receipt.corrections[0]?.kind !== 'refund');
-    return paidGrant && receipts.some(receipt => receipt.occurredAt.getTime() === input.latestPurchaseAt.getTime());
-}
-
 export type RevenueCatSubscriptionReceiptRange = Readonly<{
+    store: 'APP_STORE' | 'PLAY_STORE';
     productId: string;
+    latestTransactionId: string | null;
     firstPurchaseAt: Date;
     latestPurchaseAt: Date;
 }>;
+
+const revenueCatPaidReceipt = {
+    provider: 'revenuecat', kind: SETTLED_REVENUECAT_PURCHASE, grossCents: { gt: 0 },
+} satisfies Prisma.BillingRevenueEntryWhereInput;
+
+/** Resolve the Store's exact latest transaction to an already-booked subscription chain. */
+async function readRevenueCatSubscriptionReceiptScopesInTx(tx: Tx, ranges: readonly RevenueCatSubscriptionReceiptRange[]) {
+    const receiptsToMatch = ranges.flatMap(range => range.latestTransactionId ? [{
+        featureKey: range.productId, providerTransactionId: range.latestTransactionId, occurredAt: range.latestPurchaseAt,
+    }] : []);
+    if (!receiptsToMatch.length) return ranges.map(() => null);
+    const receipts = await tx.billingRevenueEntry.findMany({
+        where: { ...revenueCatPaidReceipt, OR: receiptsToMatch },
+        select: { featureKey: true, occurredAt: true, providerTransactionId: true, nativeReferralChain: true },
+    });
+    return ranges.map(range => {
+        const chains = new Set(receipts.flatMap(receipt => {
+            const chain = receipt.nativeReferralChain;
+            return chain?.startsWith(range.store + ':') && receipt.featureKey === range.productId
+                && receipt.providerTransactionId === range.latestTransactionId
+                && receipt.occurredAt.getTime() === range.latestPurchaseAt.getTime() ? [chain] : [];
+        }));
+        const [chain] = chains;
+        return chain && chains.size === 1 ? revenueCatSubscriptionReceiptScope(range, chain) : null;
+    });
+}
+
+function revenueCatSubscriptionReceiptScope(range: RevenueCatSubscriptionReceiptRange, chain: string): Prisma.BillingRevenueEntryWhereInput {
+    return { OR: [
+        { nativeReferralChain: chain },
+        { occurredAt: range.firstPurchaseAt, providerTransactionId: chain.slice(range.store.length + 1), nativeReferralChain: null },
+    ] };
+}
+
+/** The signed transfer and subscriber read identify the endpoints. Middle grants require an exact paid receipt in the same chain. */
+export async function matchRevenueCatTransferredPlanGrantsInTx(
+    tx: Tx, range: RevenueCatSubscriptionReceiptRange, prior: Date, restored: Date,
+): Promise<boolean> {
+    const first = range.firstPurchaseAt.getTime();
+    const latest = range.latestPurchaseAt.getTime();
+    const grants = [prior.getTime(), restored.getTime()];
+    if (grants.some(date => date < first || date > latest)) return false;
+    const middle = grants.filter(date => date !== first && date !== latest);
+    if (!middle.length) return true;
+    const [scope] = await readRevenueCatSubscriptionReceiptScopesInTx(tx, [range]);
+    if (!scope) return false;
+    const periods = await tx.billingRevenueEntry.findMany({
+        where: { ...revenueCatPaidReceipt, ...scope, featureKey: range.productId, occurredAt: { in: middle.map(date => new Date(date)) } },
+        select: { occurredAt: true, corrections: latestNativeCorrection },
+    });
+    return middle.every(date => periods.some(period => period.occurredAt.getTime() === date && period.corrections[0]?.kind !== 'refund'));
+}
 
 /** Read settled receipts before the current periods, which the Store snapshot covers. */
 export async function readEarlierRevenueCatPaidPeriodsInTx(
     tx: Tx, accountId: string, ranges: readonly RevenueCatSubscriptionReceiptRange[], grantAt: Date | null,
     correctionSubscription?: RevenueCatSubscriptionIdentity,
 ): Promise<Readonly<{ earliestPaidAt: Date | null; grantRefunded: boolean }>> {
-    const receiptScope: Prisma.BillingRevenueEntryWhereInput = correctionSubscription ? {
-        OR: [
-            { accountId },
-            { nativeReferralChain: `${correctionSubscription.store}:${correctionSubscription.originalTransactionId}` },
-            { providerTransactionId: correctionSubscription.originalTransactionId },
-        ],
-    } : { accountId };
+    const scopes = await readRevenueCatSubscriptionReceiptScopesInTx(tx, ranges);
     const receipts = await tx.billingRevenueEntry.findMany({
         where: {
-            provider: 'revenuecat', kind: SETTLED_REVENUECAT_PURCHASE, grossCents: { gt: 0 },
-            AND: [
-                { OR: ranges.map(({ productId, firstPurchaseAt, latestPurchaseAt }) => ({
-                    featureKey: productId, occurredAt: { gte: firstPurchaseAt, lt: latestPurchaseAt },
-                })) },
-                receiptScope,
-            ],
+            ...revenueCatPaidReceipt,
+            OR: ranges.map((range, index) => {
+                const correctionScope = correctionSubscription?.store === range.store
+                    ? revenueCatSubscriptionReceiptScope(range, range.store + ':' + correctionSubscription.originalTransactionId)
+                    : null;
+                return {
+                    featureKey: range.productId,
+                    occurredAt: { gte: range.firstPurchaseAt, lt: range.latestPurchaseAt },
+                    AND: [scopes[index] ?? (correctionScope ? { OR: [{ accountId }, correctionScope] } : { accountId })],
+                };
+            }),
         },
         select: { occurredAt: true, corrections: latestNativeCorrection },
         orderBy: { occurredAt: 'asc' },

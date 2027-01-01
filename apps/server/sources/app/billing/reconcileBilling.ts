@@ -27,7 +27,7 @@ import { isIdentifiedBackupVaultOrder, isMonthlySubscription, readLiveBackupVaul
 import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import { RevenueCatRequestError, type RevenueCatClient, type RevenueCatSubscriber, type RevenueCatSupporterRefund } from "./revenueCatClient";
 import {
-    hasRevenueCatPurchaseReceiptInTx, hasRevenueCatTransferredPlanGrantInTx, recordVerifiedPolarOrdersInTx,
+    hasRevenueCatPurchaseReceiptInTx, matchRevenueCatTransferredPlanGrantsInTx, recordVerifiedPolarOrdersInTx,
     type RevenueCatSubscriptionIdentity,
 } from './revenueLedger';
 import {
@@ -610,15 +610,15 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             if (destination?.id === first && verifiedSources.length > 0) {
                 const { revenueCat, subscriberFacts } = destination;
                 const current = subscriberFacts.paid.plan;
-                const [refunded, otherRefund] = revenueCat.refundedPaidPlans;
+                const [onlyPurchase, otherPurchase] = revenueCat.planPurchases;
                 const purchase = current ? revenueCat.paid.plans.find(plan => plan === current)
-                    : otherRefund ? undefined : refunded;
+                    : otherPurchase ? undefined : onlyPurchase;
                 const [priorPayer, otherPriorPayer] = verifiedSources.filter(source => isAccountIdForStorageKey(source.id));
                 const from = priorPayer && !otherPriorPayer && purchase
                     && !priorPayer.revenueCat.paid.plans.some(plan => plan.planId === purchase.planId) ? priorPayer.id : null;
                 if (from && purchase && isAccountIdForStorageKey(destination.id)) {
                     const at = await settleTransferredSubscriberPeriodInTx(tx, destination.id, purchase, now);
-                    periodTransfer = { from, at };
+                    periodTransfer = { from, at: purchase.endedAt && purchase.endedAt < at ? purchase.endedAt : at };
                 }
                 if (revenueCat.supporter.earned || (from && revenueCat.supporter.revoked)) {
                     const purchasedAt = purchase?.startedAt;
@@ -646,14 +646,12 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                                         });
                                 }
                                 if (source.id !== from || prior.kind !== "plan" || restored.kind !== "plan"
-                                    || !purchase || !prior.grantedAt || !purchasedAt || !firstPurchasedAt
-                                    || restored.grantedAt?.getTime() !== purchasedAt.getTime()) return false;
-                                if (grantedAt === firstPurchasedAt.getTime() || grantedAt === purchasedAt.getTime()) return true;
-                                return firstPurchasedAt < prior.grantedAt && prior.grantedAt < purchasedAt
-                                    && hasRevenueCatTransferredPlanGrantInTx(tx, {
-                                        accountId: source.id, productId: purchase.productId,
-                                        grantAt: prior.grantedAt, latestPurchaseAt: purchasedAt,
-                                    });
+                                    || !purchase || !prior.grantedAt || !restored.grantedAt
+                                    || !purchasedAt || !firstPurchasedAt) return false;
+                                return matchRevenueCatTransferredPlanGrantsInTx(tx, {
+                                    store: purchase.store, productId: purchase.productId, latestTransactionId: purchase.latestTransactionId,
+                                    firstPurchaseAt: firstPurchasedAt, latestPurchaseAt: purchasedAt,
+                                }, prior.grantedAt, restored.grantedAt);
                             },
                         });
                         if (moved) {

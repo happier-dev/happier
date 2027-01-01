@@ -186,7 +186,7 @@ it("keeps a Supporter number after a yearly refund when an earlier own renewal h
                 earned: !isRefunded, revoked: isRefunded, recurringActive: !isRefunded, kind: "plan",
                 firstPurchaseAt: refunded,
                 refundedPeriodStarts: isRefunded ? [refunded.getTime()] : [],
-                storeReceiptRanges: [{ productId: yearlyProduct, firstPurchaseAt: first, latestPurchaseAt: refunded }],
+                storeReceiptRanges: [{ store: "APP_STORE", latestTransactionId: null, productId: yearlyProduct, firstPurchaseAt: first, latestPurchaseAt: refunded }],
             },
         }));
     };
@@ -314,6 +314,124 @@ it.each(["Restore first", "notice first"])("preserves February subscriber histor
             { startedMonth: "2026-01", endedMonth: "2026-02" },
             { startedMonth: "2026-03", endedMonth: null },
         ]);
+    } finally {
+        vi.useRealTimers();
+        await store.app.close();
+    }
+}, 120_000);
+
+it.each(["refund", "renewal", "expiry", "second transfer"] as const)(
+    "settles the original Supporter number when %s precedes transfer delivery",
+    async scenario => {
+        const [a, b] = await newTransferAccounts();
+        const store = transferFixture();
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            await store.buy(0, a.id);
+            const original = await store.record(a.id);
+            let from = a.id;
+            let to = b.id;
+            if (scenario !== "renewal") await store.buy(1, from);
+            if (scenario === "second transfer") {
+                await store.buy(2, from);
+                await store.notice("CANCELLATION", 0, from);
+                expect(await store.record(from)).toMatchObject({ grantedAt: store.dates[1] });
+                store.snapshots.delete(from);
+                store.snapshots.set(to, store.snapshot(2));
+                await store.transfer(from, to);
+                expect(await store.record(to)).toMatchObject({ number: original?.number, grantedAt: store.dates[1] });
+                [from, to] = [to, from];
+            }
+            const latestMonth = scenario === "renewal" ? 0 : scenario === "second transfer" ? 2 : 1;
+            vi.setSystemTime(new Date(store.dates[latestMonth + 1]!.getTime() - 86_400_000));
+            store.snapshots.delete(from);
+            store.snapshots.set(to, store.snapshot(latestMonth, false, scenario === "expiry"));
+            await store.restore(to);
+            const provisional = await store.record(to);
+            expect(provisional?.number).toBeGreaterThan(original!.number!);
+            if (scenario === "refund") {
+                vi.setSystemTime(new Date("2026-03-14T01:00:00Z"));
+                store.snapshots.set(to, store.snapshot(1, true));
+                await store.notice("CANCELLATION", 1, to);
+                expect(await store.record(to)).toMatchObject({ grantedAt: store.dates[0], revokedAt: null });
+            }
+            if (scenario === "renewal") await store.buy(1, to);
+            if (scenario === "expiry") vi.setSystemTime(store.dates[2]);
+            const cash = await store.cash();
+            expect(cash).toHaveLength(scenario === "second transfer" ? 4 : scenario === "refund" ? 3 : 2);
+            if (scenario === "refund") {
+                expect(cash.filter(entry => entry.grossCents < 0)).toEqual([
+                    { accountId: from, grossCents: -400, netCents: -400, relatedEntryId: expect.any(String) },
+                ]);
+            }
+            await store.transfer(from, to);
+            await store.transfer(from, to);
+            await store.restore(to);
+
+            expect(await store.cash()).toEqual(cash);
+            expect(await store.record(from)).toBeNull();
+            expect(await store.record(to)).toMatchObject({
+                number: original?.number, grantedAt: store.dates[scenario === "second transfer" ? 1 : 0], revokedAt: null,
+                recurringActive: scenario === "renewal" || scenario === "second transfer",
+            });
+            const wall = await store.app.inject("/v1/supporters/public");
+            expect(wall.statusCode, wall.body).toBe(200);
+            expect(wall.json().entries).not.toContainEqual(expect.objectContaining({ number: provisional?.number }));
+            if (scenario === "expiry") {
+                expect(await db.planSubscriberPeriod.findMany({ where: { subjectId: to } }))
+                    .toMatchObject([{ startedMonth: "2026-03", endedMonth: "2026-03" }]);
+                expect(await db.account.findUniqueOrThrow({ where: { id: to } })).toMatchObject({ planEndsAt: store.dates[2], planRenews: false });
+            }
+        } finally {
+            vi.useRealTimers();
+            await store.app.close();
+        }
+    }, 120_000,
+);
+
+it("withdraws the last paid period after its refund is sent to the former holder", async () => {
+    const [a, b] = await newTransferAccounts();
+    const store = transferFixture();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        await store.buy(0, a.id);
+        const original = await store.record(a.id);
+        await store.buy(1, a.id);
+        vi.setSystemTime(new Date("2026-03-01T00:00:00Z"));
+        store.snapshots.delete(a.id);
+        store.snapshots.set(b.id, store.snapshot(1));
+        await store.transfer(a.id, b.id);
+        await store.restore(b.id);
+        const independent = randomUUID();
+        const otherDate = new Date("2026-02-01T00:00:00Z");
+        await store.send({
+            ...receipt(monthlyProduct, independent, independent, otherDate, store.dates[2], 4),
+            id: independent, type: "INITIAL_PURCHASE", app_user_id: a.id,
+        });
+        store.snapshots.set(b.id, store.snapshot(1, true));
+        await store.notice("CANCELLATION", 1, b.id);
+        expect(await store.record(b.id)).toMatchObject({ number: original?.number, revokedAt: null });
+        vi.setSystemTime(new Date("2026-03-02T00:00:00Z"));
+        await store.notice("CANCELLATION", 0, a.id);
+        const refundedCash = await store.cash();
+        expect(refundedCash).toHaveLength(4);
+        expect(refundedCash.every(entry => entry.accountId === a.id)).toBe(true);
+        expect(refundedCash.reduce((total, entry) => total + entry.netCents, 0)).toBe(0);
+        await store.restore(b.id);
+        expect(await store.cash()).toEqual(refundedCash);
+        expect(await store.record(b.id)).toMatchObject({ number: original?.number, revokedAt: expect.any(Date) });
+        const wall = await store.app.inject("/v1/supporters/public");
+        expect(wall.statusCode, wall.body).toBe(200);
+        expect(wall.json().entries).not.toContainEqual(expect.objectContaining({ number: original?.number }));
+
+        vi.setSystemTime(new Date("2026-03-03T00:00:00Z"));
+        store.snapshots.set(b.id, store.snapshot(1));
+        await store.notice("REFUND_REVERSED", 1, b.id);
+        expect(await store.record(b.id)).toMatchObject({ number: original?.number, grantedAt: store.dates[1], revokedAt: null });
+        const reversedCash = await store.cash();
+        expect(reversedCash).toHaveLength(5);
+        expect(reversedCash.every(entry => entry.accountId === a.id)).toBe(true);
+        expect(reversedCash.reduce((total, entry) => total + entry.netCents, 0)).toBe(400);
     } finally {
         vi.useRealTimers();
         await store.app.close();
