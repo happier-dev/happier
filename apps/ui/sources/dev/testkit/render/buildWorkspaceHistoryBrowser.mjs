@@ -120,6 +120,8 @@ async function buildDevelopmentBrowser(options) {
             // Other destinations' dynamic graphs are outside this journey.
             // The editor below is statically bundled but evaluated lazily.
             platform: 'web', dev: !options.production, minify: false, lazy: options.lazy ?? true,
+            // Only the code is used. With every source inside, the map of the whole App is longer than a string may be.
+            excludeSource: true,
             customTransformOptions: { engine: 'hermes', routerRoot: './sources/app', ...(options.asyncRoutes ? { asyncRoutes: true } : {}) },
         });
         process.stdout.write(`Workspace history Metro: ${result.code.length} bundle characters\n`);
