@@ -60,7 +60,7 @@ const lifecycleResult = z.strictObject({ rentals: z.array(z.union([
     z.strictObject({ managedId: z.uuid(), availability: z.literal('present'), power: z.literal('running'),
         ...lifecycleDates, renewAt: z.optional(positiveDate), startedAt: z.optional(positiveDate) }),
     z.strictObject({ managedId: z.uuid(), availability: z.literal('absent'), ...lifecycleDates,
-        pausedAt: z.optional(positiveDate) }),
+        pausedAt: z.optional(positiveDate), startedAt: z.optional(positiveDate) }),
     z.strictObject({ managedId: z.uuid(), availability: z.optional(z.literal('pending')), ...lifecycleDates }),
 ])) });
 

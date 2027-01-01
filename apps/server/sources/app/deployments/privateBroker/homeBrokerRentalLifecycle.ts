@@ -152,7 +152,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                 && current.request.action === MANAGED_POWER_SET_ACTION_ID_V1
                 && (current.request.input.intent === 'start' || current.request.input.intent === 'resume')
                 ? current.request.requestId : undefined;
-            const wakeRequestId = lease.status === 'reserved' && lease.hibernatedAt !== null && machine?.desired !== 'delete'
+            const wakeRequestId = lease.status === 'reserved' && lease.hibernatedAt !== null
                 ? resource?.wakeOperationId ?? currentWakeRequestId : undefined;
             const requestedStop = machine?.desired === 'stop' && machine.desiredWhen === 'now';
             if (lease.status === 'reserved' && lease.expiresAt > input.now && machine?.desired !== 'delete') {
@@ -224,13 +224,15 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                 await recordManagedBrokerRentalAnswer({ homeId: input.homeId, requestId: recoveringStart.operationId,
                     accountId: lease.accountId, answer: recoveredAnswer });
             }
+            const absent = rental.availability === 'absent';
             if (wakeRequestId && 'startedAt' in rental && rental.startedAt !== undefined) {
-                await recordHomeBrokerRentalLease(input.homeId, lease, true, wakeRequestId, new Date(rental.startedAt));
-                consider(requestedStop ? now : Math.max(now, heldUntil - BROKER_COMPUTER_RENEWAL_LEAD_MS));
-                return;
+                await recordHomeBrokerRentalLease(input.homeId, lease, true, absent ? undefined : wakeRequestId, new Date(rental.startedAt));
+                if (!absent) {
+                    consider(requestedStop ? now : Math.max(now, heldUntil - BROKER_COMPUTER_RENEWAL_LEAD_MS));
+                    return;
+                }
             }
             const expiredFirstStart = Boolean(firstStart && heldUntil <= now);
-            const absent = rental.availability === 'absent';
             const pausedAt = 'pausedAt' in rental ? rental.pausedAt : undefined;
             const stopped = !absent && pausedAt !== undefined;
             if (!absent) {

@@ -58,6 +58,10 @@ const actionByCommand = {
     repair: MACHINE_REPAIR_ACTION_IDS_V1.restart, close: ACCOUNT_DELETE_ACTION_ID_V1, wake: MANAGED_POWER_SET_ACTION_ID_V1, extend: MANAGED_RETENTION_UPDATE_ACTION_ID_V1,
 } as const;
 
+function rentalAbsence(endedAt: number | null) {
+    return { availability: 'absent' as const, ...(endedAt === null ? {} : { pausedAt: endedAt }) };
+}
+
 function currentRentalEntryDigest(entry: BrokerPinnedEntryRow): string {
     return entry.replaced_by_digest ?? entry.entry_digest;
 }
@@ -402,17 +406,25 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
         }
         if (wake && rental) {
             if (rental.lease_id === wake.lease.id && Number(rental.ends_at) === wake.lease.endsAt
-                && rental.paused_at === null && !rental.gone && !rental.abandoned) {
+                && (rental.paused_at === null || rental.gone) && !rental.abandoned) {
                 const answer = BrokerRentalHomeControlSuccessV1Schema.safeParse(await readAnswer(wake.operationId)).data;
                 const recovered = answer?.result.rentals[0];
-                if (recovered?.managedId === rental.managed_id && 'startedAt' in recovered && recovered.startedAt !== undefined) {
-                    return { ok: true as const, result: { rentals: [recovered] } };
+                // A confirmation after the paid end must go through the ordinary pause path.
+                if (recovered?.managedId === rental.managed_id && recovered.availability === 'present'
+                    && recovered.power === 'running' && recovered.startedAt !== undefined && recovered.startedAt < wake.lease.endsAt) {
+                    const observation = rental.gone ? {
+                        managedId: rental.managed_id, ...rentalAbsence(rental.paused_at === null ? null : Number(rental.paused_at)),
+                        startedAt: recovered.startedAt,
+                    } : recovered;
+                    return { ok: true as const, result: { rentals: [observation] } };
                 }
             }
-            if (Date.now() < wake.lease.endsAt) {
-                return { ok: true as const, result: { rentals: [{ managedId: rental.managed_id, nextAt: wake.lease.endsAt }] } };
+            if (!rental.gone) {
+                if (Date.now() < wake.lease.endsAt) {
+                    return { ok: true as const, result: { rentals: [{ managedId: rental.managed_id, nextAt: wake.lease.endsAt }] } };
+                }
+                control = { command: 'pause' };
             }
-            control = { command: 'pause' };
         }
         const entries = await store.readEntries([...new Set(rentals.map(row => row.entry_digest))], { standingRental: true });
         const result = await runBatch(rentals, new Map(entries.map(row => [row.entry_digest, row])), control, signal);
@@ -485,7 +497,7 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
         const pausedAt = rental.paused_at === null ? null : Number(rental.paused_at);
         const absent = (endedAt = pausedAt) => command === 'wake'
             ? { ...brokerFailure('managed_not_found'), details: { definiteAbsence: true } }
-            : success({ availability: 'absent', ...(retentionCommand && endedAt !== null ? { pausedAt: endedAt } : {}) });
+            : success(rentalAbsence(retentionCommand ? endedAt : null));
         if (rental.gone) return absent();
         if (rental.abandoned || !entry?.envelope) return brokerFailure('credential_unavailable');
         const deleteAt = rental.retention.kind === 'run' ? rental.retention.endsAt
@@ -547,11 +559,11 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
                     ...(rental.retention.kind === 'run' ? { finiteRun: true } : {}) } }));
             if (command !== 'inspect' && command !== 'lookup' && native.kind === 'bound') await recordBrokerRentalNative(store.pool, rental.managed_id, native);
         }
-        const gone = async (confirmedDestroyAt?: number) => {
+        const gone = async (confirmedEndAt?: number) => {
             if (deleting || command === 'due' || command === 'run-finished' || command === 'wake') {
-                await confirmBrokerRentalGone(store.pool, rental, confirmedDestroyAt);
+                await confirmBrokerRentalGone(store.pool, rental, confirmedEndAt);
             }
-            return absent(pausedAt ?? confirmedDestroyAt ?? null);
+            return absent(pausedAt ?? confirmedEndAt ?? null);
         };
         // The start stored this refusal as its result. One only just read can belong to a create still on its way.
         if (rental.native_result?.kind === 'rejected') return gone();
@@ -564,7 +576,7 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
         if (native?.kind !== 'bound' || !isJsonObject(native.resource.value) || !inspect) return brokerUncertain();
         const resource = native.resource.value;
         const observation = MachineProvisionerObservationV1Schema.parse(await invoke(inspect, { resource }));
-        if (observation.availability === 'absent') return gone();
+        if (observation.availability === 'absent') return gone(Date.now());
         if (observation.availability !== 'present') return brokerUncertain();
         const { power } = observation;
         const stopped = power === 'stopped' || power === 'suspended';
@@ -584,7 +596,7 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
                 const stoppedResult = await setPower(stop);
                 if (!stoppedResult.ok) return stoppedResult;
                 const current = MachineProvisionerObservationV1Schema.parse(await invoke(inspect, { resource }));
-                if (current.availability === 'absent') return gone();
+                if (current.availability === 'absent') return gone(Date.now());
                 if (current.availability !== 'present' || (current.power !== 'stopped' && current.power !== 'suspended')) {
                     return brokerUncertain();
                 }
