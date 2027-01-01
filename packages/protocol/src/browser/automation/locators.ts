@@ -560,6 +560,9 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
       const anchorIndex = arguments.length < 2 ? { idOwner: new Map(), testIdOwner: new Map() } : undefined;
       // A full document query supplies every sibling in tree order.
       const positions = anchorIndex ? new Map() : undefined;
+      const uniqueHtmlTags = positions && document.contentType === 'text/html' ? new Map() : undefined;
+      // The full observation can disqualify repeated bare tags without another document query.
+      const uniquelyNamesPosition = (el, candidate) => uniqueHtmlTags?.get(candidate) !== false && uniquelyNames(el, candidate);
       const siblingGroups = new Map();
       const scopeSelector = 'tr,[role="row"],li,article,[role="listitem"],[role="article"],section,fieldset,[role="region"],[role="group"]';
       const projectedSelector = 'a,button,input,select,textarea,[role],h1,h2,h3,[aria-label]';
@@ -586,6 +589,9 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
             siblingGroups.set(parent, groups);
           }
           const tag = String(el.tagName || '').toLowerCase();
+          if (uniqueHtmlTags && el.namespaceURI === 'http://www.w3.org/1999/xhtml' && /^[a-z][\\w-]*$/u.test(tag)) {
+            uniqueHtmlTags.set(tag, !uniqueHtmlTags.has(tag));
+          }
           let group = groups.get(tag);
           if (!group) {
             group = { count: 0 };
@@ -648,7 +654,7 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
           : '';
         const anchor = own || (!semantic && !context && !entry.placeOnly && interactiveRole.test(role) ? stableScopeIdentity(el, scopeSelector, anchorIndex) : null);
         const selector = semantic || anchor?.selector;
-        const position = selectorPathFor(el, { positions, uniquelyNames: selector ? undefined : uniquelyNames });
+        const position = selectorPathFor(el, { positions, uniquelyNames: selector ? undefined : uniquelyNamesPosition });
         return { el, role, name, context, selector, position, anchorValue: anchor?.value, repeated };
       });
     }

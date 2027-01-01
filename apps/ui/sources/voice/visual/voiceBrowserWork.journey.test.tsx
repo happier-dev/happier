@@ -961,6 +961,33 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(draft.heard).toEqual([]);
     }, 20_000);
 
+    it('stops a Browser Watch from Glance while its first text is pending', async () => {
+        storage.setState({ settingsScope: storage.getState().profileScope });
+        expect(draft.shareAgain('see')).toBe(true);
+        const selection = draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!;
+        const card = await renderScreen(<VoiceVisualControls canUseBrowserTools processor="Voice" />);
+        const stopId = 'voice-glance-browser-stop-watch';
+        expect(card.findByTestId(stopId)).toBeNull();
+        const starting = draft.tool('startVoiceWatch', { target: { kind: 'browser', locator: '#pending-text', mode: 'continuous' } });
+        try {
+            await vi.waitFor(() => expect(draft.feature.browserWatch.isActive(selection)).toBe(true));
+            expect(draft.feature.browserWatch.read(selection)).toBeNull();
+            expect(card.findByTestId(stopId)).toBeTruthy();
+            await card.pressByTestIdAsync(stopId);
+            expect(draft.feature.browserWatch.isActive(selection)).toBe(false);
+            expect(card.findByTestId(stopId)).toBeNull();
+            expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())).toBe(selection);
+        } finally {
+            // Let the real wait settle even if the missing control made the assertion fail.
+            if (draft.feature.browserWatch.isActive(selection)) {
+                document.body.insertAdjacentHTML('beforeend', '<output id="pending-text">Ready</output>');
+                await starting;
+                draft.feature.stopWatching(selection);
+            }
+            await card.unmount();
+        }
+    });
+
     it('reports the Browser Watch failure on the first read', async () => {
         storage.setState({ settingsScope: storage.getState().profileScope });
         expect(draft.shareAgain('see')).toBe(true);

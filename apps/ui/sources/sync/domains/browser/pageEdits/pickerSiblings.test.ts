@@ -1,5 +1,5 @@
 import { buildBrowserElementAtPointExpression } from '@happier-dev/peer-mediation/browser/collector/elements';
-import { parseLocator, readBrowserElementContext, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements } from '@happier-dev/protocol/browser/automation/locators';
+import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, parseLocator, readBrowserElementContext, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements } from '@happier-dev/protocol/browser/automation/locators';
 import { BrowserDiagnosticsElementPickerResultV1Schema } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
@@ -25,6 +25,38 @@ function findByAddress(document: Document, address: string | undefined) {
         parseLocator(address), document, readBrowserElementName, readBrowserElementRole, readBrowserElementContext,
     ) : [];
 }
+
+it('resolves positions on a large page without returning every same-tag element for each reference', () => {
+    const sections = 200;
+    const { window } = new JSDOM(`<main>${Array.from({ length: sections }, (_, index) =>
+        `<section><h2>Section</h2><button>Distinct ${index}</button><p>More context</p></section>`).join('')}</main>`,
+    { runScripts: 'outside-only' });
+    try {
+        // JSDOM has no layout engine. Keep the style boundary stable and use its real selectors.
+        Object.defineProperty(window, 'getComputedStyle', { value: () => ({ visibility: 'visible', display: 'block' }) });
+        const document: Document = window.document;
+        const query = document.querySelectorAll.bind(document);
+        let returnedNodes = 0;
+        document.querySelectorAll = ((selector: string) => {
+            const found = query(selector);
+            returnedNodes += found.length;
+            return found;
+        }) as typeof document.querySelectorAll;
+        const observe = window.eval(`(() => {
+            ${BROWSER_ELEMENT_POSITION_RUNTIME}
+            ${BROWSER_ELEMENT_REFERENCE_RUNTIME}
+            return collectBrowserElementReferences();
+        })()`) as Array<{ el: Element; position: string }>;
+        expect(observe).toHaveLength(sections * 2);
+        for (const reference of observe) {
+            expect(Array.from(query(reference.position))).toEqual([reference.el]);
+        }
+        // Document and section scans plus at most one result per verified position.
+        expect(returnedNodes).toBeLessThanOrEqual(sections * 7 + 4);
+    } finally {
+        window.close();
+    }
+});
 
 describe('Page Editor picker siblings', () => {
     it('returns immediate same-parent elements with replayable addresses and null at each end', () => {

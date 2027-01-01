@@ -289,10 +289,11 @@ function BrowserConditionWatch({ feature, selection }: Readonly<{
     const watch = feature.browserWatch;
     const read = () => watch.read(selection);
     const state = React.useSyncExternalStore(watch.subscribe, read, read);
+    const readWatching = () => watch.isActive(selection);
+    const watching = React.useSyncExternalStore(watch.subscribe, readWatching, readWatching);
     const timeoutMs = Number(seconds) * 1000;
     const locatorValue = locator.trim();
     const message = resolveVoiceBrowserWatchMessage(state);
-    const watching = watch.isActive(selection);
     return <View style={styles.column}>
         {watching ? <RoundButton size="small" display="secondary"
             testID="voice-glance-browser-stop-watch" title={t('voicePresence.browser.stopWatch')} onPress={() => feature.stopWatching(selection)} />
