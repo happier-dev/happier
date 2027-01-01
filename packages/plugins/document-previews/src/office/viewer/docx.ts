@@ -7,7 +7,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { OfficePlace } from '../address.js';
 import { docxParagraphAt, docxParagraphIndex } from '../docxAddress.js';
 import { docxTyping } from '../typing/docx.js';
-import type { CreateOfficeAdapter, OfficeMark, OfficeParagraphName, OfficeRect, OfficeSelection, OfficeTextLook } from './adapter.js';
+import type { CreateOfficeAdapter, OfficeMark, OfficeParagraphName, OfficeRect, OfficeRemark, OfficeRemarks, OfficeSelection, OfficeTextLook } from './adapter.js';
 import { wordParagraphName } from './wordNames.js';
 import { wordScreenPage } from './wordScreenPage.js';
 
@@ -23,6 +23,12 @@ type WordLook = Omit<OfficeTextLook, 'rect' | 'padding'> & {
     /** How far apart lines stand, in the letters' own line height. */
     lineSpacing: number;
 };
+type WordReview = Awaited<ReturnType<DocxEditorRef['readReview']>>;
+/** A comment with the replies under it, and where the letter marks it. */
+type WordRange = WordReview['comments'][number]['anchors'][number];
+type RemarkThread = { remarks: readonly OfficeRemark[]; anchors: readonly Readonly<Record<'accepted' | 'original', WordRange>>[] };
+type WordRemarks = { version: string; threads: readonly RemarkThread[] };
+type PlacedRemarks = { thread: RemarkThread; rects: readonly OfficeRect[] };
 type WordFormatting = { document: Document; styles: WordStyleResolver; utils: WordUtils };
 /** Room in the letter under a paragraph, in pixels at zoom 1: for its words from before, or for the field over it. */
 type KeptSpace = { kind: 'before' | 'field'; paragraph: number; sessionId: string; height: number };
@@ -40,6 +46,39 @@ const phoneWidth = 480;
 /** What the viewer keeps free on each side of a paper it fits to the screen. */
 const viewerSide = 20;
 const paneSide = 35;
+
+/** A comment's place counts both the words a tracked change took out and the new ones; the drawn page is asked without the one or the other. */
+function without({ story, start, end }: WordRange, left: readonly WordRange[]): WordRange {
+    const counted = ({ paraId, offset }: WordRange['start']) => ({ paraId, offset: offset - left.reduce((sum, gone) => {
+        if (gone.story !== story) return sum;
+        const from = gone.start.paraId === paraId ? gone.start.offset : gone.end.paraId === paraId ? 0 : offset;
+        const to = gone.end.paraId === paraId ? gone.end.offset : offset;
+        return sum + Math.max(0, Math.min(to, offset) - from);
+    }, 0) });
+    return { story, start: counted(start), end: counted(end) };
+}
+
+/** Who wrote first stands first, each with its replies. */
+function remarkThreads({ comments, revisions }: WordReview): readonly RemarkThread[] {
+    const changed = (kind: 'deletion' | 'insertion') => revisions.flatMap(({ sites }) => sites.filter(site => site.kind === kind).map(({ range }) => range));
+    const deleted = changed('deletion'), inserted = changed('insertion');
+    const known = new Map(comments.map(comment => [comment.id, comment]));
+    const rootOf = (comment: WordReview['comments'][number]) => {
+        const passed = new Set<number>();
+        let root = comment;
+        while (root.parentId !== null && known.has(root.parentId) && !passed.has(root.id)) {
+            passed.add(root.id);
+            root = known.get(root.parentId)!;
+        }
+        return root;
+    };
+    const ordered = [...comments].sort((one, other) => (one.date ?? '').localeCompare(other.date ?? '') || one.id - other.id);
+    return ordered.filter(comment => rootOf(comment) === comment).map(root => ({
+        anchors: root.anchors.map(range => ({ accepted: without(range, deleted), original: without(range, inserted) })),
+        remarks: [root, ...ordered.filter(comment => comment !== root && rootOf(comment) === root)]
+            .map(({ id, author, date, text, done }) => ({ id, author, date, text, reply: id !== root.id, resolved: id === root.id && done })),
+    }));
+}
 
 /** The library gives its worker a minute to answer, so that minute starts once the page has the worker's files.
  *  A file that didn't come is asked for again by the worker, which reports it. */
@@ -114,7 +153,7 @@ function paragraphLook(document: Document, styles: WordStyleResolver, utils: Wor
     };
 }
 
-export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, onMissingFonts, beforeLabel }) => {
+export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, onMissingFonts, beforeLabel, remarksLabel }) => {
     let active: MountedEditor | undefined;
     let api: DocxEditorRef | undefined;
     let readFormatting: (() => Promise<WordFormatting>) | undefined;
@@ -124,10 +163,14 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     /** Names the typeface that stands in for a missing one, for words the page itself draws. */
     let standIn = (families: string, _bold: boolean, _italic: boolean) => families;
     let screenPage: Awaited<ReturnType<typeof wordScreenPage>> = null;
-    let layers: { sessionId: string | null; place: DocxPlace | null; marks: readonly DocxMark[]; paragraphLook?: WordLook; paragraphName?: OfficeParagraphName; markLooks?: ReadonlyMap<number, WordLook>; fieldHeight?: number } = {
+    let layers: { sessionId: string | null; place: DocxPlace | null; marks: readonly DocxMark[]; paragraphLook?: WordLook; paragraphName?: OfficeParagraphName; markLooks?: ReadonlyMap<number, WordLook>; fieldHeight?: number; remarks?: WordRemarks; pressedRemarks?: readonly RemarkThread[] } = {
         sessionId: null, place: null, marks: [],
     };
     const selectionListeners = new Set<(value: OfficeSelection | null) => void>();
+    const remarkListeners = new Set<(value: OfficeRemarks | null) => void>();
+    let pressedRemarks: OfficeRemarks | null = null;
+    /** Where the comments stand on the drawn pages, in the overlay's own pixels. */
+    let placedRemarks: readonly PlacedRemarks[] = [];
     const layerListeners = new Set<() => void>();
     const readLayers = () => layers;
     function subscribeLayers(listener: () => void) {
@@ -184,6 +227,17 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         for (const listener of selectionListeners) listener(selection);
     }
 
+    function publishRemarks(next: OfficeRemarks | null) {
+        if (JSON.stringify(pressedRemarks) === JSON.stringify(next)) return;
+        pressedRemarks = next;
+        for (const listener of remarkListeners) listener(next);
+    }
+    /** Opens what people wrote at a point of the letter, or closes it where nobody wrote anything. */
+    function pressRemarks(x: number, y: number) {
+        const there = placedRemarks.filter(({ rects }) => rects.some(rect => x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height));
+        updateLayers({ ...layers, pressedRemarks: there.length ? there.map(({ thread }) => thread) : undefined });
+    }
+
     function keepSpace(context: DocxOverlayProps['context'], kind: KeptSpace['kind'], spaces: readonly KeptSpace[]) {
         const differs = (state: readonly KeptSpace[]) => JSON.stringify(state.filter(space => space.kind === kind)) !== JSON.stringify(spaces);
         if (differs(context.state)) void context.run(current => {
@@ -232,8 +286,57 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         }));
     }
 
+    /** The marks themselves are drawn by the viewer; these give a press and the keyboard their places. */
+    function Remarks({ geometry, mount, sessionId, remarks, pressed }: Pick<DocxOverlayProps, 'geometry'> & {
+        mount: MountedEditor; sessionId: string; remarks: WordRemarks; pressed: readonly RemarkThread[] | undefined;
+    }) {
+        const placed = remarks.threads.flatMap((thread): PlacedRemarks[] => {
+            const rects = thread.anchors.flatMap(({ accepted, original }) => {
+                const { story, start, end } = accepted;
+                const words = start.paraId !== end.paraId || end.offset > start.offset;
+                // The words, or those that were taken out; a picture has none, so the words around it stand for it, or else its edge.
+                const targets: Parameters<typeof geometry.getAnchorGeometry>[0][] = [
+                    { kind: 'range', version: remarks.version, range: words ? { ...accepted, view: 'accepted' } : { ...original, view: 'original' } },
+                    { kind: 'paragraph', paragraph: { kind: 'session', sessionId, story, paraId: start.paraId } },
+                ];
+                const located = targets.map(target => geometry.getAnchorGeometry(target)).filter(answer => answer.ok);
+                return (located.find(({ rects }) => rects.some(rect => rect.width > 1)) ?? located[0])?.rects ?? [];
+            }).map(({ x, y, width, height }) => ({ x: x - 3, y: y - 3, width: width + 6, height: height + 6 }));
+            return rects.length ? [{ thread, rects }] : [];
+        }).sort((one, other) => one.rects[0]!.y - other.rects[0]!.y || one.rects[0]!.x - other.rects[0]!.x);
+        useLayoutEffect(() => {
+            placedRemarks = placed;
+            const shown = pressed && placed.filter(({ thread }) => pressed.includes(thread));
+            const layer = mount.element.querySelector(overlaySelector)?.getBoundingClientRect();
+            // A page on its way has no places for a moment; what is open stays.
+            if (pressed && (!shown?.length || !layer)) return;
+            if (!pressed || !shown || !layer) return publishRemarks(null);
+            const frame = container.getBoundingClientRect();
+            publishRemarks({
+                remarks: pressed.flatMap(thread => thread.remarks),
+                // A comment without a place of its own stays readable at the first one that has one.
+                placeless: pressed.includes(placed[0]!.thread)
+                    ? remarks.threads.filter(thread => !placed.some(one => one.thread === thread)).flatMap(thread => thread.remarks) : [],
+                rects: shown.flatMap(({ rects }) => rects.map(rect => ({ ...rect, x: rect.x + layer.left - frame.left, y: rect.y + layer.top - frame.top }))),
+            });
+        });
+        // Comments at the same words open together, so they have one place.
+        const places = placed.filter(({ rects: [first] }, index) => placed.findIndex(({ rects: [other] }) => other!.x === first!.x && other!.y === first!.y) === index);
+        return places.map(({ thread, rects: [first] }) => createElement('button', {
+            key: thread.remarks[0]!.id, type: 'button', className: 'office-docx-remark', 'data-testid': 'office-remark', 'data-open': pressed?.includes(thread) || undefined,
+            'aria-haspopup': 'dialog', 'aria-label': [remarksLabel, thread.remarks[0]!.author].filter(Boolean).join(': '),
+            style: { position: 'absolute', pointerEvents: 'none', left: first!.x, top: first!.y, width: first!.width, height: first!.height },
+            // The letter's own keys stay out of it.
+            onKeyDown: (event: { stopPropagation(): void }) => event.stopPropagation(),
+            onClick: (event: { stopPropagation(): void }) => {
+                event.stopPropagation();
+                pressRemarks(first!.x + first!.width / 2, first!.y + first!.height / 2);
+            },
+        }));
+    }
+
     function Overlay({ context, geometry, mount }: DocxOverlayProps & { mount: MountedEditor }) {
-        const { sessionId, place, marks, paragraphLook, paragraphName, markLooks, fieldHeight = 0 } = useSyncExternalStore(subscribeLayers, readLayers);
+        const { sessionId, place, marks, paragraphLook, paragraphName, markLooks, fieldHeight = 0, remarks, pressedRemarks: pressed } = useSyncExternalStore(subscribeLayers, readLayers);
         const current = active === mount && context.snapshot.layout?.id === geometry.layout.id;
         const selected = current && place && sessionId ? geometry.getAnchorGeometry(paragraphAnchor(place, sessionId)) : null;
         useLayoutEffect(() => {
@@ -301,7 +404,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         }, [waitingAt, withBefore]);
         if (!current || !sessionId) return null;
         const changed = marks.filter(mark => mark.kind === 'change' && (mark.beforeText ?? mark.before));
-        return [changed.length > 0 && !markLooks ? null : createElement(Befores, {
+        return [remarks?.threads.length ? createElement(Remarks, { key: 'remarks', geometry, mount, sessionId, remarks, pressed }) : null, changed.length > 0 && !markLooks ? null : createElement(Befores, {
             key: 'before', context, geometry, sessionId, marks: changed, looks: markLooks ?? new Map(),
         }), ...(selected?.ok ? selected.rects : []).map(({ x, y, width, height }, index) => createElement('div', {
             key: `place:${index}`, className: 'office-docx-place', 'aria-hidden': true,
@@ -343,6 +446,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         active = undefined;
         api = undefined;
         selectionListeners.clear();
+        remarkListeners.clear();
         layerListeners.clear();
     }
     signal.addEventListener('abort', dispose, { once: true });
@@ -369,6 +473,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             // Drawn for white like a sheet (office.css); a letter with a picture stays light.
             const parts = new TextDecoder('latin1').decode(bytes);
             container.toggleAttribute('data-pictures', parts.includes('word/media/'));
+            const commented = parts.includes('word/comments.xml');
             fonts.configureFontCdn({ baseUrl: false, remote: 'off' });
             standIn = wordStandIns(fonts, canRenderFont, () => { if (!disposed) updateLayers({ ...layers }); });
             // Both the file prop and the vendor's buffer reload replace the visible editor with a loader.
@@ -382,7 +487,21 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             const mount: MountedEditor = { element, root: createRoot(container.appendChild(element)), pointed: false, latestRead: 0 };
             for (const type of ['pointerdown', 'keydown']) element.addEventListener(type, () => { mount.pointed = true; }, { capture: true });
             // Pressing where the cursor still stands changes no selection.
-            element.addEventListener('click', () => { if (active === mount && !layers.place) void select(); }, { capture: true });
+            element.addEventListener('click', event => {
+                if (active !== mount) return;
+                if (!layers.place) void select();
+                // The keyboard's press on a comment's own place says which one it means.
+                const layer = (event.target as Element).closest('.office-docx-remark') ? null : element.querySelector(overlaySelector)?.getBoundingClientRect();
+                if (layer && layers.remarks) pressRemarks(event.clientX - layer.left, event.clientY - layer.top);
+            }, { capture: true });
+            let readingRemarks = 0;
+            async function readRemarks(instance: DocxEditorRef) {
+                if (!commented) return;
+                const reading = ++readingRemarks;
+                const review = await instance.readReview();
+                if (opening.aborted || active !== mount || reading !== readingRemarks) return;
+                updateLayers({ ...layers, remarks: { version: review.version, threads: remarkThreads(review) }, pressedRemarks: undefined });
+            }
             let formatting: Promise<WordFormatting> | undefined;
             const readOwnFormatting = (instance: DocxEditorRef) => formatting ??= Promise.all([
                 instance.readDocument(), import('@betteroffice/docx/styles'), import('@betteroffice/docx/utils'),
@@ -422,7 +541,10 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 },
                 overlay: props => createElement(Overlay, { ...props, mount }),
                 async onEvent(_context, event) {
-                    if (event.type === 'document-change') formatting = undefined;
+                    if (event.type === 'document-change') {
+                        formatting = undefined;
+                        if (active === mount && api) void readRemarks(api).catch(() => undefined);
+                    }
                     if (mount.pointed && (event.type === 'selection-change' || event.type === 'document-change')) await select();
                 },
             })];
@@ -438,8 +560,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                     mount.root.render(createElement<DocxEditorProps>(DocxEditor, {
                         file: page?.bytes ?? new Uint8Array(bytes), plugins, showToolbar: false, showFileOpen: false, showZoomControl: false,
                         showOutlineButton: false, downloadOnSave: false, onSaveRequest: () => false,
-                        // Tracked changes are marked in the text. The library's strip of boxes beside the paper is only for comments.
-                        ...!parts.includes('word/comments.xml') && { commentsSidebarOpen: false },
+                        // Tracked changes and comments are marked in the text; the library's strip of boxes beside the paper stays away.
+                        commentsSidebarOpen: false,
                         onReady(instance) {
                             if (opening.aborted) return;
                             void (async () => {
@@ -464,7 +586,10 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                                 element.inert = false;
                                 if (old) unmount(old);
                                 const previousPlace = layers.place;
-                                updateLayers({ ...layers, sessionId, place: null, paragraphLook: undefined, paragraphName: undefined });
+                                placedRemarks = [];
+                                publishRemarks(null);
+                                updateLayers({ ...layers, sessionId, place: null, paragraphLook: undefined, paragraphName: undefined, remarks: undefined, pressedRemarks: undefined });
+                                void readRemarks(instance).catch(() => undefined);
                                 finish();
                                 if (previousPlace) void select(docxParagraphAt(previousPlace.paragraph).paraId).catch(() => {
                                     if (!opening.aborted) publish(null);
@@ -492,6 +617,15 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             selectionListeners.add(listener);
             listener(selection);
             return () => { selectionListeners.delete(listener); };
+        },
+        onRemarks(listener) {
+            remarkListeners.add(listener);
+            listener(pressedRemarks);
+            return () => { remarkListeners.delete(listener); };
+        },
+        closeRemarks() {
+            if (layers.pressedRemarks) updateLayers({ ...layers, pressedRemarks: undefined });
+            publishRemarks(null);
         },
         clearSelection() {
             if (active) {

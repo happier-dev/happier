@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { HostedFileHead, HostedFileHeadPress, RenderContext } from '@happier-dev/plugin-sdk/ui';
 
-import type { OfficeSelection, OfficeWorkbookFind } from '../src/office/viewer/adapter.js';
+import type { OfficeRemarks, OfficeSelection, OfficeWorkbookFind } from '../src/office/viewer/adapter.js';
 import type { OfficeDocumentOptions } from '../src/office/page/useOfficeDocument.js';
 import { officeSurface } from '../src/ui/office/OfficePage.js';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
@@ -45,6 +45,7 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
     let bytes = letter?.bytes ?? workbook('12');
     let value = '12';
     let select: ((selection: OfficeSelection | null) => void) | undefined;
+    let comment: ((pressed: OfficeRemarks | null) => void) | undefined;
     let changed: (() => void) | undefined;
     let at: OfficeSelection | null = null;
     const saveOpenableContent = vi.fn<NonNullable<OfficeDocumentOptions['host']['saveOpenableContent']>>(async request => {
@@ -71,6 +72,8 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
         async open(content) { await waiting?.opened; value = Buffer.from(content).toString('utf8'); },
         onSelect(listener) { select = listener; return () => { select = undefined; }; },
         clearSelection() { at = null; select?.(null); },
+        onRemarks(listener) { comment = listener; return () => { comment = undefined; }; },
+        closeRemarks() { comment?.(null); },
         find,
         onParts: () => () => {}, showPart: async () => {}, goTo: async () => {}, mark: () => {}, dispose: () => {},
         async read() { return { ok: true, input: letter ? 'lines' : 'text', typed: value, shown: value }; },
@@ -83,6 +86,8 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
         /** Somebody else wrote the file. */
         arrive: (text: string) => act(async () => { bytes = workbook(text); revision = 'changed'; changed?.(); }),
         select: () => act(async () => { at = { kind: 'cells', place, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }; select?.(at); }),
+        /** Somebody presses words that others commented. */
+        pressComment: (pressed: OfficeRemarks) => act(async () => { comment?.(pressed); }),
         /** The viewer goes back to the place it had in the edition before. */
         returnToPlace: () => act(async () => { if (at) select?.(at); }),
         /** The viewer names a pointed paragraph with the words it holds by now. */
@@ -438,4 +443,38 @@ it("puts a letter's copy with tracked changes into the file's menu and says how 
     await act(async () => { saved.resolve({ status: 'saved', revision: 'copy', name: 'Letter, with changes.docx' }); });
     await vi.waitFor(() => expect(page.element('office-said')?.textContent).toBe('Saved as Letter, with changes.docx'));
     expect(file.saveOpenableContent).toHaveBeenCalledWith(expect.objectContaining({ as: 'copy' }), expect.anything());
+});
+
+it.each(['wide', 'narrow'] as const)('reads the comments at the pressed words above the Word menu\'s own rows, and closes back to the bar (%s)', async width => {
+    pageIs(width);
+    const bytes = workbook('Every piece travels in paper.');
+    const sha256 = computeSha256HexDigest(bytes);
+    const makeTrackedCopy = vi.fn();
+    const letter = fileFixture(undefined, { bytes, makeTrackedCopy, file: { ...file, format: 'docx', source: { kind: 'artifact', artifactId: 'letter', revision: 'rev1' },
+        ref: { kind: 'artifact', handle: 'letter' }, beforeRef: { kind: 'artifact', handle: 'before' },
+        change: { changeId: 'change', before: { sha256: 'a'.repeat(64) }, after: { sha256 }, changes: [], notices: [] } } as unknown as OfficeDocumentOptions['file'] });
+    const page = await letter.open();
+    await letter.selectParagraph();
+    expect(page.element('office-remarks')).toBeNull();
+    const words = 'Is paper enough?\nThe mugs are heavy. '.repeat(20).trim();
+    await letter.pressComment({ rects: [{ x: 20, y: 40, width: 90, height: 20 }], remarks: [
+        { id: 0, author: 'Nora', date: '2026-03-05T09:00:00Z', text: words, reply: false, resolved: true },
+        { id: 1, author: 'Kim', date: null, text: 'Two layers.', reply: true, resolved: false },
+    ], placeless: [{ id: 2, author: 'Ada', date: null, text: 'Nobody finds my place.', reply: false, resolved: false }] });
+    const menu = page.element('office-remarks')!;
+    expect(menu.contains(document.activeElement)).toBe(true);
+    const [first, reply, placeless] = menu.querySelectorAll<HTMLElement>('[data-testid="office-remark-words"]');
+    expect(first!.textContent).toContain('Nora');
+    expect(first!.textContent).toContain('2026');
+    expect(first!.querySelector('p')!.textContent).toBe(words);
+    expect(reply!.textContent).toBe('KimTwo layers.');
+    expect(reply!.dataset.reply).toBe('true');
+    expect(first!.textContent).toContain('Resolved');
+    // It isn't about the pressed words, and says so.
+    expect(placeless!.previousElementSibling!.textContent).toBe('Not at a place in the text');
+    // Read only: nothing here answers or resolves, and only the menu's own row can be pressed.
+    expect([...menu.querySelectorAll('button')].map(button => button.dataset.testid)).toEqual(['office-remarks-row:word-copy']);
+    await act(async () => { menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(page.element('office-remarks')).toBeNull();
+    expect(page.element('office-selection-bar')!.closest('[hidden]')).toBeNull();
 });

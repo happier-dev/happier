@@ -24,6 +24,7 @@ import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
 import { officePlaceWords, paragraphWords } from './placeWords.js';
 import { useOfficeHead } from './useOfficeHead.js';
 import { useWordMenu } from './useWordMenu.js';
+import { OfficeRemarksMenu } from './OfficeRemarksMenu.js';
 import { OfficeWorkbookFindBar } from './OfficeWorkbookFindBar.js';
 
 export type OfficePageProps = Readonly<{
@@ -44,6 +45,21 @@ function selectionSeat(selection: OfficeSelection, container: HTMLElement) {
     // Over a paragraph, whose further lines stand below; under cells, whose names stand above.
     const top = selection.kind === 'paragraph' && above >= 0 || under + bar >= container.clientHeight ? Math.max(gap, above) : under;
     return { top, bottom: 'auto', '--office-selection-x': `${Math.max(0, rect.x - gap)}px` } as CSSProperties;
+}
+
+/** The comments stand under their words, or over them where the page has more room there, and never leave it. */
+function remarksPlace(rects: readonly OfficeRect[], container: HTMLElement) {
+    const rect = rects[0];
+    if (!rect) return undefined;
+    const gap = 10;
+    const last = rects.at(-1)!;
+    const under = last.y + last.height + gap, over = container.clientHeight - rect.y + gap;
+    const below = container.clientHeight - under, above = rect.y;
+    const room = below >= 200 || below >= above
+        ? { top: Math.max(gap, under), bottom: 'auto', '--w-room': `${Math.max(120, below - gap)}px` }
+        : { bottom: over, '--w-room': `${Math.max(120, above - 2 * gap)}px` };
+    const seat = { ...room, '--office-selection-x': `${Math.max(0, rect.x - gap)}px` };
+    return seat as CSSProperties;
 }
 
 /** One field over everything a selection covers: a paragraph can stand in several boxes. */
@@ -80,7 +96,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const { locale, colorScheme } = useSurfaceContext();
     const narrow = useNarrowOfficePage();
     const [container, setContainer] = useState<HTMLElement | null>(null);
-    const office = useOfficeDocument({ host: context.hostApi, file, container, beforeLabel: copy('officePage.before'), loadAdapter, makeTrackedCopy, watchFile, locale });
+    const office = useOfficeDocument({ host: context.hostApi, file, container, beforeLabel: copy('officePage.before'), remarksLabel: copy('word.comments'), loadAdapter, makeTrackedCopy, watchFile, locale });
     const { content, viewer, selection, parts, missingFonts, fontSubstitutions, review } = office;
     const [message, setMessage] = useState<{ of: OfficeSelection; adding: boolean; status: string | null } | null>(null);
     // The viewer reports the same place anew whenever it moves on the screen: a place stays dismissed until somebody points again.
@@ -174,6 +190,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     if (!onePress) pictureActions[narrow ? 'unshift' : 'push'](
         { id: 'words', label: copy('officePage.pictureShows'), presentation: 'glyph', testID: 'office-picture-describe',
             renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />, onPress: () => setWording(picturePointed) });
+    const { remarks } = office;
+    const remarksSeat = useMemo(() => remarks && container && !narrow ? remarksPlace(remarks.rects, container) : undefined, [container, narrow, remarks]);
     const seat = useMemo(() => pointed && container && !narrow ? selectionSeat(pointed, container) : undefined, [container, narrow, pointed]);
 
     // A change that waits is answered first; until then nobody types over it.
@@ -187,10 +205,11 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const { typing } = office;
     const find = ready ? office.find : null;
     const [findingWorkbook, setFindingWorkbook] = useState(false);
+    const wordMenu = useWordMenu(office, say);
     const hostedHead = useOfficeHead(context.hostApi, typing, typeable, { computerAway, ownAnswers: narrow, say, waits: review !== null, opening: content.status !== 'failed' && (viewer.status === 'loading' || viewer.status === 'ready' && viewer.opening === true) }, find ? () => {
         if (find.kind === 'document') void find.open().catch(() => undefined);
         else setFindingWorkbook(true);
-    } : undefined, useWordMenu(office, say));
+    } : undefined, wordMenu);
     const localTyping = !hostedHead && typed && typing ? { state: typed, typing } : null;
     const editing = typed?.editing ?? null;
     const editable = editing?.editable;
@@ -299,7 +318,11 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                 : <div className="office-quick"><DocumentPreviewContents preview={content.preview} format={file.format}
                     DocumentPage={HostedOfficeQuickDocument} signal={context.signal} /></div>)}
             {ready && file.format !== 'xlsx' && framed && (!editing || narrow) && !fieldInPlace ? <OfficeParagraphFrame rects={framed.rects} /> : null}
-            <div className="office-selection-place" style={seat} data-floating={seat ? true : undefined}>
+            {/* While somebody reads what others wrote here, the bar waits. */}
+            {remarks ? <div className="office-selection-place" style={remarksSeat} data-floating={remarksSeat ? true : undefined}>
+                <OfficeRemarksMenu pressed={remarks} menu={wordMenu} locale={locale} onClose={office.closeRemarks} />
+            </div> : null}
+            <div className="office-selection-place" style={seat} data-floating={seat ? true : undefined} hidden={remarks !== null}>
                 {choosing && choosing === picturePointed && !computerAway ? <OfficePictureChoice files={file.source?.kind === 'workspaceFile'} onClose={closeChoice}
                     onDevice={picture => { closeChoice(); void pictures.fromDevice(choosing.place, picture); }}
                     onFiles={() => { closeChoice(); void pictures.fromFiles(choosing.place); }} />

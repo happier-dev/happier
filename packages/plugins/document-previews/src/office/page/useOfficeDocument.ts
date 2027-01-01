@@ -13,7 +13,7 @@ import { createOfficeTyping } from '../typing/createOfficeTyping.js';
 import { typedWordsOnDevice } from '../typing/typedWords.js';
 import type { OfficeTyping } from '../typing/typing.js';
 import type { TrackedCopy, TrackedCopyFailure } from '../trackedCopy.js';
-import type { CreateOfficeAdapter, OfficeAdapter, OfficeFind, OfficeFontSubstitution, OfficeParagraphName, OfficeParts, OfficeSelection } from '../viewer/adapter.js';
+import type { CreateOfficeAdapter, OfficeAdapter, OfficeFind, OfficeFontSubstitution, OfficeParagraphName, OfficeParts, OfficeRemarks, OfficeSelection } from '../viewer/adapter.js';
 
 export type OfficeDocumentOptions = {
     host: Pick<PluginUiHostApi, 'statOpenableContent' | 'readOpenableContent' | 'executeAction'>
@@ -37,6 +37,8 @@ export type OfficeDocumentOptions = {
     locale?: string;
     /** Stands over a paragraph as it was, inside the letter. */
     beforeLabel?: string;
+    /** What a comment's place in a letter is called for somebody who doesn't see the mark. */
+    remarksLabel?: string;
     makeTrackedCopy?: TrackedCopy;
     watchFile?: (listener: (changeId?: string) => void) => () => void;
 };
@@ -70,6 +72,8 @@ const empty = {
     content: { status: 'loading' } as Content,
     viewer: { status: 'loading' } as Viewer,
     selection: null as OfficeSelection | null,
+    /** What people wrote at the place that was pressed. */
+    remarks: null as OfficeRemarks | null,
     parts: null as OfficeParts | null,
     missingFonts: [] as readonly string[],
     fontSubstitutions: [] as readonly OfficeFontSubstitution[],
@@ -84,7 +88,7 @@ const empty = {
 
 type ReviewOperation = 'undo' | 'keep' | 'applyAgain';
 
-export function useOfficeDocument({ host, file, container, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel }: OfficeDocumentOptions) {
+export function useOfficeDocument({ host, file, container, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel, remarksLabel }: OfficeDocumentOptions) {
     const [state, setState] = useState(empty);
     const active = useRef<{
         adapter: () => OfficeAdapter | undefined;
@@ -96,8 +100,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
     } | null>(null);
     const fileKey = JSON.stringify([file.ref, file.source, file.format, file.changeId, file.beforeRef, file.change?.before.sha256,
         file.change?.after.sha256, file.inspectArtifactReview, file.beforeFailure, file.previousPictureMayRemain]);
-    const options = useRef({ file, host, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel });
-    options.current = { file, host, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel };
+    const options = useRef({ file, host, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel, remarksLabel });
+    options.current = { file, host, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel, remarksLabel };
 
     useEffect(() => {
         if (!container) return;
@@ -291,7 +295,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 previousPictureMayRemain = undefined;
                 publish({ content: { status: 'failed', code: 'code' in result && result.code ? result.code : result.status,
                     ...(result.status === 'tooLarge' ? { sizeBytes: result.sizeBytes } : {}) },
-                    selection: null, typing: null, trackedCopy: null, previousPictureMayRemain: undefined, viewer: { status: 'loading' } });
+                    selection: null, remarks: null, typing: null, trackedCopy: null, previousPictureMayRemain: undefined, viewer: { status: 'loading' } });
                 revision = undefined;
                 return inspectReview(requested ?? changeId);
             }
@@ -304,7 +308,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 observedSha256 = undefined;
                 previousPictureMayRemain = undefined;
                 publish({ content: { status: 'failed', code: documentFailureCode(error, 'unsupported') },
-                    selection: null, typing: null, trackedCopy: null, previousPictureMayRemain: undefined, viewer: { status: 'loading' } });
+                    selection: null, remarks: null, typing: null, trackedCopy: null, previousPictureMayRemain: undefined, viewer: { status: 'loading' } });
                 revision = undefined;
                 return inspectReview(requested ?? changeId);
             }
@@ -319,7 +323,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             publish(previous => ({
                 content: { status: 'ready', revision: result.revision, sha256, preview },
                 viewer: file.format !== 'xlsx' && previous.viewer.status === 'ready' ? { status: 'ready', opening: true } : { status: 'loading' },
-                selection: null, missingFonts: [], fontSubstitutions: [], typing: null, trackedCopy: null,
+                selection: null, remarks: null, missingFonts: [], fontSubstitutions: [], typing: null, trackedCopy: null,
                 previousPictureMayRemain,
             }));
             await Promise.all([startViewer(result), inspectReview(requested ?? undefined)]);
@@ -333,12 +337,13 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 if (!adapter) {
                     const create = await loadAdapter();
                     if (signal.aborted) return;
-                    adapter = create(container!, { signal, beforeLabel: options.current.beforeLabel, onMissingFonts: fonts => publish({
+                    adapter = create(container!, { signal, beforeLabel: options.current.beforeLabel, remarksLabel: options.current.remarksLabel, onMissingFonts: fonts => publish({
                         missingFonts: fonts.map(font => typeof font === 'string' ? font : font.wanted),
                         fontSubstitutions: fonts.filter((font): font is OfficeFontSubstitution => typeof font !== 'string'),
                     }) });
                     cleanups.push(adapter.onSelect(selection => publish({ selection })),
-                        adapter.onParts(parts => publish({ parts })));
+                        adapter.onParts(parts => publish({ parts })),
+                        ...adapter.onRemarks ? [adapter.onRemarks(remarks => publish({ remarks }))] : []);
                 }
                 await adapter.open(edition.bytes);
                 if (signal.aborted || revision !== edition.revision) return;
@@ -540,6 +545,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         showPart: (index: number) => active.current?.adapter()?.showPart(index) ?? Promise.resolve(),
         goTo: (place: OfficePlace) => active.current?.adapter()?.goTo(place) ?? Promise.resolve(),
         clearSelection: () => active.current?.adapter()?.clearSelection?.(),
+        closeRemarks: () => active.current?.adapter()?.closeRemarks?.(),
         followField: (field: HTMLElement | null) => active.current?.adapter()?.followField?.(field),
         previousChange: () => active.current?.showChange(shown => shown - 1) ?? Promise.resolve(),
         nextChange: () => active.current?.showChange(shown => shown + 1) ?? Promise.resolve(),

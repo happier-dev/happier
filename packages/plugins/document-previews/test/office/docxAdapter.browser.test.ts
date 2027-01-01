@@ -12,11 +12,11 @@ import { buildUniversalPluginUiArtifacts } from '../../../../plugin-sdk/src/ui/b
 import { hostedWebModuleAssets, hostedWebModuleOutputNames } from '../../../../plugin-sdk/src/ui/build/hostedWebModuleAssets.js';
 import { buildArtifactHtmlDocumentV1 } from '../../../../protocol/src/artifacts/artifactHtmlDocumentV1.js';
 import { buildWebAppContentSecurityPolicy } from '../../../../protocol/src/webAppCsp.js';
-import type { OfficeAdapter, OfficeMissingFont, OfficeSelection } from '../../src/office/viewer/adapter.js';
+import type { OfficeAdapter, OfficeMissingFont, OfficeRemarks, OfficeSelection } from '../../src/office/viewer/adapter.js';
 
 declare global {
     interface Window {
-        word: { typeOver(text: string): void; adapter: OfficeAdapter; selection: OfficeSelection | null; fonts?: readonly OfficeMissingFont[]; violations: { directive: string; uri: string; source: string; line: number }[] };
+        word: { typeOver(text: string): void; adapter: OfficeAdapter; selection: OfficeSelection | null; remarks: OfficeRemarks | null; fonts?: readonly OfficeMissingFont[]; violations: { directive: string; uri: string; source: string; line: number }[] };
     }
 }
 
@@ -53,9 +53,9 @@ async function withWordBrowser(
             import { lineStyle } from ${JSON.stringify(typingField)};
             ${pageStyles.map(file => `import ${JSON.stringify(file)};`).join('\n')}
             const adapter = createOfficeAdapter(document.getElementById('word'), {
-                signal: new AbortController().signal, beforeLabel: 'Before', onMissingFonts: families => { window.word.fonts = families; },
+                signal: new AbortController().signal, beforeLabel: 'Before', remarksLabel: 'Comments', onMissingFonts: families => { window.word.fonts = families; },
             });
-            window.word = { adapter, selection: null, violations: [], typeOver(text) {
+            window.word = { adapter, selection: null, remarks: null, violations: [], typeOver(text) {
                 const { look } = window.word.selection;
                 const layer = Object.assign(document.createElement('div'), { id: 'typing' });
                 document.getElementById('word').append(layer);
@@ -63,6 +63,7 @@ async function withWordBrowser(
                     defaultValue: text, ref: field => adapter.followField(field) }));
             } };
             adapter.onSelect(selection => { window.word.selection = selection; });
+            adapter.onRemarks?.(remarks => { window.word.remarks = remarks; });
             addEventListener('securitypolicyviolation', event => {
                 window.word.violations.push({ directive: event.violatedDirective, uri: event.blockedURI,
                     source: event.sourceFile, line: event.lineNumber });
@@ -162,37 +163,74 @@ test('a phone shows the letter in its own size, opens it without pointing at any
     });
 }, 60_000);
 
-test('a copy with tracked changes shows them in the text, without boxes beside the paper, and a comment stays readable', async () => {
-    const revision = 'w:author="Nora" w:date="2026-03-05T09:00:00Z"';
-    const changed = `<w:p><w:del w:id="1" ${revision}><w:r><w:delText>No exceptions.</w:delText></w:r></w:del><w:ins w:id="2" ${revision}><w:r><w:t>Send us your order by Friday.</w:t></w:r></w:ins></w:p>`;
-    const tracked = await wordFixture(changed);
-    const remark = 'Is Friday early enough?';
-    const files = unzipSync(await wordFixture(changed.replace('<w:p>', '<w:p><w:commentRangeStart w:id="0"/>')
-        .replace('</w:p>', '<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>')));
+test('tracked changes and comments stay in the text without boxes beside the paper, and pressing the marked words gives the whole comment', async () => {
+    const by = (name: string, day: number) => `w:author="${name}" w:date="2026-03-0${day}T09:00:00Z"`;
+    const changed = `<w:p><w:del w:id="1" ${by('Nora', 5)}><w:r><w:delText>No exceptions.</w:delText></w:r></w:del><w:ins w:id="2" ${by('Nora', 5)}><w:r><w:t>Send us your order by Friday.</w:t></w:r></w:ins></w:p>`;
+    const long = 'Is Friday early enough? The kiln is full until Thursday evening, and whoever orders later waits for the next firing. '.repeat(4).trim();
+    const range = (id: number, words: string) => `<w:commentRangeStart w:id="${id}"/><w:r><w:t>${words}</w:t></w:r><w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`;
+    const files = unzipSync(await wordFixture(`${changed}<w:p><w:del w:id="3" ${by('Nora', 5)}><w:r><w:delText>Plastic is over. </w:delText></w:r></w:del>${range(0, 'Every piece travels in paper.')}<w:r><w:t> Nothing here. </w:t></w:r><w:commentRangeStart w:id="2"/>${range(3, 'Eight days at most.')}<w:commentRangeEnd w:id="2"/><w:r><w:commentReference w:id="2"/></w:r></w:p>`));
     const extend = (name: string, end: string, part: string) => {
         files[name] = new TextEncoder().encode(new TextDecoder().decode(files[name]).replace(end, part + end));
     };
-    extend('[Content_Types].xml', '</Types>', '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>');
-    extend('word/_rels/document.xml.rels', '</Relationships>', '<Relationship Id="rIdRemark" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>');
-    files['word/comments.xml'] = new TextEncoder().encode(`<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="0" ${revision} w:initials="N"><w:p><w:r><w:t>${remark}</w:t></w:r></w:p></w:comment></w:comments>`);
-    await withWordBrowser({ 'tracked.docx': tracked, 'commented.docx': zipSync(files) }, async page => {
-        await page.setViewportSize({ width: 690, height: 900 });
+    extend('[Content_Types].xml', '</Types>', '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/><Override PartName="/word/commentsExtended.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"/>');
+    extend('word/_rels/document.xml.rels', '</Relationships>', '<Relationship Id="rIdRemark" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/><Relationship Id="rIdRemarkMore" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/>');
+    const comment = (id: number, name: string, day: number, words: string) => `<w:comment w:id="${id}" ${by(name, day)} w:initials="N"><w:p w14:paraId="0000AA0${id}"><w:r><w:t>${words}</w:t></w:r></w:p></w:comment>`;
+    files['word/comments.xml'] = new TextEncoder().encode(`<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">${
+        comment(0, 'Nora', 5, long)}${comment(1, 'Kim', 6, 'Friday is fine.')}${comment(2, 'Nora', 7, 'Eight or ten?')}${comment(3, 'Kim', 8, 'Ten in winter.')}${comment(4, 'Ada', 9, 'Nobody finds my place.')}</w:comments>`);
+    files['word/commentsExtended.xml'] = new TextEncoder().encode('<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="0000AA00" w15:done="1"/><w15:commentEx w15:paraId="0000AA01" w15:paraIdParent="0000AA00" w15:done="1"/></w15:commentsEx>');
+    await withWordBrowser({ 'tracked.docx': await wordFixture(changed), 'commented.docx': zipSync(files) }, async page => {
         const open = (name: string) => page.evaluate(async name => {
             await window.word.adapter.open(new Uint8Array(await (await fetch(name)).arrayBuffer()));
         }, name);
-        const boxes = page.locator('.docx-unified-sidebar');
-        // The commented letter first: its strip also shows when the boxes have had time to appear.
-        await open('/commented.docx');
-        await expect.poll(() => boxes.innerText().catch(() => ''), { timeout: 20_000 }).toContain(remark);
-        await open('/tracked.docx');
-        const opened = await page.evaluate(() => window.word.adapter.paragraphs?.());
-        expect(opened![0]).toBe('Send us your order by Friday.');
-        await page.waitForTimeout(3_000);
-        expect(await boxes.count()).toBe(0);
-        const scroller = page.locator('.docx-editor__scroll-container').last();
-        expect(await scroller.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+        const pressed = () => page.evaluate(() => {
+            const said = (remarks: OfficeRemarks['remarks']) => remarks.map(({ author, text, reply, resolved }) => ({ author, text, reply, resolved }));
+            return window.word.remarks && { here: said(window.word.remarks.remarks), placeless: said(window.word.remarks.placeless) };
+        });
+        const marks = page.getByTestId('office-remark');
+        for (const width of [690, 390]) {
+            await page.setViewportSize({ width, height: 900 });
+            await open('/tracked.docx');
+            await page.waitForTimeout(1_000);
+            expect(await marks.count()).toBe(0);
+            const sideways = () => page.locator('.docx-editor__scroll-container').last().evaluate(element => element.scrollWidth - element.clientWidth);
+            const without = await sideways();
+            await open('/commented.docx');
+            expect((await page.evaluate(() => window.word.adapter.paragraphs?.()))![0]).toBe('Send us your order by Friday.');
+            await expect.poll(() => marks.count(), { timeout: 20_000 }).toBe(2);
+            await page.waitForTimeout(3_000);
+            expect(await page.locator('.docx-unified-sidebar').count()).toBe(0);
+            expect(await sideways()).toBe(without);
+            expect(await pressed()).toBeNull();
+            const middle = async (index: number) => {
+                // A press lays the page out anew, and its places with it.
+                await expect.poll(() => marks.count()).toBe(2);
+                const box = (await marks.nth(index).boundingBox())!;
+                return [box.x + box.width / 2, box.y + box.height / 2] as const;
+            };
+            // Words taken out in front of them don't move a comment from its own words.
+            const words = await page.evaluate(() => [...document.querySelectorAll('.layout-run-text')].find(run => run.textContent?.startsWith('Every piece'))!.getBoundingClientRect().x);
+            expect(Math.abs((await marks.first().boundingBox())!.x + 3 - words)).toBeLessThan(3);
+            // The long one with its reply, and the one that has no place of its own.
+            await page.mouse.click(...await middle(0));
+            await expect.poll(pressed).toEqual({ here: [{ author: 'Nora', text: long, reply: false, resolved: true }, { author: 'Kim', text: 'Friday is fine.', reply: true, resolved: false }],
+                placeless: [{ author: 'Ada', text: 'Nobody finds my place.', reply: false, resolved: false }] });
+            // Two at the same words, one below the other.
+            await page.mouse.click(...await middle(1));
+            const both = { here: [{ author: 'Nora', text: 'Eight or ten?', reply: false, resolved: false }, { author: 'Kim', text: 'Ten in winter.', reply: false, resolved: false }], placeless: [] };
+            await expect.poll(pressed).toEqual(both);
+            await page.evaluate(() => window.word.adapter.closeRemarks?.());
+            await expect.poll(pressed).toBeNull();
+            await expect.poll(() => marks.count()).toBe(2);
+            expect(await marks.nth(1).getAttribute('aria-label')).toBe('Comments: Nora');
+            // The layout of the press before may still be on its way, and takes the focus with the old marks.
+            await expect.poll(async () => {
+                if (!await pressed()) await marks.nth(1).press('Enter');
+                return pressed();
+            }, { timeout: 10_000 }).toEqual(both);
+            await page.evaluate(() => window.word.adapter.closeRemarks?.());
+        }
     });
-}, 90_000);
+}, 150_000);
 
 async function wordFixture(paragraphs: string, extraStyle = '') {
     const original = unzipSync(await readFile(new URL('./fixtures/word-section-marks.docx', import.meta.url)));

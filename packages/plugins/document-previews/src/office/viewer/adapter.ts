@@ -38,6 +38,11 @@ export type OfficeSelection = Readonly<{
     readOnlyReason?: string;
 }>;
 
+/** What somebody wrote beside a place of the file. A reply stands under what it answers. */
+export type OfficeRemark = Readonly<{ id: number; author: string; date: string | null; text: string; reply: boolean; resolved: boolean }>;
+/** The remarks at the place that was pressed, and where that is. `placeless` ones belong to no words of the file; its first place has them too. */
+export type OfficeRemarks = Readonly<{ remarks: readonly OfficeRemark[]; placeless: readonly OfficeRemark[]; rects: readonly OfficeRect[] }>;
+
 /** A place the change card talks about. `before` is what stood there, when the format shows it in place. `asked`: two people typed there. */
 export type OfficeMark = Readonly<{
     place: OfficePlace;
@@ -96,6 +101,9 @@ export type OfficeAdapter = Readonly<{
     onSelect(listener: (selection: OfficeSelection | null) => void): () => void;
     /** Takes the viewer's own frame around the selection away, until somebody points again. */
     clearSelection?(): void;
+    /** Word comments: the page shows them, the viewer only says which were pressed. */
+    onRemarks?(listener: (pressed: OfficeRemarks | null) => void): () => void;
+    closeRemarks?(): void;
     /** Keeps the page's own field over the document in view while it grows; null once it is gone. */
     followField?(field: HTMLElement | null): void;
     onParts(listener: (parts: OfficeParts) => void): () => void;
@@ -118,4 +126,4 @@ export type OfficeFontSubstitution = Readonly<{ wanted: string; shown: string }>
 export type OfficeMissingFont = string | OfficeFontSubstitution;
 
 /** Each `viewer/<format>.ts` exports one of these; the page loads that module only when such a file opens. */
-export type CreateOfficeAdapter = (container: HTMLElement, options: Readonly<{ signal: AbortSignal; beforeLabel?: string; onMissingFonts?: (families: readonly OfficeMissingFont[]) => void }>) => OfficeAdapter;
+export type CreateOfficeAdapter = (container: HTMLElement, options: Readonly<{ signal: AbortSignal; beforeLabel?: string; remarksLabel?: string; onMissingFonts?: (families: readonly OfficeMissingFont[]) => void }>) => OfficeAdapter;

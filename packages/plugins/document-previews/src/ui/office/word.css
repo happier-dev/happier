@@ -29,9 +29,37 @@
 /* Lines break where the drawn letter breaks them: letters stand at their own widths, not on whole pixels. */
 .office-docx-before p { text-rendering: geometricPrecision; margin: 0; line-height: 1.4; white-space: pre-line; overflow-wrap: break-word; }
 
+/* What people wrote beside the letter. The viewer colours the words; these only take a press and the keyboard. */
+.office-docx-remark { box-sizing: border-box; margin: 0; padding: 0; border: 0; border-radius: 4px; background: none; }
+.office-docx-remark:focus-visible { outline: 2px solid var(--w-pick); outline-offset: 1px; }
+.office-selection-place[hidden] { display: none; }
+.office-remarks {
+    pointer-events: auto; box-sizing: border-box; width: 320px; max-width: 100%; max-height: min(420px, var(--w-room, 60vh)); overflow-y: auto; overscroll-behavior: contain;
+    padding: 6px; border-radius: 14px; background: var(--o-float); box-shadow: 0 0 0 1px var(--o-edge), 0 12px 32px rgb(0 0 0 / .16); outline: none; animation: office-in .22s var(--o-ease);
+}
+.office-remarks h2 { display: none; margin: 0; padding: 12px 12px 10px; font-size: 13px; line-height: 18px; font-weight: 500; color: var(--o-quiet); }
+.office-remarks article { padding: 8px 10px; }
+.office-remarks article[data-reply] { margin-inline-start: 12px; padding-top: 2px; }
+.office-remarks header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; font-size: 13px; line-height: 18px; }
+.office-remarks header b { font-weight: 600; overflow-wrap: anywhere; }
+.office-remarks h3 { margin: 6px 10px 2px; padding-top: 10px; border-top: 1px solid var(--o-line); font-size: 12px; line-height: 17px; font-weight: 500; color: var(--o-quiet); }
+.office-remarks time, .office-remarks header span { font-size: 12px; color: var(--o-quiet); }
+.office-remarks article p { margin: 2px 0 0; font-size: 14px; line-height: 20px; white-space: pre-line; overflow-wrap: anywhere; }
+.office-remarks-rows { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--o-line); }
+.office-remarks-rows p { margin: 0; padding: 6px 10px; font-size: 13px; line-height: 18px; color: var(--o-quiet); }
+.office-remarks-rows button { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 9px; background: none; color: inherit; font: inherit; font-size: 14px; line-height: 20px; text-align: start; cursor: pointer; }
+.office-remarks-rows button:hover, .office-remarks-rows button:focus-visible { background: var(--o-control); outline: none; }
+.office-remarks-rows small { display: block; font-size: 12px; line-height: 17px; color: var(--o-quiet); }
+
 /* On a phone the paper is the whole screen. */
 @media (max-width: 480px) {
     .office-page[data-format=docx], .office-page[data-format=docx] .office-viewer { background: var(--w-paper); }
+    /* Half the page at most; the letter gets that much room to bring the words above it. */
+    .office-remarks { width: 100%; max-height: 50vh; }
+    .office-docx-remark { scroll-margin-top: 16px; }
+    .office-document:has(.office-remarks) .docx-editor__scroll-container { padding-bottom: 50vh; }
+    .office-remarks h2 { display: block; }
+    .office-remarks-rows button { min-height: 48px; }
     /* The bar stands under the letter, so the letter ends above it. */
     .office-page[data-format=docx] .office-document:has(.office-selection-seat[data-shown]) .office-viewer { bottom: 64px; }
     .office-page[data-format=docx] .office-typing-seat { border-top: 0; background: none; }
