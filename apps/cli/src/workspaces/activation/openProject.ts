@@ -13,10 +13,10 @@ import { configuration } from '@/configuration';
 import type { preparePrivateProjectOpenCheckout, PrivateProjectCheckoutOpenRuntime } from './privateProjectOpenCheckout';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { basename, posix } from 'node:path';
+import { basename, posix, normalize } from 'node:path';
 import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
-import { OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, type ProjectOpenSyncMaterializationResultV1, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { projectCheckoutParentPath, OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, type ProjectOpenSyncMaterializationResultV1, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { isManagedDevcontainerChildProjectionCurrentV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readWorkspaceSyncChildMachineFacts } from '@/workspaces/sync/workspaceSyncTargetAuthority';
@@ -62,6 +62,7 @@ import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourc
 import type { ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { logger } from '@/ui/logger';
+import { resolveMachineRpcWorkingDirectory } from '@/api/machine/resolveMachineRpcWorkingDirectory';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { doesWorkspaceSyncProjectSourceRequestMatchRouting } from '@/api/machine/machineRpcAuthorization';
@@ -406,8 +407,12 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
     const selectedFolder = input.source.kind === 'folder' ? input.source.path
       : input.source.kind === 'source' ? input.source.checkoutPath : undefined;
     // Where the owner turned isolation off, a guest's own Project opens on the daemon like their Agent runs.
+    const ownWorkOnDaemon = !agentCheckoutIdentity
+      && isRequesterOwnWorkPlacedOnDaemonForHost(executionIdentity, runtime.readAgentIsolation);
+    const daemonCopyRoot = requester.restrictedCopy && ownWorkOnDaemon
+      ? normalize(projectCheckoutParentPath(resolveMachineRpcWorkingDirectory())) : undefined;
     const usesOwnerRoot = !requester.restrictedCopy && !agentCheckoutIdentity && (isHostRequesterUnrestrictedOwner(executionIdentity)
-      || isRequesterOwnWorkPlacedOnDaemonForHost(executionIdentity, runtime.readAgentIsolation)
+      || ownWorkOnDaemon
       || selectedFolder !== undefined && input.materialization.kind === 'attach'
         && executionIdentity.requester.accountId === admission.custodianAccountId);
     const directCloneAccount = usesOwnerRoot && input.materialization.kind === 'clone' ? input.materialization.gitAccount : undefined;
@@ -510,6 +515,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         const stagedWorkspaceRefId = syncTarget && deviceSnapshot && existingWorkspaceRefId === undefined
           ? resolveWorkspaceRefForMachineRoot(deviceSnapshot.workspaceRefs, syncTarget)?.id : undefined;
         privateCheckout = await preparePrivateProjectOpenCheckout({ runtime: runtime.privateCheckout!,
+          ...(daemonCopyRoot ? { daemonCopy: { workspaceRoot: daemonCopyRoot, serverId: homeId } } : {}),
           ingress: context,
           admittedActionInput: input,
           requesterAccount, ...(retainedRequesterCustody ? { retainedRequesterCustody } : {}),
@@ -632,9 +638,10 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           input: { ...sync.request, action: input.materialization.workspaceAction, signal: context.signal,
             targetWorkspaceRefId: checkout.prepared.workspaceRefId, targetRootPath: checkout.prepared.rootPath },
           context, snapshot, executionIdentity,
+          ...(daemonCopyRoot ? { placeCopyOnDaemon: true as const } : {}),
           accountRowsCustody: { serverId: runtime.serverId, accountId: admission.actorAccountId,
             serverHttpBaseUrl: runtime.serverHttpBaseUrl, isCurrent: async () => !context.signal.aborted },
-          createNativeSync: ({ configuration, network }) => checkout.startSync(configuration, network),
+          createNativeSync: ({ configuration, network, daemonFiles }) => checkout.startSync(configuration, network, daemonFiles),
           assertTransferCurrent: async () => context.signal.throwIfAborted(),
           // Open owns checkout readback and native disposal for this finite transfer.
           release: async () => {},

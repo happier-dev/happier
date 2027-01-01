@@ -171,6 +171,7 @@ export type AcquireWorkspaceSyncMachineIngressRequest = Readonly<{
  */
 export type WorkspaceSyncTargetBootstrapAuthorityDependencies = Readonly<{
   materializationDirectory: string;
+  requireNewTarget?: true;
   rootOwnershipManager: WorkspaceRootOwnershipManager;
   /** Filesystem-boundary injection for testing final READY publication failure. */
   writeReadyFact?: WorkspaceSyncTargetBootstrapDependencies['writeReadyFact'];
@@ -3371,15 +3372,15 @@ export function createWorkspaceSyncTargetAuthority(
       if (requested === resolve('/')) {
         throw authorityError('workspace_root_unsafe', 'Handoff target root is invalid');
       }
-      const before = await readWorkspaceSyncTargetDirectory(requested);
+      if (!bootstrap) throw authorityError('workspace_sync_unavailable', 'Workspace sync bootstrap authority is unavailable');
+      const before = await readWorkspaceSyncTargetDirectory(requested, bootstrap.requireNewTarget);
       const canonicalRoot = before
         ? await realpath(requested)
         : await realpathWithAbsentSuffix(requested)
           .catch(() => null);
-      if (!canonicalRoot || canonicalRoot === resolve('/')) {
+      if (!canonicalRoot || canonicalRoot === resolve('/') || bootstrap.requireNewTarget && canonicalRoot !== requested) {
         throw authorityError('workspace_root_unsafe', 'Handoff target parent is unavailable');
       }
-      if (!bootstrap) throw authorityError('workspace_sync_unavailable', 'Workspace sync bootstrap authority is unavailable');
       // A signed writer's Replace lends only the requester's own link, never from
       // this custodian's catalog: through the requester's rows when their Account
       // custody is open here, else through the link's own signed admission.
@@ -3437,7 +3438,7 @@ export function createWorkspaceSyncTargetAuthority(
       try {
         signal?.throwIfAborted();
         await target.assertCurrent();
-        const current = await readWorkspaceSyncTargetDirectory(requested);
+        const current = await readWorkspaceSyncTargetDirectory(requested, bootstrap.requireNewTarget);
         // Only source materialization replaces what is already here; attaching
         // an existing checkout preserves it and reconciles the difference as
         // ordinary conflicts. This mirrors the bootstrap owner's own rule, so
@@ -4239,6 +4240,7 @@ export function createWorkspaceSyncTargetAuthority(
           && isSharedProjectSourceSeed(owner.contentPolicy.selection, context);
         const prepared = await workspaceSyncTargetBootstrap({
           rootPath: owner.targetRootPath,
+          ...(bootstrap.requireNewTarget ? { requireNewTarget: true as const } : {}),
           ...(completeWithSeed ? { completeWithSeed: true as const } : {}),
           ...(localSourceRootPath !== undefined
             ? { sourceRootPath: localSourceRootPath }

@@ -119,6 +119,11 @@ export type PrivateProjectSyncNetwork = Pick<WorkspaceSyncTargetAuthorityDepende
   }>>;
 }>;
 
+export type DaemonProjectCopyFiles = Readonly<{
+  stateDirectory: string;
+  rootOwnershipManager: ReturnType<typeof createWorkspaceRootOwnershipManager>;
+}>;
+
 export type WorkspaceNativeSyncEffect = Readonly<{
   kind: 'native_sync';
   checkout: WorkspaceCheckoutEffect;
@@ -137,10 +142,13 @@ export type WorkspaceNativeCopyBaselineEffect = Readonly<{
 
 /** Placement only: canonical target authority, SCM and native launcher all run
  * inside the one admitted member process, with their ordinary custody maps. */
-export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyncEffect,
+export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyncEffect
+  | Readonly<{ checkout: WorkspaceCheckoutEffect; daemonFiles: DaemonProjectCopyFiles }>,
   configuration: PrivateProjectSyncEffectConfiguration, network: PrivateProjectSyncNetwork,
   context: WorkspaceCheckoutEffectContext): Promise<PrivateProjectNativeSyncProcessPort> {
   const checkout = effect.checkout;
+  const daemonFiles = 'daemonFiles' in effect ? effect.daemonFiles : undefined;
+  const memberHome = 'memberHome' in effect ? effect.memberHome : undefined;
   const action = checkout.request.materialization.kind === 'sync' ? checkout.request.materialization.workspaceAction : undefined;
   const guestTiming = configuration.localManagedTarget && {
     managedId: configuration.localManagedTarget.managedId,
@@ -148,7 +156,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
   };
   const agentExecutablePath = 'executablePath' in configuration.agent ? configuration.agent.executablePath
     : (await resolveWorkspaceSyncNativeRuntime({ ...configuration.agent,
-      ...(guestTiming ? { managedGuestHome: effect.memberHome, guestTiming } : {}),
+      ...(guestTiming ? { managedGuestHome: memberHome, guestTiming } : {}),
     })).agentPath;
   const managedTarget = configuration.localManagedTarget && configuration.snapshot.workspaceRefs.find(ref => ref.id === checkout.workspaceRefId
     && isWorkspaceSyncLocalNamespace(ref, configuration.serverId, configuration.machineId, configuration.localManagedTarget));
@@ -167,6 +175,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     ? snapshot.workspaceRefs.find(ref => ref.id === sourceDescriptor.workspaceId && ref.serverId === configuration.serverId) : undefined;
   const isLocalWorkspace = (ref: import('@happier-dev/protocol').WorkspaceRefV1) => isWorkspaceSyncLocalNamespace(ref, configuration.serverId, configuration.machineId, configuration.localManagedTarget);
   const localSource = source && isLocalWorkspace(source) ? source : undefined;
+  if (localSource && daemonFiles) throw privateProjectCheckoutRefusal();
   if (localSource && !configuration.localManagedTarget && !isPrivateProjectCheckoutRoot(checkout.workspaceRoot, localSource.rootPath)) throw privateProjectCheckoutRefusal();
   const localRoots = new Map<string, { rootPath: string; ownership?: WorkspaceRootOwnershipHandle }>([
     [checkout.workspaceRefId, { rootPath: targetRoot }], ...(localSource ? [[localSource.id, { rootPath: localSource.rootPath }] as const] : []),
@@ -174,8 +183,9 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
   const assertLocalRoot = (rootPath: string, workspaceRefId?: string) => {
     if (workspaceRefId ? localRoots.get(workspaceRefId)?.rootPath !== rootPath : ![...localRoots.values()].some(entry => entry.rootPath === rootPath)) throw privateProjectCheckoutRefusal();
   };
-  const stateDirectory = join(effect.memberHome, '.happier', 'workspace-sync');
-  const rootOwnershipManager = createWorkspaceRootOwnershipManager({ lockDirectory: join(effect.memberHome, '.happier', 'runtime', 'workspace-sync-root-ownership') });
+  const stateDirectory = daemonFiles?.stateDirectory ?? join(memberHome!, '.happier', 'workspace-sync');
+  const rootOwnershipManager = daemonFiles?.rootOwnershipManager
+    ?? createWorkspaceRootOwnershipManager({ lockDirectory: join(memberHome!, '.happier', 'runtime', 'workspace-sync-root-ownership') });
   const assertBoundId = (workspaceRefId: string) => {
     if (workspaceRefId !== checkout.workspaceRefId) throw privateProjectCheckoutRefusal();
   };
@@ -190,7 +200,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
   const createRegistry = async () => {
     const { createWorkspaceEffectScmRegistry } = await import('./workspaceEffect');
     return createWorkspaceEffectScmRegistry(checkout, { ...context,
-      managedGuestHome: configuration.localManagedTarget ? effect.memberHome : undefined });
+      managedGuestHome: configuration.localManagedTarget ? memberHome : undefined });
   };
   let registryPromise: ReturnType<typeof createWorkspaceEffectScmRegistry> | undefined;
   const readScmRegistry = async () => {
@@ -255,6 +265,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     },
     bootstrap: {
       materializationDirectory: join(stateDirectory, 'materialization'), rootOwnershipManager,
+      ...(daemonFiles ? { requireNewTarget: true as const } : {}),
       prepareGitTarget: async input => {
         if (input.sourceRootPath) assertLocalRoot(input.sourceRootPath);
         const { prepareWorkspaceSyncGitTarget } = await import('@/workspaces/sync/workspaceSyncTargetBootstrap');

@@ -13,7 +13,7 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import type { WorkspaceCheckoutEffect } from './workspaceEffect';
 import type { WorkspaceEffectServices } from './workspaceEffectWorker';
 import { createWorkspaceEffectConnectedAccounts } from './workspaceEffectServices';
-import type { PrivateProjectNativeSync, PrivateProjectNativeSyncProcessPort, PrivateProjectSyncEffectConfiguration, PrivateProjectSyncNetwork } from './privateProjectSyncEffect';
+import type { DaemonProjectCopyFiles, PrivateProjectNativeSync, PrivateProjectNativeSyncProcessPort, PrivateProjectSyncEffectConfiguration, PrivateProjectSyncNetwork } from './privateProjectSyncEffect';
 
 type Launch = Parameters<typeof authorizeResolvedProjectExecLaunchForHost>[0];
 type MemberRoot = Awaited<ReturnType<typeof readAgentIsolationMemberWorkspaceRoot>>;
@@ -106,6 +106,23 @@ export async function startPrivateProjectSyncProcess(input: PrivateProjectNative
     }));
 }
 
+
+/** A finite daemon copy uses the same scoped target effect without connected-account services. */
+export async function startDaemonProjectCopySync(input: Readonly<{
+  effect: WorkspaceCheckoutEffect;
+  daemonFiles: DaemonProjectCopyFiles;
+  configuration: PrivateProjectSyncEffectConfiguration;
+  network: PrivateProjectSyncNetwork;
+  signal: AbortSignal;
+  onEffectsIssued(): void;
+}>): Promise<PrivateProjectNativeSync> {
+  const { executePrivateProjectSyncEffect } = await import('./privateProjectSyncEffect');
+  const native = await executePrivateProjectSyncEffect({ checkout: input.effect, daemonFiles: input.daemonFiles },
+    input.configuration, input.network, { signal: input.signal, onEffectsIssued: input.onEffectsIssued });
+  let end!: () => void;
+  const running = new Promise<void>(resolve => { end = resolve; });
+  return retainNativeSyncPort(native, async () => { end(); }, running);
+}
 
 function retainNativeSyncPort(native: PrivateProjectNativeSyncProcessPort, disposeProcess: () => Promise<void>,
   running: Promise<unknown>): PrivateProjectNativeSync {

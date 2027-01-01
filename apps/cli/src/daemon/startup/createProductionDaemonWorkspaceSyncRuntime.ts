@@ -2646,6 +2646,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         ...(input.agentIsolation?.memberManagedHappierBinaryPath
           ? { memberCliExecutablePath: input.agentIsolation.memberManagedHappierBinaryPath }
           : {}),
+        ...(request.placeCopyOnDaemon ? { daemonFiles: { stateDirectory: join(input.activeServerDir, 'workspace-sync'),
+          rootOwnershipManager: daemonRootOwnershipManager } } : {}),
         refreshProjectRows: factories.refreshProjectRows,
         callMachineRpc: factories.callMachineRpc,
         ...(input.callWorkspaceSeedExport ? { callWorkspaceSeedExport: input.callWorkspaceSeedExport } : {}),

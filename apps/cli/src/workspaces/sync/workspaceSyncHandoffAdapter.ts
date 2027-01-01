@@ -28,7 +28,7 @@ import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTimin
 import type { StoredCredentials } from '@/persistence';
 import type { ActiveProjectAccountRowsSnapshot, ProjectAccountSessionCustody } from '@/workspaces/projectAccountRows';
 import type { HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
-import type { PrivateProjectNativeSync, PrivateProjectSyncEffectConfiguration, PrivateProjectSyncNetwork } from '@/workspaces/activation/privateProjectSyncEffect';
+import type { DaemonProjectCopyFiles, PrivateProjectNativeSync, PrivateProjectSyncEffectConfiguration, PrivateProjectSyncNetwork } from '@/workspaces/activation/privateProjectSyncEffect';
 import type { WorkspaceSyncDeviceRowsCustody } from './workspaceSyncDeviceRows';
 import type { WorkspaceSyncTargetPhaseDescriptor } from './workspaceSyncTargetAuthority';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -80,7 +80,9 @@ export type PrepareWorkspaceSyncPrivateExecutionInput = Omit<WorkspaceSyncPrivat
   input: PrepareWorkspaceSyncHandoffInput;
   context?: RpcHandlerContext;
   snapshot: ActiveProjectAccountRowsSnapshot;
-  createNativeSync(input: Readonly<{ configuration: PrivateProjectSyncEffectConfiguration; network: PrivateProjectSyncNetwork }>): Promise<PrivateProjectNativeSync>;
+  placeCopyOnDaemon?: true;
+  createNativeSync(input: Readonly<{ configuration: PrivateProjectSyncEffectConfiguration; network: PrivateProjectSyncNetwork;
+    daemonFiles?: DaemonProjectCopyFiles }>): Promise<PrivateProjectNativeSync>;
 }>;
 
 export type RetainedWorkspaceSyncPrivateExecution = Readonly<{

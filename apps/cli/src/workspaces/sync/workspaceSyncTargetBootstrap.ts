@@ -72,6 +72,7 @@ export type WorkspaceSyncTargetBootstrapInput = Readonly<{
   materializationDirectory: string;
   rootOwnershipManager: WorkspaceRootOwnershipManager;
   createIfMissing?: boolean;
+  requireNewTarget?: true;
   signal?: AbortSignal;
   /** Explicit user intent for this target; never inferred from target contents. */
   targetBootstrap: 'use_existing' | 'materialize_from_source_workspace';
@@ -530,7 +531,7 @@ export async function workspaceSyncTargetBootstrap(
   const receiptPath = workspaceSyncMaterializationReceiptPath(input.materializationDirectory, input.relationshipId, input.endpointRole);
   const readyPath = finalReadyPath(input.materializationDirectory, input.relationshipId, input.endpointRole, input.nativeCopyOwner);
   let created = false;
-  let existingBeforeFence = await readWorkspaceSyncTargetDirectory(requested);
+  let existingBeforeFence = await readWorkspaceSyncTargetDirectory(requested, input.requireNewTarget);
   const canonicalRootCandidate = existingBeforeFence
     ? await realpath(requested)
     : await realpathWithAbsentSuffix(requested).catch(() => null);
@@ -538,6 +539,9 @@ export async function workspaceSyncTargetBootstrap(
     throw bootstrapError('workspace_root_unsafe', 'workspace sync target parent is unavailable');
   }
   const canonicalRoot = canonicalRootCandidate;
+  if (input.requireNewTarget && canonicalRoot !== requested) {
+    throw bootstrapError('workspace_root_unsafe', 'Workspace sync copy requires a new target directory');
+  }
   const canonicalSourceRoot = sourceRoot === undefined
     ? undefined
     : await realpath(sourceRoot).catch(() => sourceRoot);
@@ -650,7 +654,7 @@ export async function workspaceSyncTargetBootstrap(
       }
       await interruptedCustody.abort();
     }
-    existingBeforeFence = await readWorkspaceSyncTargetDirectory(requested);
+    existingBeforeFence = await readWorkspaceSyncTargetDirectory(requested, input.requireNewTarget);
     let targetFence: WorkspaceTargetMaterializationFence = { state: 'missing', identity: null,
       ...(input.workerCopyCreation ? { workerCopyCreation: input.workerCopyCreation } : {}) };
     if (existingBeforeFence || input.activatesExactMirror || input.targetReplacementApproval) {

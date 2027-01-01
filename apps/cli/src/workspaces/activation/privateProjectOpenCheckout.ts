@@ -1,6 +1,8 @@
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { isDeepStrictEqual } from 'node:util';
 import { basename } from 'node:path';
+import { lstat } from 'node:fs/promises';
+import { realpathWithAbsentSuffix } from '@/utils/path/physicalAncestorPath';
 import { randomUUID } from 'node:crypto';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -14,12 +16,12 @@ import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServ
 import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { logger } from '@/ui/logger';
-import { preparePrivateProjectCheckout, admitPrivateProjectCheckoutDestination, privateProjectCheckoutRefusal } from './privateProjectCheckout';
+import { preparePrivateProjectCheckout, prepareProjectCheckoutWithinRoot, admitPrivateProjectCheckoutDestination, privateProjectCheckoutRefusal } from './privateProjectCheckout';
 import { prepareWorkspaceCheckoutEffect } from './workspaceEffect';
 import { readProjectAsMember } from './memberProjectInspection';
 import { deriveScmHostingProviderConnectedAccountPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
-import { materializePrivateProjectCheckoutProcess, startPrivateProjectSyncProcess } from './privateProjectCheckoutProcess';
-import type { PrivateProjectNativeSync, PrivateProjectSyncEffectConfiguration, PrivateProjectSyncNetwork } from './privateProjectSyncEffect';
+import { materializePrivateProjectCheckoutProcess, startPrivateProjectSyncProcess, startDaemonProjectCopySync } from './privateProjectCheckoutProcess';
+import type { DaemonProjectCopyFiles, PrivateProjectNativeSync, PrivateProjectSyncEffectConfiguration, PrivateProjectSyncNetwork } from './privateProjectSyncEffect';
 import type { PrepareWorkspaceSyncHandoffInput, WorkspaceSyncHandoffAdapter, WorkspaceSyncPrivateExecution } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import type { ActiveProjectAccountRowsSnapshot, ProjectAccountSessionCustody } from '@/workspaces/projectAccountRows';
 import type { StoredCredentials } from '@/persistence';
@@ -61,6 +63,8 @@ async function reportPrivateCheckoutCleanupFailure(cleanup: () => Promise<void>)
  * accepted WorkspaceRef remains data, never native directory authority. */
 export async function preparePrivateProjectOpenCheckout(input: Readonly<{
   runtime: PrivateProjectCheckoutOpenRuntime;
+  /** Already placed by the Machine owner for a sealed Restricted Copy once. */
+  daemonCopy?: Readonly<{ workspaceRoot: string; serverId: string }>;
   requesterAccount?: RequesterAccountActionContext;
   retainedRequesterCustody?: ReturnType<NonNullable<RequesterAccountActionContext['retainCustody']>>;
   ingress?: RpcHandlerContext;
@@ -94,7 +98,8 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
   let live = true;
   const material = Object.freeze({ materializationKey: input.materializationKey,
     environment: Object.freeze({}), selectedMaterials: Object.freeze([]) });
-  const native = await input.runtime.prepareNativeOperation({ requesterIdentity: selected, requesterAccount: input.requesterAccount,
+  const daemonCopy = input.daemonCopy;
+  const native = daemonCopy ? undefined : await input.runtime.prepareNativeOperation({ requesterIdentity: selected, requesterAccount: input.requesterAccount,
     ...(input.retainedRequesterCustody ? { retainedRequesterCustody: input.retainedRequesterCustody } : {}),
     ingress: input.ingress ? { ...input.ingress, signal } : undefined,
     readMaterial: () => live && !signal.aborted ? material : undefined, signal }).catch(async error => {
@@ -105,23 +110,29 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
   let retainedRegistry: Awaited<ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>> | undefined;
   let nativeSync: PrivateProjectNativeSync | undefined;
   try {
-  const agentIsolation = native.agentIsolation;
-  const snapshot = agentIsolation.read();
-  if (!snapshot?.memberIdentity || !snapshot.launch
-    || !isDeepStrictEqual(snapshot.memberIdentity.requester, selected.requester)) return refuse();
-  const memberRoot = await readAgentIsolationMemberWorkspaceRoot(snapshot.memberIdentity, undefined,
-    { signal, daemonObservation: snapshot.daemonObservation });
+  const agentIsolation = native?.agentIsolation;
+  const snapshot = agentIsolation?.read();
+  const member = snapshot?.memberIdentity && snapshot.launch && native
+    && isDeepStrictEqual(snapshot.memberIdentity.requester, selected.requester)
+    ? { native, launch: snapshot.launch, root: await readAgentIsolationMemberWorkspaceRoot(snapshot.memberIdentity, undefined,
+      { signal, daemonObservation: snapshot.daemonObservation }) } : undefined;
+  const workspaceRoot = daemonCopy?.workspaceRoot ?? member?.root.workspaceRoot ?? refuse();
+  const serverId = daemonCopy?.serverId ?? member?.root.identity.homeServerIdentityId ?? refuse();
+  const prepareCheckout = (choice: Omit<Parameters<typeof preparePrivateProjectCheckout>[0], 'requesterIdentity' | 'memberRoot'>) =>
+    member ? preparePrivateProjectCheckout({ ...choice, requesterIdentity: selected, memberRoot: member.root })
+      : prepareProjectCheckoutWithinRoot({ ...choice, workspaceRoot, serverId, machineId: selected.requester.machineId });
   let request: OpenProjectInputV1 = input.agentCheckoutName !== undefined && input.request.materialization.kind === 'clone'
     ? { ...input.request, materialization: { ...input.request.materialization,
-      destinationParentPath: memberRoot.workspaceRoot, destinationDirectoryName: input.agentCheckoutName } } : input.request;
+      destinationParentPath: workspaceRoot, destinationDirectoryName: input.agentCheckoutName } } : input.request;
   const materialization = request.materialization;
+  if (daemonCopy && (materialization.kind !== 'sync' || materialization.workspaceAction.kind !== 'copy_once')) return refuse();
   const attach = materialization.kind === 'attach' && (input.request.source.kind === 'workspace' && !!input.existingWorkspaceRefId
     || input.request.source.kind === 'folder');
   const existing = (attach || sync) && !!input.existingWorkspaceRefId;
   const source = materialization.kind === 'worktree'
-    ? preparePrivateProjectCheckout({ requesterIdentity: selected, memberRoot, workspaceRefs: input.workspaceRefs,
+    ? prepareCheckout({ workspaceRefs: input.workspaceRefs,
       workspaceRefId: input.existingWorkspaceRefId ?? refuse(), createId: refuse }) : undefined;
-  const prepared = preparePrivateProjectCheckout({ requesterIdentity: selected, memberRoot,
+  const prepared = prepareCheckout({
     workspaceRefs: input.workspaceRefs, ...(existing ? { workspaceRefId: input.existingWorkspaceRefId } : {}),
     ...(materialization.kind === 'sync' ? { destinationDirectoryName: basename(materialization.targetPath) } : {}),
     createId: () => materialization.kind === 'sync' ? (input.stagedWorkspaceRefId ?? randomUUID())
@@ -131,8 +142,16 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
   if (materialization.kind === 'worktree' && materialization.targetPath === undefined)
     request = { ...request, materialization: { ...materialization, targetPath: prepared.rootPath } };
   if (!attach) admitPrivateProjectCheckoutDestination({ prepared, materialization: request.materialization,
-    reviewIdentity: { accountId: selected.requester.accountId, serverId: snapshot.memberIdentity.homeServerIdentityId!,
+    reviewIdentity: { accountId: selected.requester.accountId, serverId,
       machineId: selected.requester.machineId } });
+  if (daemonCopy) {
+    // A requester-authored Project row does not confer access to an existing daemon folder.
+    const exists = await lstat(prepared.rootPath).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    });
+    if (exists || await realpathWithAbsentSuffix(prepared.rootPath) !== prepared.rootPath) return refuse();
+  }
   const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
   retainedRegistry = lease;
   let assertPluginCurrent = () => {};
@@ -141,15 +160,15 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     if (!live) throw privateProjectCheckoutRefusal('workspace_private_checkout_retired');
     assertPluginCurrent();
     // Common owner checks the captured material and held Machine policy.
-    agentIsolation.read();
+    agentIsolation?.read();
   };
   const verifyCurrent = async () => {
     assertCurrent();
   };
   const installedAccounts = input.installedGitSignIn ? lease.registry.resolveConnectedAccountPurposeBindingOwner?.() ?? undefined : undefined;
-  const connectedAccounts = input.installedGitSignIn ? installedAccounts : native.connectedAccounts;
+  const connectedAccounts = input.installedGitSignIn ? installedAccounts : native?.connectedAccounts;
   const prepareOperationSelection = input.installedGitSignIn
-    ? installedAccounts?.prepareOperationSelection?.bind(installedAccounts) : native.prepareConnectedAccountOperationSelection;
+    ? installedAccounts?.prepareOperationSelection?.bind(installedAccounts) : native?.prepareConnectedAccountOperationSelection;
   const prepareGitAccountSelection = async (effect: Awaited<ReturnType<typeof prepareWorkspaceCheckoutEffect>>['effect']) => {
     const gitAccount = input.request.materialization.kind === 'clone'
       ? input.request.materialization.gitAccount : undefined;
@@ -170,7 +189,7 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     finally {
       lifetime.abort();
       try { await lease.release(); }
-      finally { try { await native.dispose(); } finally { await releaseAccount?.(); } }
+      finally { try { await native?.dispose(); } finally { await releaseAccount?.(); } }
     }
   })();
   return {
@@ -178,26 +197,34 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     /** The existing relationship owner takes the admitted native lifetime. */
     retainForRelationship() { assertCurrent(); retained = true; input.signal.removeEventListener('abort', cancelOpen); },
     release,
-    async startSync(configuration: PrivateProjectSyncEffectConfiguration, network: PrivateProjectSyncNetwork) {
+    async startSync(configuration: PrivateProjectSyncEffectConfiguration, network: PrivateProjectSyncNetwork, daemonFiles?: DaemonProjectCopyFiles) {
       if (!sync || nativeSync) return refuse();
       await verifyCurrent();
       const child = await prepareWorkspaceCheckoutEffect({ request: input.request, workspaceRefId: prepared.workspaceRefId,
-        workspaceRoot: memberRoot.workspaceRoot, registry: lease.registry });
+        workspaceRoot, registry: lease.registry });
       assertPluginCurrent = child.assertCurrent;
-      nativeSync = await startPrivateProjectSyncProcess({ prepared, memberRoot, effect: child.effect,
-        launch: { agentIsolation, requesterIdentity: selected, signal, assertCurrent },
-        managedHappierBinaryPath: snapshot.launch!.managedHappierBinaryPath,
-        connectedAccounts: native.connectedAccounts, verifyCurrent, onEffectsIssued: input.onEffectsIssued,
-        configuration, network });
+      if (daemonCopy && daemonFiles) {
+        await verifyCurrent();
+        nativeSync = await startDaemonProjectCopySync({ effect: child.effect, daemonFiles, signal,
+          onEffectsIssued: input.onEffectsIssued, configuration, network });
+      } else {
+        if (!member || !agentIsolation) return refuse();
+        nativeSync = await startPrivateProjectSyncProcess({ prepared, memberRoot: member.root, effect: child.effect,
+          launch: { agentIsolation, requesterIdentity: selected, signal, assertCurrent },
+          managedHappierBinaryPath: member.launch.managedHappierBinaryPath,
+          connectedAccounts: member.native.connectedAccounts, verifyCurrent, onEffectsIssued: input.onEffectsIssued,
+          configuration, network });
+      }
       return nativeSync;
     },
     validateCurrentRows(workspaceRefs: readonly WorkspaceRefV1[]) {
-      preparePrivateProjectCheckout({ requesterIdentity: selected, memberRoot, workspaceRefs,
+      prepareCheckout({ workspaceRefs,
         destinationDirectoryName: prepared.destinationDirectoryName,
         ...(existing ? { workspaceRefId: prepared.workspaceRefId } : {}), createId: () => prepared.workspaceRefId });
     },
     async readProject<T>(read: () => Promise<T>): Promise<T> {
-      return await readProjectAsMember({ agentIsolation, requesterIdentity: selected, workspaceRoot: memberRoot.workspaceRoot,
+      if (!member || !agentIsolation) return refuse();
+      return await readProjectAsMember({ agentIsolation, requesterIdentity: selected, workspaceRoot,
         root: prepared.rootPath, signal: input.signal, read });
     },
     async materialize() {
@@ -206,19 +233,20 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
         if (!nativeSync) return refuse();
         return nativeSync.inspectCheckout(input.request.subdir);
       }
+      if (!member || !agentIsolation) return refuse();
       const child = await prepareWorkspaceCheckoutEffect({ request: attach
         ? { ...request, source: { kind: 'workspace', workspaceId: prepared.workspaceRefId } } : request,
         workspaceRefId: prepared.workspaceRefId,
-        workspaceRoot: memberRoot.workspaceRoot,
+        workspaceRoot,
         ...(attach ? { existingRootPath: prepared.rootPath } : source ? { existingRootPath: source.rootPath } : {}), registry: lease.registry });
       assertPluginCurrent = child.assertCurrent;
       const selection = await prepareGitAccountSelection(child.effect);
       const actionAuthorization = input.ingress?.callerInputAuthorization
         ?? input.ingress?.localActionContext?.externalActionExecutionAuthorization;
       try {
-        return await materializePrivateProjectCheckoutProcess({ prepared, memberRoot, effect: child.effect,
+        return await materializePrivateProjectCheckoutProcess({ prepared, memberRoot: member.root, effect: child.effect,
           launch: { agentIsolation, requesterIdentity: selected, signal: input.signal, assertCurrent },
-          managedHappierBinaryPath: snapshot.launch!.managedHappierBinaryPath,
+          managedHappierBinaryPath: member.launch.managedHappierBinaryPath,
           connectedAccounts: selection?.owner ?? connectedAccounts,
           ...(input.admittedActionInput && actionAuthorization ? { admittedAction: {
             authorization: actionAuthorization, input: input.admittedActionInput,
@@ -234,7 +262,7 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     lifetime.abort();
     await reportPrivateCheckoutCleanupFailure(async () => {
       try { await retainedRegistry?.release(); }
-      finally { try { await native.dispose(); } finally { await releaseAccount?.(); } }
+      finally { try { await native?.dispose(); } finally { await releaseAccount?.(); } }
     });
     throw error;
   }

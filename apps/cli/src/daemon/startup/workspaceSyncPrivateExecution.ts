@@ -8,7 +8,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import type { PrepareWorkspaceSyncPrivateExecutionInput, WorkspaceSyncPrivateExecution } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import { logger } from '@/ui/logger';
-import type { PrivateProjectSyncNetwork } from '@/workspaces/activation/privateProjectSyncEffect';
+import type { DaemonProjectCopyFiles, PrivateProjectSyncNetwork } from '@/workspaces/activation/privateProjectSyncEffect';
 import { privateSyncEffectError } from '@/workspaces/activation/privateSyncEffectError';
 import type { WorkspaceSyncMachineTunnelOpen } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { resolveAgentIsolationMemberNativeAgent } from '@/daemon/agentIsolation/memberCliRuntime';
@@ -20,6 +20,7 @@ type ResolvedHostNativeAgent = Readonly<{ executablePath: string; sha256?: strin
 type PrivateExecutionDependencies = Readonly<{
   resolveNativeAgent(): Promise<ResolvedHostNativeAgent>;
   memberCliExecutablePath?: string;
+  daemonFiles?: DaemonProjectCopyFiles;
   refreshProjectRows: ProductionDaemonWorkspaceSyncFactories['refreshProjectRows'];
   callMachineRpc: ProductionDaemonWorkspaceSyncFactories['callMachineRpc'];
   openMachineCarrierTunnel?: WorkspaceSyncMachineTunnelOpen;
@@ -172,7 +173,7 @@ export async function preparePrivateWorkspaceSyncExecution(request: PrepareWorks
       credentials: request.credentials, getTargetPhaseContext: () => targetPhaseContext }, dependencies),
   };
   const hostAgent = await dependencies.resolveNativeAgent();
-  const agent = request.executionIdentity?.kind === 'isolated'
+  const agent = !dependencies.daemonFiles && request.executionIdentity?.kind === 'isolated'
     ? await resolveAgentIsolationMemberNativeAgent({
       hostAgent,
       ...(dependencies.memberCliExecutablePath ? { memberCliExecutablePath: dependencies.memberCliExecutablePath } : {}),
@@ -182,7 +183,7 @@ export async function preparePrivateWorkspaceSyncExecution(request: PrepareWorks
     machineId: request.executionIdentity?.kind === 'isolated'
       ? request.executionIdentity.requester.machineId : request.input.targetMachineId,
     accountId: request.accountRowsCustody.accountId,
-    snapshot, agent }, network });
+    snapshot, agent }, network, daemonFiles: dependencies.daemonFiles });
   return { ...(credentials ? { credentials } : {}), accountRowsCustody: request.accountRowsCustody,
     ...(request.callTargetPhase ? { callTargetPhase: request.callTargetPhase } : {}),
     ...(request.recoverConflictResolutionAtTarget ? { recoverConflictResolutionAtTarget: request.recoverConflictResolutionAtTarget } : {}),

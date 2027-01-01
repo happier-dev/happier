@@ -2212,8 +2212,11 @@ it.skipIf(process.platform !== 'linux').each([
   } finally { await releaseTarget?.(); await capture({ release: true }); }
 });
 
-it.skipIf(process.platform !== 'linux')('disposes a prepared Restricted Project copy after withdrawal and can prepare the same folder again', async () => {
-  executionBoundary.member = true;
+it.skipIf(process.platform !== 'linux').each([
+  'disabled', 'unpreparable', 'no Use', 'outside', 'occupied', 'member withdrawal',
+] as const)('opens a Restricted Project copy only within its admitted checkout (%s)', async (scenario) => {
+  const isolationOff = scenario !== 'unpreparable' && scenario !== 'member withdrawal';
+  executionBoundary.member = !isolationOff;
   const { openProject } = await import('@/workspaces/activation/openProject');
   const { withInstallationXWingIdentity } = await import('@/daemon/externalActions/openInstalledControllerCodec');
   const { retainRequesterWorkspaceSyncRows } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
@@ -2225,7 +2228,23 @@ it.skipIf(process.platform !== 'linux')('disposes a prepared Restricted Project 
   const { createWorkspaceSyncTargetContent } = await import('@/api/rpc/workspaceSyncTargetContent');
   const { socketRpcCodec } = await import('@happier-dev/sync-client');
   const { installationRecipientFixture } = await import('../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
-  const { installed, fixture, targetPath, targetRef, request: sync } = await createRequesterWorkspaceSyncFixture({ role: 'use', socketIo });
+  const { installed, fixture, targetPath: memberPath, targetRef: fixtureRef, request: sync } =
+    await createRequesterWorkspaceSyncFixture({ role: 'use', isolationOff, socketIo });
+  const ownParent = join(installed.directory, 'src');
+  const targetPath = !isolationOff ? memberPath : join(scenario === 'outside' ? installed.directory : ownParent, 'guest-project');
+  const targetRef = { ...fixtureRef, rootPath: targetPath };
+  if (isolationOff) {
+    vi.stubEnv('HOME', installed.directory);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+  }
+  if (scenario === 'occupied') {
+    await mkdir(targetPath, { recursive: true });
+    await writeFile(join(targetPath, 'private.txt'), 'owner bytes');
+  }
+  if (scenario === 'unpreparable') {
+    const mount = native.mounts[0]!;
+    native.mounts[0] = { ...mount, mode: 0o40755 };
+  }
   const receiver = { machineId: installed.machineId, installationId: installed.installation.installationId };
   const writer = { machineId: 'restricted-copy-source', installationId: 'restricted-copy-source-installation' };
   const home = installed.homeServerIdentityId;
@@ -2241,7 +2260,8 @@ it.skipIf(process.platform !== 'linux')('disposes a prepared Restricted Project 
     source: { kind: 'workspace', workspaceId: sourceRef.id,
       checkout: { serverId: home, workspaceId: sourceRef.id, machineId: sourceRef.machineId, rootPath: sourceRef.rootPath } },
     materialization: { kind: 'sync', targetPath, workspaceAction: { kind: 'copy_once', contentPolicy: sync.actionInput.contentPolicy } } });
-  let borrowerGrantCurrent = true;
+  let borrowerGrantCurrent = scenario !== 'no Use';
+  let sourceCalls = 0;
   const endedOperations: string[] = [];
   const runOpen = async (requestId: string, withdrawAfterPrepare = false) => {
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, input, target });
@@ -2266,11 +2286,14 @@ it.skipIf(process.platform !== 'linux')('disposes a prepared Restricted Project 
     return openProject(input, {
       serverId: installed.serverId, serverHttpBaseUrl: installed.serverHttpBaseUrl,
       machineId: receiver.machineId, accountId: 'requester', readCredentials: async () => installed.bootstrap.credentials,
+      readAgentIsolation: () => ({ enabled: !isolationOff, status: isolationOff ? { kind: 'disabled' }
+        : { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } }),
       privateCheckout: { prepareNativeOperation: request => installed.machine.prepareNativeOperation(request) },
       workspaceSyncAdapter: fixture.parent.handoffAdapter,
       // Model the remote SOURCE at the Open transport boundary. Both incoming
       // phases still use the real installed ingress and private native owner.
       callWorkspaceSource: async ({ operationId, copyTarget }) => {
+        sourceCalls++;
         if (!copyTarget) throw new Error('Restricted Project Open did not publish its prepared target');
         const manager = new RpcHandlerManager({ scopePrefix: receiver.machineId, localMachineId: receiver.machineId,
           encryptionMode: 'plain', logger: () => {},
@@ -2305,7 +2328,7 @@ it.skipIf(process.platform !== 'linux')('disposes a prepared Restricted Project 
           owner: { kind: 'copy_once', operation: { v: 1, operationId, controllerMachineId: writer.machineId,
             alphaWorkspaceRefId: sourceRef.id, betaWorkspaceRefId: copyTarget.id, contentPolicy: sync.actionInput.contentPolicy } },
           targetWorkspaceRefId: copyTarget.id, endpointRole: 'beta', policyDigest: sync.actionInput.contentPolicy.policyDigest,
-          createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' });
+          createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: isolationOff ? 'materialize_from_source_workspace' : 'use_existing' });
         const { requesterAccountContext: _receiverBox, ...targetAuthorization } = authorization;
         const prepare = () => manager.handleRequest({
           method: `${receiver.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`,
@@ -2314,7 +2337,7 @@ it.skipIf(process.platform !== 'linux')('disposes a prepared Restricted Project 
           workspaceSyncSourceExecution,
         });
         const prepared = await prepare();
-        expect(prepared, JSON.stringify(prepared)).toMatchObject({ state: 'ready', created: false });
+        expect(prepared, JSON.stringify(prepared)).toMatchObject({ state: 'ready', created: isolationOff });
         const retained = fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId })?.execution.nativeSync;
         if (!retained) throw new Error('Target prepare did not retain the native checkout');
         void retained.ended.then(() => { endedOperations.push(operationId); });
@@ -2326,7 +2349,7 @@ it.skipIf(process.platform !== 'linux')('disposes a prepared Restricted Project 
         }
         const release = await manager.handleRequest({
           method: `${receiver.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE}`,
-          params: { v: 1, bootstrapOperationId: operationId, targetWorkspaceRefId: copyTarget.id, reason: 'abort' },
+          params: { v: 1, bootstrapOperationId: operationId, targetWorkspaceRefId: copyTarget.id, reason: isolationOff ? 'copy_committed' : 'abort' },
           callerAuthority: 'present_user', machineAdmission: sourceMachineAdmission,
           workspaceSyncSourceWriterTargetRouting: { ...routing, target: { ...routing.target, phase: 'release' } },
         });
@@ -2339,11 +2362,27 @@ it.skipIf(process.platform !== 'linux')('disposes a prepared Restricted Project 
           expect(available).not.toHaveProperty('kind');
           if (!('kind' in available)) await available.release();
         }
+        if (isolationOff) return { kind: 'materialized' };
         return { kind: 'refused', code: 'target_unavailable' };
       },
     }, { signal: new AbortController().signal, callerAuthority: 'present_user', callerInputAuthorization: authorization,
       originalActionEnvelope: envelope, machineAdmission: receivingAdmission, verifyMachineAdmissionCurrent: async () => borrowerGrantCurrent });
   };
+  if (scenario !== 'member withdrawal') {
+    const result = await runOpen('restricted-open');
+    if (scenario === 'disabled') {
+      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'opened', directory: targetPath, setup: 'notRequired' });
+      expect(sourceCalls).toBe(1);
+      expect(endedOperations).toEqual(['restricted-open']);
+    } else {
+      expect(result, JSON.stringify(result)).toMatchObject(scenario === 'no Use'
+        ? { kind: 'refused', code: 'machine_access_denied' } : { kind: 'refused' });
+      expect(sourceCalls).toBe(0);
+      if (scenario === 'occupied') await expect(readFile(join(targetPath, 'private.txt'), 'utf8')).resolves.toBe('owner bytes');
+    }
+    expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId: 'restricted-open' })).toBeNull();
+    return;
+  }
   const first = await runOpen('restricted-first', true);
   expect(first, JSON.stringify(first)).toMatchObject({ kind: 'refused', code: 'target_unavailable' });
   expect(endedOperations).toEqual(['restricted-first']);

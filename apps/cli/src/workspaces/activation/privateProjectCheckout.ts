@@ -68,8 +68,19 @@ export function preparePrivateProjectCheckout(input: PreparePrivateProjectChecko
     || native.requester.machineId !== selected.requester.machineId
     || native.requester.installationId !== selected.requester.installationId
     || input.memberRoot.workspaceRoot !== native.workspaceRoot) return unavailable();
+  return prepareProjectCheckoutWithinRoot({ ...input, workspaceRoot: input.memberRoot.workspaceRoot,
+    serverId: home, machineId: selected.requester.machineId });
+}
+
+export function prepareProjectCheckoutWithinRoot(input: Pick<PreparePrivateProjectCheckoutInput,
+  'workspaceRefs' | 'workspaceRefId' | 'destinationDirectoryName' | 'createId'> & Readonly<{
+    workspaceRoot: string;
+    serverId: string;
+    machineId: string;
+  }>): PrivateProjectCheckout {
+  const { workspaceRoot, serverId: home, machineId } = input;
+  const unavailable = (): never => { throw privateProjectCheckoutRefusal(); };
   const workspaceRefId = input.workspaceRefId ?? input.createId();
-  const workspaceRoot = input.memberRoot.workspaceRoot;
   const existing = resolveWorkspaceRefV1(input.workspaceRefs, { serverId: home, id: workspaceRefId });
   if (existing.kind !== 'missing' && existing.kind !== 'resolved'
     || input.workspaceRefId !== undefined && existing.kind !== 'resolved') return unavailable();
@@ -78,10 +89,10 @@ export function preparePrivateProjectCheckout(input: PreparePrivateProjectChecko
     ?? (saved ? relative(workspaceRoot, saved.rootPath) : workspaceRefId);
   const rootPath = resolvePrivateProjectCheckoutRoot(workspaceRoot, destinationDirectoryName);
   const existingRoot = resolveWorkspaceRefV1(input.workspaceRefs, {
-    serverId: home, machineId: selected.requester.machineId, rootPath,
+    serverId: home, machineId, rootPath,
   });
   if (existingRoot.kind !== 'missing' && (existingRoot.kind !== 'resolved' || existingRoot.ref.id !== workspaceRefId)) return unavailable();
-  if (existing.kind === 'resolved' && (existing.ref.machineId !== selected.requester.machineId
+  if (existing.kind === 'resolved' && (existing.ref.machineId !== machineId
     || existing.ref.rootPath !== rootPath)) return unavailable();
   return { workspaceRefId, rootPath, destinationParentPath: workspaceRoot, destinationDirectoryName };
 }
