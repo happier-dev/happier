@@ -4247,7 +4247,10 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-e2e-artifacts-slow-sqlite-${{ matrix.part }}
-          path: .project/logs/e2e
+          # Each test computer holds its own copy of the sync engine: 1.4 of 1.5 GB, and public anyway.
+          path: |
+            .project/logs/e2e
+            !.project/logs/e2e/**/home/mutagen/**
 
   release_port_ledger:
     # Reports 0.2 dev release-pipeline commits with no 0.3 disposition in docs/release-port-ledger.md.
