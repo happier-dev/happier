@@ -118,18 +118,38 @@ test('tailscale url returns the relay-comparable ts.net URL when multiple serve 
     );
     chmodSync(tailscaleBin, 0o755);
 
+    const envPath = join(tmp, 'stack.env');
+    writeFileSync(envPath, '');
+    const env = {
+      ...process.env,
+      HAPPIER_TAILSCALE_BIN: tailscaleBin,
+      HAPPIER_STACK_ENV_FILE: envPath,
+      HAPPIER_STACK_RUNTIME_STATE_PATH: '',
+      HAPPIER_STACK_SERVER_PORT: String(relayPort),
+      HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL: '1',
+    };
     const res = await runNode([join(packageRoot, 'scripts', 'tailscale.mjs'), 'url'], {
       cwd: repoRoot,
-      env: {
-        ...process.env,
-        HAPPIER_TAILSCALE_BIN: tailscaleBin,
-        HAPPIER_STACK_SERVER_PORT: String(relayPort),
-        HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL: '1',
-      },
+      env,
     });
 
     assert.equal(res.code, 0, `expected exit 0, got ${res.code}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
     assert.equal(stripAnsi(res.stdout).trim(), relayUrl);
+
+    const overridden = await runNode([join(packageRoot, 'scripts', 'tailscale.mjs'), 'url', '--upstream=8080'], {
+      cwd: repoRoot,
+      env,
+    });
+    assert.equal(overridden.code, 0, overridden.stderr);
+    assert.equal(stripAnsi(overridden.stdout).trim(), otherUrl);
+
+    const unmatched = await runNode([join(packageRoot, 'scripts', 'tailscale.mjs'), 'url'], {
+      cwd: repoRoot,
+      env: { ...env, HAPPIER_STACK_SERVER_PORT: '3555' },
+    });
+
+    assert.equal(unmatched.code, 1);
+    assert.equal(unmatched.stdout, '');
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

@@ -103,9 +103,8 @@ export type TailscaleServePublishOutcome =
  * running, so the user has already opted into a tailnet. `tailscale serve` is
  * scoped to that tailnet and is undone with `tailscale serve --https=443 off`.
  *
- * The HTTPS URL the enable call returns is deliberately ignored — it is derived
- * with a looser rule than the candidate collector uses, and the collector
- * re-derives it a moment later. Only `approvalUrl` is read.
+ * The candidate collector rereads the published mapping before the install
+ * adopts an address. This step only reads `approvalUrl` from the enable result.
  */
 export async function offerAndPublishRelayOnTailnet(
   params: Readonly<{

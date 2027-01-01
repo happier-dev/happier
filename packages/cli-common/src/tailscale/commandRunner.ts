@@ -5,7 +5,6 @@ import { delimiter, join } from 'node:path';
 
 import { resolveWindowsCommandOnPath } from '../process/index.js';
 import {
-  extractTailscaleServeHttpsUrl,
   tailscaleServeHttpsUrlForInternalServerUrlFromStatus,
 } from './serveStatus.js';
 import {
@@ -461,8 +460,7 @@ export async function runTailscaleServeEnable(
 
   return {
     approvalUrl: null,
-    httpsUrl:
-      tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, upstreamUrl) ?? extractTailscaleServeHttpsUrl(status),
+    httpsUrl: tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, upstreamUrl, { httpsPort: 443, servePath }),
     rawStatus: status,
   };
 }
