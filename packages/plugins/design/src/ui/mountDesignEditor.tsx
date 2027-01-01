@@ -1985,7 +1985,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         await openRefinementDraft(text, target, proposal.ref);
         return { accepted: Boolean(root && !observationSignal.aborted) };
       }
-      handoff = await requestProposal(proposal.ref.discussion.serverId, proposal.producerSessionId, text, target, proposal.ref);
+      handoff = await presentDesignHandoff(host,
+        await requestProposal(proposal.ref.discussion.serverId, proposal.producerSessionId, text, target, proposal.ref), observationSignal);
     } catch (error) {
       restoreContinuation();
       await presentActionFailure(error, say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.'));

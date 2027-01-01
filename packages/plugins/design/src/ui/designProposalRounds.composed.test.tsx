@@ -794,6 +794,9 @@ it.each(['refused Ask', 'declined adjustment', 'listed adjustment', 'peer-declin
     let notify!: (event: MountedAction) => void;
     let listed!: () => void;
     let adjustment: ProposalRef | undefined;
+    const presentActionFailure = vi.fn(async () => ({
+        reason: 'The receiving Session denied this send.', nextStep: 'Restore Session access, then try again.', technicalDetails: [],
+    }));
     const view = surface();
     await act(async () => { view.detach = mountDesignEditor({
         element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'studio', canEdit: true, onStatus: vi.fn(),
@@ -802,7 +805,8 @@ it.each(['refused Ask', 'declined adjustment', 'listed adjustment', 'peer-declin
         watchDiscussions: async (_id, listener) => { listed = listener; return { dispose() {} }; },
         initialProposalRef: proposal.firstMessage.messageRef,
         hostApi: { openSideChat, publishCurrentUiContext: publish,
-            watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+            version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['presentActionFailure'] }),
+            presentActionFailure, watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
     }); });
     const commands = () => publish.mock.lastCall?.[0]?.commands?.flatMap(({ command }) =>
         command.kind === 'executeAction' ? [command] : []);
@@ -813,6 +817,11 @@ it.each(['refused Ask', 'declined adjustment', 'listed adjustment', 'peer-declin
         expect(home.sends).toHaveLength(0);
         expect(openSideChat).not.toHaveBeenCalled();
         expect(actions()).toEqual([DESIGN_ACTION_IDS.edit]);
+        expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
+            errorCode: refusal.errorCode, requestId: refusal.requestId,
+        }), expect.anything());
+        expect(view.review()).toContain('The receiving Session denied this send.');
+        expect(view.element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]')?.value).toBe('Make it shorter.');
         await view.press('Cancel');
     } else {
         expect(home.sends).toHaveLength(1);
