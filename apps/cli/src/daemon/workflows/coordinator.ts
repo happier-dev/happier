@@ -133,7 +133,7 @@ import { readAutomaticDeploymentOwnersForWorkflowAction } from './workflowAutoma
 import { isWorkflowInlineAccountReadAction, isWorkflowInlineAccountReadWithoutResult } from './actionReadRecovery';
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
-import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
+import { readFailedWorkflowSessionStartup, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
 import { decodeWorkflowStepResultObservation, isWorkflowAgentFailureTerminal, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact, workflowPersonStoppedStepOutcome } from './stepExecution';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
@@ -1389,10 +1389,7 @@ function withAbortSignal(context: ExecutionContext, signal: AbortSignal): Execut
 }
 
 function hasDefinitiveFailedSessionStartup(execution: WorkflowProgressEnvelopeV1['execution']): boolean {
-  if (execution?.kind !== 'action' || execution.actionId !== 'session.spawn_new'
-    || execution.awaitedOperations?.length !== 1 || !isWorkflowJsonObject(execution.output)) return false;
-  const failed = readRetainedWorkflowSessionStartupFailure(execution.output.operation,
-    execution.awaitedOperations[0]!, execution.actionRequestId);
+  const failed = readFailedWorkflowSessionStartup(execution);
   // A typed Home read refusal settles this attempt, not the Workflow. Keep
   // ordinary user-initiated recovery available without retrying native work.
   return failed !== undefined && readWorkflowSessionStartupError(failed).code !== 'project_requester_home_unavailable';

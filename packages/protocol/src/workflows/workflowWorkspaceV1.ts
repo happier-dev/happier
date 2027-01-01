@@ -249,6 +249,18 @@ export const WorkflowWorkspaceProgressV1Schema = lazyZodSchema(() => z.strictObj
 })));
 export type WorkflowWorkspaceProgressV1 = z.infer<typeof WorkflowWorkspaceProgressV1Schema>;
 
+/** Preserve the admitted folder while making a replacement's remote start distinct. */
+export function rekeyWorkflowReplacementWorkspaceV1(
+  workspace: WorkflowWorkspaceProgressV1 | undefined,
+  leadMachineId: string | undefined,
+  runId: string,
+  recordId: string,
+): WorkflowWorkspaceProgressV1 | undefined {
+  if (!workspace?.sessionCreationKey || !workspace.descriptor || !leadMachineId
+    || workspace.descriptor.machineId === leadMachineId) return workspace;
+  return { ...workspace, sessionCreationKey: readWorkflowStepSessionCreationKey(runId, recordId) };
+}
+
 export const WorkflowWorkspaceResolutionV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), workspace: WorkflowWorkspaceDescriptorV1Schema }),
   z.strictObject({

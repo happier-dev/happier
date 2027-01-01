@@ -105,7 +105,9 @@ import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1, 
 import type { WorkflowRepositoryDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { bindReviewWorkflowTurnScopeV1, readAdmittedReviewWorkflowDocumentV1, REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
-import { placeWorkflowPoolRunV1, readWorkflowStepSessionCreationKey, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1,
+import { resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { readFailedWorkflowSessionStartup } from './workflowSessionStartupFailure';
+import { placeWorkflowPoolRunV1, readWorkflowStepSessionCreationKey, rekeyWorkflowReplacementWorkspaceV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1,
   WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, WorkflowWorkspaceResolutionV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
@@ -2336,9 +2338,18 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const { review: _review, result: _result, reason: _reason, execution: _execution,
         timing: _timing, loopProgress: _loopProgress, replyOutcome: _reply, reportOutcome: _report, validationIssues: _validationIssues,
         observationDeadline: _deadline, usage: _usage, interaction: _interaction, sessionPermissionPending: _sessionPermissionPending, ...retained } = persisted.progress;
-      const progress = WorkflowProgressEnvelopeV1Schema.parse({ ...retained, attempt, previousAttemptRecordId: index.id,
+      const workspace = rekeyWorkflowReplacementWorkspaceV1(retained.workspace, this.params.machineId, this.params.runId, recordId);
+      // A refused remote launch can be retried on its recorded computer even
+      // when the previous attempt never acquired a conversation.
+      const freshStart = replacement.kind === 'retry' && workspace !== retained.workspace
+        && (!_execution || readFailedWorkflowSessionStartup(_execution))
+        && !await resolveWorkflowRetainedConversationAttemptV1({
+          invocation: persisted, readInvocation: this.readInvocationBindingRow,
+        });
+      const progress = WorkflowProgressEnvelopeV1Schema.parse({ ...retained, ...(workspace ? { workspace } : {}),
+        attempt, previousAttemptRecordId: index.id,
         ...(replacement.kind === 'review' ? { input: StrictJsonValueSchema.parse(replacement.input) } : {}),
-        recovery: { conversation: 'same_conversation', input: replacement.kind === 'review'
+        recovery: { conversation: freshStart ? 'fresh_agent' : 'same_conversation', input: replacement.kind === 'review'
           ? { kind: 'replacement', value: replacement.input } : { kind: 'original' } } });
       const binding = { v: 1 as const, purpose: 'invocation_progress' as const,
         accountId: this.params.accountId, runId: this.params.runId, recordId, sequence,

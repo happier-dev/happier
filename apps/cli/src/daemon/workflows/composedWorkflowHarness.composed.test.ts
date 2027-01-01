@@ -138,6 +138,9 @@ import { CONFIGURED_ACCOUNT } from '../../../../../packages/plugins/scm-github/s
 import { buildWorkflowActionContext, createWorkflowAcceptedAuthorizationCurrentness } from './daemonRuntime';
 import { createWorkflowActionContextResolver, readWorkflowActionPolicyAdmissionContext } from './workflowActionContext';
 import { createWorkflowActionAdmissionReader } from './workflowActionAdmission';
+import { readWorkflowSessionStartAdmission } from './workflowSessionStartAdmission';
+import { WorkflowSessionCompositionError } from './workflowConversation';
+import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
@@ -1915,6 +1918,119 @@ it.each([
     }) }),
     workspace: expect.objectContaining({ descriptor: expect.objectContaining({ machineId: receiver, directory: workerDirectory }), sessionCreationKey: creationKey }),
   }]);
+});
+
+it.each(['Try again', 'automatic retry'] as const)('starts exactly one Session on the receiver after %s', async retryMode => {
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const receiver = 'retry-receiver';
+  const poolId = randomUUID();
+  const receiverDirectory = '/receiver-project';
+  const remoteSessionId = 'retry-receiver-session';
+  const manual = retryMode === 'Try again';
+  const firstRefusal = manual ? 'target_unavailable' : 'ETIMEDOUT';
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory,
+    definition: { version: 1, inputs: [], defaults: { agentTarget, connectedServices: null },
+      blocks: [step('launch', manual ? {} : { retry: { maxAttempts: 2, allowSideEffects: true } })] },
+    newSessionPlacement: { kind: 'pool', homeId: 'stable-home', poolId },
+  });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId, origin: { kind: 'direct' }, acceptedEnvelope });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => String(url).endsWith('/v1/machines/pools/resolve')
+    ? { status: 200, data: { kind: 'resolved', poolId, machineId: receiver, priorityTier: 0 } }
+    : await writeSessionReadiness(String(url), body));
+  vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith(`/v1/machines/${receiver}`)
+    ? { status: 200, data: { machine: { id: receiver, kind: 'persistent', active: true, managedMachineRef: null,
+      revokedAt: null, replacedByMachineId: null, access: { role: 'manage', accessState: 'ready', resourceMode: 'plain',
+        custodian: { accountId, displayName: 'Owner' } } } } }
+    : await readSessionReadiness(String(url)));
+  const prepareFreshSessionTarget = vi.fn(async () => ({ ok: true as const, preparedTarget: { ok: true as const,
+    directory: receiverDirectory, directoryKind: 'path' as const, directoryCreationRequired: false, checkout: null } }));
+  const resolveEncryption = async () => ({ kind: 'available' as const, witness: currentness });
+  const readAdmission = createWorkflowActionAdmissionReader({ storage, nativeAccountId: accountId, resolveEncryption });
+  const credentials = { token: 'token', encryption: null };
+  const admittedKeys: string[] = [];
+  const created: string[] = [];
+  const firstOperation = (creationKey: string, state: 'running' | 'failed') => ActionOperationSnapshotV1Schema.parse({
+    version: 1, title: 'Start a Session', actionId: 'session.spawn_new', operationId: 'retry-first-start', revision: state === 'running' ? 1 : 2,
+    scope: { accountId, machineId: receiver }, requestId: creationKey, createdAt: 1, startedAt: 1, cancellation: 'supported',
+    ...(state === 'running' ? { state } : { state, settledAt: 2, error: { errorCode: firstRefusal, error: firstRefusal } }),
+  });
+  const remoteSessionStartup: NonNullable<Parameters<typeof workflowDaemonProcess>[0]['remoteSessionStartup']> = async request => {
+    // At the transport boundary Home supplies the signed leaf reference. The
+    // real receiver opens the stored invocation and decides whether it fits.
+    const requestId = request.input.creationKey;
+    const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-leaf',
+      binding: { serverIdentityId: 'stable-home', accountId, custodianAccountId: accountId,
+        authentication: { kind: 'account', tokenEpoch: 0 }, machineId: receiver, installationId: 'receiver-installation',
+        requestId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain', admittedMachineRole: 'manage',
+        target: { kind: 'machine', machineId: receiver }, actionId: 'session.spawn_new',
+        workflowActionOrigin: { runId, requestId, sessionStartLeaf: { invocationId: request.invocationId } },
+        workflowSessionStartAdmission: { publisherMachineId: machineId, requesterOwnsPublisher: true },
+      } });
+    const context = { ...request.context, externalActionExecutionAuthorization };
+    const admission = await readAdmission({ runId, context });
+    const start = admission && await readWorkflowSessionStartAdmission({ admission, context, openedInput: request.input,
+      machineId: receiver, teamRead: { credentials, serverId: 'stable-home', serverHttpBaseUrl: 'https://home.test' } });
+    if (!start) throw new WorkflowSessionCompositionError('target_unavailable');
+    admittedKeys.push(requestId);
+    if (admittedKeys.length === 1) {
+      await request.onObservation?.(firstOperation(requestId, manual ? 'running' : 'failed'));
+      throw new WorkflowSessionCompositionError(firstRefusal);
+    }
+    created.push(remoteSessionId);
+    freshSessionRecords.set(remoteSessionId, createSessionRecordFixture({ id: remoteSessionId, active: true,
+      encryptionMode: 'plain', machineId: receiver, metadata: JSON.stringify({ machineId: receiver, path: receiverDirectory,
+        claudeSessionId: 'native-session', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }) }));
+    return remoteSessionId;
+  };
+  const sessionInput = sessionInputBoundary({}, { sessionId: remoteSessionId });
+  const coordinate = workflowDaemonProcess({ storage, directory, sessionInput, remoteSessionStartup, prepareFreshSessionTarget });
+  const claim = { runId, accountCurrentness: currentness, acceptedEnvelope };
+  let retriedId: string | undefined;
+  if (manual) {
+    await expect(coordinate({ ...claim, attempt: 0, expectedRevision: 0 })).resolves.toMatchObject({ state: 'interrupted', reason: firstRefusal });
+    expect(admittedKeys).toHaveLength(1);
+    expect(created).toEqual([]);
+    const prior = rowFor(storage, 'launch')!;
+    expect(prior.lifecycle).toBe('failed');
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, storage, definitions: unexpectedWorkflowDefinitions(), resolveEncryption,
+      observeRecovery: ({ index, progress }) => observeWorkflowInvocationRecoveryEvidence({
+        runId, invocationRecordId: index.id, machineId, credentials, progress,
+        getRun: async () => { throw new Error('No execution Run was created'); },
+        getOperation: async () => ({ kind: 'found', operation: firstOperation(admittedKeys[0]!, 'failed') }),
+      }),
+    });
+    const retry = WorkflowActionOutputSchemasV1['workflow.run.invocations.retry'].parse(await owner.execute({
+      actionId: 'workflow.run.invocations.retry',
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' },
+      input: { runId, expectedRevision: storage.run().revision, invocation: { recordId: prior.id },
+        causalInvocationIds: [prior.id], conversation: 'fresh_agent', input: { kind: 'original' } },
+    }));
+    expect(retry.disposition).toBe('accepted');
+    retriedId = retry.invocation.id;
+    await storage.execute({ operation: 'transition', runId, parentAttempt: 1, expectedRevision: storage.run().revision,
+      state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+  }
+  const outcome = await coordinate({ ...claim, attempt: manual ? 1 : 0, expectedRevision: storage.run().revision });
+  const leaves = storage.rows().filter(({ index }) => openRowProgress(storage, index).invocationPath.blockId === 'launch');
+  const attemptsSummary = leaves.map(({ index }) => ({
+    attempt: index.attempt, lifecycle: index.lifecycle, reason: openRowProgress(storage, index).reason?.code,
+  }));
+  expect(outcome, JSON.stringify({ outcome, admittedKeys, attempts: attemptsSummary })).toMatchObject({ state: 'succeeded' });
+  const attempts = storage.rows().map(({ index }) => index).filter(index => openRowProgress(storage, index).invocationPath.blockId === 'launch');
+  const first = attempts.find(index => index.attempt === '0')!;
+  const retried = attempts.find(index => index.attempt === '1')!;
+  if (retriedId) expect(retried.id).toBe(retriedId);
+  expect(admittedKeys).toEqual([first, retried].map(index => readWorkflowStepSessionCreationKey(runId, index.id)));
+  expect(openRowProgress(storage, first).workspace?.sessionCreationKey).toBe(admittedKeys[0]);
+  expect(openRowProgress(storage, retried).workspace).toMatchObject({
+    descriptor: { machineId: receiver, directory: receiverDirectory }, sessionCreationKey: admittedKeys[1],
+  });
+  expect(prepareFreshSessionTarget).toHaveBeenCalledOnce();
+  expect(created).toEqual([remoteSessionId]);
+  expect(sessionInput.enqueue).toHaveBeenCalledOnce();
+  expect(sessionInput.enqueue).toHaveBeenCalledWith(expect.objectContaining({ sessionId: remoteSessionId, targetMachineId: receiver }));
 });
 
 async function startWorkflowWithSelectedFreshSession(input: Readonly<{

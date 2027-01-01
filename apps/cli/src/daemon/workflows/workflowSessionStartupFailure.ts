@@ -1,4 +1,5 @@
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionFailurePresentation';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -115,6 +116,15 @@ export function rethrowWorkflowSessionStartupFailure(error: unknown, spawnNonce?
     }
   }
   throw error;
+}
+
+export function readFailedWorkflowSessionStartup(execution: WorkflowProgressEnvelopeV1['execution']): ActionOperationSnapshotV1 | undefined {
+  if (execution?.kind !== 'action' || execution.actionId !== 'session.spawn_new' || execution.awaitedOperations?.length !== 1) return undefined;
+  const output = execution.output;
+  return readRetainedWorkflowSessionStartupFailure(
+    output && typeof output === 'object' && 'operation' in output ? output.operation : undefined,
+    execution.awaitedOperations[0]!, execution.actionRequestId,
+  );
 }
 
 /** Terminal startup failure remains a fact after its process-local owner retires. */
