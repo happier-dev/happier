@@ -1,10 +1,4 @@
-import { GFM, parser } from '@lezer/markdown';
-
-const markdownParser = parser.configure(GFM);
-
-export function parseMarkdownSyntax(source: string) {
-    return markdownParser.parse(source);
-}
+import { parseMarkdownSyntax } from '@happier-dev/protocol/markdown';
 
 export type MarkdownInlineCode = Readonly<{
     from: number;

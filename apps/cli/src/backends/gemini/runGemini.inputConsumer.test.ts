@@ -485,15 +485,33 @@ describe('runGemini input consumer migration', () => {
     '```',
   ].join('\n');
 
+  const choices = '<OPTIONS><option> Continue </option><option>Stop</option></OPTIONS>';
+  const formattedChoices = '\n<options>\n    <option>Continue</option>\n    <option>Stop</option>\n</options>';
+  const quotedExample = example.split('\n').map(line => `> ${line}`.trimEnd()).join('\n');
+  const listExample = `1. Example:\n\n${example.split('\n').slice(2).map(line => `    ${line}`).join('\n')}`;
+  const indentedExample = '    <options><option>Literal</option></options>';
+
   it.each([
-    { name: 'literal XML', response: example, message: example, options: undefined },
+    { name: 'literal XML', example, response: example, message: example, options: undefined },
     {
       name: 'literal XML followed by inline choices',
-      response: example + '\n<OPTIONS><option> Continue </option><option>Stop</option></OPTIONS>',
-      message: example + '\n<options>\n    <option>Continue</option>\n    <option>Stop</option>\n</options>',
+      example,
+      response: example + '\n' + choices,
+      message: example + formattedChoices,
       options: ['Continue', 'Stop'],
     },
-  ])('preserves $name and keeps restored history outside the next agent message', async ({ response, message, options }) => {
+    ...[
+      { name: 'a quoted XML fence', example: quotedExample },
+      { name: 'an XML fence in a list', example: listExample },
+      { name: 'an indented XML example at the start', example: indentedExample },
+    ].map(({ name, example }) => ({
+      name,
+      example,
+      response: example + '\n\n' + choices,
+      message: example + formattedChoices,
+      options: ['Continue', 'Stop'],
+    })),
+  ])('preserves $name and keeps restored history outside the next agent message', async ({ example, response, message, options }) => {
     const { sendGeminiPromptWithRetry } = await vi.importActual<typeof import('./runtime/sendGeminiPromptWithRetry')>(
       './runtime/sendGeminiPromptWithRetry',
     );

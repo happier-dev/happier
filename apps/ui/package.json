@@ -137,7 +137,6 @@
     "@hugeicons/react-native": "1.0.15",
     "@legendapp/list": "3.3.3",
     "@lezer/highlight": "1.2.3",
-    "@lezer/markdown": "1.6.3",
     "@livekit/react-native": "^2.9.0",
     "@livekit/react-native-expo-plugin": "^1.0.1",
     "@livekit/react-native-webrtc": "^137.0.0",

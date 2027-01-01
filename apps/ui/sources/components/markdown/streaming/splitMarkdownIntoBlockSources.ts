@@ -1,4 +1,5 @@
-import { parseMarkdownSyntax } from '../markdownSyntax';
+import { parseMarkdownSyntax } from '@happier-dev/protocol/markdown';
+
 import { readIncompleteMarkdownBlockKind, type IncompleteMarkdownBlockKind } from './isIncompleteMarkdownBlockSource';
 import type { MarkdownBlock } from '../parseMarkdown';
 import { containsMarkdownCode, readMarkdownCodeBlock, readMarkdownContainerBlock, type MarkdownContainerBlock } from './readMarkdownContainerBlock';

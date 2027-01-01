@@ -1,9 +1,10 @@
-import type { parser } from '@lezer/markdown';
+import { isMarkdownCodeBlock, type parseMarkdownSyntax } from '@happier-dev/protocol/markdown';
+
 import type { MarkdownBlock } from '../parseMarkdown';
 import { parseMarkdownBlock } from '../parseMarkdownBlock';
 import { parseMarkdownSpans } from '../parseMarkdownSpans';
 
-type SyntaxNode = ReturnType<typeof parser.parse>['topNode'];
+type SyntaxNode = ReturnType<typeof parseMarkdownSyntax>['topNode'];
 
 export type MarkdownContainerBlock = Readonly<{ sourceStart: number }> & (
     | Readonly<{ type: 'code'; block: MarkdownBlock }>
@@ -19,7 +20,7 @@ export type MarkdownContainerBlock = Readonly<{ sourceStart: number }> & (
 );
 
 export function containsMarkdownCode(node: SyntaxNode): boolean {
-    if (node.name === 'FencedCode' || node.name === 'CodeBlock') return true;
+    if (isMarkdownCodeBlock(node)) return true;
     for (let child = node.firstChild; child; child = child.nextSibling) {
         if (containsMarkdownCode(child)) return true;
     }
@@ -76,7 +77,7 @@ function readProse(markdown: string, node: SyntaxNode): string {
 
 export function readMarkdownContainerBlock(markdown: string, node: SyntaxNode, referenceDefinitions: string): MarkdownContainerBlock {
     const sourceStart = node.from;
-    if (node.name === 'FencedCode' || node.name === 'CodeBlock') {
+    if (isMarkdownCodeBlock(node)) {
         return { type: 'code', sourceStart, block: readMarkdownCodeBlock(markdown, node) };
     }
     const readChildren = (parent: SyntaxNode) => {
