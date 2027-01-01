@@ -994,7 +994,7 @@ describe('AskUserQuestionView', () => {
     it.each([
         { failure: 'a 503 from the Home', answer: { status: 503, body: { error: 'service_unavailable' } }, message: 'server.homes.unavailableDescription' },
         { failure: 'a 500 from the Home', answer: { status: 500, body: { error: 'internal_error' } }, message: 'errors.unreadableReply' },
-        { failure: 'a lost connection', answer: { dispatchThenFail: true }, message: 'server.homes.unavailableDescription' },
+        { failure: 'a lost connection', answer: { dispatchThenFail: true }, message: 'tools.askUserQuestion.offlineRetry' },
     ] as const)('says in words that $failure stopped the answer, and sends the kept draft on the next try', async ({ answer, message }) => {
         homes.answer(account.serverId, 'GET /v2/sessions/s1', answer);
         const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
