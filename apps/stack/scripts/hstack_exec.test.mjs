@@ -744,22 +744,20 @@ test('only focused isolated tests can use the controller as an automatic worker'
   assert.equal(where(...one), 'remote');
   assert.equal(where('--base=HEAD', ...one, 'b.test.ts', 'c.test.ts', 'd.test.ts'), 'remote');
   assert.equal(where('--base=HEAD', '--', 'vitest', 'run', 'a.browser.test.ts'), 'remote');
-  // Nearly all tests fit a small place. The few that do not keep the large one they ask for, and so does a script that may build.
+  // Nearly all tests fit a small place. A script that may build keeps the large one it asks for.
   assert.equal(where('--base=HEAD', '--large', ...one), 'controller');
   assert.equal(where('--base=HEAD', '--large', '--', 'pnpm', 'exec', 'vitest', 'run', 'one.test.ts'), 'controller');
-  assert.equal(where('--base=HEAD', '--large', '--', 'vitest', 'run', 'suites/core-layer/databaseWorkbench.a.test.ts'), 'remote');
   assert.equal(where('--base=HEAD', '--large', ...one, 'b.test.ts', 'c.test.ts', 'd.test.ts'), 'remote');
   assert.equal(where('--base=HEAD', '--large', '--', 'sh', '-c', 'echo vitest run one.test.ts'), 'remote');
   assert.equal(where('--base=HEAD', '--', 'echo', 'build', 'one.test.ts'), 'remote');
   targets[0].smallPlaces = 0;
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets }));
   assert.equal(where('--base=HEAD', ...one), 'remote');
-  // With large places it also takes slow journeys and type checks, but no browser, container or package build.
+  // With large places it also takes type checks, but no browser, container or package build.
   targets[0].places = 1;
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets }));
-  assert.equal(where('--base=HEAD', '--', 'vitest', 'run', 'suites/a.slow.e2e.test.ts'), 'controller');
   assert.equal(where('--base=HEAD', '--', 'sh', '-c', 'echo packages/tests typecheck'), 'controller');
-  assert.equal(where('--', 'vitest', 'run', 'suites/a.slow.e2e.test.ts'), 'remote');
+  assert.equal(where('--base=HEAD', '--', 'vitest', 'run', 'suites/a.slow.e2e.test.ts'), 'remote');
   assert.equal(where('--base=HEAD', '--large', '--', 'vitest', 'run', 'suites/a.browser.slow.e2e.test.ts'), 'remote');
   assert.equal(where('--base=HEAD', '--large', '--', 'sh', '-c', 'echo run build vitest'), 'remote');
 });
@@ -991,6 +989,19 @@ test('a named test that needs more memory than a small run gets a large place wi
   const limit = (...options) => run('--worker', ...options, '--', 'sh', '-c',
     'systemctl --user show-environment >/dev/null 2>&1 || { echo none; exit; }; cat "/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)/memory.max"').stdout.trim();
   for (const options of [[], ['--large']]) assert.match(limit(...options), new RegExp(`^(${20 * 2 ** 30}|none)$`));
+});
+
+test('a test file gets a large place once a small run of it was stopped for memory', { skip }, t => {
+  const { run, write } = checkout(t);
+  write('run-vitest-with-heartbeat.mjs', 'console.log(process.cwd()); process.exit(process.argv.includes("full") ? 137 : 1);');
+  const place = (files, ...more) => run('--worker', '--large', '--', 'node', 'run-vitest-with-heartbeat.mjs', ...files, ...more).stdout.match(/runs\/(\w+)-/)?.[1];
+  const journey = ['suites/a.slow.e2e.test.ts'], other = ['suites/b.slow.e2e.test.ts'];
+  assert.equal(place(journey), 'small');
+  assert.equal(place(journey), 'small', 'a red test is no reason');
+  assert.equal(place([...journey, ...other]), 'large', 'two journeys at once');
+  assert.equal(place(journey, 'full'), 'small');
+  assert.equal(place(journey), 'large');
+  assert.equal(place(other), 'small');
 });
 
 test('package builds of a run know whether it only executes tests', { skip }, t => {

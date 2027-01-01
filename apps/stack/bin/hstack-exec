@@ -812,21 +812,24 @@ run_there() {
     # Its 11 MB are made again once there is a place: on 30 December 2026 the runs that waited held 5 GB of them.
     base=$(git -C "$root" write-tree) && rm "$GIT_INDEX_FILE" || exit 1
   fi
+  # All checkouts of one repository share their installations, and the names of the test files that need a large place.
+  id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
+  stopped=$id/direct-tests/stopped-at-8GB known=''
   size=large brief=''; [ -z "$base" ] || size=small
   case "$folder $*" in
     # Take 5 GB at most, whatever files they name.
     "$folder node apps/cli/scripts/typesOfFiles.mjs "*|"$folder pnpm exec oxlint "*|"$folder node_modules/.bin/oxlint "*) size=small large='' ;;
-    # Starts a Server, a daemon and an Agent.
-    *.slow.e2e.test.*) size=large ;;
     *.test.[cmjt]*|*.spec.[cmjt]*)
       size=small
-      named=$(grep -oE '\.(test|spec)\.[cmjt]' <<<"$*" | wc -l)
+      files=$(grep -oE '[^ /]+\.(test|spec)\.[cmjt]+' <<<"$*" | sort -u); named=$(grep -c . <<<"$files")
       [ "$named" -gt 3 ] || brief=yes
-      # --large counts for one to three files only when a script around them may build something first, or for the files
-      # that were stopped at 8 GB more than once from 27 December 2026 to 1 January 2027, as one in 300 such runs was.
-      direct='^(env ([A-Z_]+=[^ ]* )+)?(pnpm ([^ ]+ )*exec |npx )?(vitest run|node ([^ ]+ )*--test) '
-      heavy='core-layer/databaseWorkbench|suiteSpecimenCapture|deploymentSplitFolder|claude\.fastStart|lightBoot|dev\.(full|light)\.|declarationEmission|ExecutionRunHostBridge\.manager'
-      if [ "$named" -le 3 ] && [[ "$*" =~ $direct && ! "$*" =~ $heavy ]]; then large=''; fi
+      # One to three files get a small place, whatever was asked, until one of them was stopped there at 8 GB. --large counts
+      # when a script around them may build something first. Of 24 slow journeys on 1 January 2027, 16 stayed below 8 GB.
+      direct='^(env ([A-Z_]+=[^ ]* )+)?(pnpm ([^ ]+ )*exec |npx )?(vitest run|node ([^ ]+ )*(--test|[^ ]*run-vitest-with-heartbeat\.mjs)) '
+      known=''; if [[ "$*" =~ $direct ]] && [ -n "$brief" ]; then known=$files; large=''; fi
+      # A journey starts a Server, a daemon and an Agent: several together need more.
+      case "$*" in *.slow.e2e.test.*) [ -n "$known" ] && [ "$named" -eq 1 ] || { size=large brief=''; } ;; esac
+      for one in $known; do [ ! -e "$stopped/$one" ] || large=yes; done
       # On 31 December 2026 a single file waited over six minutes in arrival order. Give it that lead,
       # not an hour that also lets batches of three pass older runs. Measure again when capacity changes.
       if [ "$named" -eq 1 ] && [ -z "$large" ] && [ "$shift_by" -eq 0 ]; then shift_by=-360; fi ;;
@@ -856,8 +859,6 @@ run_there() {
   fi
   # A worker chosen by name was not asked before.
   insist=-; [ -z "$target" ] || insist=$needs
-  # All checkouts of one repository share their installations.
-  id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   # Launchers that wait share what a worker answered.
   answers=$id/direct-tests/answers-13; mkdir -p "$answers" || exit 1; id=${id%/.git}
   # In a sandbox that keeps .git read-only a run would wait for ever: every worker looked full.
@@ -926,7 +927,12 @@ run_there() {
     case "${1##*/}" in adb|xcrun|hmaint)
       ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none "$host" "PATH=$(printf %q "${path#-}"):\$PATH$(printf ' %q' "$@")"; status=$?; return "$status" ;;
     esac
-    connect "$@" && return "$status"
+    connect "$@" && {
+      if [ "$status $size" = '137 small' ] && [ -n "$known" ]; then
+        mkdir -p "$stopped" && (cd "$stopped" && touch $known) && say 'start it again: from now on it gets a large place'
+      fi
+      return "$status"
+    }
     [ -n "$target" ] || continue
     [ -n "${said-}" ] || say "all places for $size runs on $name are taken, load is high, or too little memory or disk is free; waiting"
     said=1; sleep 4
