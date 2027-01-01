@@ -8,7 +8,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { z } from 'zod/mini';
 
-import { submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { isPrivateDeploymentBrokerConfigured, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { carryTeamBrokerPermissionsInTx } from '@/app/teams/credentials/privateBrokerRecipient';
 import { db } from '@/storage/db';
@@ -48,7 +48,9 @@ export async function adoptBrokerSignerChangeInTx(tx: Tx, { accountId, change, t
     const account = await tx.account.findUniqueOrThrow({ where: { id: accountId },
         select: { pqSigningPublicKey: true, brokerSignerChange: true } });
     const waiting = readUndelivered(account.brokerSignerChange);
-    if (waiting.length && !(follows && change)) throw new BrokerSignerChangeRefusedError(BROKER_SIGNER_CHANGE_UNDELIVERED_V1);
+    // On a Home whose private service was taken away nothing can be delivered. The changes stay, so they still end the
+    // former keys there if the same service comes back.
+    if (waiting.length && !(follows && change) && isPrivateDeploymentBrokerConfigured()) throw new BrokerSignerChangeRefusedError(BROKER_SIGNER_CHANGE_UNDELIVERED_V1);
     if (!change) return;
     const { statement } = change;
     const next = decodePlainBrokerSigningPublicKeyV1(statement.nextSigningPublicKey);

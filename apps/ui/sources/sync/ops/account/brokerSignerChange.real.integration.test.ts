@@ -521,6 +521,34 @@ it.each(['down', 'answerLost'] as const)('sends the change with the next request
     });
 });
 
+it('can switch again on a Home whose private service was taken away, and the returning service still ends the former key', async () => {
+    await withPerson(async person => {
+        const { service, weekly } = person;
+        const { former } = await person.turnEncryption('off', [], () => { service.connection = 'down'; });
+        const waiting = await person.column();
+        expect(waiting).not.toBeNull();
+
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', '');
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', '');
+        const installed = vi.mocked(appConfig.loadAppConfig);
+        const withService = installed.getMockImplementation();
+        installed.mockReturnValue({});
+        try {
+            expect((await person.turnEncryption('on', [])).result).toMatchObject({ mode: 'e2ee' });
+            expect(await person.column()).toEqual(waiting);
+        } finally {
+            vi.unstubAllEnvs();
+            if (withService) installed.mockImplementation(withService);
+        }
+
+        service.connection = 'open';
+        await person.use();
+        expect(await person.column()).toBeNull();
+        expect(await person.use(former)).toMatchObject({ ok: false });
+        expect(await person.report(weekly)).toMatchObject({ ok: false });
+    });
+});
+
 it('leaves everything as it was when the person stops at the list', async () => {
     await withPerson(async person => {
         const { service, weekly, daily } = person;
