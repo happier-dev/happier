@@ -249,7 +249,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
 [TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1]: {
         title: { key: 'plugins.triage.tasks.copyJob', fallback: 'Copy job to tracker' },
         description: 'Copies the reviewed job and its parts through the selected source.',
-        surfaces: ['ui', 'agent'], placementBindings: [],
+        surfaces: ['ui', 'agent', 'plugin'], placementBindings: [], changesAccount: true,
         inputSchema: TriageCopyJobInputV1Schema, resultSchema: TriageCopyJobResultV1Schema,
         hostAccess: ['account-storage'],
         execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true },
