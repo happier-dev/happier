@@ -377,13 +377,15 @@ describe('DocumentSharedFolderSection', () => {
     await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
   });
 
-  it('offers a Project folder every folder the person can use as its parent', async () => {
+  it('offers writable parents for a Project folder and excludes its own descendants', async () => {
     const base = { parentId: null, ownerAccountId: accountId, access: 'owner' } as const;
     const inProject = { ...base, id: 'launch', name: 'Launch', projectKey: 'project-checkout' };
     const studio = { ...base, id: 'studio', name: 'Studio', projectKey: null };
     const field = { ...base, id: 'field', name: 'Field', projectKey: null };
     const plain = { ...base, id: 'designs', name: 'Designs', parentId: studio.id, projectKey: null };
     const other = { ...plain, id: 'designs-other', parentId: field.id };
+    const child = { ...inProject, id: 'notes', name: 'Notes', parentId: inProject.id };
+    const grandchild = { ...child, id: 'drafts', name: 'Drafts', parentId: child.id };
     served = await serveActionHomes({
       homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
       route: request => {
@@ -391,7 +393,7 @@ describe('DocumentSharedFolderSection', () => {
         if (request.path === '/v1/artifacts/art-1/folder') return Response.json({ folder: inProject });
         // The Home answers a Project query with that Project's folders only.
         if (request.path === '/v1/artifact-folders') return Response.json({ folders:
-          request.url.searchParams.has('projectKey') ? [inProject] : [inProject, plain, other, studio, field] });
+          request.url.searchParams.has('projectKey') ? [inProject, child, grandchild] : [inProject, child, grandchild, plain, other, studio, field] });
         if (request.path === '/v1/artifact-folders/launch/access/grants') return Response.json({ folder: inProject, grants: [] });
         return undefined;
       },
@@ -403,6 +405,8 @@ describe('DocumentSharedFolderSection', () => {
       await vi.waitFor(() => {
         expect(screen.findHostByTestId('document-shared-folder.option.designs')).not.toBeNull();
         expect(screen.findHostByTestId('document-shared-folder.option.designs-other')).not.toBeNull();
+        expect(screen.findHostByTestId('document-shared-folder.option.notes')).not.toBeNull();
+        expect(screen.findHostByTestId('document-shared-folder.option.drafts')).not.toBeNull();
       });
       const documentPickerNames = screen.getTextContent();
       const control = { getBoundingClientRect: () => ({ left: 900, top: 320, width: 80, height: 32 }) };
@@ -413,6 +417,9 @@ describe('DocumentSharedFolderSection', () => {
         expect(screen.findHostByTestId('shared-folder-share.parent.designs')).not.toBeNull();
         expect(screen.findHostByTestId('shared-folder-share.parent.designs-other')).not.toBeNull();
       });
+      expect(screen.findHostByTestId('shared-folder-share.parent.launch')).toBeNull();
+      expect(screen.findHostByTestId('shared-folder-share.parent.notes')).toBeNull();
+      expect(screen.findHostByTestId('shared-folder-share.parent.drafts')).toBeNull();
       const names = ['Studio / Designs', 'Field / Designs'];
       for (const name of names) {
         expect.soft(documentPickerNames).toContain(name);

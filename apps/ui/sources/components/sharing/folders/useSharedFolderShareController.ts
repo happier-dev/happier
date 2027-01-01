@@ -56,22 +56,34 @@ export function canRestoreSharedFolderPlacement(
 export function presentSharedFolderDestinations(
   destinations: readonly ArtifactSharedFolderV1[],
   folders: readonly ArtifactSharedFolderV1[],
+  movingFolder?: ArtifactSharedFolderV1,
 ) {
   const foldersById = new Map(folders.map(folder => [folder.id, folder]));
-  const writable = destinations.filter(canMoveIntoSharedFolder);
-  const nameCounts = new Map<string, number>();
-  for (const folder of writable) nameCounts.set(folder.name, (nameCounts.get(folder.name) ?? 0) + 1);
-  return writable.map(folder => {
-    if (nameCounts.get(folder.name) === 1) return { folder, label: folder.name };
-    const names = [folder.name];
+  if (movingFolder) foldersById.set(movingFolder.id, movingFolder);
+  const readAncestors = (folder: ArtifactSharedFolderV1) => {
+    const ancestors: ArtifactSharedFolderV1[] = [];
     const visited = new Set([folder.id]);
     let parent = folder.parentId === null ? undefined : foldersById.get(folder.parentId);
     while (parent && !visited.has(parent.id)) {
-      names.push(parent.name);
+      ancestors.push(parent);
       visited.add(parent.id);
       parent = parent.parentId === null ? undefined : foldersById.get(parent.parentId);
     }
-    return { folder, label: names.reverse().join(' / ') };
+    return ancestors;
+  };
+  const eligible = destinations.filter(canMoveIntoSharedFolder).flatMap(folder => {
+    if (folder.id === movingFolder?.id) return [];
+    const ancestors = movingFolder ? readAncestors(folder) : undefined;
+    if (ancestors?.some(ancestor => ancestor.id === movingFolder?.id)) return [];
+    return [{ folder, ancestors }];
+  });
+  const nameCounts = new Map<string, number>();
+  for (const { folder } of eligible) nameCounts.set(folder.name, (nameCounts.get(folder.name) ?? 0) + 1);
+  return eligible.map(({ folder, ancestors }) => {
+    if (nameCounts.get(folder.name) === 1) return { folder, label: folder.name };
+    const names = (ancestors ?? readAncestors(folder)).map(parent => parent.name).reverse();
+    names.push(folder.name);
+    return { folder, label: names.join(' / ') };
   });
 }
 

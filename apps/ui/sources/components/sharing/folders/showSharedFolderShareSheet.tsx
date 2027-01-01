@@ -100,7 +100,7 @@ function useSharedFolderParentSection(
   }, [accountId, destinationAttempt, editable, serverId]);
   if (!folder || !listing) return;
   const { folders, issue: listIssue } = listing;
-  const destinations = presentSharedFolderDestinations(folders.filter(entry => entry.id !== folder.id), folders);
+  const destinations = presentSharedFolderDestinations(folders, folders, folder);
   if (destinations.length === 0 && folder.parentId === null && !listIssue) return;
   const moveTo = async (parentId: string | null, undoing?: Readonly<{ restores: readonly string[] }>) => {
     if (busy || (!undoing && parentId === folder.parentId)) return;
