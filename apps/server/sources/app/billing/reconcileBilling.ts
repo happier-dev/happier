@@ -28,7 +28,7 @@ import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterR
 import { RevenueCatRequestError, type RevenueCatClient, type RevenueCatSubscriber, type RevenueCatSupporterRefund } from "./revenueCatClient";
 import {
     hasRevenueCatPurchaseReceiptInTx, matchRevenueCatTransferredPlanGrantsInTx, recordVerifiedPolarOrdersInTx,
-    type RevenueCatSubscriptionIdentity,
+    type RevenueCatPaidPeriodHistory, type RevenueCatSubscriptionIdentity,
 } from './revenueLedger';
 import {
     earnCustomerReferralRewardInTx,
@@ -400,7 +400,7 @@ export async function writeConfirmedPolarAccountPlanChange(
  */
 export async function reconcileBillingForRef(ref: string, deps: ReconcileBillingDeps, transferFrom: readonly string[] = []): Promise<Readonly<{
     changed: boolean; providerRecoveryNeeded?: boolean; checkoutReceipt?: BillingCheckoutReceiptV1;
-    backupVaultCheckoutEnded?: true;
+    backupVaultCheckoutEnded?: true; transferReceiptPending?: true;
 }>> {
     if (!isBillingRef(ref)) return { changed: false };
     if (deps.localOnly && !isAccountIdForStorageKey(ref)) return { changed: false };
@@ -614,6 +614,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             if (freshEntries.length === 0) return { changed: false, recovery };
 
             let movedFrom: string | null = null;
+            let transferReceiptPending: true | undefined;
+            let transferredStoreHistory: RevenueCatPaidPeriodHistory | undefined;
             let periodTransfer: { from: string; at: Date } | null = null;
             const [destination, ...verifiedSources] = freshEntries;
             const refundSource = destination?.id === first && rest.length === 1 ? verifiedSources[0] : undefined;
@@ -632,7 +634,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     && !priorPayer.revenueCat.paid.plans.some(plan => plan.planId === purchase.planId) ? priorPayer.id : null;
                 if (from && purchase && isAccountIdForStorageKey(destination.id)) {
                     const at = await settleTransferredSubscriberPeriodInTx(tx, destination.id, purchase, now);
-                    periodTransfer = { from, at: purchase.endedAt && purchase.endedAt < at ? purchase.endedAt : at };
+                    periodTransfer = { from, at };
                 }
                 if (revenueCat.supporter.earned || (from && revenueCat.supporter.revoked)) {
                     const purchasedAt = purchase?.startedAt;
@@ -662,10 +664,14 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                                 if (source.id !== from || prior.kind !== "plan" || restored.kind !== "plan"
                                     || !purchase || !prior.grantedAt || !restored.grantedAt
                                     || !purchasedAt || !firstPurchasedAt) return false;
-                                return matchRevenueCatTransferredPlanGrantsInTx(tx, {
+                                const match = await matchRevenueCatTransferredPlanGrantsInTx(tx, {
                                     store: purchase.store, productId: purchase.productId, latestTransactionId: purchase.latestTransactionId,
                                     firstPurchaseAt: firstPurchasedAt, latestPurchaseAt: purchasedAt,
                                 }, prior.grantedAt, restored.grantedAt);
+                                if (match.kind === 'receipt_pending') transferReceiptPending = true;
+                                if (match.kind !== 'matched') return false;
+                                transferredStoreHistory = match.history;
+                                return true;
                             },
                         });
                         if (moved) {
@@ -691,6 +697,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     facts: facts.supporter,
                     storeReceiptCorrected: id === first && deps.storeReceiptCorrected,
                     correctionSubscription: id === first ? deps.correctionSubscription : undefined,
+                    transferredStoreHistory: id === first ? transferredStoreHistory : undefined,
                     refundedStandalonePurchaseDates: id === refundSource?.id || (id === first && movedFrom === refundSource?.id)
                         ? transferRefundDates : revenueCat.refundedStandaloneSupporterPurchaseDates,
                     now,
@@ -795,7 +802,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 }
                 changed ||= plan.changed || subscriptionsChanged || addOnsChanged || backupVaultChanged || voicePacksChanged;
             }
-            return { changed, recovery, checkoutReceipt, backupVaultCheckoutEnded, verifiedPolarSubscriptions };
+            return { changed, recovery, checkoutReceipt, backupVaultCheckoutEnded, verifiedPolarSubscriptions, transferReceiptPending };
         }, { isolationLevel: "Serializable" });
         const polar = deps.polar;
         const config = table.config;
@@ -854,5 +861,6 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         changed: result.changed,
         ...(result.checkoutReceipt ? { checkoutReceipt: result.checkoutReceipt } : {}),
         ...(result.backupVaultCheckoutEnded ? { backupVaultCheckoutEnded: result.backupVaultCheckoutEnded } : {}),
+        ...(result.transferReceiptPending ? { transferReceiptPending: result.transferReceiptPending } : {}),
     };
 }

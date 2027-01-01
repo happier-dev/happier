@@ -260,7 +260,7 @@ type BillingReconcile = (ref: string, request: object, options?: Readonly<{
     storeReceiptCorrected?: boolean;
     correctionSubscription?: RevenueCatSubscriptionIdentity;
     markUnverifiedOnProviderError?: boolean;
-}>) => Promise<unknown>;
+}>) => ReturnType<typeof reconcileBillingForRef>;
 
 /** RevenueCat sends a configured Authorization header with the event. */
 function registerRevenueCatWebhookRoute(
@@ -282,7 +282,8 @@ function registerRevenueCatWebhookRoute(
                 const destinations = [...new Set(transferred_to?.filter(isBillingRef))];
                 const [destination] = destinations;
                 if (destination && destinations.length === 1) {
-                    await reconcile(destination, request, { transferFrom: sources });
+                    const result = await reconcile(destination, request, { transferFrom: sources });
+                    if (result.transferReceiptPending) return reply.code(502).send({ error: "provider_unavailable" });
                 } else {
                     await Promise.all([...new Set([...sources, ...destinations])].map((ref) => reconcile(ref, request)));
                 }
@@ -330,7 +331,7 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
     env?: NodeJS.ProcessEnv;
     secret: string;
     reconcile: (ref: string, request: object, paidCheckout?: PaidPolarCheckout, paidOrder?: PolarPaidOrderNotice) => Promise<unknown>;
-    reconcileTeam: BillingReconcile;
+    reconcileTeam: (ref: string, request: object) => ReturnType<typeof reconcileTeamBilling>;
     readCheckout: (ref: string, checkoutId: string) => ReturnType<typeof readPolarCheckoutForCustomer>;
     readOrder: (id: string) => Promise<PolarOrder>;
     removeRevokedReferralCredits: (orderId: string) => Promise<void>;

@@ -70,24 +70,43 @@ export async function recordSubscriberPeriodInTx(
     });
 }
 
-/** Rebase a Restore that backdated the recipient before the month it observed the purchase. */
+/** Settle both sides in the month the recipient first observed the transferred term. */
 export async function settleTransferredSubscriberPeriodInTx(
-    tx: Tx, accountId: string, purchase: NonNullable<PaidSubscriptionFacts['plan']>, observedAt: Date,
+    tx: Tx, accountId: string,
+    purchase: NonNullable<PaidSubscriptionFacts['plan']> & Readonly<{ endedAt: Date | null; refundedAt: Date | null }>,
+    observedAt: Date,
 ): Promise<Date> {
-    const startedMonth = monthOf(purchase.firstStartedAt ?? purchase.startedAt);
-    if (!startedMonth) return observedAt;
+    const endedAt = purchase.endedAt && purchase.endedAt <= observedAt ? purchase.endedAt : null;
+    const transferAt = endedAt ?? observedAt;
+    const firstMonth = monthOf(purchase.firstStartedAt ?? purchase.startedAt);
+    const lastMonth = monthOf(transferAt)!;
+    if (!firstMonth) return transferAt;
+    const refundMonth = purchase.refundedAt && purchase.refundedAt <= observedAt ? monthOf(purchase.refundedAt) : null;
+    // A closed period must agree with this purchase's expiry or refund. A refund dated
+    // before Restore closes the row when the refund is observed, as in recordSubscriberPeriodInTx.
     const restored = await tx.planSubscriberPeriod.findFirst({
         where: {
             subjectKind: 'account', subjectId: accountId, planId: purchase.planId,
-            startedMonth: { gte: startedMonth }, startedByChange: false, recordedMonth: { gt: startedMonth, lte: monthOf(observedAt)! },
+            startedMonth: { gte: firstMonth }, startedByChange: false,
+            recordedMonth: { gte: firstMonth, lte: lastMonth },
+            OR: [
+                { endedMonth: null },
+                ...(endedAt ? [{ endedMonth: lastMonth, endedByChange: false }] : []),
+                ...(refundMonth ? [
+                    { endedMonth: refundMonth, endedByChange: false },
+                    { recordedMonth: { gt: refundMonth }, endedMonth: { lte: lastMonth }, endedByChange: false },
+                ] : []),
+            ],
         },
         orderBy: [{ recordedMonth: 'desc' }, { startedMonth: 'desc' }],
         select: { id: true, startedMonth: true, recordedMonth: true },
     });
-    if (!restored?.startedMonth || restored.startedMonth >= restored.recordedMonth) return observedAt;
-    await tx.planSubscriberPeriod.update({
-        where: { id: restored.id }, data: { startedMonth: restored.recordedMonth }, select: { id: true },
-    });
+    if (!restored?.startedMonth || restored.startedMonth > restored.recordedMonth) return transferAt;
+    if (restored.startedMonth < restored.recordedMonth) {
+        await tx.planSubscriberPeriod.update({
+            where: { id: restored.id }, data: { startedMonth: restored.recordedMonth }, select: { id: true },
+        });
+    }
     return new Date(restored.recordedMonth + '-01T00:00:00.000Z');
 }
 

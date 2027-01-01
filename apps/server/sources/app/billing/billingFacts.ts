@@ -86,7 +86,7 @@ export type PaidPlan = NonNullable<PaidSubscriptionFacts["plan"]>;
 export type DerivedPaidPlans = Readonly<{ plans: readonly PaidPlan[]; endedAt: Date | null }>;
 
 type RevenueCatPaidPlan = PaidPlan & Pick<RevenueCatSubscriptionReceiptRange, "productId" | "store" | "latestTransactionId">
-    & Readonly<{ endedAt: Date | null }>;
+    & Readonly<{ endedAt: Date | null; refundedAt: Date | null }>;
 
 /** Somebody who pays for two plans at once is one subscriber: the highest plan counts, from its first start. */
 export function pickPaidSubscription(paid: readonly DerivedPaidPlans[], planOrder: readonly string[]): PaidSubscriptionFacts {
@@ -300,12 +300,14 @@ export function deriveRevenueCatFacts(
             latestTransactionId: ownPurchase?.store_transaction_id == null ? null : String(ownPurchase.store_transaction_id),
         } as const;
         if (ownPurchase) {
-            const endedAt = live ? null : ownPurchase.refunded_at ? new Date(ownPurchase.refunded_at) : endsAt;
+            const refundedAt = ownPurchase.refunded_at ? new Date(ownPurchase.refunded_at) : null;
+            const endedAt = live ? null : refundedAt ?? endsAt;
             if (!live) paidEnds.push(endedAt);
             if (ownPurchase.period_type !== "trial") {
                 const purchase: RevenueCatPaidPlan = {
                     planId: kind, ...receiptIdentity,
-                    endedAt: !live && !ownPurchase.refunded_at ? expiry : null,
+                    endedAt: !live && !refundedAt ? expiry : null,
+                    refundedAt,
                     startedAt: new Date(ownPurchase.purchase_date),
                     firstStartedAt: ownPurchase.original_purchase_date ? new Date(ownPurchase.original_purchase_date) : null,
                 };

@@ -668,22 +668,24 @@ const revenueCatPaidReceipt = {
 /** Resolve the Store's exact latest transaction to an already-booked subscription chain. */
 async function readRevenueCatSubscriptionReceiptScopesInTx(tx: Tx, ranges: readonly RevenueCatSubscriptionReceiptRange[]) {
     const receiptsToMatch = ranges.flatMap(range => range.latestTransactionId ? [{
-        featureKey: range.productId, providerTransactionId: range.latestTransactionId, occurredAt: range.latestPurchaseAt,
+        providerTransactionId: range.latestTransactionId, occurredAt: range.latestPurchaseAt,
     }] : []);
-    if (!receiptsToMatch.length) return ranges.map(() => null);
-    const receipts = await tx.billingRevenueEntry.findMany({
+    const receipts = receiptsToMatch.length ? await tx.billingRevenueEntry.findMany({
         where: { ...revenueCatPaidReceipt, OR: receiptsToMatch },
         select: { featureKey: true, occurredAt: true, providerTransactionId: true, nativeReferralChain: true },
-    });
+    }) : [];
     return ranges.map(range => {
-        const chains = new Set(receipts.flatMap(receipt => {
+        const booked = receipts.filter(receipt => receipt.providerTransactionId === range.latestTransactionId
+            && receipt.occurredAt.getTime() === range.latestPurchaseAt.getTime());
+        const chains = new Set(booked.flatMap(receipt => {
             const chain = receipt.nativeReferralChain;
-            return chain?.startsWith(range.store + ':') && receipt.featureKey === range.productId
-                && receipt.providerTransactionId === range.latestTransactionId
-                && receipt.occurredAt.getTime() === range.latestPurchaseAt.getTime() ? [chain] : [];
+            return chain?.startsWith(range.store + ':') && receipt.featureKey === range.productId ? [chain] : [];
         }));
         const [chain] = chains;
-        return chain && chains.size === 1 ? revenueCatSubscriptionReceiptScope(range, chain) : null;
+        return {
+            scope: chain && chains.size === 1 ? revenueCatSubscriptionReceiptScope(range, chain) : null,
+            pending: Boolean(range.latestTransactionId) && booked.length === 0,
+        };
     });
 }
 
@@ -694,30 +696,52 @@ function revenueCatSubscriptionReceiptScope(range: RevenueCatSubscriptionReceipt
     ] };
 }
 
-/** The signed transfer and subscriber read identify the endpoints. Middle grants require an exact paid receipt in the same chain. */
+export type RevenueCatPaidPeriodHistory = Readonly<{ earliestPaidAt: Date | null; grantRefunded: boolean }>;
+
+function readPaidPeriodHistory(
+    receipts: readonly Readonly<{ occurredAt: Date; corrections: readonly { kind: string }[] }>[], grantAt: Date | null,
+): RevenueCatPaidPeriodHistory {
+    const grantTime = grantAt?.getTime();
+    const paid = receipts.filter(receipt => receipt.corrections[0]?.kind !== 'refund');
+    return {
+        earliestPaidAt: paid[0]?.occurredAt ?? null,
+        grantRefunded: receipts.some(receipt => receipt.occurredAt.getTime() === grantTime)
+            && !paid.some(receipt => receipt.occurredAt.getTime() === grantTime),
+    };
+}
+
+type TransferredPlanGrantMatch = Readonly<{ kind: 'matched'; history?: RevenueCatPaidPeriodHistory }>
+    | Readonly<{ kind: 'unmatched' | 'receipt_pending' }>;
+
+/** The signed transfer and subscriber read identify the endpoints. Middle grants require an exact receipt in the same chain. */
 export async function matchRevenueCatTransferredPlanGrantsInTx(
     tx: Tx, range: RevenueCatSubscriptionReceiptRange, prior: Date, restored: Date,
-): Promise<boolean> {
+): Promise<TransferredPlanGrantMatch> {
     const first = range.firstPurchaseAt.getTime();
     const latest = range.latestPurchaseAt.getTime();
     const grants = [prior.getTime(), restored.getTime()];
-    if (grants.some(date => date < first || date > latest)) return false;
+    if (grants.some(date => date < first || date > latest)) return { kind: 'unmatched' };
     const middle = grants.filter(date => date !== first && date !== latest);
-    if (!middle.length) return true;
-    const [scope] = await readRevenueCatSubscriptionReceiptScopesInTx(tx, [range]);
-    if (!scope) return false;
+    if (!middle.length) return { kind: 'matched' };
+    const [receipt] = await readRevenueCatSubscriptionReceiptScopesInTx(tx, [range]);
+    if (!receipt?.scope) return { kind: receipt?.pending ? 'receipt_pending' : 'unmatched' };
+    const { scope } = receipt;
     const periods = await tx.billingRevenueEntry.findMany({
-        where: { ...revenueCatPaidReceipt, ...scope, featureKey: range.productId, occurredAt: { in: middle.map(date => new Date(date)) } },
+        where: { ...revenueCatPaidReceipt, ...scope, featureKey: range.productId,
+            occurredAt: { gte: range.firstPurchaseAt, lt: range.latestPurchaseAt } },
         select: { occurredAt: true, corrections: latestNativeCorrection },
+        orderBy: { occurredAt: 'asc' },
     });
-    return middle.every(date => periods.some(period => period.occurredAt.getTime() === date && period.corrections[0]?.kind !== 'refund'));
+    if (!middle.every(date => periods.some(period => period.occurredAt.getTime() === date))) return { kind: 'unmatched' };
+    const history = readPaidPeriodHistory(periods, prior);
+    return { kind: 'matched', ...(history.grantRefunded ? { history } : {}) };
 }
 
 /** Read settled receipts before the current periods, which the Store snapshot covers. */
 export async function readEarlierRevenueCatPaidPeriodsInTx(
     tx: Tx, accountId: string, ranges: readonly RevenueCatSubscriptionReceiptRange[], grantAt: Date | null,
     correctionSubscription?: RevenueCatSubscriptionIdentity,
-): Promise<Readonly<{ earliestPaidAt: Date | null; grantRefunded: boolean }>> {
+): Promise<RevenueCatPaidPeriodHistory> {
     const scopes = await readRevenueCatSubscriptionReceiptScopesInTx(tx, ranges);
     const receipts = await tx.billingRevenueEntry.findMany({
         where: {
@@ -729,20 +753,14 @@ export async function readEarlierRevenueCatPaidPeriodsInTx(
                 return {
                     featureKey: range.productId,
                     occurredAt: { gte: range.firstPurchaseAt, lt: range.latestPurchaseAt },
-                    AND: [scopes[index] ?? (correctionScope ? { OR: [{ accountId }, correctionScope] } : { accountId })],
+                    AND: [scopes[index]?.scope ?? (correctionScope ? { OR: [{ accountId }, correctionScope] } : { accountId })],
                 };
             }),
         },
         select: { occurredAt: true, corrections: latestNativeCorrection },
         orderBy: { occurredAt: 'asc' },
     });
-    const grantTime = grantAt?.getTime();
-    const paid = receipts.filter(receipt => receipt.corrections[0]?.kind !== 'refund');
-    return {
-        earliestPaidAt: paid[0]?.occurredAt ?? null,
-        grantRefunded: receipts.some(receipt => receipt.occurredAt.getTime() === grantTime)
-            && !paid.some(receipt => receipt.occurredAt.getTime() === grantTime),
-    };
+    return readPaidPeriodHistory(receipts, grantAt);
 }
 
 async function earnNativeReferralRewardInTx(tx: Tx, accountId: string, chain: string, productId: string) {
