@@ -127,9 +127,9 @@ import { assertCheckoutDraftRemovals, CopyToRepoForm, mergeCheckoutDraft, readRe
 import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designFeedbackDraftKey, designMarkupDraftKey } from './editor/designMarkupDrafts.js';
 import { createDesignWaitingEdits, designWaitingText, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
-import { DESIGN_MARKUP_APPROVAL_INBOX, designBuildRecord, designCheckoutOfflineMessage, designMarkupApprovalInbox, errorMessage, failureText, isDesignCheckoutOffline, isDesignCommentOutcomeUnknown, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, readDesignHandoffApproval, type DesignHandoff } from './designMessages.js';
+import { designBuildRecord, designCheckoutOfflineMessage, designMarkupApprovalInbox, errorMessage, failureText, isDesignCheckoutOffline, isDesignCommentOutcomeUnknown, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, type DesignHandoff } from './designMessages.js';
 import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
-import { observeDesignMarkupApproval, sendDesignMarkup, type WaitForDesignMarkupApproval } from './editor/designMarkupHandoff.js';
+import { followDesignHandoffApproval, observeDesignMarkupApproval, sendDesignMarkup, type WaitForDesignMarkupApproval } from './editor/designMarkupHandoff.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
 import { settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
 import { DesignBulkOutputRowsSchema } from '../actions/designRepoContracts.js';
@@ -1937,31 +1937,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       idempotencyKey: options?.idempotencyKey ?? `design-refinement:${globalThis.crypto.randomUUID()}`,
     }, { signal: observationSignal }));
 
-  /** Follow the admitted request for as long as its caller needs the result. */
-  async function followProposalApproval(handoff: DesignHandoff, destination: { serverId: string; sessionId: string },
-    signal: AbortSignal, onOutcome: (handoff: DesignHandoff) => void,
-  ): Promise<DesignHandoff | undefined> {
-    while (handoff.approvalPending) {
-      const receipt = handoff.approvalPending;
-      const result = await input.waitForHandoffApproval?.(receipt, signal).catch(() => undefined);
-      if (signal.aborted) return;
-      const observation = readDesignHandoffApproval(result, receipt.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? undefined : destination);
-      if (!observation.settled) {
-        if (root && !observationSignal.aborted) onOutcome({ ...handoff, outcome: DESIGN_MARKUP_APPROVAL_INBOX });
-        return;
-      }
-      handoff = observation.handoff;
-      if (root && !observationSignal.aborted) {
-        const presented = await presentDesignHandoff(input.hostApi, handoff, observationSignal);
-        if (root && !observationSignal.aborted) {
-          handoff = presented;
-          onOutcome(handoff);
-        }
-      }
-    }
-    return handoff;
-  }
-
   /** Built → Change the design: whoever built it proposes the change. */
   async function changeDesignAsBuilt({ number, observationId, frameId, text, sessionId }: Parameters<NonNullable<Parameters<typeof createDesignBuiltSource>[0]['changeDesign']>>[0]) {
     const saved = await savedWork();
@@ -1983,7 +1958,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!handoff.delivered && !handoff.approvalPending) throw new Error(handoff.outcome);
       if (root && !observationSignal.aborted) input.onStatus(handoff.outcome);
       // The press is done once it waits. Somebody may approve it hours later, and the page stays usable until then.
-      if (handoff.approvalPending) void followProposalApproval(handoff, { serverId, sessionId }, observationSignal, next => input.onStatus(next.outcome));
+      if (handoff.approvalPending) void followDesignHandoffApproval(handoff, {
+        wait: input.waitForHandoffApproval, host: input.hostApi, destination: { serverId, sessionId },
+        signal: observationSignal, report: next => input.onStatus(next.outcome),
+      });
     }
   }
 
@@ -2021,9 +1999,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (handoff.approvalPending) {
         nextContinuation.pending = handoff;
         render();
-        const settled = await followProposalApproval(handoff, destination, observationSignal, next => {
-          nextContinuation.pending = next.approvalPending ? next : undefined;
-          render();
+        const settled = await followDesignHandoffApproval(handoff, {
+          wait: input.waitForHandoffApproval, host, destination, signal: observationSignal,
+          report(next) {
+            nextContinuation.pending = next.approvalPending ? next : undefined;
+            render();
+          },
         });
         if (!settled) {
           if (!root || observationSignal.aborted) return;

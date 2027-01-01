@@ -1,5 +1,5 @@
 import { buildQualifiedPluginContributionKey, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type ActionExecuteResult } from '@happier-dev/plugin-sdk/actions';
+import { SESSION_INPUT_HANDOFF_ACTION_ID_V1, isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type ActionExecuteResult } from '@happier-dev/plugin-sdk/actions';
 import { readSessionComposerMessageAdmission, SessionInputHandoffResultV1Schema, type SessionInputHandoffResultV1, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { presentActionFailure, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -248,7 +248,7 @@ export function designMarkupApprovalInbox(outcome?: string): string {
 }
 
 export function readDesignHandoffApproval(
-    observation: unknown, childSendSession?: ActionSessionAddressV1,
+    observation: unknown, actionId: string, destination?: ActionSessionAddressV1,
 ): DesignMarkupApprovalObservation {
     if (typeof observation !== 'object' || observation === null || !('settled' in observation)
         || typeof observation.settled !== 'boolean' || !('result' in observation)) {
@@ -256,8 +256,8 @@ export function readDesignHandoffApproval(
     }
     const { settled, result } = observation;
     if (typeof result === 'object' && result !== null && 'ok' in result && result.ok === true && 'result' in result) {
-        const handoff = childSendSession
-            ? { kind: 'sendResult', session: childSendSession, result: result.result }
+        const handoff = destination && actionId !== SESSION_INPUT_HANDOFF_ACTION_ID_V1
+            ? { kind: 'sendResult', session: destination, result: result.result }
             : result.result;
         return { settled, handoff: readDesignHandoff(handoff) };
     }

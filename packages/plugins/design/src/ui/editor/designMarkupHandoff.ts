@@ -1,5 +1,4 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 
@@ -7,7 +6,7 @@ import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { rasterizeMountedDesignMarkup } from '../../render/mountedDesignRender.js';
 import { projectDesignSceneTokenModes, resolveDesignFrameModeId, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
-import { presentDesignHandoff, presentDesignMarkupFailure, readDesignHandoff, readDesignHandoffApproval, type DesignHandoff, type PresentDesignFailure } from '../designMessages.js';
+import { DESIGN_MARKUP_APPROVAL_INBOX, presentDesignHandoff, presentDesignMarkupFailure, readDesignHandoff, readDesignHandoffApproval, type DesignHandoff, type PresentDesignFailure } from '../designMessages.js';
 import { say } from '../designText.js';
 import { designMarkupHandoff, type DesignMarkupImage } from '../designWorkIntents.js';
 import { DEFAULT_DESIGN_MARKUP_STYLE, type DesignMarkupStroke } from './designEditorParts.js';
@@ -51,9 +50,33 @@ export async function observeDesignMarkupApproval(
   signal: AbortSignal,
   sendSession?: ActionSessionAddressV1,
 ) {
-  const observation = readDesignHandoffApproval(await wait(receipt, signal),
-    receipt.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? undefined : sendSession);
+  const observation = readDesignHandoffApproval(await wait(receipt, signal), receipt.actionId, sendSession);
   return { ...observation, handoff: await presentDesignHandoff(host, observation.handoff, signal) };
+}
+
+/** Follow nested receipts for the lifetime of the screen that reports them. */
+export async function followDesignHandoffApproval(handoff: DesignHandoff, { wait, host, destination, signal, report }: {
+  wait?: WaitForDesignMarkupApproval;
+  host: Parameters<typeof presentDesignHandoff>[0];
+  destination?: ActionSessionAddressV1;
+  signal: AbortSignal;
+  report: (handoff: DesignHandoff, unresolved?: DesignHandoff) => void;
+}): Promise<DesignHandoff | undefined> {
+  while (handoff.approvalPending) {
+    const receipt = handoff.approvalPending;
+    const result = await wait?.(receipt, signal).catch(() => undefined);
+    if (signal.aborted) return;
+    const observation = readDesignHandoffApproval(result, receipt.actionId, destination);
+    if (!observation.settled) {
+      report({ ...handoff, outcome: DESIGN_MARKUP_APPROVAL_INBOX }, handoff);
+      return;
+    }
+    const presented = await presentDesignHandoff(host, observation.handoff, signal);
+    if (signal.aborted) return observation.handoff.approvalPending ? undefined : observation.handoff;
+    handoff = presented;
+    report(handoff);
+  }
+  return handoff;
 }
 
 export async function sendDesignMarkup(

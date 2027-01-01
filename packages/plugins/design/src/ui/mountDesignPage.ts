@@ -27,6 +27,7 @@ import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened,
 import { DESIGN_PAGE_ID, DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PANEL_CARD_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
 import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, openDesignStudio, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioOwner, readDesignStudioProject, readDesignStudioProposal, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile, readDesignStudioVisitorImprovement, type DesignStudioProposal, type PublishedDesignSystemScope, readDesignStudioBuilt, type DesignStudioBuilt } from './designStudioRoutes.js';
 import { readRepoDesignEditor } from './repoDesignEditor.js';
+import { followDesignHandoffApproval } from './editor/designMarkupHandoff.js';
 import { designMixApplyInput, designMixPartKey, type DesignMixPart } from './editor/designNavigation.js';
 import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.js';
 import type { DesignPanelMix } from './designPanelCard.js';
@@ -34,7 +35,7 @@ import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js'
 import { designMixDraftSaveFailure, designPanelMixDraft } from './designPanelMixDraft.js';
 import { createDesignPanelStartControl } from './designPanelStartControl.js';
 import { createDesignExploreComposer } from './designExploreComposer.js';
-import { designActionFailureWords, designBuildRecord, designCheckoutOfflineMessage, designMarkupApprovalInbox, type DesignHandoff, errorMessage, isDesignCheckoutOffline, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, readDesignHandoffApproval, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
+import { designActionFailureWords, designBuildRecord, designCheckoutOfflineMessage, designMarkupApprovalInbox, type DesignHandoff, errorMessage, isDesignCheckoutOffline, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
 import { fileDesignArtifact } from './designArtifactFolder.js';
 import { say } from './designText.js';
@@ -390,22 +391,14 @@ export async function mountDesignPage(context: RenderContext) {
         return handoff;
     }
 
-    /** Follow each receipt until the host reports what reached the Session. */
-    async function followHandoff(handoff: DesignHandoff, observationSignal: AbortSignal,
-        report: (outcome: DesignHandoff) => void = outcome => showOutcome(outcome.outcome)): Promise<DesignHandoff> {
-        while (handoff.approvalPending) {
-            const receipt = handoff.approvalPending;
-            const result = await waitForHandoffApproval(receipt, observationSignal).catch(() => undefined);
-            observationSignal.throwIfAborted();
-            const child = receipt.actionId === 'session.message.send' && sessionId ? { serverId, sessionId } : undefined;
-            const observation = readDesignHandoffApproval(result, child);
-            handoff = observation.settled
-                ? await presentDesignHandoff(hostApi, observation.handoff, observationSignal)
-                : { delivered: false, outcome: designMarkupApprovalInbox(handoff.outcome) };
-            observationSignal.throwIfAborted();
-            report(handoff);
-        }
-        return handoff;
+    async function reportBuildApproval(handoff: DesignHandoff, signal: AbortSignal,
+        report: (outcome: DesignHandoff) => void = outcome => showOutcome(outcome.outcome)) {
+        const settled = await followDesignHandoffApproval(handoff, {
+            wait: waitForHandoffApproval, host: hostApi, destination: sessionId ? { serverId, sessionId } : undefined, signal,
+            report: (next, unresolved) => report(unresolved ? { delivered: false, outcome: designMarkupApprovalInbox(unresolved.outcome) } : next),
+        });
+        signal.throwIfAborted();
+        return settled;
     }
 
     async function sendToAgent(opened: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work' | 'breakpointProjection'>, frameId: string,
@@ -471,7 +464,7 @@ export async function mountDesignPage(context: RenderContext) {
             const chosen = await changedPanelChoice(ref, saved.revision, { original, round: scope.round }, redraw ? 'displayed' : 'stored');
             if (!chosen) {
                 const initial = await sendToAgent(saved, frameId, original);
-                const handoff = initial && await followHandoff(initial, signal);
+                const handoff = initial && await reportBuildApproval(initial, signal);
                 if (handoff?.delivered && handoff.session && handoff.session.sessionId === sessionId) onSent?.(handoff.session.sessionId);
                 return;
             }
@@ -1230,7 +1223,7 @@ export async function mountDesignPage(context: RenderContext) {
             async onImplement(candidate) {
                 const handoff = await sendToAgent({ ...candidate.opened, revision: candidate.ref.revision }, candidate.frameId,
                     candidate.original, candidate.retainedDraft);
-                if (handoff) await followHandoff(handoff, panelSignal);
+                if (handoff) await reportBuildApproval(handoff, panelSignal);
             },
             async onBuildVersions(runId, visitorTest, candidates) {
                 panelSignal.throwIfAborted();
@@ -1245,7 +1238,7 @@ export async function mountDesignPage(context: RenderContext) {
                 const input = prepareDesignVisitorTestHandoff({ ...visitorTest, versions }, session.sessionId, runId);
                 const handoff = await deliverToAgent(input);
                 showOutcome(handoff.outcome);
-                return (await followHandoff(handoff, panelSignal)).delivered;
+                return Boolean((await reportBuildApproval(handoff, panelSignal))?.delivered);
             },
             onRefine: refine,
             onPreviewDraft(opened, frameId) {
@@ -1322,7 +1315,7 @@ export async function mountDesignPage(context: RenderContext) {
                 })));
                 let appliedRevision: ArtifactRevisionV1 | undefined;
                 let proposal: { receipt: unknown } | undefined;
-                let pendingBuild: Promise<DesignHandoff> | undefined;
+                let pendingBuild: ReturnType<typeof reportBuildApproval> | undefined;
                 let busy = false;
                 let dismissed = false;
                 const applyLabel = say('plugins.design.ui.applyTo', 'Apply to {destination}', { destination: title });
@@ -1441,7 +1434,7 @@ export async function mountDesignPage(context: RenderContext) {
                                 notify(handoff);
                             }
                             if (!handoff?.approvalPending) return;
-                            pendingBuild = followHandoff(handoff, panelSignal, notify);
+                            pendingBuild = reportBuildApproval(handoff, panelSignal, notify);
                             void pendingBuild.catch(error => {
                                 if (!panelSignal.aborted) unavailable(error);
                             }).finally(() => {
