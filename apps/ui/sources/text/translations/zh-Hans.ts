@@ -10950,7 +10950,7 @@ export const zhHans: TranslationStructure = {
       trackerMakingPart: ({ title, count }: { title: string | null; count: number }) => title !== null ? `正在为“${title}”创建议题` : `正在创建 ${count} 个议题`,
       trackerElsewhere: ({ title, count, place }: { title: string | null; count: number; place: string | null }) => place === null ? (title !== null ? `“${title}”已发送到其他地方` : `${count} 个部分已发送到其他地方`) : title !== null ? `“${title}”已发送到 ${place}` : `${count} 个部分已发送到 ${place}`,
       trackerElsewhereDetail: ({ named }: { named: boolean }) => named ? '尚未收到回应，因此不会创建第二个议题。' : '那边尚未回应，因此不会创建第二个议题。',
-      trackerRefused: ({ place, reason }: { place: string; reason: string | null }) => reason === null ? `${place} 拒绝了。` : `${place} 拒绝了：${reason}。`,
+      trackerRefused: ({ place, reason }: { place: string; reason: 'computer' | 'authentication' | 'permission' | 'rateLimit' | null }) => reason === 'computer' ? `未向 ${place} 发送请求：你的电脑未连接。` : reason === null ? `${place} 拒绝了。` : `${place} 拒绝了：${{ authentication: '请重新登录', permission: '你的账户不能在那里创建议题', rateLimit: '一次太多' }[reason]}。`,
       trackerOthers: ({ count }: { count: number }) => `其余 ${count} 个已经在那里。`,
       trackerUnsure: ({ title, count }: { title: string | null; count: number }) => title !== null ? `“${title}”可能已经有议题` : `${count} 个部分可能已经有议题`,
       trackerUnsureDetail: ({ place }: { place: string }) => `${place} 没有回应。请先去那里查看，确实没有时再重新发送。`,

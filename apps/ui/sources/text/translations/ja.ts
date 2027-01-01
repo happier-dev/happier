@@ -11576,7 +11576,7 @@ localTailscale: {
       trackerMakingPart: ({ title, count }: { title: string | null; count: number }) => title !== null ? `「${title}」の課題を作成しています` : `${count}件の課題を作成しています`,
       trackerElsewhere: ({ title, count, place }: { title: string | null; count: number; place: string | null }) => place === null ? (title !== null ? `「${title}」はすでに別の場所へ送信されています` : `${count}件の作業はすでに別の場所へ送信されています`) : title !== null ? `「${title}」はすでに${place}へ送信されています` : `${count}件の作業はすでに${place}へ送信されています`,
       trackerElsewhereDetail: ({ named }: { named: boolean }) => named ? 'まだ応答がないため、2つ目の課題は作成されません。' : 'まだ応答がないため、2つ目の課題は作成されません。',
-      trackerRefused: ({ place, reason }: { place: string; reason: string | null }) => reason === null ? `${place}に拒否されました。` : `${place}に拒否されました：${reason}。`,
+      trackerRefused: ({ place, reason }: { place: string; reason: 'computer' | 'authentication' | 'permission' | 'rateLimit' | null }) => reason === 'computer' ? `コンピューターが接続されていないため、${place}には送信されていません。` : reason === null ? `${place}に拒否されました。` : `${place}に拒否されました：${{ authentication: 'もう一度サインインしてください', permission: 'このアカウントでは課題を作成できません', rateLimit: '一度に送る数が多すぎます' }[reason]}。`,
       trackerOthers: ({ count }: { count: number }) => `残りの${count}件はあります。`,
       trackerUnsure: ({ title, count }: { title: string | null; count: number }) => title !== null ? `「${title}」の課題はすでにあるかもしれません` : `${count}つの作業に課題がすでにあるかもしれません`,
       trackerUnsureDetail: ({ place }: { place: string }) => `${place}から応答がありませんでした。先に${place}を確認し、見つからない場合だけもう一度送信してください。`,

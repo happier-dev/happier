@@ -27,7 +27,7 @@ it('says before the save which issues the tracker gets, and nothing of them as m
 
 it('asks again only for the refused part', async () => {
     const onSend = vi.fn();
-    const screen = await mount({ made: 2, news: [{ kind: 'refused', titles: ['Email'], reason: 'too many at once', onSend }] });
+    const screen = await mount({ made: 2, news: [{ kind: 'refused', titles: ['Email'], reason: 'rateLimit', onSend }] });
     expect(screen.getTextContent()).toContain(t('session.planOutput.trackerMade', { made: 2, total: 3, place: 'Linear' }));
     await pressTestInstanceAsync(screen.findByTestId('plan-card-tracker-refused-send')!);
     expect(onSend).toHaveBeenCalledOnce();

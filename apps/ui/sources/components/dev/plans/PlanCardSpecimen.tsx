@@ -70,7 +70,7 @@ function trackerFor(scene: PlanCardScene): PlanTrackerCopy | undefined {
         case 'trackerPlan': case 'trackerMaking': return copy;
         case 'trackerMade': return { ...copy, made: 5 };
         case 'trackerRefused': case 'trackerRetry': return { ...copy, made: 4,
-            news: [{ kind: 'refused', titles: email, reason: 'too many at once', sending: scene === 'trackerRetry', onSend: noop }] };
+            news: [{ kind: 'refused', titles: email, reason: 'rateLimit', sending: scene === 'trackerRetry', onSend: noop }] };
         case 'trackerUnknown': return { ...copy, made: 4, news: [{ kind: 'unknown', titles: email, onOpenPlace: noop, onSend: noop }] };
         case 'trackerElsewhere': return { ...copy, made: 4, news: [{ kind: 'alreadyCopying', titles: email, place: 'Linear (Shop)' }] };
         case 'trackerWaiting': return { ...copy, news: [{ kind: 'waiting' }] };

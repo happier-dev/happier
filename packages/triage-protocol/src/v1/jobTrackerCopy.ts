@@ -103,10 +103,16 @@ export function readSavedJobTrackerSource(tasks: readonly SavedJobTrackerTask[])
 export type SavedJobTrackerIssue = Readonly<{ kind: 'made'; number: string }>
     | Readonly<{ kind: 'making' | 'missing' | 'unknown' }>;
 
+/**
+ * Why there is no issue, where the person can do something about it. Codes are for diagnosis and are never shown.
+ * `computer`: no computer was there to ask the tracker.
+ */
+export type SavedJobTrackerRefusal = 'computer' | 'authentication' | 'permission' | 'rateLimit';
+
 type TrackerConfirmation = { taskId: string; expectedVersion: number };
 type TrackerNews = Readonly<{ kind: 'waiting' }>
     | Readonly<{ kind: 'alreadyCopying'; titles: readonly string[]; place?: string }>
-    | Readonly<{ kind: 'refused' | 'unknown'; titles: readonly string[]; reason?: string; url?: string; sending?: boolean; onSend?: () => void }>;
+    | Readonly<{ kind: 'refused' | 'unknown'; titles: readonly string[]; reason?: SavedJobTrackerRefusal; url?: string; sending?: boolean; onSend?: () => void }>;
 
 function readIssueUrl(value: string | undefined) {
     if (!value) return undefined;
@@ -139,7 +145,7 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
     const keepProgress = result !== undefined || (press?.kind !== 'settled' && press?.repeat === true);
     let made = 0;
     let url: string | undefined;
-    let reason: string | undefined;
+    let reason: SavedJobTrackerRefusal | undefined;
     for (const task of tasks) {
         const previous = outcomes.get(task.taskId);
         const targeted = targets?.has(task.taskId) === true;
@@ -170,7 +176,9 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
         const pending = task.trackerCopyAttempt && !task.trackerCopyAttempt.refused;
         if ((outcome?.kind === 'refused' && (!pending || sending))
             || (!outcome && !lostReply && task.trackerCopyAttempt?.refused)) {
-            reason ??= outcome?.kind === 'refused' ? outcome.reason : undefined;
+            const why = outcome?.kind === 'refused' ? outcome.failure?.class : undefined;
+            if (outcome?.kind === 'refused' && outcome.reason === 'plugin_action_machine_required') reason ??= 'computer';
+            else if (why === 'authentication' || why === 'permission' || why === 'rateLimit') reason ??= why;
             refused.push(task);
             issues.set(task.taskId, { kind: sending && press.kind === 'making' ? 'making' : 'missing' });
         } else if (pending || outcome?.kind === 'unknown' || lostReply) {

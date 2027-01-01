@@ -42,6 +42,21 @@ describe('saved job tracker copy', () => {
         expect(send).toHaveBeenNthCalledWith(2, [{ taskId: 'part-b', expectedVersion: 8 }], ['part-b']);
     });
 
+    it.each([
+        { failure: { class: 'permission', code: 'github_forbidden' }, reason: 'permission' },
+        { failure: { class: 'rateLimit', code: 'github_rate_limited' }, reason: 'rateLimit' },
+        { failure: { class: 'unknown', code: 'github_rejected' }, reason: undefined },
+        { failure: undefined, reason: 'computer' },
+    ] as const)('says why it was refused in words, never with a code ($reason)', ({ failure, reason }) => {
+        const { copy } = projectSavedJobTrackerCopy({
+            destination, job: 'The job', place: 'GitHub', tasks: [{ taskId: 'part-a', title: 'A' }],
+            press: { kind: 'settled', result: { kind: 'copied', jobTaskId: 'job', items: [{ taskId: 'part-a', outcome: {
+                kind: 'refused', reason: failure?.code ?? 'plugin_action_machine_required', ...(failure ? { failure } : {}),
+            } }] } },
+        });
+        expect(copy.news).toEqual([{ kind: 'refused', titles: ['A'], ...(reason ? { reason } : {}) }]);
+    });
+
     it('scopes an Action refusal or a lost response to the parts selected by the press', () => {
         const send = vi.fn();
         const neverSent = [

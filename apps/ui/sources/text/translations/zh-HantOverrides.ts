@@ -9907,7 +9907,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             trackerMakingPart: ({ title, count }: { title: string | null; count: number }) => title !== null ? `正在為「${title}」建立議題` : `正在建立 ${count} 個議題`,
             trackerElsewhere: ({ title, count, place }: { title: string | null; count: number; place: string | null }) => place === null ? (title !== null ? `「${title}」已傳送到其他地方` : `${count} 個部分已傳送到其他地方`) : title !== null ? `「${title}」已傳送到 ${place}` : `${count} 個部分已傳送到 ${place}`,
             trackerElsewhereDetail: ({ named }: { named: boolean }) => named ? '尚未收到回應，因此不會建立第二個議題。' : '那邊尚未回應，因此不會建立第二個議題。',
-            trackerRefused: ({ place, reason }: { place: string; reason: string | null }) => reason === null ? `${place} 拒絕了。` : `${place} 拒絕了：${reason}。`,
+            trackerRefused: ({ place, reason }: { place: string; reason: 'computer' | 'authentication' | 'permission' | 'rateLimit' | null }) => reason === 'computer' ? `未向 ${place} 傳送請求：你的電腦未連線。` : reason === null ? `${place} 拒絕了。` : `${place} 拒絕了：${{ authentication: '請重新登入', permission: '你的帳戶不能在那裡建立議題', rateLimit: '一次太多' }[reason]}。`,
             trackerOthers: ({ count }: { count: number }) => `其餘 ${count} 個已經在那裡。`,
             trackerUnsure: ({ title, count }: { title: string | null; count: number }) => title !== null ? `「${title}」可能已經有議題` : `${count} 個部分可能已經有議題`,
             trackerUnsureDetail: ({ place }: { place: string }) => `${place} 沒有回應。請先到那裡查看，確定沒有時再重新傳送。`,

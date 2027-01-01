@@ -78,8 +78,11 @@ function noticeWords(place: string, made: number, news: TriageJobTrackerNews, { 
       : text('plugins.triage.tasks.job.tracker.unsureParts', '{count} parts may already have an issue', many),
     detail: text('plugins.triage.tasks.job.tracker.unsureDetail', '{place} didn’t answer. Look there first, and send it again only if it’s missing.', { place }),
   };
-  const refused = news.reason === undefined ? text('plugins.triage.tasks.job.tracker.refused', '{place} refused it.', { place })
-    : text('plugins.triage.tasks.job.tracker.refusedWhy', '{place} refused it: {reason}.', { place, reason: news.reason });
+  const refused = news.reason === 'computer' ? text('plugins.triage.tasks.job.tracker.refused.computer', '{place} wasn’t asked: your computer isn’t connected.', { place })
+    : news.reason === 'authentication' ? text('plugins.triage.tasks.job.tracker.refused.authentication', '{place} refused it: sign in there again.', { place })
+    : news.reason === 'permission' ? text('plugins.triage.tasks.job.tracker.refused.permission', '{place} refused it: your account may not make issues there.', { place })
+      : news.reason === 'rateLimit' ? text('plugins.triage.tasks.job.tracker.refused.rateLimit', '{place} refused it: too many at once.', { place })
+        : text('plugins.triage.tasks.job.tracker.refused', '{place} refused it.', { place });
   return {
     title: news.sending === true ? making : one ? text('plugins.triage.tasks.job.tracker.missing', '“{title}” has no issue yet', { title })
       : text('plugins.triage.tasks.job.tracker.missingParts', '{count} parts have no issue yet', many),

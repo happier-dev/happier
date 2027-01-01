@@ -1,6 +1,6 @@
 import type * as React from 'react';
 import type { PiecePictureMark } from '@happier-dev/plugin-ui/presentation';
-import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import type { SavedJobTrackerRefusal, TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { PlanStepAssignment, PlanStepAssignmentResult } from './planStepAssignments';
 import type { PlanStepAgentV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
@@ -72,7 +72,7 @@ export type PlanCardState =
 
 /** What the tracker didn't turn into an issue, named by the parts' titles. */
 export type PlanTrackerNews =
-    | Readonly<{ kind: 'refused'; titles: readonly string[]; reason?: string; sending?: boolean; onSend?: () => void }>
+    | Readonly<{ kind: 'refused'; titles: readonly string[]; reason?: SavedJobTrackerRefusal; sending?: boolean; onSend?: () => void }>
     /** No answer came back, so an issue may be there. Nothing is sent again before the person asks for it. */
     | Readonly<{ kind: 'unknown'; titles: readonly string[]; sending?: boolean; onOpenPlace?: () => void; onSend?: () => void }>
     /** An earlier send of them to another place has no answer yet; `place` says where, when it is known. */
