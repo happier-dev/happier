@@ -401,6 +401,62 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     }
   });
 
+  it('removes a newly created phone tab when Open is aborted during stalled navigation', async () => {
+    const accountId = 'browser-owner';
+    const mock = createMockChrome();
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId });
+    const broker = createBrowserDaemonControlBroker();
+    const unregister = broker.registerAdapter(adapter);
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    const abort = new AbortController();
+    const requester = { actorAccountId: accountId, custodianAccountId: accountId };
+    let navigationStarted!: () => void;
+    const navigating = new Promise<void>(resolve => { navigationStarted = resolve; });
+    let finishNavigation!: () => void;
+    const navigation = new Promise<void>(resolve => { finishNavigation = resolve; });
+    let navigationPending = false;
+    const send = mock.chrome.debugger.sendCommand.getMockImplementation()!;
+    mock.chrome.debugger.sendCommand.mockImplementation(async (target, method, params) => {
+      if (target.tabId === 11 && method === 'Page.navigate') {
+        navigationPending = true;
+        navigationStarted();
+        await navigation;
+        navigationPending = false;
+        return { errorText: 'net::ERR_ABORTED' };
+      }
+      // Chromium queues Page.enable behind this navigation, while tabs.remove can still close it.
+      if (target.tabId === 11 && method === 'Page.enable' && navigationPending) await navigation;
+      if (method === 'Runtime.evaluate') return { result: { value: 'Mozilla/5.0 Chrome/130.0.0.0' } };
+      return send(target, method, params);
+    });
+    mock.nativePort.postMessage.mockImplementation(bridge.handleIncomingBridgeMessage);
+    const disconnect = bridge.attachBridgeWriter(mock.emitNativeMessage);
+    const open = (viewId: string, phone: boolean, signal?: AbortSignal) => broker.dispatchCommand({
+      kind: 'openView', commandId: viewId, browserSessionId: 'browser-session',
+      viewId, platform: 'web', focus: true, engineOverride: 'userBrowser',
+      target: { kind: 'externalUrl', targetId: viewId, url: 'https://example.test/' },
+      ...(phone ? { emulation: { kind: 'preset', presetId: 'phone' } } as const : {}),
+    }, { requester, signal });
+    let opening: ReturnType<typeof open> | undefined;
+    try {
+      await controller.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      await expect(open('unaffected', false)).resolves.toMatchObject({ status: 'dispatched' });
+      opening = open('stalled', true, abort.signal);
+      await navigating;
+      abort.abort();
+      await vi.waitFor(() => expect([...mock.tabs.keys()]).toEqual([10]));
+      await expect(opening).resolves.toMatchObject({ status: 'failed' });
+      expect(broker.listViews('browser-session', { requester })).toMatchObject([{ viewId: 'unaffected' }]);
+    } finally {
+      finishNavigation();
+      await opening;
+      controller.disconnect(); disconnect(); unregister(); adapter.dispose(); bridge.dispose();
+    }
+  });
+
   it.each(['cancel', 'abort'] as const)('settles an interrupted open during debugger setup (%s)', async (interruption) => {
     const accountId = 'browser-owner';
     const mock = createMockChrome();

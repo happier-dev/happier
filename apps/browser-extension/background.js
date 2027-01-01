@@ -958,6 +958,13 @@ export function createExtensionController(chromeApi) {
           .catch(() => {
             // Non-fatal if browser version does not support Runtime.enable.
           }),
+        // Arm beforeunload events while attaching. Enabling Page during Close can
+        // get queued behind a navigation that Close needs to interrupt.
+        ...(record.mine ? [
+          chromeApi.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(() => {
+            // Non-fatal if the Page domain is unavailable.
+          }),
+        ] : []),
         persistAttachedTabs(),
       ]);
       await assertAttachmentMembership(tabId, groupId, attachment);
@@ -1099,7 +1106,8 @@ export function createExtensionController(chromeApi) {
     const { tabId } = record;
     const events = chromeApi.debugger.onEvent;
     if (!events) return chromeApi.tabs.remove(tabId);
-    await chromeApi.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(error => {
+    // This browser-side query stays responsive while the page is waiting for a document.
+    await chromeApi.debugger.sendCommand({ tabId }, 'Target.getTargetInfo', {}).catch(error => {
       if (isPendingDebuggerDetach(record, error instanceof Error ? error.message : String(error))) {
         throw new EndedTabAttachment('debugger_detached');
       }

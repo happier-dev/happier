@@ -782,7 +782,8 @@ closed. Linux sandbox setup and recovery are described in
 [managed browser acquisition](./binary-runtime.md#managed-browser-acquisition-03-development).
 
 A connected Chromium Open with emulation attaches to a blank tab and sets the viewport
-before the first navigation to the destination.
+before the first navigation to the destination. If that Open fails or is cancelled during
+navigation, Happier can close its new tab while the destination is still unresponsive.
 
 For an unattended screenshot in 0.3 development source, use
 `browser.view.open` with a fresh view ID and `focus: false`, then

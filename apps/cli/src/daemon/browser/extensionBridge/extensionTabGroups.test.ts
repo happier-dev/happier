@@ -505,14 +505,25 @@ describe('browser extension tab groups', () => {
   it('can retry Close after Chromium cancels beforeunload without settling tabs.remove', async () => {
     const ext = await connectExtension();
     const nativeRemove = Promise.withResolvers<void>();
+    const send = ext.mock.chrome.debugger.sendCommand.getMockImplementation()!;
+    let dialogsEnabled = false;
+    ext.mock.chrome.debugger.sendCommand.mockImplementation(async (target, method, params) => {
+      const result = await send(target, method, params);
+      if (target.tabId === 10 && method === 'Page.enable') dialogsEnabled = true;
+      return result;
+    });
     try {
       await ext.routes.dispatchCommand(page('userBrowser'), ext.context);
-      ext.mock.chrome.tabs.remove.mockReturnValueOnce(nativeRemove.promise);
+      ext.mock.chrome.tabs.remove.mockImplementationOnce(async tabId => {
+        if (dialogsEnabled) {
+          ext.mock.emitDebuggerEvent(tabId, 'Page.javascriptDialogOpening', { type: 'beforeunload' });
+          ext.mock.emitDebuggerEvent(tabId, 'Page.javascriptDialogClosed', { result: false });
+        }
+        await nativeRemove.promise;
+      });
       let outcome: Awaited<ReturnType<typeof ext.routes.dispatchCommand>> | undefined;
       const closing = ext.routes.dispatchCommand(close, ext.context).then(result => { outcome = result; });
       await vi.waitFor(() => expect(ext.mock.chrome.tabs.remove).toHaveBeenCalledWith(10));
-      ext.mock.emitDebuggerEvent(10, 'Page.javascriptDialogOpening', { type: 'beforeunload' });
-      ext.mock.emitDebuggerEvent(10, 'Page.javascriptDialogClosed', { result: false });
 
       await vi.waitFor(() => expect(outcome).toMatchObject({
         status: 'failed', completion: 'known', error: { code: 'tab_still_open' },
@@ -540,12 +551,12 @@ describe('browser extension tab groups', () => {
       const sendCommand = ext.mock.chrome.debugger.sendCommand;
       const send = sendCommand.getMockImplementation()!;
       sendCommand.mockImplementation(async (target, method) => {
-        if (method === 'Page.enable') await preparing.promise;
+        if (method === 'Target.getTargetInfo') await preparing.promise;
         return send(target, method);
       });
       const calls = sendCommand.mock.calls.length;
       const closing = ext.routes.dispatchCommand(close, ext.context);
-      await vi.waitFor(() => expect(sendCommand.mock.calls.slice(calls).map(call => call[1])).toContain('Page.enable'));
+      await vi.waitFor(() => expect(sendCommand.mock.calls.slice(calls).map(call => call[1])).toContain('Target.getTargetInfo'));
       sendCommand.mockImplementation(send);
       if (change === 'is dragged out') {
         ext.mock.tabs.get(10)!.groupId = -1;
