@@ -731,8 +731,6 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
       const healthy = code === 0 || kind === 'node' && code === 1 && reports.some(({ numFailedTests }) => numFailedTests > 0) || suites.some(suite => suite.status === 'failed') || suites.length > 0 && strays.length > 0;
       // What failed did fail. Nothing else is known, not even that an earlier failure is gone.
       const lost = code === 137 ? `a part of the run was killed: ${reason}` : code === 124 ? reason : healthy ? '' : !suites.length && strays.length ? `no test ran: ${strays.map(({ text }) => cause(text)).join(' | ')}` : `no test failed, but the run did: ${reason}`;
-      // A copy of the sources has no built packages, no full Chrome and no released version beside it. A case that needs one didn't run; GitHub, which has them, answers.
-      const unbuilt = /(?:Cannot find module '[^']*\/|entrypoint modules: |ENOENT: [^']*'[^']*\/)dist(?:\/|')|(?:Cannot find module '|Could not resolve ")@happier-dev(?:-canonical-workspace)?\/|Real built SDK closure is missing|use a full Chrome via|Host system is missing dependencies to run browsers|require native preparation of the target artifacts|The released checkout was not found/u;
       // Vitest shortens the message in its report, not in what it prints: a block for each error, headed by the cases that had it.
       const blocks = output.replace(/\u001b\[[\d;]*m/gu, '').split(/^⎯+\[\d+\/\d+\]⎯$/mu);
       const heads = (block, title) => lines(block).some(line => / FAIL {2}(?:\|[^|]*\| )?(.*)$/u.exec(line)?.[1].replaceAll(' > ', ' ') === title);
@@ -740,7 +738,7 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
       for (const file of group) {
         const suite = suites.find(({ name }) => name.endsWith(`/${file}`));
         const cases = suite?.assertionResults ?? [];
-        const lacking = cases.filter(one => one.status === 'failed' && unbuilt.test(said(file, one)));
+        const lacking = cases.filter(one => one.status === 'failed' && UNBUILT.test(said(file, one)));
         for (const one of lacking) one.status = 'unbuilt';
         const red = cases.filter(({ status }) => status === 'failed');
         if (lacking.length && !red.length) suite.status = 'passed';
@@ -754,13 +752,14 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
         if (!suite) { leftOut.push(file); continue; }
         for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed'].includes(status)) skipped.add(`${file} ${fullName}`);
         if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'unbuilt') && noneRan(suite.assertionResults.map(({ status }) => status))) { leave([file], SKIPPED, 'change'); continue; }
+        const outside = ended ? [] : [...suite.message ? [suite.message] : [], ...strays.filter(stray => belongsTo(stray, file)).map(({ text }) => text)];
+        if (outside.length && !red.length && outside.every(text => UNBUILT.test(text))) { leave([file], LACKING, 'change'); continue; }
         const from = entry.ran[file] ?? entry.open[file]?.from ?? null;
         if (!unknown) {
           seen.add(file);
           if (suite.assertionResults.every(({ status }) => ['passed', 'failed'].includes(status))) { if (same(file)) delete entry.open[file]; }
           else leave([file], IN_PART, 'part');
         }
-        const outside = ended ? [] : [...suite.message ? [suite.message] : [], ...strays.filter(stray => belongsTo(stray, file)).map(({ text }) => text)];
         if (outside.length || !red.length && suite.status === 'failed') red.push({ fullName: suite.assertionResults.length ? 'outside its tests' : 'does not load', failureMessages: [outside.map(cause).join(' | ')] });
         for (const { fullName, failureMessages } of red) {
           failures.set(`${file} ${fullName}`, { file, from, text: `${file}: ${fullName}: ${cause(failureMessages?.[0] ?? '')}` });
@@ -961,11 +960,15 @@ const AGAIN = 'they run again, as each night or after a change beside them';
 const STACK_ONLY = 'needs the Node integration runner';
 const LEFT_OUT = 'the configuration leaves it out';
 const SKIPPED = 'skipped, no test of it ran';
+// A copy of the sources has no built packages, no full Chrome, no Git history and no released version beside it. A case that needs one didn't run; GitHub, which has them, answers.
+const UNBUILT = /(?:Cannot find module '[^']*\/|entrypoint modules: |ENOENT: [^']*'[^']*\/)dist(?:\/|')|(?:Cannot find module '|Could not resolve ")@happier-dev(?:-canonical-workspace)?\/|Real built SDK closure is missing|use a full Chrome via|Host system is missing dependencies to run browsers|require native preparation of the target artifacts|The released checkout was not found|Missing DATABASE_URL for|preinstalled pinned managed browser is required|No such image: |Command failed: git rev-parse HEAD/u;
+const LACKING = 'needs something that the workers do not have';
 const NO_DATABASE = /the server terminated abnormally|terminating connection because of crash of another server process|the database system is (?:in recovery mode|not yet accepting connections|starting up|shutting down)/u;
 const IN_PART = 'ran in part, some of its cases did not run';
 const ELSEWHERE = {
   [STACK_ONLY]: 'GitHub runs them, workflow "CI — Tests", job "Stack Tests"',
   [LEFT_OUT]: 'they run where their package has a setup for them; the scripts in its package.json name it',
+  [LACKING]: 'GitHub runs them, workflow "CI — Tests"',
   [SKIPPED]: 'they run where the program, account, platform or switch is there that their own condition names',
   [IN_PART]: 'the other cases run where the program, platform or switch is there that their own condition names',
 };

@@ -981,10 +981,17 @@ test('a case that needs a built package did not run, and an older failure of it 
   const without = ["ENOENT: no such file or directory, open '/a/dist/index.d.ts'", "ENOENT: no such file or directory, lstat '/a/dist'",
     "example.ts(1,30): error TS2307: Cannot find module '@happier-dev/plugin-sdk' or its type declarations.", 'Could not resolve "@happier-dev/plugin-sdk"',
     'Build failed with 1 error:\n__happier-author-source/src/a.ts:1:7: ERROR: Could not resolve "@happier-dev-canonical-workspace/triage-protocol/v1"', 'Real built SDK closure is missing storage',
-    'this browser ignored minimumFontSize (1px); use a full Chrome via HAPPIER_TEST_CHROMIUM_PATH', 'browserType.launch: Host system is missing dependencies to run browsers.'];
+    'this browser ignored minimumFontSize (1px); use a full Chrome via HAPPIER_TEST_CHROMIUM_PATH', 'browserType.launch: Host system is missing dependencies to run browsers.',
+    'Missing DATABASE_URL for HAPPIER_E2E_DB_PROVIDER=postgres', 'A preinstalled pinned managed browser is required: expected false to be true',
+    'Command failed: docker run x:alpine\ndocker: Error response from daemon: No such image: x:alpine', 'Command failed: git rev-parse HEAD'];
   file('without', without.map((text, at) => `it('lacks ${at}', () => { throw new Error(${JSON.stringify(text)}); });`).join(' '));
   commit('test: read what a worker does not have', 'WITHOUT');
   assert.deepEqual((await tests()).failures, {});
+  file('whole', "import '/a/dist/index.js'; it('is one', () => expect(value).toBe(1));");
+  commit('test: import what a worker does not have', 'WHOLE');
+  const whole = await tests();
+  assert.deepEqual(whole.failures, {});
+  assert.match(whole.page, /needs something that the workers do not have: GitHub runs them[^\n]*\n  - packages\/a: src\/whole\.test\.ts/u);
   // Each case answers for itself: what really fails beside it stays red.
   file('beside', `${imports}${start('/a/dist/index.js')} it('is two', () => expect(value).toBe(2)); it('names a folder', () => { throw new Error('wrote to dist/ twice'); });`);
   commit('test: fail beside the built one', 'BESIDE');
