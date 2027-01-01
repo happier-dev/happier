@@ -113,8 +113,8 @@ describe('Actions that change what belongs to the executing Account', () => {
     ['session.open', [resume(goal(overlay)), resume(goal())], [resume({ objective: 'Ship' })]],
     ['session.input.handoff', [{ newSession: { spawn: { initialTriggers: [trigger] } } }], [{ newSession: { spawn: { directory: { kind: 'managed' } } } }]],
     ['deployments.prepare', [{ sessionDraft: { secretReferenceOverlay: overlay } }], [{ sessionDraft: {} }]],
-    // Asking opens a Discussion of the owner's; the preview only shows what would be quoted.
-    ['discussion.second_opinion.start', [{ intent: 'ask', participants: [], reviewers: [] }], [{ intent: 'preview', participants: people }]],
+    // Asking opens a Discussion of the owner's, and the preview only prepares that Ask.
+    ['discussion.second_opinion.start', [{ intent: 'ask', participants: [], reviewers: [] }, { intent: 'preview', participants: [], reviewers: [] }], []],
     // Without a thread to answer in, the comment opens a Discussion on the document.
     ['doc.comment.reply', [{ target: {}, content: {} }], [{ discussionRef: { serverId: 'home', discussionId: 'discussion' } },
       { parentMessageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'discussion' }, messageId: 'message' } }]],

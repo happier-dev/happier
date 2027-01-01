@@ -447,12 +447,13 @@ describe('Second opinion canonical Action composition', () => {
     expect(await agent.executor.execute('discussion.second_opinion.start', { ...request, intent: 'ask', confirmedPreview: agent.preview() },
       automation)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(agent.approvals).toHaveLength(1);
-    // Somebody else's words don't stand for this person: that still needs a confirmation, which nobody can be asked for here.
+    // Somebody else's words don't stand for this person: refused before anybody is asked.
     const read = agent.events.length;
     const forBob = await agent.executor.execute('discussion.second_opinion.start', { ...request, reviewers: [] }, { ...automation,
       actionRequestAttributionV1: { requestRef: 'bobs-message', requester: { serverId: 'home', accountId: 'bob' },
         persona: { serverId: 'home', sessionId: 'source' }, origin: { kind: 'session', session: { serverId: 'home', sessionId: 'source' }, messageId: 'bobs-message' } } });
-    expect(forBob, JSON.stringify(forBob)).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+    expect(forBob, JSON.stringify(forBob)).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+    expect(agent.approvals).toHaveLength(1);
     expect(agent.events).toHaveLength(read);
     expect(f.events).toEqual(['discussion.second_opinion.start', 'read-source', 'discussion.second_opinion.start', 'read-source']);
     const ask = await f.executor.execute('discussion.second_opinion.start', { ...request, intent: 'ask', confirmedPreview: f.preview() }, context);

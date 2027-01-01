@@ -10796,7 +10796,7 @@ A function answers per input: `session.delete` is `true` for a Session and
 `false` for a detached run, because the run's Machine host deletes it only for the person it ran for. A widget
 write is `false` only on a Session's own Board or Companion, and an Environment change is `false` for its preview.
 A document comment is `true` when it names no thread to answer in, because it then opens a Discussion; a second opinion is
-`true` when it asks and `false` for its preview.
+`true`, also its preview, which only prepares the Ask.
 Which existing Discussion such work may write in is decided with the Session's speaking policy
 (`readDiscussionPublicationPolicy` in `actionExecutor.ts`): one its Session takes part in, or the one the request
 came from. That covers posts, replies, document comments and suggestions, a Workflow's step and a filed Ask; a post
