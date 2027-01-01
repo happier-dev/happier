@@ -25,7 +25,7 @@ import { readGitPathOutput } from './readGitPathOutput.js';
 import type { GitBranchIntegrationObservations } from './operations/branchIntegration.js';
 import { inspectGitOrphanWorktree, readGitRetentionFacts, resolveGitRetainedWorktreeRepository } from './operations/worktreeRetentionFacts.js';
 import { readForkCheckoutTarget } from './operations/pullRequestForkBranch.js';
-import { projectPullRequestStatus, resolveStatusHostingProviderRegistry, type PullRequestStatusProjectionRegistry } from './operations/pullRequestStatusProjection.js';
+import { readGitPullRequestStatus, resolveStatusHostingProviderRegistry, type PullRequestStatusProjectionRegistry } from './operations/pullRequestStatusProjection.js';
 
 const NOT_A_REPOSITORY: ScmRepoDetection = { isRepo: false, rootPath: null, mode: null };
 
@@ -342,7 +342,7 @@ export async function getGitSnapshot(input: {
         ? await input.resolveHostingProviderRegistry()
         : await resolveStatusHostingProviderRegistry(baseSnapshot.repo.remotes);
     const forkCheckout = registry ? await readForkCheckoutTarget(context.cwd, baseSnapshot.branch.head) : null;
-    const snapshot = projectPullRequestStatus({ snapshot: baseSnapshot, ...(registry ? { registry } : {}), forkCheckout });
+    const snapshot = await readGitPullRequestStatus({ cwd: context.cwd, snapshot: baseSnapshot, ...(registry ? { registry } : {}), forkCheckout });
 
     if (request?.includeWorktreeStatus === true && snapshot.repo.worktrees.length > 0) {
         const worktrees = await enrichGitWorktreesWithStatus({

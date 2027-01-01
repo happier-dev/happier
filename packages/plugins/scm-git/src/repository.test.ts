@@ -14,6 +14,9 @@ import { detectGitRepo, getGitSnapshot } from './repository.js';
 import { createGitWorkspaceCheckout } from './workspaceIntegration.js';
 import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from './testkit/scmRuntime.test-support.js';
 
+import { gitWorktreeCreate } from './operations/worktreeOperations.js';
+import { resolveSourceControlPullRequestViewModel } from '../../../../apps/ui/sources/components/workspaces/scm/update/resolveSourceControlPullRequestViewModel.js';
+
 import { gitDiffFile } from './operations/readOperations.js';
 import { runScmCommand as runHostScmCommand } from '../../../../apps/cli/src/scm/runtime';
 import { createScmBackendRegistry } from '../../../../apps/cli/src/scm/registry';
@@ -66,6 +69,48 @@ describe('Git repository worktree status enrichment', () => {
 
     afterEach(async () => {
         await Promise.all(cleanups.map((cleanup) => cleanup().catch(() => undefined)));
+    });
+
+    it('reopens a worktree with its PR base and counts from that branch after a commit', async () => {
+        const repo = await initRepoWithCommit('git-worktree-pr-base-');
+        const remote = await makeTempDir('git-worktree-pr-base-remote-');
+        cleanups.push(() => rm(repo, { recursive: true, force: true }), () => rm(remote, { recursive: true, force: true }));
+        await runGit(remote, ['init', '--bare', '-b', 'main']);
+        await runGit(repo, ['remote', 'add', 'origin', remote]);
+        await runGit(repo, ['push', 'origin', 'main']);
+        await runGit(repo, ['switch', '-c', 'release/next']);
+        await runGit(repo, ['commit', '--allow-empty', '-m', 'release tip']);
+        await runGit(repo, ['push', 'origin', 'release/next']);
+        await runGit(repo, ['remote', 'set-head', 'origin', 'main']);
+
+        const created = await runWithRealGitScmRuntime(() => gitWorktreeCreate({
+            context: buildContext(repo),
+            request: { cwd: repo, displayName: 'topic', baseRef: 'origin/release/next' },
+        }));
+        if (!created.success) throw new Error(created.error);
+        const worktree = created.worktreePath;
+        expect(await runGit(worktree, ['rev-parse', 'HEAD'])).toBe(await runGit(repo, ['rev-parse', 'origin/release/next']));
+        await runGit(worktree, ['commit', '--allow-empty', '-m', 'topic change']);
+
+        const read = async (detail?: 'facts') => {
+            const { snapshot } = await readSnapshot({ context: buildContext(worktree), request: { detail } });
+            if (!snapshot) throw new Error('Expected Git status');
+            return snapshot;
+        };
+        for (const detail of [undefined, 'facts'] as const) {
+            const snapshot = await read(detail);
+            expect(snapshot.repo.defaultBranch).toBe('main');
+            expect(snapshot.branch).toMatchObject({ upstream: null, ahead: 1, behind: 0 });
+            expect(resolveSourceControlPullRequestViewModel({ snapshot }).baseBranch).toBe('release/next');
+            expect(resolveSourceControlPullRequestViewModel({ snapshot, baseBranch: 'main' }).baseBranch).toBe('main');
+        }
+        expect(await runGit(worktree, ['config', '--get', 'branch.topic.gh-merge-base'])).toBe('release/next');
+
+        await runGit(repo, ['push', 'origin', '--delete', 'release/next']);
+        await runGit(repo, ['fetch', '--prune', 'origin']);
+        const afterDeletion = await read();
+        expect(resolveSourceControlPullRequestViewModel({ snapshot: afterDeletion }).baseBranch).toBe('main');
+        expect(afterDeletion.branch.ahead).toBe(0);
     });
 
     it.runIf(process.platform !== 'win32')('creates a checkout from a repository root ending in literal whitespace', async () => {

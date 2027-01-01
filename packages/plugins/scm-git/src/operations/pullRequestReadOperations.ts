@@ -29,7 +29,6 @@ import { createValidatedPullRequestFollowupAction } from './pullRequestFollowupA
 import { readPullRequestTemplate } from './pullRequestTemplate.js';
 import {
     resolveDefaultPullRequestStatusProjectionRegistry,
-    resolvePullRequestBaseBranch,
 } from './pullRequestStatusProjection.js';
 
 type PullRequestReadRegistry = Pick<ResolvedScmHostingProviderRegistry, 'getPullRequests' | 'buildCompareUrl' | 'detectRemote'>

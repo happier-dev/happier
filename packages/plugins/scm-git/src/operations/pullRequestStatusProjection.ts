@@ -16,6 +16,8 @@ import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv
 import { parseGitRemoteVerbose } from '../remoteListParser.js';
 import { runScmCommand } from '../runtime.js';
 import { readUpstreamRepository, resolveCheckoutPullRequestHeadBranch } from '../reviewBranch.js';
+import { gitPullRequestMergeBaseKey } from './gitPullRequestMergeBaseKey.js';
+import { validateRemoteCheckoutRef } from './fetchRemoteCheckoutRef.js';
 import { readForkCheckoutTarget, readSharedForkCheckoutTargets } from './pullRequestForkBranch.js';
 import { DEFAULT_WORKTREE_STATUS_CONCURRENCY } from '../worktreeStatusEnricher.js';
 import { defaultPrStatusCache, readPrStatusProjectionScope, type PrStatusCache } from '../hostingProviders/prStatusCache.js';
@@ -58,11 +60,11 @@ function extractUpstreamRemoteName(upstreamRef: string | null | undefined): stri
     return upstreamRef.slice(0, slashIndex).trim() || null;
 }
 
-function selectHostingProvider(
+function selectPullRequestTarget(
     snapshot: ScmWorkingSnapshot,
-    registry: PullRequestStatusProjectionRegistry,
+    registry?: PullRequestStatusProjectionRegistry,
     baseRemote?: string,
-): ScmHostingProviderRef | null {
+): Readonly<{ provider: ScmHostingProviderRef | null; remoteName: string | null }> {
     const remotes = snapshot.repo.remotes;
     const upstreamRemoteName = snapshot.branch.upstreamTarget?.remote ?? extractUpstreamRemoteName(snapshot.branch.upstream);
     const orderedRemotes = baseRemote ? remotes.filter(({ name }) => name === baseRemote) : [
@@ -73,19 +75,15 @@ function selectHostingProvider(
     for (const remote of orderedRemotes) {
         const remoteUrl = readRemoteUrl(remote);
         if (!remoteUrl) continue;
-        const detected = registry.detectRemote({
+        const detected = registry?.detectRemote({
             remoteName: remote.name,
             remoteUrl,
         });
-        if (detected.kind === 'resolved') {
-            return detected.provider as ScmHostingProviderRef;
+        if (detected?.kind === 'resolved') {
+            return { provider: detected.provider as ScmHostingProviderRef, remoteName: remote.name };
         }
     }
-    return null;
-}
-
-export function resolvePullRequestBaseBranch(snapshot: ScmWorkingSnapshot): string | null {
-    return snapshot.repo.defaultBranch?.trim() || null;
+    return { provider: null, remoteName: orderedRemotes[0]?.name ?? null };
 }
 
 function readAuthState(entry: ReturnType<PrStatusCache['getLastKnownForAnyAuthProfile']>): ScmPullRequestAuthState {
@@ -95,16 +93,53 @@ function readAuthState(entry: ReturnType<PrStatusCache['getLastKnownForAnyAuthPr
     return 'unknown';
 }
 
-export function projectPullRequestStatus(input: Readonly<{
+type PullRequestProjectionInput = Readonly<{
     snapshot: ScmWorkingSnapshot;
     registry?: PullRequestStatusProjectionRegistry;
     cache?: PrStatusCache;
     forkCheckout?: Awaited<ReturnType<typeof readForkCheckoutTarget>>;
     now?: () => number;
-}>): ScmWorkingSnapshot {
+}>;
+
+export function projectPullRequestStatus(input: PullRequestProjectionInput): ScmWorkingSnapshot {
+    const { provider } = selectPullRequestTarget(input.snapshot, input.registry, input.forkCheckout?.baseRemote);
+    return projectSelectedPullRequestStatus(input, provider);
+}
+
+/** Resolve the checkout's one local base for both its PR suggestion and its initial ahead count. */
+export async function readGitPullRequestStatus(input: PullRequestProjectionInput & Readonly<{ cwd: string }>): Promise<ScmWorkingSnapshot> {
+    const { provider, remoteName } = selectPullRequestTarget(input.snapshot, input.registry, input.forkCheckout?.baseRemote);
+    const { head, detached, upstream } = input.snapshot.branch;
+    if (!head || detached || !remoteName) return projectSelectedPullRequestStatus(input, provider);
+
+    const git = (args: string[]) => runScmCommand({
+        bin: 'git', cwd: input.cwd, args, timeoutMs: 10_000, env: buildScmNonInteractiveEnv(),
+    });
+    const config = await git(['config', '--get', gitPullRequestMergeBaseKey(head)]);
+    const base = config.success ? config.stdout.trim() : '';
+    const trackingRef = `refs/remotes/${remoteName}/${base}`;
+    if (!base || base === 'HEAD' || !validateRemoteCheckoutRef(trackingRef).ok) {
+        return projectSelectedPullRequestStatus(input, provider);
+    }
+    // Preserve sync's counts once Git has an upstream. Otherwise compare with the PR base.
+    if (upstream) {
+        const tracked = await git(['show-ref', '--verify', '--quiet', trackingRef]);
+        return projectSelectedPullRequestStatus(input, provider, tracked.success ? base : undefined);
+    }
+    const count = await git(['rev-list', '--count', `${trackingRef}..HEAD`, '--']);
+    const ahead = count.success && count.stdout.trim() ? Number(count.stdout.trim()) : NaN;
+    if (!Number.isSafeInteger(ahead) || ahead < 0) return projectSelectedPullRequestStatus(input, provider);
+    const snapshot = { ...input.snapshot, branch: { ...input.snapshot.branch, ahead } };
+    return projectSelectedPullRequestStatus({ ...input, snapshot }, provider, base);
+}
+
+function projectSelectedPullRequestStatus(
+    input: PullRequestProjectionInput,
+    provider: ScmHostingProviderRef | null,
+    mergeBase?: string,
+): ScmWorkingSnapshot {
     const registry = input.registry;
     const cache = input.cache ?? defaultPrStatusCache;
-    const provider = registry ? selectHostingProvider(input.snapshot, registry, input.forkCheckout?.baseRemote) : null;
     const scope = provider ? readPrStatusProjectionScope() : undefined;
     const defaultBranch = input.snapshot.repo.defaultBranch ?? (provider ? cache.getRepositoryDefaultBranch({
         workspaceKey: input.snapshot.projectKey,
@@ -124,7 +159,7 @@ export function projectPullRequestStatus(input: Readonly<{
     const forkSource = input.forkCheckout?.source;
     const headBranch = forkSource?.branch ?? snapshot.branch.head;
     const pullRequestHead = resolveCheckoutPullRequestHeadBranch(snapshot, input.forkCheckout ?? null);
-    const baseBranch = resolvePullRequestBaseBranch(snapshot);
+    const baseBranch = mergeBase ?? (snapshot.repo.defaultBranch?.trim() || null);
 
     if (!provider || !headBranch || !pullRequestHead) {
         return {

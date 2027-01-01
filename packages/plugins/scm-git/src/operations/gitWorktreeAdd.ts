@@ -7,6 +7,8 @@ import { repositoryJoin } from '../repositoryPath.js';
 import { runScmCommand, type ScmExecResult } from '../runtime.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
+import { gitPullRequestMergeBaseKey } from './gitPullRequestMergeBaseKey.js';
+import { resolveGitWorktreeRemoteBase } from './gitWorktreeRemoteBase.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
 import { copyWorktreeIncludeFiles, type WorktreeIncludeCopySummary } from './worktreeInclude.js';
 
@@ -97,6 +99,10 @@ export async function runGitWorktreeAdd(input: Readonly<{
             env: buildScmNonInteractiveEnv(),
         });
         if (!result.success) return result;
+        if (input.branchMode === 'new') {
+            // The checkout is already usable. A refusal to save a PR preference cannot fail it.
+            await rememberGitWorktreeBase(input).catch(() => undefined);
+        }
         await hideManagedWorktreesFromChanges(input.repoRoot, input.worktreePath);
         if (input.noCheckout) return result;
         const resolvedWorktreePath = isAbsolute(input.worktreePath)
@@ -152,4 +158,18 @@ export const GIT_WORKTREE_NAME_ATTEMPT_LIMIT = 4;
 /** `feature`, then `feature-2`, `feature-3`, `feature-4`. */
 export function gitWorktreeNameForAttempt(branchName: string, attempt: number): string {
     return attempt <= 1 ? branchName : `${branchName}-${attempt}`;
+}
+
+async function rememberGitWorktreeBase(input: Readonly<{
+    repoRoot: string;
+    baseRef?: string | null;
+    branchName: string;
+}>): Promise<void> {
+    const base = await resolveGitWorktreeRemoteBase({ cwd: input.repoRoot, baseRef: input.baseRef });
+    if (!base || base.branch === input.branchName) return;
+    await runScmCommand({
+        bin: 'git', cwd: input.repoRoot,
+        args: ['config', '--local', gitPullRequestMergeBaseKey(input.branchName), base.branch],
+        env: buildScmNonInteractiveEnv(),
+    });
 }
