@@ -68,6 +68,8 @@ const STOPS = ['44444444-4444-4444-8444-444444444441', '44444444-4444-4444-8444-
 /** A third test for a suite that has one. */
 const THIRD = { test: '3ea4ae13-d39e-4d38-a295-9e35408883c3', stop: '44444444-4444-4444-8444-444444444443' };
 const ALL_STOPS = [...STOPS, THIRD.stop];
+const ROOT = '77777777-7777-4777-8777-777777777777';
+const CALLS = ['88888888-8888-4888-8888-888888888881', '88888888-8888-4888-8888-888888888882', '88888888-8888-4888-8888-888888888883'] as const;
 const OLD = 'role=button[name="Save filter"]';
 const AGENT = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
 const NEW = 'role=button[name="Save view"]';
@@ -167,10 +169,11 @@ describe('the tests a new Run runs again', () => {
     });
 });
 
-function storedRow(runId: string, owner: string, id: string, lifecycle: 'failed' | 'completed', sequence: number, progress: Record<string, unknown>) {
-    const index = createWorkflowInvocationIndexFixture({ id, runId, lifecycle, parentRecordId: null, sequence: String(sequence), memberOrdinal: String(sequence) });
+function storedRow(runId: string, owner: string, id: string, lifecycle: 'failed' | 'completed', sequence: number,
+    progress: Record<string, unknown>, parentRecordId: string | null = null, memberOrdinal = 0) {
+    const index = createWorkflowInvocationIndexFixture({ id, runId, lifecycle, parentRecordId, sequence: String(sequence), memberOrdinal: String(memberOrdinal) });
     return { index, parentRevision: 1, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'invocation_progress', accountId: owner, runId, recordId: id, sequence: index.sequence, parentRecordId: null,
+        binding: { v: 1, purpose: 'invocation_progress', accountId: owner, runId, recordId: id, sequence: index.sequence, parentRecordId,
             memberOrdinal: index.memberOrdinal, attempt: index.attempt },
         progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: id, attempt: index.attempt, ...progress }) })) };
 }
@@ -239,9 +242,21 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
         set refusesFurtherPages(value: boolean) { refusesPages = value; },
         /** The computer asks a person before it starts anything. */
         set asksFirst(value: boolean) { asks = value; },
-        openRedRun: () => store(RED, suite, options.savedInline ? { kind: 'inline', sourceArtifactId: SUITE } : savedSource(), {}, 'failed', ALL_STOPS.slice(0, options.stops ?? tests.length).map((id, index) => storedRow(RED, owner, id, 'failed', index + 1, {
-            blockKind: 'action', invocationPath: { blockId: 'save-filter', scope: [{ kind: 'workflow', blockId: `test-${index}` }] },
-            reason: { code: 'selector_not_found', message: 'No element matches the locator.' } }))),
+        openRedRun: () => store(RED, suite, options.savedInline ? { kind: 'inline', sourceArtifactId: SUITE } : savedSource(), {}, 'failed', [
+            storedRow(RED, owner, ROOT, 'failed', 0, { blockKind: 'root', invocationPath: { blockId: '$root', scope: [] } }),
+            ...ALL_STOPS.slice(0, options.stops ?? tests.length).flatMap((id, index) => {
+                const call = CALLS[index]!;
+                const blockId = `test-${index}`;
+                return [
+                    storedRow(RED, owner, call, 'failed', 2 * index + 1,
+                        { blockKind: 'workflow', invocationPath: { blockId, scope: [] } }, ROOT, index),
+                    storedRow(RED, owner, id, 'failed', 2 * index + 2, {
+                        blockKind: 'action', invocationPath: { blockId: 'save-filter', scope: [{ kind: 'workflow', blockId }] },
+                        reason: { code: 'selector_not_found', message: 'No element matches the locator.' },
+                    }, call),
+                ];
+            }),
+        ]),
         /** `refused`: the stops whose test its computer couldn't take up, each with the owner's code. */
         storeAutomaticSearch(occurrences: readonly string[] = [STOPS[0]], refused: Readonly<Record<string, string>> = {}) {
             const repair = { runId: RED, occurrences: [...occurrences] };
@@ -290,9 +305,13 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
                         keyCensusByRunId: Object.fromEntries(found.map(({ run }) => [run.id, census(run.id, owner)])) };
                 }
                 case 'invocations.list': {
-                    const matching = (get(operation.runId)?.rows ?? []).filter((row) => !operation.lifecycles || operation.lifecycles.includes(row.index.lifecycle));
+                    const scoped = Object.hasOwn(operation, 'parentRecordId');
+                    const matching = (get(operation.runId)?.rows ?? []).filter(({ index }) =>
+                        (!operation.lifecycles || operation.lifecycles.includes(index.lifecycle))
+                        && (!scoped || index.parentRecordId === operation.parentRecordId)
+                        && (operation.memberOrdinal === undefined || index.memberOrdinal === operation.memberOrdinal));
                     if (operation.cursor !== undefined && refusesPages) return Response.json({ error: 'storage_unavailable' }, { status: 503 });
-                    const first = operation.runId === RED ? options.firstPage ?? matching.length : matching.length;
+                    const first = operation.runId === RED && !scoped ? options.firstPage ?? matching.length : matching.length;
                     const rows = operation.cursor === undefined ? matching.slice(0, first) : matching.slice(first);
                     return { parentRevision: 1, invocations: rows.map((row) => row.index), ...(operation.cursor === undefined && first < matching.length ? { nextCursor: 'page-2' } : {}), ...(operation.progressEnvelopes ? { keyCensus: census(operation.runId, owner),
                         progressEnvelopesByInvocationId: Object.fromEntries(rows.map((row) => [row.index.id, row.contentEnvelope])) } : {}) }; }
@@ -429,8 +448,8 @@ it('repairs both called tests of a suite started inline from its saved definitio
 const askedFor = (start: Record<string, any>) => readWorkflowLocatorRepairSearchStepV1(start.source.definition)!.marker.occurrences;
 
 it('searches every test that stopped at the control, also the ones on a page nobody opened', async () => {
-    await connect(createHome({ firstPage: 1 }));
-    const screen = await openStep(STOPS[0], 1);
+    await connect(createHome({ firstPage: 3 }));
+    const screen = await openStep(STOPS[0], 3);
     await says(screen, 'unsearched.title');
     // One stop is loaded, and the card doesn't pretend that it is the only one.
     expect(said(screen, 'count')).toContain('moreToLoad');
@@ -442,9 +461,9 @@ it('searches every test that stopped at the control, also the ones on a page nob
 });
 
 it('searches the shown tests and says so when the others can’t be read', async () => {
-    await connect(createHome({ firstPage: 1 }));
+    await connect(createHome({ firstPage: 3 }));
     home.refusesFurtherPages = true;
-    const screen = await openStep(STOPS[0], 1);
+    const screen = await openStep(STOPS[0], 3);
     await says(screen, 'unsearched.title');
     await screen.pressByTestIdAsync(`${CARD}-search`);
     await says(screen, 'looking.title');
@@ -453,11 +472,11 @@ it('searches the shown tests and says so when the others can’t be read', async
 });
 
 it('names every test an automatic repair changes before it asks, and changes exactly those', async () => {
-    await connect(createHome({ firstPage: 1 }));
+    await connect(createHome({ firstPage: 3 }));
     await home.storeAutomaticSearch(STOPS);
     home.answerSearch(searchId, ['verified']);
     home.refusesFurtherPages = true;
-    const screen = await openStep(STOPS[0], 1);
+    const screen = await openStep(STOPS[0], 3);
     await vi.waitFor(() => expect(said(screen, 'why')).toContain('found.unread'), { timeout: 8_000 });
     expect(said(screen, 'why')).toMatch(/found\.checksStay\s*$/);
     expect(screen.findByTestId(`${CARD}-accept`)).toBeNull();

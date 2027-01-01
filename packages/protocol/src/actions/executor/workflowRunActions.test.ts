@@ -693,8 +693,15 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   { mode: 'plain', scenario: 'suite_loop' }, { mode: 'plain', scenario: 'suite_loop_reordered' }, { mode: 'plain', scenario: 'suite_branch' }, { mode: 'plain', scenario: 'suite_shared_setup' },
   { mode: 'plain', scenario: 'unreadable_child' }, { mode: 'plain', scenario: 'second_saved_control' },
   { mode: 'plain', scenario: 'second_repository_control' }, { mode: 'plain', scenario: 'repository_accept' }, { mode: 'e2ee', scenario: 'captured_browser_open' }, { mode: 'e2ee', scenario: 'captured_browser_profile_only' },
-  { mode: 'e2ee', scenario: 'project_with_owed_team_key' }] as const)(
-  'reopens the $mode search for repair $scenario', async ({ mode, scenario }) => {
+  { mode: 'e2ee', scenario: 'project_with_owed_team_key' }, { mode: 'plain', scenario: 'suite_loop_rebound' },
+  { mode: 'plain', scenario: 'suite_loop_rebound_shared_setup' }, { mode: 'plain', scenario: 'superseded_search' }, { mode: 'plain', scenario: 'superseded_accept' }] as const)(
+  'reopens the $mode search for repair $scenario', async ({ mode, scenario: requestedScenario }) => {
+  const reboundWithSetup = requestedScenario === 'suite_loop_rebound_shared_setup';
+  const reboundChild = requestedScenario === 'suite_loop_rebound' || reboundWithSetup;
+  const scenario = requestedScenario === 'suite_loop_rebound' || requestedScenario === 'suite_loop_rebound_shared_setup'
+    ? 'suite_loop' : requestedScenario;
+  const superseded = scenario === 'superseded_search' || scenario === 'superseded_accept';
+  const replacementChildId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   const occurrence = '22222222-2222-4222-8222-222222222222';
   const stepId = '33333333-3333-4333-8333-333333333333';
   const definitionId = '44444444-4444-4444-8444-444444444444';
@@ -723,7 +730,7 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   const grouped = hasChild || duplicateLeaf || secondControl;
   const requestId = 'repair-search-request';
   const searchId = workflowLocatorRepairSearchRunIdV1(runId);
-  const occurrences = childOnly ? [childOccurrence] : sharedSetup ? [occurrence] : grouped ? [occurrence, childOccurrence] : [occurrence];
+  const occurrences = reboundWithSetup ? [occurrence, childOccurrence] : childOnly ? [childOccurrence] : sharedSetup ? [occurrence] : grouped ? [occurrence, childOccurrence] : [occurrence];
   const oldLocator = 'role=button[name="Save filter"]';
   const newLocator = 'role=button[name="Keep filter"]';
   const literalBindings = (input: Record<string, unknown>) => Object.fromEntries(
@@ -776,7 +783,7 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   const testCall = { kind: 'workflow', id: 'child-test', workflowRef: childId, input: {} };
   const siblingTest = { ...testCall, id: 'other-test' };
   const root = suite ? WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'suite', blocks: [
-    ...(sharedSetup ? [{ kind: 'group', id: 'setup', purpose: 'setup', body: childAuthored.blocks }] : []),
+    ...(sharedSetup || reboundWithSetup ? [{ kind: 'group', id: 'setup', purpose: 'setup', body: childAuthored.blocks }] : []),
     loopSuite ? { kind: 'loop', id: 'repeat',
       repetition: { kind: 'items', items: { kind: 'literal', value: ['Phone', 'Desktop'] }, execution: 'sequential', failurePolicy: 'collect_outcomes' },
       body: [testCall] }
@@ -799,6 +806,8 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   const initialRevision = { headerVersion: 1, bodyVersion: 1 };
   let saved = { definitionId, revision: initialRevision, definition: authored, metadata: { title: 'Ledger' }, access: 'owner' as const };
   let savedChild = { ...saved, definitionId: childId, definition: childAuthored };
+  const replacementChild = { ...savedChild, definitionId: replacementChildId,
+    definition: WorkflowDefinitionV1Schema.parse({ ...childAuthored, blocks: [{ ...childAuthored.blocks[0], id: 'different-step' }] }) };
   const base = runSnapshot();
   const { encryption, census } = await currentRunAccountFixture(mode);
   const teamCensus = scenario === 'project_with_owed_team_key' ? { visibleTeamId: 'team-a', recipients: [await waitingMember()] } : {};
@@ -839,18 +848,20 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
       })) });
     return accepted.snapshot.testSelection;
   };
-  const recordProgress = (id: string, rowId: string, progressValues: Record<string, unknown>, lifecycle: 'completed' | 'failed',
-    { parentRecordId, sequence, memberOrdinal } = { parentRecordId: null as string | null, sequence: '1', memberOrdinal: '0' }) => {
+  const recordProgress = (id: string, rowId: string, progressValues: Record<string, unknown>, lifecycle: 'completed' | 'failed' | 'superseded',
+    { parentRecordId, sequence, memberOrdinal, attempt = '0' }: {
+      parentRecordId: string | null; sequence: string; memberOrdinal: string; attempt?: string;
+    } = { parentRecordId: null, sequence: '1', memberOrdinal: '0' }) => {
     const index = WorkflowRunInvocationIndexV1Schema.parse({ id: rowId, runId: id, sequence, parentRecordId,
-      memberOrdinal, attempt: '0', contentRevision: '0', lifecycle,
+      memberOrdinal, attempt, contentRevision: '0', lifecycle,
       createdAt: base.run.createdAt, updatedAt: base.run.updatedAt });
     const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
-      logicalInvocationRecordId: rowId, attempt: '0', ...progressValues });
+      logicalInvocationRecordId: rowId, attempt, ...progressValues });
     const key = keys.get(id);
     if (!key) throw new Error('expected_run_key');
     return { index, parentRevision: 0, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
       ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId: id,
-        recordId: rowId, sequence, parentRecordId, memberOrdinal, attempt: '0' }, progress,
+        recordId: rowId, sequence, parentRecordId, memberOrdinal, attempt }, progress,
     })) };
   };
   const setupSelection = { kind: 'exact' as const, tests: [{ blockId: 'child-test' }, { blockId: 'other-test' }] };
@@ -870,15 +881,27 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     invocationPath: { blockId: 'save-filter', scope: duplicateLeaf ? [{ kind: 'iteration', blockId: 'repeat', index: 0 }] : [] },
     reason: { code: 'selector_not_found' },
     ...(captureBrowserOpen ? { execution: retainedAction('browser.automation.click', failedInput) } : {}),
-  }, 'failed', captureBrowserOpen ? placement(4) : undefined);
+  }, 'failed', placement(captureBrowserOpen ? 4 : 1));
   const completedAction = (id: string, blockId: string, sequence: number, actionId: string, input: Record<string, unknown>) =>
     recordProgress(runId, id, { blockKind: 'action', invocationPath: { blockId, scope: [] },
       execution: retainedAction(actionId, input),
       result: { v: 1, commandId: input.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] },
     }, 'completed', placement(sequence));
+  const rootProgress = (replaced: boolean) => recordProgress(runId, rootRecordId,
+    { blockKind: 'root', invocationPath: { blockId: '$root', scope: [] } }, replaced ? 'superseded' : 'failed',
+    { parentRecordId: null, sequence: '0', memberOrdinal: '0' });
+  let replaced = scenario === 'superseded_search';
+  const nextRootId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const replacementProgress = superseded ? [
+    recordProgress(runId, nextRootId, { blockKind: 'root', invocationPath: { blockId: '$root', scope: [] },
+      logicalInvocationRecordId: rootRecordId, previousAttemptRecordId: rootRecordId }, 'failed',
+    { parentRecordId: null, sequence: '2', memberOrdinal: '0', attempt: '1' }),
+    recordProgress(runId, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', { blockKind: 'action',
+      invocationPath: { blockId: 'save-filter', scope: [] }, logicalInvocationRecordId: occurrence,
+      previousAttemptRecordId: occurrence }, 'completed',
+    { parentRecordId: nextRootId, sequence: '3', memberOrdinal: '0', attempt: '1' }),
+  ] : [];
   const retainedBrowserRows = captureBrowserOpen ? [
-    recordProgress(runId, rootRecordId, { blockKind: 'root', invocationPath: { blockId: '$root', scope: [] } }, 'failed',
-      { parentRecordId: null, sequence: '0', memberOrdinal: '0' }),
     completedAction('88888888-8888-4888-8888-888888888888', 'open-page', 1, BROWSER_VIEW_OPEN_ACTION_ID_V1, openInput),
     completedAction('99999999-9999-4999-8999-999999999999', 'set-viewport', 2, 'browser.view.setViewport', viewportInput),
     completedAction('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'open-other', 3, BROWSER_VIEW_OPEN_ACTION_ID_V1, unrelatedOpenInput),
@@ -888,8 +911,10 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   const childProgress = grouped ? recordProgress(runId, childOccurrence, { blockKind: 'action',
     invocationPath: { blockId: secondControl ? 'verify-filter' : 'save-filter', scope: secondControl ? []
       : duplicateLeaf ? [{ kind: 'iteration', blockId: 'repeat', index: 1 }] : [...testScope, { kind: 'workflow', blockId: 'child-test' }] },
-    reason: { code: 'selector_ambiguous' } }, 'failed') : undefined;
+    reason: { code: 'selector_ambiguous' } }, 'failed', placement(2)) : undefined;
 
+  const originalRows = () => [rootProgress(replaced), ...(captureBrowserOpen ? retainedBrowserRows : [redProgress]),
+    ...(childProgress ? [childProgress] : []), ...(replaced ? replacementProgress : [])];
   const observed: { searchStep?: ReturnType<typeof readWorkflowLocatorRepairSearchStepV1> } = {};
   let searchProgress: ReturnType<typeof recordProgress>;
   let rerunId: string | undefined;
@@ -905,10 +930,17 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
       const listed = operation.request.runId ? snapshots.get(operation.request.runId) : undefined;
       return { runs: listed ? [listed.run] : [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} };
     }
-    if (operation.operation === 'invocations.get' && operation.runId === runId) return { invocation: operation.invocationId === childOccurrence ? childProgress : redProgress };
-    if (operation.operation === 'invocations.list' && operation.runId === runId && captureBrowserOpen) {
-      return { parentRevision: 0, invocations: retainedBrowserRows.map(row => row.index),
-        progressEnvelopesByInvocationId: Object.fromEntries(retainedBrowserRows.map(row => [row.index.id, row.contentEnvelope])) };
+    if (operation.operation === 'invocations.get' && operation.runId === runId) {
+      const invocation = originalRows().find(row => row.index.id === operation.invocationId);
+      if (!invocation) throw Object.assign(new Error('invocation_not_found'), { code: 'invocation_not_found' });
+      return { invocation };
+    }
+    if (operation.operation === 'invocations.list' && operation.runId === runId) {
+      const current = originalRows().filter(({ index }) =>
+        (!Object.hasOwn(operation, 'parentRecordId') || index.parentRecordId === operation.parentRecordId)
+        && (operation.memberOrdinal === undefined || index.memberOrdinal === operation.memberOrdinal));
+      return { parentRevision: 0, keyCensus: snapshots.get(runId)?.keyCensus, invocations: current.map(row => row.index),
+        progressEnvelopesByInvocationId: Object.fromEntries(current.map(row => [row.index.id, row.contentEnvelope])) };
     }
     if (operation.operation === 'invocations.list' && operation.runId === searchId) {
       return { parentRevision: 0, invocations: [searchProgress.index], progressEnvelopesByInvocationId: { [stepId]: searchProgress.contentEnvelope } };
@@ -924,12 +956,13 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     throw new Error(`unexpected_storage_operation:${operation.operation}`);
   } }), resolveEncryption: async () => encryption,
     ...(loopSuite ? {
-      definitions: { get: async ({ definitionId: id }) => id === childId ? savedChild : saved },
+      definitions: { get: async ({ definitionId: id }) => id === childId ? savedChild : id === replacementChildId ? replacementChild : saved },
       prepareWorkspace: async () => ({ ok: true as const, workspaceTarget }),
       resolveMaterializationContext: async () => ({ effects: {
         resolveTargetAvailability: async () => true,
-        readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childId
-          ? { definition: savedChild.definition, sourceKey: childId } : null,
+        readWorkflowDefinition: async ref => ref.kind !== 'artifact' ? null : ref.artifactId === childId
+          ? { definition: savedChild.definition, sourceKey: childId } : ref.artifactId === replacementChildId
+            ? { definition: replacementChild.definition, sourceKey: replacementChildId } : null,
         readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
       } }),
     } : {}),
@@ -1022,6 +1055,18 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
       .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
   }
   const input = { runId, occurrences };
+  if (scenario === 'superseded_search') {
+    await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+    expect(snapshots.has(searchId)).toBe(false);
+    await expect(executor.execute('workflow.run.invocations.list', { runId, includeContent: true }, context))
+      .resolves.toMatchObject({ ok: true, result: { invocations: expect.arrayContaining([
+        expect.objectContaining({ id: occurrence, lifecycle: 'failed' }),
+        expect.objectContaining({ id: replacementProgress[1]?.index.id, lifecycle: 'completed' }),
+      ]) } });
+    return;
+  }
+
   if (scenario === 'project_with_owed_team_key') {
     await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, { ...context,
       externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } }))
@@ -1107,8 +1152,11 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   if (scenario === 'conflict') saved = { ...saved, definition: WorkflowDefinitionV1Schema.parse({ ...authored, blocks: [
     { ...authored.blocks[0], onFailure: { then: 'continue' } }, authored.blocks[1],
   ] }), revision: { headerVersion: 1, bodyVersion: 3 } };
-  const editedRoot = childOnly ? WorkflowDefinitionV1Schema.parse({ ...authored, blocks: [
+  const editedRoot = reboundWithSetup ? WorkflowDefinitionV1Schema.parse({ ...authored, blocks: authored.blocks.map(block =>
+    block.kind === 'loop' && block.id === 'repeat' ? { ...block, body: [{ ...testCall, workflowRef: replacementChildId }] } : block) })
+    : childOnly ? WorkflowDefinitionV1Schema.parse({ ...authored, blocks: [
     { ...authored.blocks[0], name: 'Edited root step',
+      ...(reboundChild ? { body: [{ ...testCall, workflowRef: replacementChildId }] } : {}),
       ...(reorderedSizes ? { repetition: { kind: 'items', items: { kind: 'literal', value: ['Desktop', 'Phone'] },
         execution: 'sequential', failurePolicy: 'collect_outcomes' } } : {}) },
     ...authored.blocks.slice(1),
@@ -1142,7 +1190,18 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     expect(snapshots.get(runId)?.run.state).toBe('failed');
     return;
   }
+  if (scenario === 'superseded_accept') replaced = true;
   const result = await accept();
+  if (superseded || reboundChild || reorderedSizes) {
+    expect(result).toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+    expect(savedChild.definition).toEqual(childAuthored);
+    expect(savedChild.revision).toEqual(initialRevision);
+    expect(saved.definition).toEqual(editedRoot);
+    expect(rerunId).toBeUndefined();
+    expect(admittedRerun).toBe(false);
+    expect(snapshots.get(runId)?.run.state).toBe('failed');
+    return;
+  }
   if (duplicateLeaf) {
     expect(result).toMatchObject({ ok: false, errorCode: 'invalid_input', details: { code: 'conflicting_locator_proposals', blockId: 'save-filter' } });
     expect(saved.definition).toEqual(authored);
@@ -1150,15 +1209,6 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     return;
   }
   if (!result.ok) throw new Error(JSON.stringify(result));
-  if (reorderedSizes) {
-    expect(result.result).toMatchObject({
-      writes: [{ definitionRef: childId, outcome: { kind: 'updated' } }],
-      rerun: { ok: false, errorCode: 'currentness_conflict' },
-    });
-    expect(savedChild.definition.blocks[0]).toMatchObject({ input: { payload: { value: { locator: newLocator } } } });
-    expect(admittedRerun).toBe(false);
-    return;
-  }
   if (suite) {
     const expected = sharedSetup ? setupSelection : { kind: 'exact', tests: [{ blockId: 'child-test', scope: testScope }] };
     expect(result).toMatchObject({ ok: true, result: {

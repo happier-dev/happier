@@ -6,7 +6,7 @@ import { canReplaceWorkflowRunLeafEngineV1, compareWorkflowRunDefinitionRevision
   projectWorkflowRunStepSettingsV1, readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1,
   readWorkflowRunUneditedSelectionV1, type WorkflowRunEditedLeafV1 } from '../../workflows/workflowRunRevisionV1.js';
 import { workflowRunRevisionRecordIdV1, type WorkflowRunRevisionRecordV1 } from '../../workflows/workflowRunStorageV1.js';
-import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowIdsV1.js';
+import type { WorkflowSelectedTestV1 } from '../../workflows/workflowTestSelectionV1.js';
 import { BrowserCommandDispatchResultV1AnswerSchema, BrowserOpenViewCommandV1Schema, BrowserSetViewportCommandV1Schema } from '../../browser/control/v1.js';
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1, BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1 } from '../actionIdsBrowser.js';
 import {
@@ -4186,19 +4186,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return Object.assign(graph, { currentParents });
   };
 
-  /**
-   * Targeted recovery graph for `workflow.run.invocations.get`: reads only the root slot,
-   * the invocation's ancestor lineage, enclosing parallel/loop fail-stop containers' active
-   * members, and on-demand `previousAttemptRecordId` hops for same-conversation recovery.
-   */
-  const readInvocationRecoveryLineage = async (
+  /** Read an exact invocation and its effective ancestry without paging unrelated history. */
+  const createInvocationLineageReader = (
     runId: string,
     resolvedEncryption: Readonly<{ accountId: string; enc: WorkflowRunEncryptionV1 }>,
-    seed: PriorInvocationRow,
     signal?: AbortSignal,
-  ): Promise<InvocationGraph> => {
-    const graph = new Map<string, PriorInvocationRow>([[seed.index.id, seed]]);
-    const currentParents = new Map<string, string | null>();
+    seed?: PriorInvocationRow,
+  ) => {
+    const graph = new Map<string, PriorInvocationRow>();
+    if (seed) graph.set(seed.index.id, seed);
 
     const cacheRow = (
       index: WorkflowRunInvocationIndexV1,
@@ -4280,37 +4276,42 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       return result;
     };
 
-    const roots = await readScopedInvocations({ parentRecordId: null, memberOrdinal: '0' });
-    const currentRoot = roots.reduce<PriorInvocationRow | undefined>((selected, row) => !selected
-      || BigInt(row.index.attempt) > BigInt(selected.index.attempt) ? row : selected, undefined);
-    const ancestry = await readWorkflowCurrentInvocationAncestryV1({
-      invocation: seed,
-      currentRootRecordId: currentRoot?.index.id,
-      readInvocation: readRowById,
-      readCurrentRoot: async () => currentRoot,
-      readChildren: async ([parentId], ordinal) =>
-        parentId === undefined ? [] : readScopedInvocations({ parentRecordId: parentId, memberOrdinal: ordinal }),
-    });
-    if (!ancestry || ancestry.at(-1)?.index.id !== seed.index.id || seed.index.lifecycle === 'superseded') {
-      return Object.assign(graph, { currentParents, resolveInvocation: readRowById });
-    }
-    for (let i = 1; i < ancestry.length; i += 1) {
-      const parent = ancestry[i - 1]!;
-      const child = ancestry[i]!;
-      if (child.index.parentRecordId === parent.index.id) {
-        const slotMembers = await readScopedInvocations({
-          parentRecordId: parent.index.id,
-          memberOrdinal: child.index.memberOrdinal,
-        });
-        const latestInSlot = slotMembers.reduce<PriorInvocationRow | undefined>(
-          (best, row) => !best || BigInt(row.index.attempt) > BigInt(best.index.attempt) ? row : best,
-          undefined,
-        );
-        if (latestInSlot?.index.id !== child.index.id) {
-          return Object.assign(graph, { currentParents, resolveInvocation: readRowById });
-        }
+    let root: ReturnType<typeof readScopedInvocations> | undefined;
+    const readCurrentAncestry = async (target: PriorInvocationRow) => {
+      const [currentRoot] = await (root ??= readScopedInvocations({ parentRecordId: null, memberOrdinal: '0' }));
+      const ancestry = await readWorkflowCurrentInvocationAncestryV1({
+        invocation: target,
+        currentRootRecordId: currentRoot?.index.id,
+        readInvocation: readRowById,
+        readCurrentRoot: async () => currentRoot,
+        readChildren: async ([parentId], ordinal) =>
+          parentId === undefined ? [] : readScopedInvocations({ parentRecordId: parentId, memberOrdinal: ordinal }),
+      });
+      if (!ancestry || ancestry.at(-1)?.index.id !== target.index.id || target.index.lifecycle === 'superseded') return undefined;
+      // The ancestry resolver maps recovered parents to their effective children. A physical slot
+      // along that route must still name its newest attempt.
+      for (let i = 1; i < ancestry.length; i += 1) {
+        const parent = ancestry[i - 1]!;
+        const child = ancestry[i]!;
+        if (child.index.parentRecordId !== parent.index.id) continue;
+        const [latest] = await readScopedInvocations({ parentRecordId: parent.index.id, memberOrdinal: child.index.memberOrdinal });
+        if (latest?.index.id !== child.index.id) return undefined;
       }
-    }
+      return ancestry;
+    };
+    return { graph, readRowById, readScopedInvocations, readCurrentAncestry };
+  };
+
+  const readInvocationRecoveryLineage = async (
+    runId: string,
+    resolvedEncryption: Readonly<{ accountId: string; enc: WorkflowRunEncryptionV1 }>,
+    seed: PriorInvocationRow,
+    signal?: AbortSignal,
+  ): Promise<InvocationGraph> => {
+    const { graph, readRowById, readScopedInvocations, readCurrentAncestry } = createInvocationLineageReader(runId, resolvedEncryption, signal, seed);
+    const currentParents = new Map<string, string | null>();
+    const ancestry = await readCurrentAncestry(seed);
+    if (!ancestry) return Object.assign(graph, { currentParents, resolveInvocation: readRowById });
     for (let i = 0; i < ancestry.length; i += 1) {
       currentParents.set(ancestry[i]!.index.id, i === 0 ? null : ancestry[i - 1]!.index.id);
     }
@@ -5883,6 +5884,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const previousSearchRunId = args.actionId === WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1
       ? args.input.previousSearchRunId : searchStep?.marker.previousSearchRunId;
     const searchId = search ? args.input.runId : workflowLocatorRepairSearchRunIdV1(runId, previousSearchRunId);
+    const lineage = createInvocationLineageReader(runId, opened, context.signal);
+    const occurrenceRows = await Promise.all(occurrences.map(async occurrence => {
+      const row = await lineage.readRowById(occurrence);
+      if (!row) throw workflowError('invocation_not_found');
+      if (!await lineage.readCurrentAncestry(row)) throw workflowError('currentness_conflict');
+      return row;
+    }));
     if (!search) {
       const readMatchingSearch = (candidate: typeof opened) => {
         const { accepted, snapshot, accountId } = candidate;
@@ -5911,11 +5919,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const savedId = readWorkflowSourceDefinitionId(source);
     const root = source.kind === 'repo' ? source.workflow : savedId;
     if (!root) throw workflowError('source_unavailable');
-    const targets = await Promise.all(occurrences.map(async occurrence => {
-      const row = await readPriorProgress(runId, occurrence, opened, context.signal);
+    const targets = occurrenceRows.map(row => {
+      const occurrence = row.index.id;
       const target = readWorkflowLocatorRepairTargetV1(accepted.authoredDefinition, accepted.frozenChildren,
         row.progress.invocationPath, row.progress.reason?.code);
-      if (row.index.runId !== runId || row.index.id !== occurrence || row.index.lifecycle !== 'failed' || !target) {
+      if (row.index.lifecycle !== 'failed' || !target) {
         throw workflowError('invalid_input');
       }
       const definitionRef = target.definitionRef ?? root;
@@ -5928,7 +5936,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         : accepted.materializedLeaves.find(leaf => leaf.sourceKey === target.definitionRef && leaf.blockId === target.leafId)
           ?.authoredLocatorLeafFingerprint;
       return { occurrence, definitionRef, target, request, authoredFingerprint, row };
-    }));
+    });
 
     const failure = (error: unknown) => {
       const typed = parseActionExecuteFailure(error instanceof Error ? error.cause : undefined) ?? parseActionExecuteFailure(error);
@@ -6100,11 +6108,42 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       changes.set(definitionRef, group);
     }
 
+    let testSelection = accepted.testSelection?.request;
+    const testsToCheck = new Map<string, WorkflowSelectedTestV1>();
+    if (accepted.definition.purpose === 'suite') {
+      const locateTest = createWorkflowEnclosingSuiteTestLocatorV1(accepted.definition);
+      let includesSharedSteps = false;
+      for (const { row } of targets) {
+        const test = locateTest(row.progress.invocationPath);
+        if (test) testsToCheck.set(JSON.stringify(test), test);
+        else includesSharedSteps = true;
+      }
+      // Accept uses an order-independent Run ID, so repeated choices must send the same request.
+      if (!includesSharedSteps && testsToCheck.size > 0) {
+        testSelection = {
+          kind: 'exact',
+          tests: [...testsToCheck].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, test]) => test),
+        };
+      } else if (testSelection?.kind === 'exact') {
+        for (const test of testSelection.tests) testsToCheck.set(JSON.stringify(test), test);
+      }
+    }
+
+    const pinnedRoot = testsToCheck.size > 0
+      ? await readDefinition(source.kind === 'repo' ? { workflow: root } : { definitionId: root })
+      : undefined;
+    if (pinnedRoot) {
+      const authored = 'document' in pinnedRoot ? pinnedRoot.document.definition : pinnedRoot.definition;
+      if (!workflowSuiteTestRowsMatchV1(accepted.definition, authored, [...testsToCheck.values()])) {
+        throw workflowError('currentness_conflict');
+      }
+    }
+
     const output = WorkflowActionOutputSchemasV1[WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1];
     type Receipt = Extract<zodMiniCore0.infer<typeof output>['writes'][number]['outcome'], { kind: 'updated' | 'already_updated' }>;
     const writes: zodMiniCore0.infer<typeof output>['writes'] = [];
     const write = async (group: ChangeGroup) => {
-      const current = await readDefinition(group.first.request);
+      const current = pinnedRoot && group.first.definitionRef === root ? pinnedRoot : await readDefinition(group.first.request);
       const authored = 'document' in current ? current.document.definition : current.definition;
       let definition = authored;
       const locatorEdits: string[] = [];
@@ -6132,15 +6171,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       return receipt('updated', WorkflowDefinitionUpdateActionResultV1Schema.parse(outcome.result));
     };
 
-    let rootRevision: WorkflowArtifactRevisionV1 | undefined;
+    let rootRevision = pinnedRoot && 'revision' in pinnedRoot ? pinnedRoot.revision : undefined;
     for (const [definitionRef, group] of changes) {
       const outcome = await write(group).catch(failure);
       if (definitionRef === root && 'revision' in outcome) rootRevision = outcome.revision;
       writes.push({ definitionRef, outcome });
     }
     if (writes.some(({ outcome }) => !('revision' in outcome) && !('digest' in outcome))) return output.parse({ writes });
-    const locatorRepairDigests = Object.fromEntries(writes.flatMap(({ definitionRef, outcome }) =>
-      'digest' in outcome ? [[definitionRef, outcome.digest]] : []));
+    const locatorRepairDigests = {
+      ...(pinnedRoot && 'digest' in pinnedRoot ? { [root]: pinnedRoot.digest } : {}),
+      ...Object.fromEntries(writes.flatMap(({ definitionRef, outcome }) =>
+        'digest' in outcome ? [[definitionRef, outcome.digest]] : [])),
+    };
     const startRerun = async () => {
       const retryId = workflowLocatorRepairAcceptedRunIdV1(searchId, occurrences);
       const prior = await readAccepted(retryId, context.signal).catch(error => {
@@ -6160,46 +6202,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(testSelection ? { testSelection } : {}) });
       }
 
-      let testSelection = accepted.testSelection?.request;
-      if (accepted.definition.purpose === 'suite') {
-        const locateTest = createWorkflowEnclosingSuiteTestLocatorV1(accepted.definition);
-        const tests = new Map<string, WorkflowInvocationPathV1>();
-        for (const { row } of targets) {
-          const test = locateTest(row.progress.invocationPath);
-          if (!test) {
-            tests.clear();
-            break;
-          }
-          tests.set(JSON.stringify(test), test);
-        }
-        // Accept uses an order-independent Run ID, so repeated choices must send the same request.
-        if (tests.size > 0) {
-          testSelection = { kind: 'exact', tests: [...tests].sort(([a], [b]) => a < b ? -1 : 1).map(([, test]) => test) };
-        }
-      }
-      const scopedTests = testSelection?.kind === 'exact'
-        ? testSelection.tests.filter(({ scope }) => scope?.some(marker => marker.kind === 'iteration')) : [];
-      let rootDigest: string | undefined;
-      if (scopedTests.length > 0) {
-        const current = await readDefinition(source.kind === 'repo' ? { workflow: root } : { definitionId: root });
-        const authored = 'document' in current ? current.document.definition : current.definition;
-        if (!workflowSuiteTestRowsMatchV1(accepted.definition, authored, scopedTests)) throw workflowError('currentness_conflict');
-        // Start must use the root checked here as well as the versions that contain the repair.
-        if ('digest' in current) {
-          if (locatorRepairDigests[root] && locatorRepairDigests[root] !== current.digest) throw workflowError('currentness_conflict');
-          rootDigest = current.digest;
-        } else {
-          if (rootRevision && !sameStrictJsonValue(rootRevision, current.revision)) throw workflowError('currentness_conflict');
-          rootRevision = current.revision;
-        }
-      }
       if (source.kind !== 'repo' && !rootRevision) {
         const current = await readDefinition({ definitionId: root });
         if (!('revision' in current)) throw workflowError('content_unavailable');
         rootRevision = current.revision;
       }
       const rerunSource = source.kind === 'repo' ? { kind: 'repo', workflow: source.workflow,
-        locatorRepairDigests: rootDigest === undefined ? locatorRepairDigests : { ...locatorRepairDigests, [root]: rootDigest } }
+        locatorRepairDigests }
         : { kind: 'saved', definitionId: root, revision: rootRevision };
       const rerun = await child(WORKFLOW_RUN_START_ACTION_ID_V1, {
         runId: retryId,
