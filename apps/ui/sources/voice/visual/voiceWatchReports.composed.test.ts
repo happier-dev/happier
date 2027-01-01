@@ -147,6 +147,11 @@ it.each(['its own history', 'a continued Local conversation'])('keeps the mounte
         if (carrier !== 'its own history') await act(async () => {
             storage.getState().applySessions([{ ...session, metadataLayoutVersion: 1, seq: session.seq + 1, ownerMetadataView: {
                 path: '', host: '', ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }) } }]);
+            // Its Agent still ran, so the other client stops the Session before it deletes it.
+            const continued = storage.getState().sessions[SESSION_ID]!;
+            storage.getState().applySessions([{ ...continued, seq: continued.seq + 1, ownerMetadataView: { ...continued.ownerMetadataView!,
+                sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'clear-history', requestedAtMs: 1 } } }]);
+            await settled();
         });
         const newCarrier = 'voice-history-after-clear';
         const recreate = vi.fn((init: RequestInit) => Promise.resolve(environment.sessionHttp.createSessionFromPost(newCarrier, init)));

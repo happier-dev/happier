@@ -383,7 +383,7 @@ export const VoiceSessionRuntime = React.memo(function VoiceSessionRuntime(): Re
           const previousSession = previous.sessions[nextCarrierSessionId];
           const metadata = session ? readSessionOwnerMetadataView(session) : null;
           const previousMetadata = previousSession ? readSessionOwnerMetadataView(previousSession) : null;
-          // Clear History retires transcript storage. An active direct call can
+          // Clear History stops a still running Session and retires transcript storage. An active direct call can
           // publish its next final to a fresh carrier without reopening media,
           // also when it continued a conversation that another provider began.
           const transcriptOnlyCarrier = nextCarrier.targetSessionAddress === null
@@ -398,7 +398,7 @@ export const VoiceSessionRuntime = React.memo(function VoiceSessionRuntime(): Re
           }
           const stop = readSessionExplicitStopV1FromMetadata(metadata);
           const previousStop = readSessionExplicitStopV1FromMetadata(previousMetadata);
-          if (session?.serverId === serverId && carrierLifetime?.isCurrent()
+          if (session?.serverId === serverId && !transcriptOnlyCarrier && carrierLifetime?.isCurrent()
             && stop && !('status' in stop)
             && (!previousStop || 'status' in previousStop || stop.requestId !== previousStop.requestId)) {
             const current = controller.getSnapshot();
