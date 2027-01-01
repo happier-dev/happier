@@ -25,7 +25,10 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { sessionRespondPlanOffer } from '@/sync/ops/sessions';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
+import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
+import { sessionRespondPlanOffer, wakeSessionForPlanOffer } from '@/sync/ops/sessions';
+import { HappyError } from '@/utils/errors/errors';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -78,6 +81,10 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     };
     const operation = usePlanStart(offerId);
     const sentDecision = React.useRef<SessionPlanOfferResponseV1['decision']>('start');
+    const wake = async (pressedAccount: NonNullable<typeof account>) => {
+        const refusal = await wakeSessionForPlanOffer(sessionId, pressedAccount);
+        if (refusal) requireActionSuccess({ ...refusal, effectAttempted: false });
+    };
     const decide = async (decision: SessionPlanOfferResponseV1['decision'], edited?: PlanCardContent) => {
         if (!canSendMessages || !account?.isCurrent()) return false;
         try {
@@ -86,6 +93,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                 const submitsInput = decision === 'start' || decision === 'change';
                 const revisedPlan = edited ? AuthoredPlanV1Schema.parse(reviseAuthoredPlan({ ...plan, tasks: stepAgents.draftTasks }, edited)) : undefined;
                 if (decision === 'change' && !revisedPlan) return 'not_released';
+                await wake(account);
                 const responseId = submitsInput ? randomUUID() : undefined;
                 const acceptedStatus = decision === 'start' ? 'started' : 'changed';
                 const accepted = decision === 'start' ? 'native_answer' : 'changed_offer';
@@ -137,7 +145,11 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                     const submit = revisedPlan
                         ? () => sendConfirmedPlanInput(target, changedPlanAnswer('session_plan_offer', revisedPlan), t('session.planOutput.changedInChat'))
                         : () => start.submit(() => prepareStart(account));
-                    settle = input.stage(account, submit, { offerAnswer: { responseId, retry: answer, ...(decision === 'start' ? { start } : {}) } });
+                    const retry = async () => {
+                        await wake(account);
+                        return answer();
+                    };
+                    settle = input.stage(account, submit, { offerAnswer: { responseId, retry, ...(decision === 'start' ? { start } : {}) } });
                     if (!settle) return 'not_released';
                 }
                 return await answer();
@@ -172,7 +184,8 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
             : input.retry ?? retryAnswer
         : undefined;
     const changed = offer.status === 'changed' || localStatus === 'changed_offer';
-    const failure = operation.state.status === 'not_sent' ? getErrorMessage(operation.state.error) || t('session.planOutput.failedToAdopt')
+    const failure = operation.state.status === 'not_sent'
+        ? planOfferFailureMessage(operation.state.error)
         : localStatus === 'unconfirmed' ? t('errors.permissionAnswerUnconfirmed') : undefined;
     let state: PlanCardState;
     if (offer.replacedByOfferId || offer.status === 'replaced' || localStatus === 'overtaken') state = { kind: 'overtaken', onOpenCurrent: openCurrent };
@@ -233,6 +246,17 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
             {offer.status === 'waiting' && notice ? <Fact icon="warning-circle">{notice}</Fact> : null}
         </>}
     />;
+}
+
+function planOfferFailureMessage(error: unknown): string {
+    if (error instanceof HappyError && error.effectAttempted === false) {
+        const reason = resolveResumeFailurePresentation({
+            errorCode: error.code, errorMessage: error.message, details: error.details, failureCause: error.failureCause,
+        }, t('session.resumeFailed'));
+        if (reason.kind === 'directory_missing') return t('errors.workspaceFolderMissing');
+        return 'message' in reason ? reason.message : t('session.resumeFailed');
+    }
+    return getErrorMessage(error) || t('session.planOutput.failedToAdopt');
 }
 
 /** One quiet line about the Agent, on the card's own two columns. */

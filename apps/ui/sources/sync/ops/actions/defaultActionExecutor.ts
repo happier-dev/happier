@@ -666,7 +666,7 @@ import { installPromptRegistryItemInLibrary, type PromptLibraryArtifactStore } f
 import { recordStoreCommunityUseV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { completeSessionForkNavigation } from '@/sync/domains/sessionFork/completeSessionForkNavigation';
-import { readMachineControlTargetForSession, readMachineControlTargetForSessionAuthority, readSharedSessionMachineId, resolveSessionMessageMachineId } from '@/sync/ops/sessionMachineTarget';
+import { readAccountSessionControlTarget, readMachineControlTargetForSession, readSharedSessionMachineId, resolveSessionMessageMachineId } from '@/sync/ops/sessionMachineTarget';
 import { createUiTriggerSessionResolver, createUiWorkflowAction, deferUiWorkflowActionAutomationChecks, readUiWorkflowRoleSelection, type MountedWorkflowSchedule } from './workflowActionDeps';
 import type { WorkflowTriggerArmingPreset } from '@/sync/domains/workflows/triggerArmingCustody';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
@@ -1969,17 +1969,6 @@ function deferActionPort<T>(create: () => T): () => T {
       ? { sessionId, serverId: exactServerId }
       : sessionId)?.machineId ?? '';
   };
-  const readAccountSessionControlTarget = async (account: LazyActionAccountContext, sessionId: string, signal?: AbortSignal) => {
-    const result = await runWithServerRequestAuthorityForServerAccountScope({
-      scope: account.accountLifetime.scope, activeRequest: account.request,
-    }, authority => readMachineControlTargetForSessionAuthority({
-      authority, sessionId, signal, isCurrent: account.accountLifetime.isCurrent,
-    }));
-    account.assertCurrent();
-    throwIfAborted(signal);
-    return result;
-  };
-
   /** The answer is kept already: a Session whose process was lost starts for it as for the same person's message. */
   const startSessionForAnswer = async (account: LazyActionAccountContext, sessionId: string, context?: ActionExecutorContext, signal?: AbortSignal): Promise<void> => {
     try {

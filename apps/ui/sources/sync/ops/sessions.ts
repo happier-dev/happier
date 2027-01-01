@@ -93,7 +93,7 @@ import { isAccountSettingsScopeChangedDuringSpawnPreparationError } from '@/sync
 import { isSocketIoAckTimeoutError, readRpcRequestDisposition, type NativeAnswerRetentionOptions } from '@happier-dev/sync-client';
 import { readRpcFailureCode } from './actions/rpcFailureCode';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
-import { readMachineControlTargetForSession } from './sessionMachineTarget';
+import { readAccountSessionControlTarget, readMachineControlTargetForSession } from './sessionMachineTarget';
 import { stopSessionUsingCanonicalStrategy } from './sessionStopStrategy';
 import {
     isProviderSafeDaemonSessionMethodAbsent,
@@ -1123,6 +1123,29 @@ function qualifyNativeAnswerRetention(
         requestId: response.id, request, completedRequests: state?.completedRequests,
     })) return true;
     return { observedAgentStateVersion: session.agentStateVersion };
+}
+
+/**
+ * The offer lives in the runtime. Only a known stopped Session needs the same
+ * running-required Resume request used before sending an attached Task.
+ */
+export async function wakeSessionForPlanOffer(sessionId: string, accountLifetime: ServerAccountScopeLifetime): Promise<ActionExecuteFailure | null> {
+    const { scope } = accountLifetime;
+    const session = selectHomeQualifiedSession(storage.getState(), sessionId, scope.serverId, getActiveServerSnapshot().serverId);
+    if (session?.active !== false || session.archivedAt != null) return null;
+    return withActionAccountRequestSignal({ accountLifetime }, undefined, async signal => {
+        const { projectSessionMessageTarget, startSessionAtHomeForImmediateWork } = await import('./actions/sessionMessageDelivery');
+        const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+        try {
+            const target = projectSessionMessageTarget(await readAccountSessionControlTarget(account, sessionId, signal));
+            if (!target.stopped) return null;
+            const started = await startSessionAtHomeForImmediateWork({ account, target, signal, renew: !target.isRecipient,
+                readActive: async () => (await readAccountSessionControlTarget(account, sessionId, signal)).session.active });
+            return started.ok ? null : started;
+        } finally {
+            account.dispose();
+        }
+    });
 }
 
 export async function sessionRespondPlanOffer(

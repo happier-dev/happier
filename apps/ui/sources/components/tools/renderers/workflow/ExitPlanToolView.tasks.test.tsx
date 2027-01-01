@@ -17,9 +17,12 @@ import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientC
 import { createServerRequestForExplicitServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { createTodoAccountKvTransport } from '@/sync/domains/todos/todoAccountKvTransport';
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { refuseSessionMachineNotSharedV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -252,14 +255,20 @@ function readPlainInputText(content: unknown): string {
         .parse(content).v.content.text;
 }
 
-async function renderPlan(options: { sessionId?: string; graph?: unknown; retainedTaskRows?: readonly KvItem[]; offer?: boolean; continuingOffer?: boolean; sharedOffer?: boolean; startedOffer?: boolean; sameHome?: boolean; refuseGiftForTitle?: string; looseIssueTasks?: boolean; offerReply?: 'stale-without-status' | 'started-elsewhere' | 'lost' | 'lost-before-answer'; hostFacts?: Readonly<Record<string, unknown>>; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; stopped?: boolean; reportQueuedRunInput?: boolean; incomplete?: boolean; offered?: boolean; revisesPlanRequestId?: string; colleague?: boolean; reader?: boolean; publicLink?: boolean; prompt?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
+async function renderPlan(options: { sessionId?: string; graph?: unknown; retainedTaskRows?: readonly KvItem[]; offer?: boolean; continuingOffer?: boolean; sharedOffer?: boolean; startedOffer?: boolean; sameHome?: boolean; refuseGiftForTitle?: string; looseIssueTasks?: boolean; offerReply?: 'stale-without-status' | 'started-elsewhere' | 'lost' | 'lost-before-answer'; hostFacts?: Readonly<Record<string, unknown>>; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; stopped?: boolean; offerWake?: 'stopped' | 'idle' | 'running' | 'refused' | 'offline' | 'guest'; reportQueuedRunInput?: boolean; incomplete?: boolean; offered?: boolean; revisesPlanRequestId?: string; colleague?: boolean; reader?: boolean; publicLink?: boolean; prompt?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
     let offerStatus: 'continuing' | 'waiting' | 'started' | 'changed' | 'declined' | 'replaced' = options.startedOffer ? 'started' : options.continuingOffer ? 'continuing' : 'waiting';
     let responseId: string | undefined;
+    let runtimeRunning = !options.offerWake || options.offerWake === 'running';
+    let refuseWake = options.offerWake === 'refused';
+    const wakeRequests: unknown[] = [];
+    let beforeOfferReply: (() => void) | undefined;
     let lost = false;
     let returnedStale = false;
     const replies = options.offer ? installSessionActionRpcBoundary(({ method, params }) => {
         if (!method.endsWith(':session.planOffer.respond.v1')) throw new Error(`Unexpected RPC ${method}`);
         expect(params).toMatchObject({ offerId: 'published-offer' });
+        if (!runtimeRunning) return { ok: false, errorCode: 'action_outcome_unknown' };
+        beforeOfferReply?.();
         if (offerStatus === 'replaced' || options.offerReply === 'started-elsewhere') {
             return { ok: false, errorCode: 'plan_offer_stale', details: { status: offerStatus === 'replaced' ? offerStatus : 'started' } };
         }
@@ -427,7 +436,7 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
         if (shared.agentState !== null) throw new Error('Home exposed the private request ledger');
         agentState = shared.agentState;
     }
-    const session = createSessionFixture({ id: options.sessionId ?? 'lead-session', serverId, active: !options.stopped,
+    const session = createSessionFixture({ id: options.sessionId ?? 'lead-session', serverId, active: !options.stopped && runtimeRunning,
         ...(options.colleague || options.sharedOffer ? { accessLevel: options.reader ? 'view' as const : 'edit' as const, canApprovePermissions: !options.reader && !options.sharedOffer } : {}) });
     const navigate = vi.fn();
     const source = createTestSessionTranscriptSource({
@@ -454,6 +463,9 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
             ...session, ...(options.offer ? { access } : {}),
             metadata: acrossHomes ? {
                 ...session.metadata!, machineId: 'planning-machine',
+                ...(options.offerWake === 'idle' ? {
+                    sessionGuardStateV1: { v: 1 as const, kind: 'stopped' as const, at: 1, rule: 'idle_sessions' as const, idleMs: 900_000 },
+                } : {}),
                 ...(options.stopped ? { flavor: 'claude', claudeSessionId: 'lead-native-session' } : {}),
             } : session.metadata,
             agentState: { requests: { 'native-plan-request': request } }, pendingVersion: 2,
@@ -478,16 +490,18 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
         });
         const machine = createMachineFixture({
             id: 'planning-machine', storageMode: 'plain',
-            ...(options.stopped
-                ? { active: true, activeAt: Date.now(), presenceProtocolVersion: 1 }
+            ...(options.stopped || (options.offerWake && options.offerWake !== 'running')
+                ? { active: options.offerWake !== 'offline', activeAt: Date.now(), presenceProtocolVersion: 1,
+                    ...(options.offerWake ? { managedInputRuntime: { state: 'starting' as const, nativeReady: false, wakeState: null } } : {}) }
                 : { active: false, managedInputRuntime: { state: 'starting', nativeReady: false, wakeState: null } }),
         });
         const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId, machine });
-        if (options.stopped) {
+        if (options.stopped || (options.offerWake && options.offerWake !== 'running')) {
             await publishMachineInventoryForTest({ serverId, accountId }, [machine]);
         } else {
             storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
         }
+        if (options.offerWake === 'offline') recordMachineRequestFailed({ serverId, accountId, machineId: machine.id });
         homes.answer(serverId, '/v1/machines', { body: [machineRow] });
         homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: machineRow } });
         const readPending = { select: () => {
@@ -507,7 +521,14 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
                     ? { body: { message: { ...arrivedReference, id: 'adoption-message', seq: 2, createdAt: 3 } } }
                     : { status: 404, body: { error: 'not-found' } } });
         }
-        homes.answer(serverId, `POST ${pendingPath}`, { select: async (_body, request) => {
+        homes.answer(serverId, `POST ${pendingPath}`, { select: async (body, request) => {
+            const value = z.object({ content: z.object({ v: z.unknown() }).optional() }).parse(body).content?.v;
+            if (options.offerWake && isSessionOpenRequestV1(value)) {
+                wakeRequests.push(body);
+                return refuseWake
+                    ? { status: 409, body: { code: 'held_by_person' } }
+                    : { body: { pending: { localId: Reflect.get(body as object, 'localId') } } };
+            }
             if (refuseReferences === 'forbidden') return { status: 403, body: { error: 'forbidden' } };
             if (refuseReferences === 'conflict') return { status: 400, body: { error: 'Invalid parameters', code: 'session_input_idempotency_conflict' } };
             const refusal = await beforeRunDelivery?.();
@@ -660,14 +681,23 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
         arrivedReference = { localId, content, ...(delivered
             ? { turnStartWitnessId: 'started-turn' } : { notDelivered: { reason: 'abort' } }) };
     };
-    const deliveries = () => homes.requests.filter(entry => entry.serverId === serverId && entry.method === 'POST' && entry.path === pendingPath);
+    const deliveries = () => homes.requests.filter(entry => entry.serverId === serverId && entry.method === 'POST' && entry.path === pendingPath
+        && (!options.offerWake || !isSessionOpenRequestV1(z.object({ content: z.object({ v: z.unknown() }).optional() }).parse(entry.input).content?.v)));
+    const publishOfferRuntime = () => {
+        runtimeRunning = true;
+        const running = storage.getState().sessions[source.sessionId];
+        if (!running) throw new Error('Expected the projected offer Session');
+        installSessionActionFixture({ homes, storage, serverId, session: { ...running, active: true } });
+    };
     const arrivalReads = () => homes.requests.filter(entry => entry.method === 'GET'
         && entry.path.includes('/messages/by-local-id/'));
     const removeOffer = () => source.update({ messages: [], reducerState: null, metadata: null, agentState: { requests: {} } });
     return { screen, sessionId: source.sessionId, mount, mountOffer, replies, credentials, removeOffer, readTasks, allowTaskBatches,
         readTaskRows: () => [...rows.values()],
         replaceOffer: () => { offerStatus = 'replaced'; }, startBesideRow, respondToPermission, serverId, navigate, publishReplacement, reopenStarted, openLaterOffer,
-        takeForAutomation, pending, publishApproved, deliveries, arrivalReads, storeReferences, refuseReferences: (refuse: boolean) => { refuseReferences = refuse ? 'forbidden' : false; },
+        takeForAutomation, pending, publishApproved, deliveries, arrivalReads, storeReferences,
+        wakeRequests, publishOfferRuntime, permitWake: () => { refuseWake = false; },
+        onOfferReply: (check: () => void) => { beforeOfferReply = check; }, refuseReferences: (refuse: boolean) => { refuseReferences = refuse ? 'forbidden' : false; },
         setHistoryLoaded: (isLoaded: boolean) => source.update({ messages: [], historyState: { isLoaded, hasOlder: false, isLoadingOlder: false } }),
         conflictOnReferences: () => { refuseReferences = 'conflict'; },
         onKvReply: (hook: () => Promise<void>) => { beforeKvReply = hook; },
@@ -1853,6 +1883,83 @@ it('binds a begun Task on Save and supplies all three dependency addresses after
     }, context)).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'completed' } } });
     expect((await read(next!)).todo.readiness?.ready).toBe(true);
     expect((await read(last!)).todo.readiness?.ready).toBe(false);
+});
+
+describe('waking a Session before answering its plan offer', () => {
+    it.each([
+        { runtime: 'stopped', decision: 'start' },
+        { runtime: 'idle', decision: 'start' },
+        { runtime: 'running', decision: 'start' },
+        { runtime: 'stopped', decision: 'wait' },
+        { runtime: 'stopped', decision: 'decline' },
+        { runtime: 'stopped', decision: 'change' },
+    ] as const)('answers $decision with a $runtime Session', async ({ runtime, decision }) => {
+        const plan = await renderPlan({
+            graph: [tasks[0]!, { ...tasks[1]!, details: 'Previous check' }], offer: true, receiveReferences: true,
+            offerWake: runtime, continuingOffer: decision === 'wait',
+        });
+        const { screen } = plan;
+        plan.onOfferReply(() => {
+            expect(plan.readTasks()).toEqual([]);
+            expect(plan.deliveries()).toEqual([]);
+        });
+        if (decision === 'change') {
+            await screen.pressByTestIdAsync('plan-card-edit');
+            await act(async () => { screen.changeTextByTestId('plan-card-edit-step-task:verify:title-detail', 'Run the focused check'); });
+            await screen.pressByTestIdAsync('plan-card-edit-done');
+        } else {
+            await screen.pressByTestIdAsync(`plan-card-${decision}`);
+        }
+
+        if (runtime !== 'running') {
+            await waitForHomeGovernance(() => expect(plan.wakeRequests).toHaveLength(1));
+            expect(plan.replies).toEqual([]);
+            expect(plan.readTasks()).toEqual([]);
+            expect(plan.deliveries()).toEqual([]);
+            await act(async () => plan.publishOfferRuntime());
+        }
+        await waitForHomeGovernance(() => expect(plan.replies).toHaveLength(1));
+        expect(plan.replies[0]?.params).toEqual({ offerId: 'published-offer', decision,
+            ...(decision === 'start' || decision === 'change' ? { responseId: expect.any(String) } : {}) });
+        if (decision === 'start' || decision === 'change') {
+            await waitForHomeGovernance(() => expect(plan.pending.enqueued.size).toBe(1));
+            expect(plan.deliveries()).toHaveLength(1);
+        } else {
+            expect(plan.deliveries()).toEqual([]);
+        }
+        expect(plan.readTasks().filter(row => !row.group).map(row => row.title).sort())
+            .toEqual(decision === 'start' ? tasks.map(task => task.title).sort() : []);
+        expect(plan.wakeRequests).toHaveLength(runtime === 'running' ? 0 : 1);
+    });
+
+    it.each([
+        { runtime: 'refused', reason: 'errors.sessionHeldByPerson', requests: 1 },
+        { runtime: 'offline', reason: 'errors.machineNotAnswering', requests: 0 },
+        { runtime: 'guest', reason: refuseSessionMachineNotSharedV1().error, requests: 0 },
+    ] as const)('offers Start again with the $runtime wake reason and no saved Tasks', async ({ runtime, reason, requests }) => {
+        const plan = await renderPlan({ graph: tasks, offer: true, receiveReferences: true, offerWake: runtime,
+            sharedOffer: runtime === 'guest', sameHome: runtime === 'offline' });
+        await plan.screen.pressByTestIdAsync('plan-card-start');
+        await waitForHomeGovernance(() => expect(plan.screen.getTextContent()).toContain(reason));
+        expect(plan.screen.getTextContent()).not.toContain('errors.permissionAnswerUnconfirmed');
+        expect(plan.screen.findByTestId('plan-card-start')).toBeTruthy();
+        expect(plan.screen.findByTestId('plan-card-start')?.props.disabled).not.toBe(true);
+        expect(plan.wakeRequests).toHaveLength(requests);
+        expect(plan.replies).toEqual([]);
+        expect(plan.readTasks()).toEqual([]);
+        expect(plan.deliveries()).toEqual([]);
+
+        if (runtime === 'refused') {
+            plan.permitWake();
+            await plan.screen.pressByTestIdAsync('plan-card-start');
+            await waitForHomeGovernance(() => expect(plan.wakeRequests).toHaveLength(2));
+            await act(async () => plan.publishOfferRuntime());
+            await waitForHomeGovernance(() => expect(plan.pending.enqueued.size).toBe(1));
+            expect(plan.replies).toHaveLength(1);
+            expect(plan.readTasks().filter(row => !row.group)).toHaveLength(tasks.length);
+            expect(plan.deliveries()).toHaveLength(1);
+        }
+    });
 });
 
 it('sends the entire edited offer once and leaves only Decline on the changed card', async () => {

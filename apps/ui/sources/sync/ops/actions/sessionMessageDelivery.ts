@@ -72,6 +72,28 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
       typeof processFingerprint === 'string' ? processFingerprint : null] as const };
 }
 
+/** Starts work that can only be sent to a running Session, through the Home's Resume request. */
+export async function startSessionAtHomeForImmediateWork({ account, target, signal, readActive, renew }: Readonly<{
+  account: LazyActionAccountContext;
+  target: ReturnType<typeof projectSessionMessageTarget>;
+  signal?: AbortSignal;
+  readActive: () => Promise<boolean>;
+  renew: boolean;
+}>) {
+  const { sessionId, machineId, stopHold } = target;
+  if (!machineId) return isSessionMachineNotSharedV1({ role: target.isRecipient ? 'recipient' : 'owner', machineId })
+    ? refuseSessionMachineNotSharedV1()
+    : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable:session.open' } as const;
+  if (renew) {
+    const refusal = await renewLentConnectedAccountsInContext(account, target, signal);
+    if (refusal) return refusal;
+  }
+  return openSessionAtHome({
+    account, sessionId, machineId, signal, readActive, requireRunning: true,
+    onAccepted: () => endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: stopHold }),
+  });
+}
+
 export function readSessionMessageStartDecision(
   scope: ServerAccountScope,
   { machineId, isRecipient, stopped }: Pick<ReturnType<typeof projectSessionMessageTarget>, 'machineId' | 'isRecipient' | 'stopped'>,
@@ -520,11 +542,8 @@ export function createSessionMessageDelivery(params: Readonly<{
       if (pendingTriageReferences && canWaitAtHomeOnScopedMachine && machineId && args.requestedAction?.kind !== 'reset_start'
         && (pendingWithoutSignIn || isMachineStartedByWaitingInput(stoppedMachineAtHome?.machine))) {
         if (target.stopped && !onlyQueued) {
-          const refusal = await renewBeforeHomeStart();
-          if (refusal) return refusal;
           // The running Session prepares the Task before the Home can take the message.
-          const started = await openSessionAtHome({ account, sessionId, machineId, signal, requireRunning: true,
-            onAccepted: () => endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: target.stopHold }),
+          const started = await startSessionAtHomeForImmediateWork({ account, target, signal, renew: !isRecipient && !isApprovalResult,
             readActive: async () => (await readAccountSessionControlTarget(account, sessionId, signal)).session.active });
           if (!started.ok) return started;
           if (composerSubmission?.isCurrent() === false || !account.accountLifetime.isCurrent() || signal?.aborted) {
