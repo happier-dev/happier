@@ -10,6 +10,14 @@ const refuse = (reason: string): never => { throw new PluginError({ code: 'nativ
     message: 'Native Compose operation could not be completed', details: { reason } }); };
 type Container = Record<string, unknown> & { Id: string; RestartCount: number };
 
+function missingPublishedPortNetwork(row: Container): boolean {
+    const bindings = record(row.HostConfig) ? row.HostConfig.PortBindings : undefined;
+    const networks = record(row.NetworkSettings) ? row.NetworkSettings.Networks : undefined;
+    // After a failed bind, Docker can mark the process running without creating a network sandbox.
+    return record(bindings) && Object.values(bindings).some(entries => Array.isArray(entries) && entries.length > 0)
+        && record(networks) && Object.keys(networks).length === 0;
+}
+
 /** The physical start-first generation name is shared with cold observation. */
 export function resolveNativeComposeCandidateProjectName(admissionProjectName: string, deploymentId: string): string {
     return `happier-g-${createHash('sha256').update(JSON.stringify([admissionProjectName, deploymentId])).digest('hex')}`;
@@ -77,7 +85,7 @@ export function createNativeComposeGenerationProof(input: Readonly<{
         async captureBaseline(signal?: AbortSignal) {
             const snapshot = await read(signal);
             baseline = new Map(snapshot.rows.map(row => [row.Id, row.RestartCount]));
-            return snapshot.ids;
+            return snapshot;
         },
         async inspect(current: Readonly<{ services: readonly string[]; healthServices: readonly string[]; model: Record<string, unknown>;
             proveImage(reference: string, image: DeploymentImageV1): Promise<unknown>; signal?: AbortSignal;
@@ -133,6 +141,7 @@ export function createNativeComposeGenerationProof(input: Readonly<{
                     if (!retiring && stopped.has(service) && row.State.Status !== 'created' && row.State.Status !== 'exited') return refuse('deployment_activation_failed');
                     if (!retiring && !stopped.has(service) && !finished && !spare && (init || row.State.Status !== 'running'
                         || restoredClient && restarted(row)
+                        || missingPublishedPortNetwork(row)
                         || participants.has(service) && record(row.State.Health) && row.State.Health.Status !== 'healthy')) {
                         if (!restoredClient) return refuse('deployment_activation_failed');
                         notStarted.add(service);

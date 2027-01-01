@@ -498,7 +498,9 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
     'unhealthy first deploy on a receiving Machine', 'unhealthy first deploy on the local Machine',
     'unhealthy first deploy with a native removal refusal',
     'manual recovery after an earlier rollback', 'manual recovery with one kept release',
-    'manual recovery without an earlier rollback', 'replacement route refusal', 'one of two Machines cut over before Home lost contact'] as const)(
+    'manual recovery without an earlier rollback', 'replacement route refusal', 'one of two Machines cut over before Home lost contact',
+    'a failed loopback bind and Deploy again', 'a failed loopback bind and Deploy again with an anonymous volume',
+    'a running container without its published port', 'published port on an internal network'] as const)(
     'restores native members to U after %s', { timeout: 300_000 }, async (scenario, testContext) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-own-server-rollout-'));
     const mounted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
@@ -512,12 +514,16 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
     const manualRecovery = scenario.startsWith('manual recovery');
     const replacementMove = scenario === 'replacement route refusal';
     const interruptedHome = scenario === 'one of two Machines cut over before Home lost contact';
+    const retryAnonymous = scenario === 'a failed loopback bind and Deploy again with an anonymous volume';
+    const retryPortBind = retryAnonymous || scenario === 'a failed loopback bind and Deploy again';
+    const unboundPort = scenario === 'a running container without its published port';
+    const internalPort = scenario === 'published port on an internal network';
     const withoutEarlierRollback = scenario === 'manual recovery without an earlier rollback';
     const preactivationFailure = scenario === 'preactivation failure fleet';
     const bindingEdit = scenario.startsWith('plain value edit') || scenario.startsWith('reference edit')
         || scenario.startsWith('secret replacement') || scenario.startsWith('secret removal');
-    const machineIds = preactivationFailure || interruptedHome || scenario.endsWith('on two Machines') ? ['machine-a', 'machine-b']
-        : scenario === 'retained rollback without build' || manualRecovery || unverified || activationFailure || unhealthyFirstDeploy
+    const machineIds = preactivationFailure || interruptedHome || (retryPortBind && !retryAnonymous) || unboundPort || internalPort || scenario.endsWith('on two Machines') ? ['machine-a', 'machine-b']
+        : scenario === 'retained rollback without build' || retryAnonymous || manualRecovery || unverified || activationFailure || unhealthyFirstDeploy
             || scenario.endsWith('on one Machine') ? ['machine-a'] : ['machine-a', 'machine-b', 'machine-c'];
     let selectedMachine = machineIds[0];
     const tools = new Map<string, Awaited<ReturnType<typeof createOwnServerDockerBoundary>>>();
@@ -622,6 +628,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
             tools.set(machineId, await createOwnServerDockerBoundary(join(root, machineId, 'tools'), {
                 engineId: `engine-${machineId}`, activationCommandFailure: scenario === 'activation failure diagnostic with cleanup'
                     ? 'afterCreate' : activationFailure,
+                ...(retryPortBind && machineId === 'machine-a' ? { recreateContainerIds: true } : {}),
             }));
             const host: OwnServerDeploymentTargetHostInput = {
                 credentials, serverId: 'home', serverHttpBaseUrl: 'https://rollout-home.test', machineId,
@@ -787,18 +794,25 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
         }
         let sourceRevision = 0;
         let requestedAtMs = 1000;
-        const candidate = async (version: string, onFailure: 'rollbackAll' | 'keepPartial', previous?: OwnServerDeploymentReceipt) => {
-            const images = await Promise.all(machineIds.map(machineId => tools.get(machineId)!.registerImage('app', version)));
-            const document = JSON.stringify({ services: { app: { image: images[0].registryReference, environment: { VERSION: version,
+        const candidate = async (version: string, onFailure: 'rollbackAll' | 'keepPartial',
+            previous?: OwnServerDeploymentReceipt, retryOf?: OwnServerDeploymentReceipt) => {
+            const sourceVersion = retryOf?.deployment.id ?? version;
+            const images = await Promise.all(machineIds.map(machineId => tools.get(machineId)!.registerImage('app', sourceVersion,
+                retryAnonymous ? { volumes: ['/data'] } : undefined)));
+            const document = JSON.stringify({ services: { app: { image: images[0].registryReference, environment: { VERSION: sourceVersion,
                 ...(bindingEdit || retiredSecret ? { PLAIN_SETTING: '${PLAIN_SETTING}', REFERENCE_SETTING: '${REFERENCE_SETTING}', SECRET_SETTING: '${SECRET_SETTING:-unset}' } : {}) },
+                ...((retryPortBind || unboundPort || internalPort) && sourceVersion === 'port-v2'
+                    ? { ports: [{ target: 80, published: '47611', host_ip: '127.0.0.1', protocol: 'tcp' }],
+                        healthcheck: { disable: true } } : {}),
                 ...(unverified ? { healthcheck: { disable: true } }
-                    : interruptedHome ? { healthcheck: { test: ['CMD', 'true'] } } : {}) } } });
+                    : interruptedHome ? { healthcheck: { test: ['CMD', 'true'] } } : {}) } },
+                ...(internalPort ? { networks: { default: { internal: true } } } : {}) });
             const sourceIntent = { kind: 'stored' as const, document, contentRevision: ++sourceRevision,
                 composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, services: ['app'], profiles: [] };
             environment.content.definition = sourceIntent;
             const receipt = createDeploymentReceiptDetailV1();
             receipt.deployment = { ...receipt.deployment, id: version, requestKey: version, state: 'queued', actionOperationId: `operation-${version}`,
-                ...(manualRecovery || replacementMove || interruptedHome ? { requestedAtMs: ++requestedAtMs, predecessorDeploymentId: link.activeDeploymentId,
+                ...(manualRecovery || replacementMove || interruptedHome || retryPortBind || unboundPort || internalPort ? { requestedAtMs: ++requestedAtMs, predecessorDeploymentId: link.activeDeploymentId,
                     startedAtMs: undefined, settledAtMs: undefined } : {}),
                 ...(replacementMove ? { targetLinkId: link.id } : {}),
                 acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: identities.get('machine-a')!.installationId },
@@ -807,6 +821,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
                 images: [images[0]], machineResults: previous?.content.machineResults ?? [], steps: [] };
             receipts.set(version, receipt);
             const request: OwnServerDeploymentRequest = { actionId: 'deployments.deploy',
+                ...(retryOf ? { retryDeploymentId: retryOf.deployment.id } : {}),
                 input: { serverId: 'home', environmentId: environment.environment.id, expectedRevision: environment.environment.revision,
                     targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: version,
                     contentArtifactId: receipt.deployment.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
@@ -821,6 +836,52 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
             receipt.content.ownServer = { approvedInputBasis: review.inputBasis };
             return { receipt, request, image: images[0], review };
         };
+        if (retryPortBind || unboundPort || internalPort) {
+            const deploy = (request: OwnServerDeploymentRequest) =>
+                onMachine('machine-a', () => targets.get('machine-a')!.execute(request));
+            const initial = await candidate('port-v1', 'keepPartial');
+            expect(await deploy(initial.request)).toMatchObject({ ok: true, state: 'succeeded' });
+            const a = tools.get('machine-a')!;
+            const b = tools.get('machine-b')!;
+            const next = await candidate('port-v2', 'keepPartial', initial.receipt);
+            if (internalPort) {
+                const result = await deploy(next.request);
+                expect(result).toMatchObject({ ok: true, state: 'running_unverified' });
+                for (const docker of [a, b]) {
+                    const [container] = await docker.readContainerIds();
+                    expect(await docker.readEffectivePorts(container!)).toEqual({ '80/tcp': null });
+                    expect(await docker.readRunningImageConfig('app')).toBe(next.image.configDigest);
+                }
+                return;
+            }
+            await a.setActivationPortFault(retryPortBind ? 'occupied' : 'unbound');
+            const failure = await deploy(next.request);
+            expect(failure, JSON.stringify({ failure, dispatchErrors })).toMatchObject({ ok: false, errorCode: 'native_failed' });
+            expect(next.receipt.content.failure).toMatchObject({ phase: 'activate',
+                ...(retryPortBind ? { effectAttempted: true, failureCause: { errorCode: 'deployment_port_in_use' } } : {}) });
+            if (b) expect(await b.readRunningImageConfig('app')).toBe(initial.image.configDigest);
+            if (unboundPort) return;
+
+            const failedIds = await a.readContainerIds();
+            expect(failedIds).toHaveLength(1);
+            expect(await a.readEffectivePorts(failedIds[0]!)).toEqual({});
+            const failedVolume = await a.readMountedVolume(failedIds[0]!, '/data');
+            if (retryAnonymous) expect(failedVolume).toBeTruthy();
+            await a.setActivationPortFault(null);
+            const again = await candidate('port-v2-again', 'keepPartial', initial.receipt, next.receipt);
+            const result = await deploy(again.request);
+            expect(result, JSON.stringify({ result, dispatchErrors })).toMatchObject({ ok: true, state: 'running_unverified' });
+            const activeIds = await a.readContainerIds();
+            expect(activeIds).toHaveLength(1);
+            expect(activeIds).not.toEqual(failedIds);
+            expect(await a.readMountedVolume(activeIds[0]!, '/data')).toBe(failedVolume);
+            expect(await a.readEffectivePorts(activeIds[0]!)).toEqual({
+                '80/tcp': [{ HostIp: '127.0.0.1', HostPort: '47611' }],
+            });
+            expect(await a.readRunningImageConfig('app')).toBe(next.image.configDigest);
+            if (b) expect(await b.readRunningImageConfig('app')).toBe(next.image.configDigest);
+            return;
+        }
         if (replacementMove) {
             const deploy = (request: OwnServerDeploymentRequest) =>
                 onMachine('machine-a', () => targets.get('machine-a')!.execute(request));

@@ -2309,7 +2309,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 } }, volumes: { restoreData: { name: volumeName, external: true } } };
                 const targetGeneration = createNativeComposeGenerationProof({ projectName: targetName, pin: () => image,
                     run: (args, stageSignal) => run(args, stageSignal) });
-                if ((await targetGeneration.captureBaseline(signal)).length) return candidateRefusal('native_mysql_restore_target_not_fresh');
+                if ((await targetGeneration.captureBaseline(signal)).ids.length) return candidateRefusal('native_mysql_restore_target_not_fresh');
                 const composeArgs = ['compose', '--project-name', targetName, '--project-directory', composeDirectory];
                 const up = ['up', '--wait', '--no-build', '--no-recreate', '--pull', 'never', sourceService];
                 let launch = await authorize([...composeArgs, ...up], signal, undefined, false,
@@ -2554,7 +2554,8 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             // Compose compares service definitions, so a change to a top-level
             // volume's physical name needs explicit recreation of its consumers.
             const automatic = !volumeRebind && current.services.some(service => automaticServices.has(service));
-            const upOptions = volumeRebind ? ['--no-start', '--no-deps', '--force-recreate']
+            const recreateOptions = ['--no-start', '--no-deps', '--force-recreate'];
+            const upOptions = volumeRebind ? recreateOptions
                 : [...(automatic ? ['--no-start'] : selectiveHealth ? [] : ['--wait']), '--remove-orphans'];
             const upServices = reboundVolume ? [...reboundVolume.targetsByService.keys()] : current.services;
             const upArgs = [...capture.composeArgs, 'up', '--detach', ...upOptions, '--no-build', '--pull', 'never', ...upServices];
@@ -2587,6 +2588,24 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             try {
                 if (input.storage?.sharedData && current.sharedData) await assertNativeComposeSharedDataPaths({
                     storage: input.storage.sharedData, paths: current.sharedData.paths });
+                if (!volumeRebind) {
+                    const failedServices = new Set<string>();
+                    for (const row of preexisting.rows) {
+                        const labels = record(row.Config) && record(row.Config.Labels) ? row.Config.Labels : {};
+                        const service = labels['com.docker.compose.service'];
+                        if (typeof service === 'string' && current.services.includes(service) && !isNativeComposeOneOff(labels)
+                            && record(row.State) && row.State.Status === 'created' && typeof row.State.Error === 'string'
+                            && row.State.Error.length > 0 && typeof row.Image === 'string'
+                            && identity.readProvenNativeImage(row.Image, pin(service))) failedServices.add(service);
+                    }
+                    // Compose must replace a failed container while it can still inherit its anonymous volumes.
+                    if (failedServices.size) {
+                        const recreateArgs = ['up', '--detach', ...recreateOptions, '--no-build', '--pull', 'never', ...failedServices];
+                        const recreate = await authorize([...capture.composeArgs, ...recreateArgs], request.signal,
+                            undefined, false, runtimeProjection(recreateArgs));
+                        try { await runAuthorized(recreate, request.signal, true, authority); } finally { await recreate.release(); }
+                    }
+                }
                 // Native up can start the candidate before its health wait settles.
                 // From this effect onward, the stopped incumbent no longer proves an outage.
                 if (incumbentQuiesced) await request.onIncumbentServicesChanged?.([]);
@@ -2780,7 +2799,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                                 // The activation owner still has the before-up ids,
                                 // the pinned images and the admitted source directory.
                                 const snapshot = await generation.snapshot(request.signal);
-                                const rows = snapshot.rows.filter(row => !preexisting.includes(row.Id));
+                                const rows = snapshot.rows.filter(row => !preexisting.ids.includes(row.Id));
                                 const expected = new Map<string, string>();
                                 for (const row of rows) {
                                     const labels = record(row.Config) && record(row.Config.Labels) ? row.Config.Labels : undefined;

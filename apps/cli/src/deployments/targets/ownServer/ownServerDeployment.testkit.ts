@@ -704,10 +704,12 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     ensureNetworks(model, project);
     const incarnation = state.recreateContainerIds ? '/up-' + (state.incarnation = (state.incarnation || 0) + 1) : '';
     const retainedVolumeMounts = state.retainContainersForVolumeNameOnlyChanges === true;
+    const portConflict = 'failed to bind host port 127.0.0.1:47611/tcp: address already in use';
     const scaleIndex = args.indexOf('--scale');
     const scale = scaleIndex < 0 ? undefined : args[scaleIndex + 1].split('=');
     const selected = scale ? [args.at(-1)]
-        : retainedVolumeMounts && args.includes('--no-deps') ? args.slice(args.indexOf('--pull') + 2) : undefined;
+        : args.includes('--no-deps') && (retainedVolumeMounts || args.includes('--force-recreate'))
+            ? args.slice(args.indexOf('--pull') + 2) : undefined;
     state.containers = [...state.containers.filter(row => row.Config.Labels['com.docker.compose.project'] !== project
         || selected && !selected.includes(row.Config.Labels['com.docker.compose.service'])),
         ...Object.entries(model.services).flatMap(([service, definition]) => {
@@ -733,6 +735,20 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
                 && row.Config.Labels['com.docker.compose.service'] === service
                 && row.Config.Labels['com.docker.compose.container-number'] === String(replica + 1)
                 && row.Image === image.nativeId) : undefined;
+            const loopbackPort = definition.ports?.find(port => port.target === 80 && String(port.published) === '47611'
+                && port.host_ip === '127.0.0.1');
+            // Docker can start the failed container on retry without recreating its network sandbox.
+            if (loopbackPort && replaced?.Image === image.nativeId && !args.includes('--force-recreate')) {
+                if (replaced.State.Error === portConflict) {
+                    return { ...replaced, State: { ...replaced.State, Status: 'running', Error: '' } };
+                }
+                if (replaced.State.Status === 'created') {
+                    return { ...replaced, State: { ...replaced.State, Status: 'running' } };
+                }
+            }
+            const unbound = loopbackPort && state.activationPortFault;
+            const internalOnly = definition.networks && Object.keys(definition.networks).length > 0
+                && Object.keys(definition.networks).every(key => model.networks[key]?.internal);
             const configuredRestart = definition.deploy?.restart_policy?.condition ?? definition.restart ?? 'no';
             const restart = configuredRestart === 'any' ? 'always' : configuredRestart === 'none' ? 'no' : configuredRestart;
             return { Id: retained ? retained.Id : id, Name: '/' + project + '-' + service + '-' + (replica + 1), Image: image.nativeId,
@@ -745,26 +761,28 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
                 StopTimeout: definition.stop_grace_period === undefined ? undefined
                     : Number(String(definition.stop_grace_period).replace(/s$/, '')) },
             HostConfig: { RestartPolicy: retained?.HostConfig.RestartPolicy ?? { Name: restart, MaximumRetryCount: 0 },
-                Memory: 0, CpuShares: 0 },
-            State: { Status: state.imageExit?.[image.image.configDigest] ? 'exited'
+                Memory: 0, CpuShares: 0,
+                ...(loopbackPort ? { PortBindings: { '80/tcp': [{ HostIp: '127.0.0.1', HostPort: '47611' }] } } : {}) },
+            State: { Status: unbound === 'occupied' ? 'created' : state.imageExit?.[image.image.configDigest] ? 'exited'
                 : args.includes('--no-start') ? retained?.State.Status ?? previous?.State.Status ?? 'created' : 'running',
                 ExitCode: state.imageExit?.[image.image.configDigest] ?? 0,
+                ...(unbound === 'occupied' ? { Error: portConflict } : {}),
                 Health: definition.healthcheck?.disable ? undefined
                     : { Status: state.imageHealth[image.image.configDigest] || state.health[service] || 'healthy' } },
             Mounts: retained ? retained.Mounts : [...(definition.volumes || []).filter(mount => mount.type === 'volume').map(mount => ({
                 Type: 'volume', Name: model.volumes[mount.source].name,
                 Source: '/var/lib/docker/volumes/' + model.volumes[mount.source].name + '/_data',
                 Destination: mount.target, RW: mount.read_only !== true })), ...imageVolumeMounts(image, definition, id, replaced)],
-            RestartCount: previous?.RestartCount ?? 0, NetworkSettings: { Ports: Object.fromEntries(
+            RestartCount: previous?.RestartCount ?? 0, NetworkSettings: { Ports: unbound ? {} : Object.fromEntries(
                 [...new Set((definition.ports || []).map(port => String(port.target) + '/' + (port.protocol || 'tcp')))]
-                    .map(key => [key, definition.ports.filter(port => String(port.target) + '/' + (port.protocol || 'tcp') === key)
+                    .map(key => [key, internalOnly ? null : definition.ports.filter(port => String(port.target) + '/' + (port.protocol || 'tcp') === key)
                         .map(port => {
                             // Docker assigns an ephemeral host port when Compose omits it or requests zero.
                             const published = Number(port.published) > 0 ? port.published
                                 : (state.nextPublishedPort = (state.nextPublishedPort || 49151) + 1);
                             return { HostIp: port.host_ip || '0.0.0.0', HostPort: String(published) };
                         })])),
-                Networks: Object.fromEntries(Object.keys(definition.networks || {}).map(key => {
+                Networks: unbound ? {} : Object.fromEntries(Object.keys(definition.networks || {}).map(key => {
                     const network = findNetwork(model.networks[key]);
                     if (!network) throw new Error('fixture_network_unavailable');
                     return [network.Name, { NetworkID: network.Id }];
@@ -792,6 +810,10 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     if (args.includes('--wait') && state.containers.some(row => row.Config.Labels['com.docker.compose.project'] === project
         && row.State.Health?.Status === 'unhealthy')) {
         process.stderr.write('container candidate is unhealthy\n');
+        process.exit(1);
+    }
+    if (state.containers.some(row => row.Config.Labels['com.docker.compose.project'] === project && row.State.Error === portConflict)) {
+        process.stderr.write(portConflict + '\n');
         process.exit(1);
     }
     if (state.activationCommandFailure === 'afterCreate') {
@@ -1651,6 +1673,26 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
         async readOperationContainerIds(): Promise<readonly string[]> {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as { containers: Array<{ Id: string; Config: { Labels: Record<string, string> } }> };
             return state.containers.filter(row => row.Config.Labels['happier.operation']).map(row => row.Id);
+        },
+        async setActivationPortFault(fault: 'occupied' | 'unbound' | null) {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as {
+                activationPortFault?: 'occupied' | 'unbound' | null;
+            };
+            state.activationPortFault = fault;
+            await writeState(state);
+        },
+        async readMountedVolume(containerId: string, destination: string): Promise<string | undefined> {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as {
+                containers: Array<{ Id: string; Mounts: Array<{ Type: string; Name: string; Destination: string }> }>;
+            };
+            return state.containers.find(row => row.Id === containerId)?.Mounts.find(
+                mount => mount.Type === 'volume' && mount.Destination === destination)?.Name;
+        },
+        async readEffectivePorts(containerId: string): Promise<unknown> {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as {
+                containers: Array<{ Id: string; NetworkSettings: { Ports: unknown } }>;
+            };
+            return state.containers.find(row => row.Id === containerId)?.NetworkSettings.Ports;
         },
         async setActivationCommandFailure(failure: boolean | 'afterCreate') {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as { activationCommandFailure: boolean | 'afterCreate' };
