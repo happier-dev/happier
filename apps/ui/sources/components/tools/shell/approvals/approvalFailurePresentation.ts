@@ -16,6 +16,7 @@ import { presentActionExecutionFailure, readRuntimeActionDisabledReason } from '
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { readSessionReplyTimeoutFailureDetailsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
 import { documentShareRefusal } from '@/components/sharing/documents/documentShareRefusal';
@@ -121,6 +122,11 @@ export function presentApprovalFailure(
     if (code === 'machine_manage_required') return { reason: t('toolView.actionOutcome.cause.machineManageRequired'), code };
     if (code === 'workflow_check_project_required') return { reason: t('workflows.triggers.checks.projectRequired'), code };
     if (code === 'preview_changed') return { reason: t('session.collaboration.discussion.secondOpinion.previewChanged'), code };
+    // The message arrived; only the wait for its answer ended.
+    if (typeof code === 'string' && readSessionReplyTimeoutFailureDetailsV1({ ok: false, errorCode: code,
+        details: typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined })) {
+        return { reason: `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}.`, code };
+    }
     // An approval draws Technical details with the code, so its sentence may point there.
     if (code === 'cancelled') return { reason: t('approvals.failureUnworded'), code };
     if (code === 'conflict') return { reason: t('approvals.conflictFailure'), code: null };

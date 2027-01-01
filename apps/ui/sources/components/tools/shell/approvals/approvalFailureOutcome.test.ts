@@ -160,6 +160,13 @@ it('says cancelled approved work stopped before it finished, wherever its record
     expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.failureUnworded'), code: 'cancelled' });
 });
 
+it('says that an approved message was sent when only its answer took too long', () => {
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout',
+        details: { admission: { status: 'accepted', localId: 'input-1' } } });
+    expect(presentRecordedApprovalFailure(failure)).toEqual({ code: 'session_reply_timeout',
+        reason: `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}.` });
+});
+
 it('shows the registry cause on a failed deployment review without a Receipt', () => {
     const details = { kind: 'deploymentImageResolutionFailure', service: 'web',
         reference: 'registry.example.test/web:missing', reason: 'deployment_image_not_found' };

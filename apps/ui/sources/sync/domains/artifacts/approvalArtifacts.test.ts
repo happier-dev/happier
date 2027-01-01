@@ -961,6 +961,23 @@ describe('listTranscriptApprovalArtifactsForSession', () => {
         }).map(entry => entry.artifact.id)).toEqual(['failed-review']);
     });
 
+    it('leaves an approved message that arrived out of the failures, although its answer took too long', () => {
+        const actionId = 'session.message.send';
+        const open = durableApprovalBody('s1');
+        const settled = (details: Record<string, unknown>) => {
+            const request = ApprovalRequestV2Schema.parse({ ...open, actionId, status: 'failed', updatedAtMs: 3,
+                actionArgs: { sessionId: 's1', message: 'Tell me the result', reply: 'wait' },
+                executionOriginV1: { ...open.executionOriginV1, actionId },
+                decision: { kind: 'approve', decidedAtMs: 2 },
+                execution: { executedAtMs: 3, ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout', details } });
+            return listComposerApprovalArtifactsForSession([artifact('send', buildApprovalRequestArtifactHeaderV1(request), request)], target,
+                { settledPresentations: COMPOSER_SETTLED_APPROVAL_PRESENTATIONS }).map(row => row.artifact.id);
+        };
+        expect(settled({ admission: { status: 'accepted', localId: 'input-1' } })).toEqual([]);
+        // Without a receipt nobody knows that it arrived.
+        expect(settled({})).toEqual(['send']);
+    });
+
     it.each([
         { status: 'canceled', client: { clientId: 'public-client', clientSecret: 'private-fixture' }, operation: 'set' },
         { status: 'rejected', client: null, operation: 'remove' },
