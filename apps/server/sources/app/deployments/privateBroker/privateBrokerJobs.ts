@@ -93,6 +93,7 @@ type Invocation = Readonly<{
     publishProgress(result: JsonValue, entryDigest?: string): Promise<void>;
     readRetainedResult(operationId: string): Promise<unknown>;
     manualResults?: readonly unknown[];
+    matchRetainedEntryPins?(priorPins: readonly string[]): Promise<ReadonlyMap<string, string>>;
     media?: readonly BrokerSocialMediaSource[];
     requester: BrokerPressV1['requester'];
     press?: Readonly<{ homeId: string; signingPublicKey: string }>;
@@ -1031,6 +1032,19 @@ export function registerPrivateBrokerJobRoutes(
                                 : progress.publish,
                             readRetainedResult,
                             manualResults: await Promise.all(manualOperationIds.map(readRetainedResult)),
+                            async matchRetainedEntryPins(priorPins) {
+                                // Resolve both sets together using the Broker's same-profile replacement links.
+                                const currentPins = new Set(rows.map(row => row.pinned_digest));
+                                const resolved = await store.readEntries([...currentPins, ...priorPins]);
+                                const currentByEntry = new Map(resolved.filter(row => currentPins.has(row.pinned_digest))
+                                    .map(row => [row.entry_digest, row.pinned_digest]));
+                                const matches = new Map<string, string>();
+                                for (const row of resolved) {
+                                    const currentPin = currentByEntry.get(row.entry_digest);
+                                    if (currentPin && !currentPins.has(row.pinned_digest)) matches.set(row.pinned_digest, currentPin);
+                                }
+                                return matches;
+                            },
                         });
                         return { ok: true as const, result: projectResult(result) };
                     } catch (error) {

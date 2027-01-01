@@ -42,7 +42,7 @@ const retainedTarget = defineProtocolObject({
 
 export const isDefinitelyUnsentSocialPublication = (code: string) => code === 'rate_limited' || code === 'verified_unsent';
 
-export async function publishBrokerScheduledGroup({ credentials, input, http, signal, publishProgress, operationId, previous, manualResults, media }: Readonly<{
+export async function publishBrokerScheduledGroup({ credentials, input, http, signal, publishProgress, operationId, previous, manualResults, matchRetainedEntryPins, media }: Readonly<{
     credentials: readonly { entryDigest: string; ref: QualifiedConnectedAccountRef | { savedSecret: string }; grant: string }[];
     input: BrokerScheduledPublicationInput;
     http: Transport['http'];
@@ -51,6 +51,7 @@ export async function publishBrokerScheduledGroup({ credentials, input, http, si
     operationId: string;
     previous?: unknown;
     manualResults?: readonly unknown[];
+    matchRetainedEntryPins?(priorPins: readonly string[]): Promise<ReadonlyMap<string, string>>;
     media?: readonly BrokerSocialMediaSource[];
 }>): Promise<GroupReceipt> {
     const byDigest = new Map(credentials.map(credential => [credential.entryDigest, credential]));
@@ -65,7 +66,8 @@ export async function publishBrokerScheduledGroup({ credentials, input, http, si
             }
         }
     }
-    const earlyEffects = new Map<string, { reviewedPartsDigest: string; status: PriorEffect }>();
+    const earlyReceipts: { entryDigest: string; reviewedPartsDigest: string; status: PriorEffect }[] = [];
+    const unmatchedPins = new Set<string>();
     for (const result of manualResults ?? []) {
         const receipts = asObject(result).targets;
         if (!Array.isArray(receipts)) continue;
@@ -74,9 +76,15 @@ export async function publishBrokerScheduledGroup({ credentials, input, http, si
             if (!parsed.success) continue;
             const { entryDigest, reviewedPartsDigest, outcome: { status } } = parsed.data;
             if (status === 'published' || status === 'partial' || status === 'outcome_unknown') {
-                earlyEffects.set(entryDigest, { reviewedPartsDigest, status });
+                earlyReceipts.push({ entryDigest, reviewedPartsDigest, status });
+                if (!byDigest.has(entryDigest)) unmatchedPins.add(entryDigest);
             }
         }
+    }
+    const matches = unmatchedPins.size ? await matchRetainedEntryPins?.([...unmatchedPins]) : undefined;
+    const earlyEffects = new Map<string, { reviewedPartsDigest: string; status: PriorEffect }>();
+    for (const { entryDigest, reviewedPartsDigest, status } of earlyReceipts) {
+        earlyEffects.set(matches?.get(entryDigest) ?? entryDigest, { reviewedPartsDigest, status });
     }
     let mediaIndex = 0;
     const targets = input.targets.map(target => {

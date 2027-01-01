@@ -282,7 +282,7 @@ function saveImmediatePublication(
     const result = asObject(outcome);
     return collection(context).put({
         ...row, parts: draftInput(row.parts), scheduledAt: context.invokedAtMs, automationId: null,
-        outcome: result.status === 'partial' || result.status === 'outcome_unknown'
+        outcome: result.status === 'failed' || result.status === 'partial' || result.status === 'outcome_unknown'
             ? jsonValue.parse({ ...result, brokerOperationId: operationId }) : outcome,
     }, { expectedRevision: 'absent', signal: context.signal });
 }

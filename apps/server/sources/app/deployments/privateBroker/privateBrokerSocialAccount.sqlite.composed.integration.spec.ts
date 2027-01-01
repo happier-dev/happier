@@ -96,6 +96,9 @@ it.each(['plain', 'e2ee'] as const)('retains the confirmed History when a group 
 it.each([false, true])('reopens a partial publication and publishes only the remaining reply (lost reply: %s)', lostReply =>
     exerciseBrokerAccount('e2ee', { continueImmediateThread: true, loseContinuationReply: lostReply }));
 
+it('retries a rate-limited group member from History with no Computer', () =>
+    exerciseBrokerAccount('e2ee', { retryGroupMember: true }));
+
 it('reopens a partial publication and uploads the saved picture with the remaining reply', () =>
     exerciseBrokerAccount('e2ee', { continueImmediateThread: true, pictureReply: true }));
 
@@ -122,6 +125,7 @@ it('leaves a Broker value Share unconfirmed when the Home drops the answer', () 
 
 async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
     singleThread?: 'refused' | 'unknown';
+    retryGroupMember?: boolean;
     directTransition?: 'same_key' | 'unsigned' | 'signed';
     takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean; interruptGroupReceipt?: boolean; continueImmediateThread?: boolean; pictureReply?: boolean; loseContinuationReply?: boolean; teamShare?: boolean; typed?: boolean; typedValue?: boolean | 'drop_answer' | 'direct_only';
 }) {
@@ -211,7 +215,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                     return Response.json({ data: { id: `media-${upload}` } }, { status: 201 });
                 }
                 expect(path).toBe('/2/tweets');
-                if (options?.singleThread || options?.continueImmediateThread) {
+                if (options?.singleThread || options?.continueImmediateThread || options?.retryGroupMember) {
                     const number = attemptedReplies.push(body);
                     if (number === 2) {
                         if (options?.singleThread === 'unknown') throw new Error('Provider response lost');
@@ -1143,7 +1147,8 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                     dropNextPublicationReply = true;
                     await expect(action.run(continuation, later)).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
                     expect(attemptedReplies).toHaveLength(3);
-                    await expect(action.run(continuation, { ...later, invokedAtMs: later.invokedAtMs + 1 })).rejects.toThrow();
+                    await expect(action.run(continuation, { ...later, invokedAtMs: later.invokedAtMs + 1 }))
+                        .rejects.toMatchObject({ code: 'broker_operation_unavailable' });
                     expect(attemptedReplies).toHaveLength(3);
                     expect((await historyPage()).rows[0]?.value.outcome).toMatchObject({ status: 'partial' });
                     return;
@@ -1165,6 +1170,46 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                     { text: 'Remaining reply', reply: { in_reply_to_tweet_id: 'vendor-post-1' }, ...(picture && { media: { media_ids: ['media-2'] } }) },
                 ]);
                 if (picture) expect(uploads).toEqual([picture, picture]);
+                return;
+            }
+            if (options?.retryGroupMember) {
+                const second = { ...ref, accountId: 'publisher-second' };
+                expect(await finish(await begin(null, null, second))).toEqual(second);
+                const history = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID }).collection;
+                const signal = new AbortController().signal;
+                const action = socialAccountActions[SOCIAL_ACTIONS.publish];
+                const context = {
+                    invokedAtMs: Date.now(), signal,
+                    services: {
+                        connectedAccounts: { getBinding: async (_purpose: string, { expectedAccount }: { expectedAccount: typeof ref }) =>
+                            ({ account: expectedAccount, secretLocation: 'broker' }) },
+                        actions: { cloudSocialSchedule: publish, async execute() { throw new Error('No Computer is available'); } },
+                        storage: { account: { collection: () => history } },
+                    },
+                } as unknown as Parameters<typeof publishFromAccount>[1];
+                const first = await action.run(action.inputSchema.parse({ targets: [
+                    { account: ref, parts: [{ text: 'Post A' }] },
+                    { account: second, parts: [{ text: 'Post B' }] },
+                ] }), context);
+                expect(first).toMatchObject({ targets: [
+                    { account: ref, outcome: { status: 'published' } },
+                    { account: second, outcome: { status: 'failed', cause: { code: 'rate_limited' } } },
+                ] });
+                const historyPage = () => history.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'asc' }, { signal });
+                const failed = (await historyPage()).rows.find(item => item.value.account.accountId === second.accountId);
+                expect(failed?.value.outcome).toMatchObject({ status: 'failed', code: 'rate_limited' });
+                const retry = action.inputSchema.parse({
+                    account: second, scheduledPostId: failed!.rowId, startIndex: 0, parts: failed!.value.parts,
+                });
+                const later = { ...context, invokedAtMs: context.invokedAtMs + 1, services: {
+                    ...context.services,
+                    connectedAccounts: { getBinding: async () => ({ account: second, secretLocation: 'broker' as const }) },
+                } };
+                await expect(action.run(retry, later)).resolves.toMatchObject({ status: 'published', posts: [{ id: 'vendor-post-3' }] });
+                await expect(action.run(retry, { ...later, invokedAtMs: later.invokedAtMs + 1 })).rejects.toMatchObject({ code: 'already_settled' });
+                expect((await historyPage()).rows.find(item => item.rowId === failed!.rowId)?.value.outcome)
+                    .toMatchObject({ status: 'published' });
+                expect(attemptedReplies).toEqual([{ text: 'Post A' }, { text: 'Post B' }, { text: 'Post B' }]);
                 return;
             }
             if (options?.interruptGroupReceipt) {

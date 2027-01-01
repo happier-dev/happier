@@ -1228,7 +1228,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 const selectedPressModes = [
                     'published', 'partial', 'outcome_unknown', 'published-then-moved',
                     'partial-then-moved', 'partial-then-moved-reversed',
-                    'history-lost-then-moved', 'held-through-two-moves',
+                    'history-lost-then-moved', 'held-through-two-moves', 'history-lost-then-reconnected-and-moved',
                 ] as const;
                 for (const pressMode of encryptionMode === 'plain'
                     ? ['single', 'group', ...selectedPressModes] as const : selectedPressModes) {
@@ -1239,7 +1239,9 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     const partial = pressMode === 'partial' || continueAfterMove;
                     const reverse = pressMode === 'partial-then-moved-reversed';
                     const heldAcrossEdits = pressMode === 'held-through-two-moves';
-                    const lostHistory = heldAcrossEdits || pressMode === 'history-lost-then-moved';
+                    const reconnectBeforeMove = pressMode === 'history-lost-then-reconnected-and-moved';
+                    const lostHistory = heldAcrossEdits || reconnectBeforeMove || pressMode === 'history-lost-then-moved';
+                    let reconnectedEntryDigest: string | undefined;
                     const targets = groupedPress ? [
                         groupedInput.targets[0]!, { ...groupedInput.targets[1]!, parts: partial
                             ? [{ text: 'Thread opener' }, { text: 'Unsent reply' }]
@@ -1323,7 +1325,8 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         const previousSlot = dueSlot;
                         dueSlot += 15_000;
                         const trigger = currentRule.triggers[0]!;
-                        const movingTargets = lostHistory ? targets : targets.slice(0, 1);
+                        const movingTargets = (lostHistory ? targets : targets.slice(0, 1)).map((target, index) =>
+                            index === 1 && reconnectedEntryDigest ? { ...target, entryDigest: reconnectedEntryDigest } : target);
                         const nextRevision = trigger.revision + 1;
                         const successor = await enrollment({
                             replaces: predecessor.ref, draft: { targets: movingTargets },
@@ -1341,7 +1344,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                                 ...open.value,
                                 approvedDrafts: [{
                                     triggerRevision: trigger.revision, parts: open.value.parts, scheduledAt: previousSlot,
-                                    brokerPublication: { brokerId, permission: predecessor.ref, entryDigest: target.entryDigest },
+                                    brokerPublication: { brokerId, permission: predecessor.ref, entryDigest: targets[index]!.entryDigest },
                                 }, {
                                     triggerRevision: nextRevision, parts: open.value.parts, scheduledAt: dueSlot,
                                     brokerPublication: { brokerId, permission: successor.ref, entryDigest: target.entryDigest },
@@ -1400,6 +1403,12 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         providerStatus = undefined;
                         rejectContinuationPart = false;
                         const earlyHistory = selected ? await store.readScheduledSocialPost(postIds[1]!) : null;
+                        if (reconnectBeforeMove) {
+                            const target = targets[1]!;
+                            const reconnected = await connect(target.destination.accountId, target.entryDigest);
+                            expect(reconnected.entryDigest).not.toBe(target.entryDigest);
+                            reconnectedEntryDigest = reconnected.entryDigest;
+                        }
                         if (pressMode === 'published-then-moved' || (lostHistory && !heldAcrossEdits)) {
                             await moveSchedule();
                         }
