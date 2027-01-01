@@ -1,4 +1,4 @@
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -21,8 +21,9 @@ import { waitForOkHealth } from '../http';
 import { pnpmCommand } from './commands';
 import { resolveServerAppWorkspaceName } from './serverWorkspaceName';
 import { createServerLightTemplateCacheKey, prepareCachedDataDir, resolveServerLightTemplateCacheRoot as resolveTemplateCacheRoot } from './serverLightTemplateCache.mjs';
-import { withWorkspaceSourceRuntime } from './tsxImportHook';
+import { withoutWorkspaceSourceRuntime, withWorkspaceSourceRuntime } from './tsxImportHook';
 import { withTestProcessLease } from './testProcessLease';
+import { looksLikeServerLightCommand } from '../../../scripts/sweepProcessOwnershipLeases.mjs';
 import { prepareDisposableTestDatabase } from '../../../scripts/disposableTestDatabase.mjs';
 import {
   inspectOwnedProcess,
@@ -142,13 +143,6 @@ function composeServerStartTail(stderrTail: string, stdoutTail: string): string 
   return `${stderrTail}\n${stdoutTail}`.trim();
 }
 
-function looksLikeServerLightCommand(command: string): boolean {
-  const normalized = command.replaceAll('\\', '/');
-  return normalized.includes('start:light')
-    && ((normalized.includes('apps/server') && (normalized.includes('dist/index') || normalized.includes('sources/main.light.ts')))
-      || (normalized.includes('happier') && normalized.includes('dist/index')));
-}
-
 export type ServerLightOwnershipLease = ProcessOwnershipLease<Readonly<{
   port: number;
   baseUrl: string;
@@ -173,7 +167,7 @@ export async function sweepServerLightOwnershipLeases(params: {
     currentOwnerStartTime: params.currentOwnerStartTime,
     inspectProcess: params.inspectProcess,
     terminateProcessTreeByPid: params.terminateProcessTreeByPid,
-    isOwnedProcessCommand: (command) => looksLikeServerLightCommand(command),
+    isOwnedProcessCommand: looksLikeServerLightCommand,
   });
 }
 
@@ -309,6 +303,7 @@ export type ServerStartLaunchSpec = Readonly<{
   args: string[];
   cwd: string;
   env?: EnvOverrides;
+  builtEntrypoint?: string;
 }>;
 
 let sharedDepsBuildPromise: Promise<void> | null = null;
@@ -422,6 +417,38 @@ export function resolveServerStartLaunchSpec(params: {
   rootDir?: string;
 }): ServerStartLaunchSpec {
   const rootDir = params.rootDir ?? repoRootDir();
+  const builtHomeDir = params.env.HAPPIER_E2E_BUILT_HOME_DIR;
+  const explicitServerSourceMode = params.env.HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT
+    ?? params.env.HAPPY_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT;
+  // A SQLite bundle does not replace a different provider, a guest-payload fixture,
+  // or a fixture that explicitly requires its existing dist launch.
+  if (builtHomeDir !== undefined && params.provider === 'sqlite' && params.env.HAPPIER_DEV_GUEST_CLI_EXPORT !== '1'
+    && (explicitServerSourceMode === undefined || shouldUseServerSourceEntrypoint(params.env))) {
+    if (!builtHomeDir.trim()) throw new Error('Built Home directory is missing');
+    const revisionPath = resolve(builtHomeDir, 'revision');
+    if (!statSync(revisionPath, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`Built Home revision marker is missing: ${revisionPath}`);
+    }
+    const revision = readFileSync(revisionPath, 'utf8').trim();
+    if (!/^[a-f0-9]{40}$/.test(revision) || revision !== params.env.GITHUB_SHA) {
+      throw new Error('Built Home revision does not match the journey checkout (GITHUB_SHA)');
+    }
+    const serverDir = resolve(builtHomeDir, 'apps/server');
+    const entrypoint = resolve(serverDir, 'sources/main.mjs');
+    if (!statSync(entrypoint, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`Built Home entrypoint is missing: ${entrypoint}`);
+    }
+    return {
+      command: process.execPath,
+      args: [entrypoint],
+      cwd: serverDir,
+      builtEntrypoint: entrypoint,
+      env: {
+        NODE_OPTIONS: withoutWorkspaceSourceRuntime(params.env, rootDir).NODE_OPTIONS,
+        HAPPIER_RELEASE_SOURCE_SHA: revision,
+      },
+    };
+  }
 
   if (shouldUseServerSourceEntrypoint(params.env)) {
     const sourceEntrypoint = resolveServerSourceEntrypoint({ rootDir, provider: params.provider });
@@ -754,7 +781,9 @@ export async function startServerLight(params: {
     HAPPY_SERVER_HOST: '127.0.0.1',
   };
 
-  // Keep workspace package ESM exports current before booting server processes.
+  let launchSpec = resolveServerStartLaunchSpec({ provider: dbProvider, env: baseEnv });
+
+  // Workspace tooling and migrations keep using the checkout, including for built Homes.
   await ensureServerSharedDepsBuilt({ testDir: params.testDir, env: baseEnv });
 
   const sqliteUrl = renderServerLightSqliteDatabaseUrl({
@@ -806,7 +835,6 @@ export async function startServerLight(params: {
     });
   }
 
-  let preparedSourceLaunch: ServerStartLaunchSpec | undefined;
   // A test that supplies its own guest executable can launch the server directly from source.
   if (shouldUseServerSourceEntrypoint(baseEnv) && baseEnv.HAPPIER_DEV_GUEST_CLI_EXPORT === '1'
     && !baseEnv.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA) {
@@ -827,7 +855,7 @@ export async function startServerLight(params: {
     const launch: Omit<ServerStartLaunchSpec, 'cwd'> = launcher.resolveServerRuntimeLaunchSpec({
       sourceRuntimeLaunch: built, migrationsEnabled: false, env: baseEnv,
     });
-    preparedSourceLaunch = { ...launch, cwd: built.serverDir };
+    launchSpec = { ...launch, cwd: built.serverDir };
   }
 
   const pinnedPort = params.port;
@@ -867,10 +895,6 @@ export async function startServerLight(params: {
       ...databaseUrlEnv,
     };
 
-    const launchSpec = preparedSourceLaunch ?? resolveServerStartLaunchSpec({
-      provider: dbProvider,
-      env,
-    });
     const attemptLogs = prepareServerStartAttemptLogs({ testDir: params.testDir, attempt });
 
     await params.__beforeSpawnAttempt?.();
@@ -897,6 +921,7 @@ export async function startServerLight(params: {
         port,
         baseUrl,
         dataDir,
+        ...(launchSpec.builtEntrypoint ? { builtEntrypoint: launchSpec.builtEntrypoint } : {}),
       },
     });
 
@@ -938,7 +963,7 @@ export async function startServerLight(params: {
       removeTailListeners();
       if (exitHandler) proc.child.off('exit', exitHandler);
 
-      const guestCliPayloadRoot = preparedSourceLaunch?.env?.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT;
+      const guestCliPayloadRoot = launchSpec.env?.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT;
       return {
         baseUrl,
         port,

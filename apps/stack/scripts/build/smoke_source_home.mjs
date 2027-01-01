@@ -28,7 +28,7 @@ const workDir = await mkdtemp(join(repoDir, '.source-home-smoke-'));
 const started = performance.now();
 try {
   const built = await buildSourceRuntimeBundle({
-    repoDir, outputDir: join(workDir, 'runtime'), component: 'server',
+    repoDir, outputDir: process.argv[2] ?? join(workDir, 'runtime'), component: 'server',
     serverComponent: 'happier-server-light', dbProvider: 'sqlite',
   });
   const data = join(workDir, 'data');

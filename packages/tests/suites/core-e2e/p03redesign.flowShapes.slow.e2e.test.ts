@@ -428,7 +428,12 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             NODE_OPTIONS: [nodeOptions, `--import=${pathToFileURL(TIMER_CENSUS_PRELOAD).href}`].filter(Boolean).join(' '),
             HAPPIER_E2E_TIMER_CENSUS_DIR: timerCensusDir,
         });
-        server = await startServerLight({ testDir, dbProvider: 'sqlite', extraEnv: withTimerCensus(process.env.NODE_OPTIONS) });
+        // Keep the Home timer origins comparable to the source census used to set the budget.
+        server = await startServerLight({
+            testDir,
+            dbProvider: 'sqlite',
+            extraEnv: { ...withTimerCensus(process.env.NODE_OPTIONS), HAPPIER_E2E_BUILT_HOME_DIR: undefined },
+        });
         const readTimerCensus = (): TimerCensusSnapshot[] => {
             return readdirSync(timerCensusDir).filter((name) => name.endsWith('.json'))
                 .map((name) => JSON.parse(readFileSync(join(timerCensusDir, name), 'utf8')) as TimerCensusSnapshot);

@@ -22,7 +22,7 @@ test('provider-only reusable calls do not inherit unrelated default lanes', () =
 test('explicit CLI selection owns the managed runtime without spilling into other callers', () => {
   for (const [selector, jobs] of [
     ['run_cli', ['cli', 'cliproxyapi-managed-runtime']],
-    ['run_server', ['server']],
+    ['run_server', ['journey-home-prepare', 'server']],
     ['run_stress', ['stress']],
     ['run_mobile_e2e_android', ['mobile-e2e-android']],
   ]) {

@@ -43,8 +43,15 @@ function looksLikeUiWebMetroCommand(command) {
     && (normalized.includes('/expo/bin/cli') || normalized.includes('expo') || normalized.includes('node'));
 }
 
-function looksLikeServerLightCommand(command) {
+/** @param {string} command @param {{metadata?: unknown}} lease */
+export function looksLikeServerLightCommand(command, lease) {
   const normalized = String(command).replaceAll('\\', '/');
+  const builtEntrypoint = (lease?.metadata && typeof lease.metadata === 'object' && 'builtEntrypoint' in lease.metadata)
+    ? lease.metadata.builtEntrypoint : undefined;
+  if (typeof builtEntrypoint === 'string') {
+    const path = builtEntrypoint.replaceAll('\\', '/');
+    return path.endsWith('/apps/server/sources/main.mjs') && normalized.endsWith(` ${path}`);
+  }
   return normalized.includes('start:light')
     && ((normalized.includes('apps/server') && (normalized.includes('dist/index') || normalized.includes('sources/main.light.ts')))
       || (normalized.includes('happier') && normalized.includes('dist/index')));

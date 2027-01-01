@@ -117,6 +117,34 @@ describe("startServerLight planning helpers", () => {
     expect(resolveStartCommandArgs(provider)).toEqual(["--filter", resolveServerAppWorkspaceName(), "run", "--silent", expectedScript]);
   });
 
+  it("uses the explicitly selected SQLite Home only with a matching revision and an existing entry", () => {
+    const bundle = mkdtempSync(join(tmpdir(), "happier-journey-home-"));
+    const serverDir = join(bundle, "apps/server");
+    const entry = join(serverDir, "sources/main.mjs");
+    const revision = "a".repeat(40);
+    const env = {
+      GITHUB_SHA: revision,
+      HAPPIER_E2E_BUILT_HOME_DIR: bundle,
+      HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1",
+    };
+    const plan = (overrides = {}) => resolveServerStartLaunchSpec({
+      provider: "sqlite",
+      env: { ...env, ...overrides },
+    });
+    try {
+      expect(() => plan()).toThrow(/built Home.*missing/i);
+      writeFileSync(join(bundle, "revision"), revision);
+      expect(() => plan()).toThrow(/built Home.*missing/i);
+      mkdirSync(join(serverDir, "sources"), { recursive: true });
+      writeFileSync(entry, "export {};");
+      expect(() => plan({ GITHUB_SHA: "b".repeat(40) })).toThrow(/built Home.*revision/i);
+      expect(plan()).toMatchObject({ command: process.execPath, args: [entry], cwd: serverDir });
+      expect(plan({ HAPPIER_E2E_BUILT_HOME_DIR: undefined }).args.at(-1)).toMatch(/main\.light\.ts$/);
+    } finally {
+      rmSync(bundle, { recursive: true, force: true });
+    }
+  });
+
   it("pins TSX_TSCONFIG_PATH for workspace-driven server launches", () => {
     const launch = resolveServerStartLaunchSpec({
       provider: "sqlite",
