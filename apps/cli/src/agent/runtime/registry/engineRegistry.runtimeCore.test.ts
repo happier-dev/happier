@@ -1176,7 +1176,6 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
             },
             surface: 'agent',
             agent: { id: 'acme.sample.backend' },
-            services: operationServices,
             ui: expect.any(Object),
             protocols: expect.any(Object),
         }));
@@ -1192,9 +1191,13 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
         }));
         const finiteOnlyContext = open.mock.calls[0]?.[1];
         expect(finiteOnlyContext).toMatchObject({
-            services: operationServices,
             protocols: { acp: { open: expect.any(Function) } },
         });
+        // A Review Run restricts Action decisions while keeping the invocation's other host services.
+        expect(finiteOnlyContext?.services.exec).toBe(operationServices.exec);
+        expect(finiteOnlyContext?.services.interactions).toBe(operationServices.interactions);
+        expect(finiteOnlyContext?.services.actions.execute).toEqual(expect.any(Function));
+        expect(finiteOnlyContext?.services.actions.execute).not.toBe(operationServices.actions.execute);
         // Detached Run: no host Session scope exists, so no context.session is
         // fabricated from the run id.
         expect(finiteOnlyContext?.session).toBeUndefined();
