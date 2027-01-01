@@ -741,7 +741,12 @@ test('only focused isolated tests can use the controller as an automatic worker'
   assert.equal(where(...one), 'remote');
   assert.equal(where('--base=HEAD', ...one, 'b.test.ts', 'c.test.ts', 'd.test.ts'), 'remote');
   assert.equal(where('--base=HEAD', '--', 'vitest', 'run', 'a.browser.test.ts'), 'remote');
-  assert.equal(where('--base=HEAD', '--large', ...one), 'remote');
+  // Nearly all tests fit a small place. The few that do not keep the large one they ask for, and so does a script that may build.
+  assert.equal(where('--base=HEAD', '--large', ...one), 'controller');
+  assert.equal(where('--base=HEAD', '--large', '--', 'pnpm', 'exec', 'vitest', 'run', 'one.test.ts'), 'controller');
+  assert.equal(where('--base=HEAD', '--large', '--', 'vitest', 'run', 'suites/core-layer/databaseWorkbench.a.test.ts'), 'remote');
+  assert.equal(where('--base=HEAD', '--large', ...one, 'b.test.ts', 'c.test.ts', 'd.test.ts'), 'remote');
+  assert.equal(where('--base=HEAD', '--large', '--', 'sh', '-c', 'echo vitest run one.test.ts'), 'remote');
   assert.equal(where('--base=HEAD', '--', 'echo', 'build', 'one.test.ts'), 'remote');
   targets[0].smallPlaces = 0;
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets }));

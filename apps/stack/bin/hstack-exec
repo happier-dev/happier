@@ -781,6 +781,11 @@ run_there() {
       size=small
       named=$(grep -oE '\.(test|spec)\.[cmjt]' <<<"$*" | wc -l)
       [ "$named" -gt 3 ] || brief=yes
+      # --large counts for one to three files only when a script around them may build something first, or for the files
+      # that were stopped at 8 GB more than once from 27 December 2026 to 1 January 2027, as one in 300 such runs was.
+      direct='^(env ([A-Z_]+=[^ ]* )+)?(pnpm ([^ ]+ )*exec |npx )?(vitest run|node ([^ ]+ )*--test) '
+      heavy='core-layer/databaseWorkbench|suiteSpecimenCapture|deploymentSplitFolder|claude\.fastStart|lightBoot|dev\.(full|light)\.|declarationEmission|ExecutionRunHostBridge\.manager'
+      if [ "$named" -le 3 ] && [[ "$*" =~ $direct && ! "$*" =~ $heavy ]]; then large=''; fi
       # On 31 December 2026 a single file waited over six minutes in arrival order. Give it that lead,
       # not an hour that also lets batches of three pass older runs. Measure again when capacity changes.
       if [ "$named" -eq 1 ] && [ -z "$large" ] && [ "$shift_by" -eq 0 ]; then shift_by=-360; fi ;;
