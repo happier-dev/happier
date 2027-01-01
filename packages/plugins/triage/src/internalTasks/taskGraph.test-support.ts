@@ -1,7 +1,7 @@
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { TaskResourceDeleteRequestV1Schema, type TaskAccessGrantRowV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { TaskPlanBatchRequestV1Schema, TaskResourceContentV1Schema, TaskResourceDeleteRequestV1Schema, type TaskAccessGrantRowV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
 import { createTodoItemV1, type TodoClaimAttemptBindingV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { parseTriageRouteSubPathV1 } from '../ui/navigation/location.js';
@@ -68,12 +68,13 @@ export async function fixture(resources?: TaskResourceClientOptionsV1, rows = ne
 
 export async function graphFixture(options: { childOnly?: boolean; conflictOnDelete?: boolean; encrypted?: boolean;
   /** What a shared reader may do with the Task. */
+  rows?: Map<string, { value: unknown; version: number }>;
   access?: 'edit' | 'view'; spending?: SpendingPort; linkedEvidence?: TodoLinkedEvidenceReaderV1; taskGrants?: (id: string) => readonly TaskAccessGrantRowV1[] } = {}) {
   const viewer = options.childOnly ? { ...scope, accountId: 'guest' } : scope;
   const ref = (id: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, options.childOnly ? scope.accountId : undefined) });
   const task = (id: string, title: string, parentId?: string) => createTodoItemV1({ id, title,
     ...(parentId === undefined ? {} : { parentId }) }, 1);
-  const rows = new Map<string, { value: unknown; version: number }>([
+  const rows = options.rows ?? new Map<string, { value: unknown; version: number }>([
     ['todo.old', { value: task('old', 'Existing task', 'other'), version: 1 }],
     ['todo.other', { value: options.spending === undefined ? task('other', 'Existing job')
       : createTodoItemV1({ id: 'other', title: 'Existing job', group: true }, 1), version: 1 }],
@@ -97,6 +98,24 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
     async request({ method, path, body }) {
       requests.push(`${method} ${path}`);
       if (network.down) throw new TypeError('Network request failed');
+      if (method === 'POST' && path === '/v1/tasks/batch') {
+        const batch = TaskPlanBatchRequestV1Schema.parse(body);
+        const value = (content: ReturnType<typeof TaskResourceContentV1Schema.parse>) => content.t === 'plain' ? content.v : unseal(content.c);
+        const index = TaskResourceContentV1Schema.parse(JSON.parse(Buffer.from(batch.index.value, 'base64').toString()));
+        const mutations = [
+          ...batch.writes.map(row => ({ key: `todo.${row.taskId}`, version: row.expectedVersion, value: value(row.content) })),
+          ...batch.removals.map(row => ({ key: `todo.${row.taskId}`, version: row.expectedVersion, value: null })),
+          { key: 'todo.index', version: batch.index.expectedVersion, value: value(index) },
+        ];
+        const checked = [...mutations, ...(batch.checks ?? []).map(row => ({ key: `todo.${row.taskId}`, version: row.expectedVersion }))];
+        const conflict = checked.find(row => (rows.get(row.key)?.version ?? -1) !== row.version);
+        if (conflict) return { status: 409, body: { error: 'task_version_conflict', key: conflict.key } };
+        const results = mutations.map(({ key, version, value }) => {
+          rows.set(key, { value, version: version + 1 });
+          return { key, version: version + 1 };
+        });
+        return { status: 200, body: { success: true, results } };
+      }
       if (path.startsWith('/v1/tasks?') || path === '/v1/tasks') {
         return { status: 200, body: { tasks: [...rows].filter(([key]) => key !== 'todo.index' && (!options.childOnly || key === 'todo.old'))
           .map(([key, row]) => resource(key.slice(5), row)), selectionApplied: true } };

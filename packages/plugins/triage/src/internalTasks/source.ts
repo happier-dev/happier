@@ -651,7 +651,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
   } satisfies InternalTaskDetailDataV1 };
 }
 
-type OwnTaskFacts = Pick<NonNullable<PluginWorkItemV1['task']>, 'workSpendingLimit' | 'workSpendingLimitReachedAt' | 'hold'>;
+type OwnTaskFacts = Pick<NonNullable<PluginWorkItemV1['task']>, 'workSpendingLimit' | 'workSpendingLimitReachedAt' | 'hold' | 'trackerCopyAttempt' | 'creationIntent' | 'savedPlanJobTaskId'>;
 
 export type InternalTaskBatchResultV1 = Readonly<{
   observation: Exclude<TriageGetResultV1, { kind: 'present_content_withheld' }>;
@@ -700,6 +700,9 @@ export async function getInternalTasks(inputs: readonly TriageGetInputV1[], cont
     const workSpendingLimit = ownTask?.workSpendingLimit;
     const workSpendingLimitReachedAt = ownTask?.workSpendingLimitReachedAt;
     const hold = ownTask?.hold;
+    const trackerCopyAttempt = ownTask?.trackerCopyAttempt;
+    const creationIntent = ownTask?.creationIntent;
+    const savedPlanJobTaskId = ownTask?.savedPlanJobTaskId;
     const parent = includeNativeTaskFacts && task?.parentId !== undefined
       ? byId.get(taskKey(task.parentId, ownerOf(task, list))) : undefined;
     const holder = task?.readiness?.ready === false && task.readiness.reason === 'on_hold' && task.readiness.taskId !== task.id
@@ -722,10 +725,13 @@ export async function getInternalTasks(inputs: readonly TriageGetInputV1[], cont
         ...(missing === undefined ? {} : { unavailableTasks: [missing] }) }),
       ...(savedLeadSessionId === undefined ? {} : { savedLeadSessionId }),
       ...(includeNativeTaskFacts && task?.about ? { about: task.about } : {}),
-      ...(workSpendingLimit === undefined && workSpendingLimitReachedAt === undefined && hold === undefined ? {} : { ownTaskFacts: {
+      ...(workSpendingLimit === undefined && workSpendingLimitReachedAt === undefined && hold === undefined && trackerCopyAttempt === undefined && creationIntent === undefined && savedPlanJobTaskId === undefined ? {} : { ownTaskFacts: {
         ...(workSpendingLimit === undefined ? {} : { workSpendingLimit }),
         ...(workSpendingLimitReachedAt === undefined ? {} : { workSpendingLimitReachedAt }),
         ...(hold === undefined ? {} : { hold }),
+        ...(trackerCopyAttempt === undefined ? {} : { trackerCopyAttempt }),
+        ...(creationIntent === undefined ? {} : { creationIntent }),
+        ...(savedPlanJobTaskId === undefined ? {} : { savedPlanJobTaskId }),
       } }),
       ...(parent === undefined ? {} : { parent: {
         ref: taskRef(parent.id, ownerOf(parent, list), list.scope.accountId),

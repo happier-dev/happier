@@ -27,8 +27,10 @@ import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testki
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import type { PlanOutputTaskV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { TaskResourceSelectionV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { createTodoItemV1, TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { PresentedSessionTaskItemsContext, type PresentedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { collectHostText, createSessionFixture, createSessionListRenderableSessionFixture, createTestSessionTranscriptSource, makeToolCall, makeToolViewProps, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -624,7 +626,7 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
             <ExitPlanToolView {...makeToolViewProps(laterTool, { sessionId: source.sessionId })} />
         </ModalProvider>, { ...source, kind: 'app' });
     }
-    const reopenStarted = async (before = screen) => {
+    const reopenStarted = async (before = screen, work: PresentedSessionTaskItems | null = null) => {
         await before.unmount();
         if (options.colleague) {
             const rows = coldApproval.transcript.map(({ localId, createdAt, raw }) =>
@@ -639,9 +641,9 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
         const started = { ...tool, state: 'completed' as const, completedAt,
             permission: { ...tool.permission!, status: 'approved' as const } };
         source.update({ messages: [], reducerState: null, metadata: null, agentState: coldOwnerAgentState });
-        return renderWithSessionTranscriptSource(<ModalProvider>
+        return renderWithSessionTranscriptSource(<ModalProvider><PresentedSessionTaskItemsContext.Provider value={work}>
             <ExitPlanToolView {...makeToolViewProps(started, { sessionId: source.sessionId, serverId })} />
-        </ModalProvider>, { ...source, kind: 'app' });
+        </PresentedSessionTaskItemsContext.Provider></ModalProvider>, { ...source, kind: 'app' });
     };
     /** The row in the conversation and the card in the composer, each with its own view of the saved Tasks. */
     const startBesideRow = async () => {
@@ -908,6 +910,30 @@ it('says Started and keeps the way to the job in sight when the conversation is 
         && (node.props.accessibilityState?.expanded ?? node.props['aria-expanded']) === false)).toHaveLength(1);
     await reopened.pressByTestIdAsync('plan-task-save-open');
     expect(navigate).toHaveBeenCalledTimes(1);
+});
+
+it('names the Tasks of a started plan under it, and opens each of them and the job', async () => {
+    const { screen, navigate, readTasks, reopenStarted, serverId } = await renderPlan({ graph: tasks });
+    await screen.pressByTestIdAsync('plan-card-start');
+    const saved = readTasks();
+    const job = saved.find(row => row.group)!;
+    const ref = (id: string) => ({ kind: 'task' as const, qualifiedId: { serverId, id }, pluginId: 'happier.triage' });
+    const refs = saved.map(row => ref(row.id));
+    const items = new Map(saved.map(row => [buildWorkBoardItemKeyV1(ref(row.id)), {
+        title: row.title, category: null, linkedSessions: [], page: { pageId: 'tasks', subPath: row.id },
+        task: { address: { ownerAccountId: 'owner', taskId: row.id }, ...(row.group ? { group: true as const } : { parent: { itemId: job.id, title: job.title } }) },
+    }]));
+    const reopened = await reopenStarted(screen, { sessionId: 'lead-session', scope: { serverId, accountId: 'owner' }, links: [],
+        items: { refs, linkedRefs: refs, items, complete: true, settled: true } });
+    await waitForHomeGovernance(() => expect(reopened.findByTestId('plan-card-job-open')).toBeTruthy());
+    const shown = collectHostText(reopened.tree);
+    for (const task of saved) expect(shown).toContain(task.title);
+    expect(shown).not.toContain('session.planOutput.tasksSaved');
+    const part = saved.find(row => !row.group)!;
+    await reopened.pressByTestIdAsync(`plan-card-job-part-${part.id}`);
+    expect(navigate).toHaveBeenLastCalledWith(expect.stringContaining(part.id));
+    await reopened.pressByTestIdAsync('plan-card-job-open');
+    expect(navigate).toHaveBeenLastCalledWith(expect.stringContaining(job.id));
 });
 
 it.each([

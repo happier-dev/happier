@@ -25,7 +25,7 @@ export function projectTriageCopyJobPreviewV1<ReviewedReport>(
         label: text('plugins.triage.tasks.copyJob', 'Copy job to tracker'),
         issues: [
             ...('draft' in input ? [{ fields: input.jobFields }] : []),
-            ...input.items,
+            ...(input.items ?? []),
         ],
         destination: placeLabel,
         unknownParts,

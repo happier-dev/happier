@@ -3,14 +3,13 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
-import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TriageCopyJobInputV1Schema, type TriageCopyJobResultV1 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { act, standardCleanup } from '@/dev/testkit';
 import { createAnsweredMachineFixture, createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
-import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
+import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { readPlanStepAssignment } from './planStepPresentation';
 
@@ -30,7 +29,7 @@ installProviderSettingsRpcBoundary(rpc);
 const { registerCurrentUiContextActionPort } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
 const { createCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
 const { storage } = await import('@/sync/domains/state/storage');
-const { mountPlanSaveHome } = await import('./planSaveHomeTestHelpers');
+const { installShippedTriage, mountPlanSaveHome } = await import('./planSaveHomeTestHelpers');
 beforeEach(() => rpc.reset());
 afterEach(async () => {
     rpc.state.interceptors.delete(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
@@ -40,15 +39,17 @@ afterEach(async () => {
 
 const botId = 'shop-bot';
 const startAction = { pluginId: 'happier.triage', localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 };
+const tracker = { source: { pluginId: 'happier.linear', localId: 'issues' }, sourceInstanceId: '199bcf49-ad27-419a-9954-7a2c661b313d', kindId: 'issue' };
 const giveBuild = new Map([['build', { kind: 'bot' as const, id: botId, name: 'Shop Bot' }]]);
 
-it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-only', 'Bot reply lost', 'all Bot work returned', 'own computer comes back'] as const)('starts saved Bot work through the existing Task Start (%s)', async scenario => {
+it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-only', 'Bot reply lost', 'all Bot work returned', 'own computer comes back', 'with a tracker'] as const)('starts saved Bot work through the existing Task Start (%s)', async scenario => {
     const { collections } = createTestkitCorpusCollections();
     const handler = registeredTriageActionHandler(startAction.localId);
     const fix = TRIAGE_DEFAULT_ACTIONS_V1.find(({ actionId }) => actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1)!;
     const sends: unknown[] = [];
     const requests: unknown[] = [];
     const boundaryErrors: string[] = [];
+    const copies: (readonly string[])[] = [];
     const deliveryAttempts: string[] = [];
     let loseBotReply = scenario === 'Bot reply lost';
     let refuse = scenario === 'refused';
@@ -168,19 +169,28 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId, sourceAccountId: 'owner' });
     publishMachines(scenario === 'own computer comes back' ? [] : shared ? [foreignMachine, ownMachine] : [alternative, ownMachine]);
     storage.getState().markMachineListSettled(serverId);
-    onTestFinished(publishCommittedAppShellPluginUiProjection(() => EMPTY_PLUGIN_UI_PROJECTION));
+    await installShippedTriage(async input => {
+        const copy = TriageCopyJobInputV1Schema.parse(input);
+        if (!('jobTaskId' in copy)) throw new Error('Expected the saved job');
+        copies.push(copy.automaticTasks?.map(({ title }) => title) ?? []);
+        return { kind: 'copied', jobTaskId: copy.jobTaskId, items: (copy.automaticTasks ?? []).map(({ taskId }) => ({ taskId, outcome: {
+            kind: 'made', entryRef: { source: tracker.source, kindId: 'issue', collisionScope: 'shop', entryId: taskId },
+        } })) } satisfies TriageCopyJobResultV1;
+    });
     onTestFinished(registerCurrentUiContextActionPort((invocationSurface, hostAction) =>
         createCurrentUiContextVoiceToolPort({ invocationSurface, hostAction, readProjection: readCurrentAppShellPluginUiProjection, readNavigationBinding: () => null,
             reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} } })));
-    const tasks = scenario === 'mixed' ? [{ id: 'build', title: 'Build' }, { id: 'lead-task', title: 'Lead Task' }]
+    const tasks = scenario === 'mixed' || scenario === 'with a tracker' ? [{ id: 'build', title: 'Build' }, { id: 'lead-task', title: 'Lead Task' }]
         : [{ id: 'build', title: 'Build' }];
-    const card = await home.mount({ ...home.offer, visible: false, tasks });
+    if (scenario === 'with a tracker') storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId })]);
+    const card = await home.mount({ ...home.offer, visible: false, tasks,
+        ...(scenario === 'with a tracker' ? { trackerDestination: tracker } : {}) });
 
     await act(async () => {
-        const first = card.getCurrent().prepareStart(undefined, undefined, giveBuild);
+        const first = card.getCurrent().prepareStart(undefined, undefined, giveBuild, undefined, card.getCurrent().trackerDestination);
         const second = scenario === 'two presses' ? card.getCurrent().prepareStart(undefined, undefined, giveBuild) : null;
         const start = await first;
-        if (scenario === 'mixed') expect(start?.forAgent?.tasks.map(row => row.planTaskId)).toEqual(['lead-task']);
+        if (scenario === 'mixed' || scenario === 'with a tracker') expect(start?.forAgent?.tasks.map(row => row.planTaskId)).toEqual(['lead-task']);
         else expect(start).toBeNull();
         if (second) expect(await second).toBeNull();
     });
@@ -233,6 +243,12 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
     });
     expect(sends).toHaveLength(1);
     expect(JSON.stringify(sends[0])).toContain('Use the configured Task instructions.');
+    // The tracker gets the job and every part, also the one that a Bot works on.
+    if (scenario === 'with a tracker') {
+        await vi.waitFor(() => expect(copies).toHaveLength(1));
+        expect(copies[0]).toEqual(expect.arrayContaining(['Build', 'Lead Task']));
+        expect(copies[0]).toHaveLength(3);
+    } else expect(copies).toEqual([]);
     if (scenario === 'all Bot work returned') {
         const taskId = saved[0]!.taskId;
         await card.unmount();

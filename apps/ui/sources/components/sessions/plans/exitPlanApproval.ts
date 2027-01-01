@@ -20,6 +20,8 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { nativePlanTaskSource } from './planChangeRoute';
 import { planTasksHoldStart } from './planTaskSaveState';
 import { useNativePlanTaskLinks } from './useNativePlanTaskLinks';
+import type { PlanSavedJob } from './planCardModel';
+import { useOfferedPlanJob } from './useOfferedPlanJob';
 import { usePlanStart } from './usePlanStart';
 import { usePlanTaskSave } from './usePlanTaskSave';
 
@@ -54,6 +56,8 @@ export type ExitPlanApproval = Readonly<{
     start: (send: SendAnswer, pressedTasks?: readonly PlanOutputTaskV1[], assignments?: PlanStepAssignments) => Promise<boolean>;
     /** Saving the Tasks the plan proposes. Absent when it proposes none. */
     taskSave: ReturnType<typeof usePlanTaskSave> | null;
+    /** The job those Tasks were saved as, once the chat has read it. */
+    savedJob?: PlanSavedJob;
     taskTitles: readonly string[];
     startHeld: boolean;
     taskStartApproved: boolean;
@@ -111,6 +115,7 @@ export function useExitPlanApproval(
         sessionId: source.sessionId, serverId: source.serverId, source: nativePlanTaskSource(request),
         tasks: tasks ?? NO_TASKS, milestones, changePlanId: request.id, visible: source.kind === 'app' && presented && tasks !== null, answered,
     });
+    const savedJob = useOfferedPlanJob(source.sessionId, taskSave);
     const occurrence = {
         sessionId: source.sessionId, serverId: source.serverId, requestId: request.id,
         turnId: request.turnId, ...pendingRequestOccurrenceFacts(request),
@@ -159,6 +164,7 @@ export function useExitPlanApproval(
     return {
         start: (send, pressedTasks, assignments) => answer(send, true, pressedTasks, assignments),
         taskSave: tasks ? taskSave : null,
+        savedJob,
         taskTitles,
         taskStartApproved: Boolean(tasks && (state.status === 'started' || taskLinks.approved)),
         retryTaskLinks: taskLinks.retry,

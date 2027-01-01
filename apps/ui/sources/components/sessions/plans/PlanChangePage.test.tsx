@@ -3,7 +3,7 @@ import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionL
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
-import { act, createTestSessionTranscriptSource, makeToolCall, makeToolViewProps, pressTestInstanceAsync, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
+import { act, createTestSessionTranscriptSource, makeToolCall, makeToolViewProps, pressTestInstanceAsync, renderHook, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
@@ -11,6 +11,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
 import { PlanChangePage } from './PlanChangePage';
+import { useOfferedPlan } from './useOfferedPlan';
 import { mountPlanSaveHome } from './planSaveHomeTestHelpers';
 
 const router = vi.hoisted(() => ({ current: null as null | ReturnType<typeof createExpoRouterMock> }));
@@ -118,10 +119,15 @@ it('uses one saved job across Session plan offers and reloads their change page 
     const home = await mountPlanSaveHome({ versioned: true, readMessages });
     const serverId = home.offer.serverId!;
     const navigate = vi.fn<(href: string) => void>();
+    const trackerDestination = {
+        source: { pluginId: 'happier.linear', localId: 'issues' },
+        sourceInstanceId: '199bcf49-ad27-419a-9954-7a2c661b313d', kindId: 'issue',
+    };
     const publish = async (offerId: string, createdAt: number, title: string) => {
         const revisionOf = agentState.waitingSessionPlanOfferV1?.offer;
         await store.publishSessionPlanOffer({ createdAt, offer: { offerId, mode: 'continue', held: false, status: 'continuing',
-            plan: { summary: title, sections: [], tasks: [{ id: 'build', title }, { id: 'review', title: 'Review', blockedBy: ['build'] }] } } }, { revisionOf });
+            plan: { summary: title, sections: [], ...(offerId === 'third' ? { trackerDestination } : {}),
+                tasks: [{ id: 'build', title }, { id: 'review', title: 'Review', blockedBy: ['build'] }] } } }, { revisionOf });
         const offer = SessionPlanOfferV1Schema.parse(agentState.waitingSessionPlanOfferV1?.offer);
         const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState: AgentStateSchema.parse(agentState) });
         storage.getState().applySessions([session]);
@@ -168,12 +174,18 @@ it('uses one saved job across Session plan offers and reloads their change page 
     expect({ from, plan }).toEqual({ from: 'session_plan_offer', plan: 'first' });
     await third.unmount();
 
+    const source = { kind: 'session_plan_offer', id: 'first' } as const;
+    const owner = await renderHook(() => useOfferedPlan('lead', serverId, source));
+    await vi.waitFor(() => expect(owner.getCurrent()).toMatchObject({ kind: 'read', plan: { trackerDestination } }));
+    await owner.unmount();
+
     const latest = agentState.waitingSessionPlanOfferV1!;
     await store.updateSessionPlanOffer(latest, { ...latest, offer: { ...latest.offer, status: 'started' } });
     await store.publishSessionPlanOffer({ createdAt: 4, offer: { ...latest.offer, offerId: 'unrelated', status: 'continuing',
         revisesOfferId: undefined, plan: { ...latest.offer.plan, summary: 'An unrelated new plan' } } }, {});
 
     storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, agentState: null, accessLevel: 'edit' })]);
+    expect(JSON.stringify([...rows.values()])).not.toContain(trackerDestination.sourceInstanceId);
     const { WorkspaceRouteBody } = await import('@/app/(app)/session/[id]/plan-change');
     router.current!.module.router.setParams({ id: 'lead', serverId, from, plan });
     const screen = await renderScreen(<WorkspaceRouteBody />);
@@ -188,6 +200,62 @@ it('uses one saved job across Session plan offers and reloads their change page 
     const written = home.batches[0]!.writes.flatMap(({ content }) =>
         content.t === 'plain' ? [TodoItemV1StoredSchema.parse(content.v)] : []);
     expect(written.map(task => task.title)).toContain('Use their payment page');
+});
+
+const TRACKER = { source: { pluginId: 'happier.linear', localId: 'issues' }, sourceInstanceId: '199bcf49-ad27-419a-9954-7a2c661b313d', kindId: 'issue' };
+/** The Session's own plan, waiting for its owner. */
+function offerPlan(serverId: string, ids: readonly string[], tracked: boolean) {
+    const offer = { offerId: 'second', revisesOfferId: 'first', mode: 'wait', held: true, status: 'waiting', plan: {
+        summary: 'Open the shop', sections: [], tasks: ids.map(id => ({ id, title: `Do ${id}` })), ...(tracked ? { trackerDestination: TRACKER } : {}),
+    } } as const;
+    const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState: { controlledByUser: false, waitingSessionPlanOfferV1: { createdAt: 2, offer } } });
+    storage.getState().applySessions([session]);
+    return { offer, session };
+}
+/** Whether any Task was saved to go out as an issue. */
+const goesToTracker = (tasks: readonly unknown[]) => tasks.some(task => JSON.stringify(task).includes('"creationIntent":"tracker_copy"'));
+
+it.each([true, false])('saves for the tracker from the card only where the card names it (%s)', async (tracked) => {
+    const { SessionPlanOfferMessageCard } = await import('./messages/SessionPlanOfferMessageCard');
+    const { ModalProvider } = await import('@/modal/ModalProvider');
+    const { deriveTranscriptInteractionFromSession } = await import('@/utils/sessions/deriveTranscriptInteraction');
+    const home = await mountPlanSaveHome({ versioned: true });
+    const serverId = home.offer.serverId!;
+    const { offer, session } = offerPlan(serverId, ['build', 'review'], tracked);
+    const source = createTestSessionTranscriptSource({
+        serverId, sessionId: 'lead', agentState: session.agentState!, navigate: vi.fn(), interaction: deriveTranscriptInteractionFromSession(session),
+        actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
+    });
+    // The public copy of the offer never carries the destination.
+    const { trackerDestination: _private, ...plan } = { trackerDestination: undefined, ...offer.plan };
+    const screen = await renderWithSessionTranscriptSource(<ModalProvider>
+        <SessionPlanOfferMessageCard offer={{ ...offer, plan: { ...plan, tasks: [...plan.tasks], sections: [] } }} sessionId="lead" serverId={serverId} canSendMessages />
+    </ModalProvider>, { ...source, kind: 'app' });
+    await vi.waitFor(() => expect(screen.findByTestId('plan-card-save')).toBeTruthy());
+    if (tracked) await vi.waitFor(() => expect(screen.findByTestId('plan-card-tracker')).toBeTruthy());
+    else expect(screen.findByTestId('plan-card-tracker')).toBeNull();
+    await screen.pressByTestIdAsync('plan-card-save');
+    await vi.waitFor(() => expect(home.taskIds()).toHaveLength(3));
+    expect(goesToTracker(await home.taskStore.list())).toBe(tracked);
+});
+
+it.each([
+    { version: 'with a new part', tasks: ['build', 'pay'], sends: true },
+    { version: 'that only leaves one out', tasks: ['build'], sends: false },
+])('names the tracker on the change page and saves for it only for a version $version', async ({ tasks, sends }) => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    const source = { kind: 'session_plan_offer', id: 'first' } as const;
+    const card = await home.mount({ ...home.offer, title: undefined, source, tasks: ['build', 'review', 'send'].map(id => ({ id, title: `Do ${id}` })) });
+    await act(async () => { await card.getCurrent().save(); });
+    await card.unmount();
+    offerPlan(home.offer.serverId!, tasks, true);
+    const screen = await renderScreen(<PlanChangePage sessionId="lead" serverId={home.offer.serverId!} source={source} />);
+    await vi.waitFor(() => expect(screen.findByTestId('plan-change-use')).toBeTruthy());
+    if (sends) await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.planOutput.trackerPlannedNew', { place: 'Linear', count: 1 })));
+    else expect(screen.findByTestId('plan-change-tracker')).toBeNull();
+    await pressTestInstanceAsync(screen.findByTestId('plan-change-use')!);
+    await vi.waitFor(() => expect(home.batches).toHaveLength(1));
+    expect(goesToTracker(home.batches[0]!.writes)).toBe(sends);
 });
 
 it('reads the changed plan from its address, says what it would do, and goes to the job once it is used', async () => {

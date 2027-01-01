@@ -34,7 +34,7 @@ import { canSavePlanTasks } from '@/components/sessions/plans/planTaskSaveState'
 import { SleepingComputerNotice } from '@/components/tools/shell/permissions/SleepingComputerNotice';
 import { buildSessionPermissionChoiceActionAnswer, isRefusingPermissionChoice, resolveSessionPermissionChoices, selectPrimaryPermissionChoice, type SessionPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
-import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components/sessions/plans/planCardModel';
+import type { PlanCardContent, PlanCardModel, PlanCardState, PlanSavedJob } from '@/components/sessions/plans/planCardModel';
 import { usePlanStepAgentDraft } from '@/components/sessions/plans/usePlanStepAgents';
 import { useSharedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
@@ -107,6 +107,7 @@ function ExitPlanToolBody({ renderFrame, ...props }: ToolViewProps & Pick<React.
                 findSourceRanges={find.ranges('tool-plan')} agentTexMath />}
             renderField={(id, text, textProps) => <ToolFindText {...textProps} messageId={messageId} blockId={`tool-plan-${id}`} text={text} />}
             tasks={card.tasks}
+            savedJob={card.savedJob}
             saved={card.saved}
             supplement={card.supplement}
             settlementNotice={card.settlementNotice}
@@ -129,6 +130,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     primaryAnswerRef: ReturnType<typeof usePendingPromptPrimaryFocus>;
     tasks: React.ReactNode;
     saved: ReturnType<typeof savedPlanTasks>;
+    savedJob: PlanSavedJob | undefined;
     supplement: React.ReactNode;
     settlementNotice: React.ReactNode;
 }> {
@@ -455,6 +457,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={overtaken && state.kind !== 'started'} onSaveAsNew={hasDecision ? async () => {
                 if (hasLivePlanRequest()) await taskSave.saveAsNew(undefined, draftTasks, assignments);
             } : null} /> : null,
+        savedJob: approval?.savedJob,
         saved: hasDecision ? savedPlanTasks(taskSave) : undefined,
         settlementNotice: approval?.retryTaskLinks ? <PlanTasksNotSent {...approval.retryTaskLinks} /> : null,
         supplement: <>

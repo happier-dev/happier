@@ -762,13 +762,14 @@ export class AgentStateRequestStore {
         const write = this.session?.enqueueAgentMessageCommitted;
         if (!write) throw new Error('plan_offer_transcript_unavailable');
         const { offer, createdAt } = record;
+        const { trackerDestination: _trackerDestination, ...sharedPlan } = offer.plan;
         const committed = await write.call(this.session, 'happier', {
             type: 'message', message: formatSessionPlanOfferText(offer),
         }, {
             localId: offer.offerId, createdAt,
             ...((offer.status === 'waiting' && !settlement) || offer.status === 'continuing' ? {} : { updatedAt: Math.max(Date.now(), createdAt + 1) }),
             provenance: { kind: 'non_dependent', source: 'external' },
-            meta: { happier: { kind: SESSION_PLAN_OFFER_META_KIND_V1, payload: offer } },
+            meta: { happier: { kind: SESSION_PLAN_OFFER_META_KIND_V1, payload: { ...offer, plan: sharedPlan } } },
             ...(signal ? { admission: { signal, requireDelivery: true } } : { awaitDelivery: true }),
             ...(settlement ? { retainOnPersistenceFailure: false } : {}),
         });

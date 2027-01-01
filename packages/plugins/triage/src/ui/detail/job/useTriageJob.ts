@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { PIECE_GROUP_ORDER, type PieceGroup } from '@happier-dev/plugin-ui/components';
 import { usePluginHostApi, usePluginSurfaceVisible } from '@happier-dev/plugin-ui';
-import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import type { SavedJobTrackerDestination, TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../../internalTasks/identity.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
 import { internalTaskRef } from '../../../internalTasks/source.js';
@@ -10,6 +10,7 @@ import { buildTriageJobContext, EMPTY_TRIAGE_JOB_CONTEXT, projectJobInventoryRem
 import { useTriageJobActivity, type TriageJobPieceActivity } from './useTriageJobActivity.js';
 
 import type { TriageTaskInventory } from './useTriageTaskInventory.js';
+import { useTriageJobTracker } from './useTriageJobTracker.js';
 
 const NONE_REMOVED: readonly string[] = Object.freeze([]);
 
@@ -28,6 +29,7 @@ export type TriageJobRead = TriageJobContext & Readonly<{
   lastRead: TriageTaskInventory['list'];
   activity: ReadonlyMap<string, TriageJobPieceActivity>;
   shown: TriageJobContext;
+  tracker: ReturnType<typeof useTriageJobTracker>;
   setRemoved: Dispatch<SetStateAction<readonly string[]>>;
   refreshStartModel: (() => Promise<TriageJobModel | null>) | undefined;
 }>;
@@ -37,6 +39,7 @@ export function useTriageJob(input: Readonly<{
   presented?: boolean;
   inventory?: TriageTaskInventory;
   listSessionReads?: TriageListSessionReads;
+  trackerDestination?: SavedJobTrackerDestination;
 }>): TriageJobRead {
   const visible = usePluginSurfaceVisible() && input.presented !== false;
   const entry = input.entryRef;
@@ -118,7 +121,8 @@ export function useTriageJob(input: Readonly<{
     const list = await refresh?.();
     return list === undefined || entry === null ? null : buildTriageJobContext(list, entry, { activity }).model;
   }, [activity, entry, refresh]);
-  return { ...context, shown, setRemoved, refreshStartModel: removed.length === 0 ? undefined : refreshModel,
+  const tracker = useTriageJobTracker(visible ? context.parent ?? context.model ?? context.job : null, localInventory, input.trackerDestination);
+  return { ...context, shown, tracker, setRemoved, refreshStartModel: removed.length === 0 ? undefined : refreshModel,
     activity, pending: input.inventory?.pending ?? false, failed: input.inventory?.failed ?? false,
     retry: input.inventory?.retry, firstReadFailure: input.inventory?.firstReadFailure, lastRead: localInventory };
 }

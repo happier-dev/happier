@@ -1981,6 +1981,13 @@ export abstract class BasePermissionHandler {
             const yieldTurn = mode === 'wait' ? session.prepareQuestionTurnYield?.(origin.sourceTurnId) : undefined;
             if (mode === 'wait' && !yieldTurn) return { ok: false, errorCode: 'plan_offer_turn_yield_unavailable' } as const;
             if (previous?.offer.offerId !== offerId) {
+                if (plan.trackerDestination) {
+                    const readDestination = context?.readPlanTrackerDestination;
+                    const errorCode = readDestination && context
+                        ? await readDestination(plan.trackerDestination, context.signal) : 'taskSourceUnavailable';
+                    if (context?.signal.aborted || this.session !== session) return { ok: false, errorCode: 'plan_offer_author_cancelled' } as const;
+                    if (errorCode) return { ok: false, errorCode } as const;
+                }
                 const hold = mode === 'wait' ? await this.enterOfferedPlanHold(session, waiting ? previous?.hold : undefined) : null;
                 const ongoing = waiting || previous?.offer.status === 'continuing' || previous?.offer.status === 'changed';
                 const earlier = ongoing ? previous?.offer : undefined;

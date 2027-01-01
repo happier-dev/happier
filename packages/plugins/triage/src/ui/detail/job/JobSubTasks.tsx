@@ -8,6 +8,7 @@ import { isShortTriageJob, readTriageJobProgressPieces, phaseNeighbours, type Tr
 import type { TriageJobEditing } from './JobEditing.js';
 import { TriageJobFlow } from './JobFlow.js';
 import { TRIAGE_JOB_ROW_MARK, TRIAGE_JOB_ROW_MARK_PX, TriageJobPieceStep, TriageJobQuietRow, useTriageJobPieceAnatomy, useTriageJobPieceRow, type TriageJobPieceRow } from './JobRows.js';
+import { TriageJobTrackerNotices, type TriageJobTracker } from './JobTracker.js';
 import { triageJobPhaseMark, triageJobPhaseMarks, triageJobPhaseStatus, type TriageJobDoer, type TriageJobWords } from './jobWords.js';
 
 export const TRIAGE_JOB_SUB_TASKS_TEST_ID_V1 = 'triage-job-sub-tasks';
@@ -29,6 +30,8 @@ export type TriageJobSubTasksProps = Readonly<{
   onOpen: (task: TriageJobTask) => void;
   renderWho: (piece: TriageJobPiece) => React.ReactNode;
   doerOf?: (piece: TriageJobPiece) => TriageJobDoer | undefined;
+  /** The tracker the whole job goes to. */
+  tracker?: TriageJobTracker | null;
   /** The open Task is a phase. */
   isPhase: boolean;
   /** The page is a phone's column: each control takes a line of its own. */
@@ -124,6 +127,7 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
   return (
     <Stack gap="small" style={UNDER_HEAD_STYLE} testID={TRIAGE_JOB_SUB_TASKS_TEST_ID_V1}>
       {narrow ? <TriageJobViewSwitch fill words={words} view={view} onViewChange={props.onViewChange} /> : null}
+      {props.tracker == null ? null : <TriageJobTrackerNotices tracker={props.tracker} words={words} />}
       {short && !narrowed ? null : (
         <Row gap="small" align="center" justify="space-between" wrap>
           <Stack style={narrow ? FIND_WIDTH_NARROW : FIND_WIDTH}>

@@ -12,6 +12,7 @@ import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components
 import { canSavePlanTasks, planTasksHoldStart } from '@/components/sessions/plans/planTaskSaveState';
 import { sendConfirmedPlanAdoption, sendConfirmedPlanInput } from '@/components/sessions/plans/sendPlanAdoption';
 import { PlanCardRule } from '@/components/sessions/plans/PlanCardRule';
+import { useOfferedPlanJob, usePlannedTracker } from '@/components/sessions/plans/useOfferedPlanJob';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
 import { usePlanStarter } from '@/components/sessions/plans/usePlanStarter';
 import { usePlanStart, type PlanSubmission } from '@/components/sessions/plans/usePlanStart';
@@ -29,6 +30,7 @@ import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
 import { sessionRespondPlanOffer, wakeSessionForPlanOffer } from '@/sync/ops/sessions';
 import { HappyError } from '@/utils/errors/errors';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -63,20 +65,26 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         sessionId, serverId, suffix: `/message/${encodeURIComponent(`local:${offer.replacedByOfferId}`)}`,
     }) : null);
     const source = sessionPlanOfferTaskSource(offer);
+    const trackerDestination = useSessionSelector(sessionId, serverId, session => {
+        const admitted = session?.agentState?.waitingSessionPlanOfferV1?.offer;
+        return admitted?.offerId === offerId ? admitted.plan.trackerDestination : undefined;
+    });
     const taskSave = usePlanTaskSave({
-        begunTaskIds,
+        begunTaskIds, trackerDestination,
         sessionId, serverId, source, tasks, milestones: plan.milestones, visible: canSendMessages && presented,
         answered: offer.status !== 'waiting' && !continuing,
         deliveryKey: `plan-offer:${offerId}`,
     });
     const { account, input } = taskSave;
+    const savedJob = useOfferedPlanJob(sessionId, taskSave);
+    const plannedTracker = usePlannedTracker({ sessionId, serverId, destination: taskSave.trackerDestination, tasks });
     const outsideEntry = useSharedSessionTaskItems(account?.scope, sessionId)?.outsideEntry;
     const stepAgents = usePlanStepAgentDraft({
         tasks, taskSave, serverId, sessionId, begunTaskIds,
         editable: canSendMessages && (offer.status === 'waiting' || continuing),
     });
     const prepareStart = async (pressedAccount: NonNullable<typeof account>): ReturnType<PrepareOfferStart> => {
-        const prepared = tasks.length ? await taskSave.prepareStart(pressedAccount, stepAgents.draftTasks, stepAgents.assignments, 'offer') : null;
+        const prepared = tasks.length ? await taskSave.prepareStart(pressedAccount, stepAgents.draftTasks, stepAgents.assignments, 'offer', plannedTracker?.destination) : null;
         return { included: prepared?.included, saved: prepared?.forAgent ?? null };
     };
     const operation = usePlanStart(offerId);
@@ -217,6 +225,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         content: { ...content, steps: stepAgents.decorate(content.steps) },
         renderStepAgentPicker: stepAgents.renderPicker,
         ...context, outsideEntry,
+        tracker: taskSave.state.kind === 'saved' ? savedJob?.tracker : plannedTracker?.copy,
         state,
         primary: continuing ? 'save' : context.primary,
         startHeld: startsTasks && planTasksHoldStart(taskSave.state),
@@ -224,7 +233,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         taskSaveNews: taskSave.state.kind === 'saved',
         onStart: offerActions && (!continuing || startsTasks) && taskSave.hasWorkToStart !== false ? async () => { await decide('start'); } : undefined,
         onWait: offerActions && continuing ? async () => { await decide('wait'); } : undefined,
-        onSave: offerActions && tasks.length > 0 && canSavePlanTasks(taskSave.state) ? () => { void taskSave.save(undefined, stepAgents.draftTasks, stepAgents.assignments); } : undefined,
+        onSave: offerActions && tasks.length > 0 && canSavePlanTasks(taskSave.state) ? () => { void taskSave.save(undefined, stepAgents.draftTasks, stepAgents.assignments, plannedTracker?.destination); } : undefined,
         onEdit: offerActions ? edited => decide('change', edited) : undefined,
         onRetry: retry,
         onDecline: canDecide && !delivery && offer.status !== 'started' && !continuing ? async () => { await decide('decline'); } : undefined,
@@ -235,8 +244,9 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         {...text}
         tasks={canSendMessages && tasks.length > 0 && ((offer.status === 'waiting' || continuing) && !changed || taskSave.state.kind === 'saved' || (delivery?.status === 'failed' && sentDecision.current === 'start'))
             ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={state.kind === 'overtaken'} onSaveAsNew={async () => {
-                await taskSave.saveAsNew(undefined, stepAgents.draftTasks, stepAgents.assignments);
+                await taskSave.saveAsNew(undefined, stepAgents.draftTasks, stepAgents.assignments, plannedTracker?.destination);
             }} /> : null}
+        savedJob={canSendMessages ? savedJob : undefined}
         saved={canSendMessages ? savedPlanTasks(taskSave) : undefined}
         supplement={<>
             {state.kind !== 'started' && hasBegun ? <PlanCardRule style={styles.begun}>

@@ -9,6 +9,7 @@
 // projection a source mount asserts against. Everything else reads
 // `Schema.jsonSchema`.
 export * from './bounds.js';
+export * from './jobTrackerCopy.js';
 export { POSTHOG_PLUGIN_ID, POSTHOG_CONNECTED_ACCOUNT_PURPOSE, POSTHOG_METRIC_ACTION_IDS } from './posthogMetricActionIds.js';
 export { SENTRY_PLUGIN_ID, SENTRY_CONTRIBUTION_ID, SENTRY_ISSUE_SCAN_ACTION_ID, SENTRY_MAX_NATIVE_ISSUE_PAGE_LIMIT } from './sentryIssueScan.js';
 export {

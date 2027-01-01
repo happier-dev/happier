@@ -23,7 +23,9 @@ import { PlanCardFlow } from './PlanCardFlow';
 import { isPlanStepOutstanding, readPlanStepAgent } from './planStepPresentation';
 import { PlanPartsList, PlanPartsToggle } from './PlanStepParts';
 import { PlanCardEdge, PlanCardRule } from './PlanCardRule';
-import type { PlanCardCheck, PlanCardContent, PlanCardModel, PlanCardOption, PlanCardStep } from './planCardModel';
+import { PlanTrackerLine, PlanTrackerNotice, planTrackerSentence } from './PlanTrackerCopy';
+import { PlanSavedJobCard } from './PlanSavedJobCard';
+import type { PlanCardCheck, PlanCardContent, PlanCardModel, PlanCardOption, PlanCardStep, PlanSavedJob } from './planCardModel';
 
 /** Below this window width the footer states where the plan stands and Edit moves into the head. */
 const PHONE_WIDTH_PX = 600;
@@ -62,6 +64,8 @@ export type PlanCardProps = Readonly<{
     tasks?: React.ReactNode;
     /** The Tasks are saved: while the plan waits, its last row says so beside Start. */
     saved?: Readonly<{ count: number; open: React.ReactNode }>;
+    /** What came of a started plan: a card of its own under this one, in place of the Tasks part. */
+    savedJob?: PlanSavedJob;
     /** Finds and highlights inside the plan's own words, as the transcript does. */
     renderText?: (text: string) => React.ReactNode;
     renderField?: PlanFieldRenderer;
@@ -84,6 +88,14 @@ export type PlanCardProps = Readonly<{
 
 /** The one card for a plan, wherever the plan comes from. */
 export function PlanCard(props: PlanCardProps) {
+    const { savedJob, ...card } = props;
+    // A frame has its own place for the Tasks.
+    return savedJob && props.model.state.kind === 'started' && !props.framed && !props.renderFrame
+        ? <View style={stylesheet.withJob}><PlanCardForSource {...card} tasks={null} /><PlanSavedJobCard job={savedJob} testID={`${props.testID ?? 'plan-card'}-job`} /></View>
+        : <PlanCardForSource {...card} />;
+}
+
+function PlanCardForSource(props: PlanCardProps) {
     const source = useOptionalSessionTranscriptSource();
     if (source?.kind === 'readOnly') return <PlanCardBody {...props} />;
     const session = source ?? props.goalSession;
@@ -250,6 +262,10 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
             ) : (
                 <>
                     {content.text ? text(content.text) : null}
+                    {model.tracker && open && !saved ? <PlanTrackerLine copy={model.tracker} testID={`${testID}-tracker`} /> : null}
+                    {model.tracker && saved ? model.tracker.news?.map((news, index) => (
+                        <PlanTrackerNotice key={`${news.kind}:${index}`} copy={model.tracker!} news={news} testID={`${testID}-tracker-${news.kind}`} />
+                    )) : null}
                     {content.text && content.steps.length > 0 && !flowShown ? <PlanCardRule>{steps}</PlanCardRule> : steps}
                     {content.groups.map(group => (
                         <View key={group.id} style={styles.section}>
@@ -602,7 +618,7 @@ function PlanFooter(props: Readonly<{
     const saveLeads = model.primary === 'save' && model.onSave !== undefined;
     const start = decidable && model.onStart ? (
         <RoundButton key="start" controlRef={saveLeads ? undefined : props.primaryControlRef} testID={`${testID}-start`} size="small" display={saveLeads ? 'secondary' : 'default'} loading={state.kind === 'sending' && state.starts} disabled={sending || model.startHeld || model.answersHeld}
-            title={model.startLabel ?? t(model.outsideEntry && model.onSave ? 'session.planOutput.saveAndStart' : 'session.planOutput.startWork')} action={async () => model.onStart?.()} />
+            title={model.startLabel ?? t((model.outsideEntry || model.tracker) && model.onSave ? 'session.planOutput.saveAndStart' : 'session.planOutput.startWork')} action={async () => model.onStart?.()} />
     ) : null;
     const save = (decidable || state.kind === 'changed') && model.onSave ? (
         <RoundButton key="save" controlRef={saveLeads ? props.primaryControlRef : undefined} testID={`${testID}-save`} size="small" display={saveLeads ? 'default' : 'secondary'} disabled={sending || model.answersHeld}
@@ -612,10 +628,10 @@ function PlanFooter(props: Readonly<{
     const waiting = state.kind === 'waiting';
     const note = waiting ? null : footerNote(model);
     const words = saved ? (
-        <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[styles.quiet, styles.grow]}>
-            <Text style={styles.value}>{t('session.planOutput.tasksSavedSentence', { count: saved.count })}</Text>{`${phone ? '\n' : ' '}${t('session.planOutput.nothingStartedSentence')}`}
+        <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[styles.quiet, styles.footerWords]}>
+            <Text style={styles.value}>{(model.tracker && planTrackerSentence(model.tracker)) ?? t('session.planOutput.tasksSavedSentence', { count: saved.count })}</Text>{`${phone ? '\n' : ' '}${t('session.planOutput.nothingStartedSentence')}`}
         </Text>
-    ) : phone && waiting ? <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[styles.phoneState, styles.grow]}>{footerNote(model)}</Text> : null;
+    ) : phone && waiting ? <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[styles.phoneState, styles.footerWords]}>{footerNote(model)}</Text> : null;
     const decline = phone ? null : <DeclinePlan model={model} testID={testID} />;
     const edit = !phone && props.onEdit ? <RoundButton testID={`${testID}-edit`} size="small" display="ghost" title={t('common.edit')} disabled={model.answersHeld} onPress={props.onEdit} /> : null;
     const openCurrent = state.kind === 'overtaken' && state.onOpenCurrent ? (
@@ -632,14 +648,17 @@ function PlanFooter(props: Readonly<{
                 <View style={[styles.footer, phone ? styles.footerPhone : null, edit ? styles.footerFromWords : null]}>
                     {edit}
                     {words}
-                    {decline}
-                    {words ? null : <View style={styles.grow} />}
-                    {/* Once it waits, "Don't do this" stands on the left: never where this was just pressed. */}
-                    {wait}
-                    {saved?.open}
-                    {saveLeads ? [start, save] : [save, start]}
-                    {openCurrent}
-                    {hide}
+                    {words ? null : decline}
+                    {/* The words take a line of their own where they don't fit beside the answers. */}
+                    <View style={[styles.footer, styles.footerAnswers, phone ? styles.footerPhone : null]}>
+                        {words ? decline : null}
+                        {/* Once it waits, "Don't do this" stands on the left: never where this was just pressed. */}
+                        {wait}
+                        {saved?.open}
+                        {saveLeads ? [start, save] : [save, start]}
+                        {openCurrent}
+                        {hide}
+                    </View>
                 </View>
             ) : null}
         </View>
@@ -656,6 +675,7 @@ function DeclinePlan({ model, testID }: Readonly<{ model: PlanCardModel; testID:
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
+    withJob: { gap: theme.space.s12 },
     card: { gap: theme.space.s12 },
     head: { gap: theme.space.s6 },
     titleRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 28 },
@@ -712,5 +732,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     noteWords: { flexShrink: 1 },
     // A button without a face starts with its words at the card's text edge.
     footerFromWords: { marginLeft: -theme.space.s10 },
+    footerWords: { flexGrow: 1, flexShrink: 1, maxWidth: '100%' },
+    footerAnswers: { marginLeft: 'auto', flexShrink: 1, justifyContent: 'flex-end' },
     footer: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
 }));

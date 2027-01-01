@@ -1,4 +1,5 @@
 import type * as React from 'react';
+import type { PiecePictureMark } from '@happier-dev/plugin-ui/presentation';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { PlanStepAssignment, PlanStepAssignmentResult } from './planStepAssignments';
 import type { PlanStepAgentV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
@@ -69,12 +70,54 @@ export type PlanCardState =
     /** This person can read the plan but not decide it. */
     | Readonly<{ kind: 'readOnly'; reason?: string }>;
 
+/** What the tracker didn't turn into an issue, named by the parts' titles. */
+export type PlanTrackerNews =
+    | Readonly<{ kind: 'refused'; titles: readonly string[]; reason?: string; sending?: boolean; onSend?: () => void }>
+    /** No answer came back, so an issue may be there. Nothing is sent again before the person asks for it. */
+    | Readonly<{ kind: 'unknown'; titles: readonly string[]; sending?: boolean; onOpenPlace?: () => void; onSend?: () => void }>
+    /** An earlier send of them to another place has no answer yet; `place` says where, when it is known. */
+    | Readonly<{ kind: 'alreadyCopying'; titles: readonly string[]; place?: string }>
+    /** The question is open, here or elsewhere. */
+    | Readonly<{ kind: 'waiting' }>;
+
+/** Where one issue stands. Absent while the person hasn't said yes. */
+export type PlanTrackerIssue =
+    | Readonly<{ kind: 'made'; number: string }>
+    | Readonly<{ kind: 'making' | 'missing' | 'unknown' }>;
+
+/** A saved Task of a job and how the work on it stands, with its issue where the job goes to a tracker. */
+export type PlanSavedPart = Readonly<{
+    taskId: string; title: string; issue?: PlanTrackerIssue;
+    state?: PiecePictureMark['state']; line?: string; onOpen?: () => void;
+}>;
+
+/** The tracker the person wants this job in: one issue for the job and one for each part. */
+export type PlanTrackerCopy = Readonly<{
+    place: string;
+    mark: React.ReactNode;
+    job: string;
+    total: number;
+    /** How many issues are there. Absent while they are being made. */
+    made?: number;
+    news?: readonly PlanTrackerNews[];
+}>;
+
+/** The job that came out of a started plan. */
+export type PlanSavedJob = Readonly<{
+    title: string;
+    parts: readonly PlanSavedPart[];
+    tracker?: PlanTrackerCopy;
+    issue?: PlanTrackerIssue;
+    onOpen?: () => void;
+}>;
+
 export type PlanCardModel = Readonly<{
     version?: number;
     lead: Readonly<{ mark: React.ReactNode; name: string; helpers?: number }> | null;
     content: PlanCardContent;
     /** The outside tracker address already associated with this Session. */
     outsideEntry?: TriageEntryRefV1;
+    tracker?: PlanTrackerCopy;
     options: readonly PlanCardOption[];
     renderStepAgentPicker?: PlanStepAgentPicker;
     state: PlanCardState;

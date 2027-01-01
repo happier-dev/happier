@@ -268,7 +268,7 @@ function JobStory(props: StoryProps & Readonly<{
     picture: model === null || cameBack === null ? null : <TriageFinishedPhasePicture model={model} around={around} words={words} onOpen={open} />,
     subTasks: model === null ? null
       : <TriageJobSubTasks narrow={narrow} onViewChange={setView} model={model} words={words} viewerAccountId={accountScope?.accountId} view={view}
-        nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} doerOf={doerOf} isPhase={path.length > 0} editing={props.canEdit ? editing : null} />,
+        nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} doerOf={doerOf} isPhase={path.length > 0} tracker={props.read.tracker ?? null} editing={props.canEdit ? editing : null} />,
     subTasksView: model === null || narrow ? null : <TriageJobViewSwitch words={words} view={view} onViewChange={setView} />,
     order: !inOrder ? null : {
       needs: { whoHas, emptyLabel: text('plugins.triage.tasks.job.needsNothing', 'Nothing. It can start on its own.'),

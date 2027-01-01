@@ -1,6 +1,12 @@
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { TaskAccessGrantSetRequestV1Schema, TaskPlanBatchRequestV1Schema, TaskResourceMutateRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
+import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
+import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
+import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
+import { TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
 import { onTestFinished } from 'vitest';
 
 import { renderHook } from '@/dev/testkit';
@@ -8,9 +14,17 @@ import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttp
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installRealActionExecutorModuleLoader, serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import type { KvItem } from '@/sync/api/account/apiKv';
+import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { createPluginReactNativeBundleCache } from '@/components/plugins/reactNative/bundleCache';
+import { getInstalledPluginUiClientExecutableComposition } from '@/components/plugins/reactNative/clientExecutableContributions';
+import { createPluginUiProjectedActionResolver, EMPTY_PLUGIN_UI_PROJECTION, resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/projection';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { clearPluginAccountAvailabilityProjection, ensureBundledPluginUiDeclarationsLoaded, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { publishActivePluginCollectionChanges } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
 import { planSyncActionsFromChanges } from '@/sync/runtime/orchestration/changesPlanner';
 
+import { PLUGIN_MANIFEST as TRIAGE_MANIFEST } from '../../../../../../packages/plugins/triage/src/manifest';
 import { usePlanTaskSave } from './usePlanTaskSave';
 
 type Offer = Parameters<typeof usePlanTaskSave>[0];
@@ -21,6 +35,53 @@ function encodePlain(value: unknown): string {
 
 function readPlain(row: KvItem): { t: 'plain'; v: Record<string, unknown> } {
     return JSON.parse(Buffer.from(row.value!, 'base64').toString('utf8'));
+}
+
+/**
+ * The App ships Triage and runs its Account Actions itself. As on a chat page, no plugin page is open.
+ * Only the packaged code is replaced: `copyJob` answers the tracker copy.
+ */
+export async function installShippedTriage(copyJob: (input: PluginJsonValueV2) => Promise<unknown>) {
+    const admitted = ingestPluginManifestV2(TRIAGE_MANIFEST);
+    if (!admitted.ok) throw new Error('Expected the Triage manifest');
+    const { manifest } = admitted;
+    const declared = manifest.contributes.actions.find(({ id }) => id === TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1.localId);
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (declared?.execution.target !== 'account' || !accountLifetime) throw new Error('Expected the tracker copy on this Account');
+    const { account } = declared.execution;
+    const platform = resolvePluginUiClientExecutablePlatform();
+    const bytes = new TextEncoder().encode('// authored fixture');
+    const entry = `react-native/${account.artifactId}/entry.cjs.bundle`;
+    const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: account.artifactId, tier: 'reactNative', entry,
+        digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entry, bytes }]),
+        files: [{ relativePath: entry, digest: computePluginUiArtifactSha256DigestV1(bytes), byteSize: bytes.byteLength }],
+        builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: [account.exportName] }, hostUiApiRange: '^1.0.0' });
+    onTestFinished(installBundledPluginUiDeclarationsForTests([{
+        pluginId: manifest.id, pluginVersion: manifest.version, packageName: '@happier-dev/plugins-triage',
+        displayName: 'Triage', normalizedManifest: manifest, artifactGraphs: [graph], entriesById: {},
+    }]));
+    await ensureBundledPluginUiDeclarationsLoaded();
+    replacePluginAccountAvailabilityProjection({ scope: accountLifetime.scope,
+        snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    onTestFinished(clearPluginAccountAvailabilityProjection);
+    const readProjection = () => readPluginAccountAvailability(accountLifetime.scope).readAccountUiProjection() ?? EMPTY_PLUGIN_UI_PROJECTION;
+    const action = createPluginUiProjectedActionResolver(readProjection().actionsById)(TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1);
+    if (!action?.occurrenceId) throw new Error('Expected the App to offer the tracker copy');
+    const composition = getInstalledPluginUiClientExecutableComposition();
+    const identity = { pluginId: manifest.id, contributionId: declared.id, artifactId: account.artifactId, artifactDigest: graph.digest, platform };
+    const cache = createPluginReactNativeBundleCache();
+    cache.putInstalledArtifact({ identity, format: 'plainJs', bytes });
+    const activate = (api: PluginAccountApi) => api.actions.register(declared.id, copyJob as Parameters<PluginAccountApi['actions']['register']>[1]);
+    const [registered] = await composition.reconcile([{
+        pluginId: manifest.id, pluginVersion: manifest.version, contributes: PluginContributesV2Schema.parse({ actions: [declared] }),
+        target: { realm: 'account', ...account, platform }, occurrenceId: action.occurrenceId, executionOrigin: null, hostUiApiRange: '^1.0.0',
+        accountLifetime, cache, identity, moduleReference: { exportName: account.exportName },
+        backend: { backendId: 'commonJs', available: true, loadInstalledBundle: async () => activate },
+        authority: { kind: 'account', ...accountLifetime.scope, custodyId: action.occurrenceId }, isCurrent: accountLifetime.isCurrent,
+    }]);
+    if (!registered?.result.ok) throw new Error(`Expected the tracker copy to register: ${JSON.stringify(registered)}`);
+    onTestFinished(() => composition.unload());
+    onTestFinished(publishCommittedAppShellPluginUiProjection(readProjection));
 }
 
 /** A Home that keeps Tasks as the real one does, with the App's real Task Actions in front of it. */

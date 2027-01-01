@@ -1,5 +1,5 @@
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
-import { isInternalTaskReferenceV1, TriageEntryRefV1Schema } from '../../tasks/entryRefV1.js';
+import { isInternalTaskReferenceV1, TriageEntryRefV1Schema, TriageTaskCreationDestinationV1Schema } from '../../tasks/entryRefV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { PersistedBackendTargetRefV2Schema } from '../../backends/targets/backendTargetRefV2.js';
@@ -103,7 +103,7 @@ const authoredPlanShape = () => ({
   recommendedBackendId: z.optional(z.string().check(z.minLength(1), z.maxLength(200))),
 });
 
-export const AuthoredPlanV1Schema = lazyZodSchema(() => z.strictObject(authoredPlanShape()).check(z.refine(validPlanMilestoneReferences)));
+export const AuthoredPlanV1Schema = lazyZodSchema(() => z.strictObject({ ...authoredPlanShape(), trackerDestination: z.optional(asProtocolZod(TriageTaskCreationDestinationV1Schema)) }).check(z.refine(validPlanMilestoneReferences)));
 export type AuthoredPlanV1 = z.infer<typeof AuthoredPlanV1Schema>;
 
 export const PlanOutputV1Schema = lazyZodSchema(() => z.looseObject({

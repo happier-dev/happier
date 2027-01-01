@@ -4,8 +4,9 @@ import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { accountSettingsParse, getActionSpec, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { READ_CHANNEL_ANSWER_ROUTE_ACTION_REF, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1, TriageReadConfiguredSourceInstancesResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -272,6 +273,8 @@ it('returns MCP questions to the Run occurrence that asked, alongside the leadâ€
 
 it.each([
     { flavor: 'pi', supported: true, held: false },
+    { flavor: 'pi', supported: true, held: false, tracker: 'disconnected' as const },
+    { flavor: 'pi', supported: true, held: false, tracker: 'connected' as const },
     { flavor: 'pi', supported: false, held: false },
     { flavor: undefined, supported: true, held: false },
     { flavor: 'codex', supported: true, held: true },
@@ -284,7 +287,7 @@ it.each([
     { flavor: 'claude', supported: false, held: true, continuing: true, planIsLive: true },
     { flavor: 'codex', supported: true, held: true, continuing: true, planIsLive: false },
     { flavor: 'pi', supported: true, held: false, continuing: true, planIsLive: false },
-])('offers a $flavor plan through the Session tool (Home waiting support $supported, continuing $continuing)', async ({ flavor, supported, held, encrypted, continuing, planIsLive, personalDecision, exitEarly }) => {
+])('offers a $flavor plan through the Session tool (Home waiting support $supported, continuing $continuing)', async ({ flavor, supported, held, encrypted, continuing, planIsLive, personalDecision, exitEarly, tracker }) => {
     const sessionId = 'plan-offer-session';
     let turn = 'offer-turn';
     const waitSettlements: { turnId: string; action: unknown }[] = [];
@@ -344,8 +347,33 @@ it.each([
         },
     });
     new WorkerQuestionHandler(session);
+    const trackerDestination = tracker ? {
+        source: { pluginId: 'happier.linear', localId: 'issues' },
+        sourceInstanceId: '199bcf49-ad27-419a-9954-7a2c661b313d', kindId: 'issue',
+    } : undefined;
+    let trackerReads = 0;
     const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
-        execute: async () => { throw new Error('Session Actions run in the Session, not the daemon'); },
+        execute: async operation => {
+            if (!trackerDestination) throw new Error('Unexpected Account Action at the daemon boundary');
+            if (operation.actionId === 'action.spec.get') {
+                const id = formatQualifiedPluginActionId(TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1);
+                expect(operation.input).toEqual({ id });
+                const descriptor = actionSpecToActionDefinitionV1(getActionSpec('action.spec.get'), { includeOutputSchema: false });
+                return { ok: true, result: { actionSpec: { ...descriptor, id, executionPlacement: 'machine' } } };
+            }
+            expect(operation.actionId).toBe('action.invoke');
+            expect(operation.input).toEqual({ action: TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
+                input: { v: 1, source: trackerDestination.source } });
+            trackerReads++;
+            const instances = tracker === 'connected' ? [{ v: 1, lifecycle: 'active', configured: {
+                v: 1, localInstanceKey: 'work', configuration: { v: 1, token: 'work' },
+                instance: { source: trackerDestination.source, sourceInstanceId: trackerDestination.sourceInstanceId },
+                binding: { purpose: 'issues', account: { service: { pluginId: 'happier.linear', localId: 'linear' }, accountId: 'work' } },
+            } }] : [];
+            return { ok: true, result: TriageReadConfiguredSourceInstancesResultV1Schema.parse({
+                kind: 'read', status: 'complete', instances,
+            }) };
+        },
     });
     if (held) applyRunnerMcpSessionContext(session, { async applySessionPlanConfinement(modeId, prepareContinuation) {
         nativeModes.push(modeId);
@@ -358,6 +386,11 @@ it.each([
     const runtime = createHappierMcpServer({ ...session,
         getServerBinding: () => session.getServerBinding(),
         getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
+        ...(tracker ? { getActiveTurnAdmissionWitness: () => ({
+            turnId: turn, inputId: 'offer-input', userMessageSeq: 1, userMessageSeqs: [1],
+            agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const },
+        }) } : {}),
         getActiveTurnPermissionWitness: () => ({
             turnId: turn, inputId: 'offer-input',
             causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const },
@@ -376,6 +409,7 @@ it.each([
             ...(continuing ? { begunParts: [{ title: 'Handle keyboard events', taskId: 'events' }] } : {}),
             plan: {
                 summary: 'Improve keyboard navigation',
+                ...(trackerDestination && { trackerDestination }),
                 sections: [{ title: 'Changes', items: ['Support the Escape key'] }],
                 tasks: [
                     { id: 'events', title: 'Handle keyboard events' },
@@ -386,6 +420,21 @@ it.each([
         };
         const offer = async () => CallToolResultSchema.parse(await client.callTool({ name: 'session_plan_offer', arguments: argumentsForOffer }));
         const result = await offer();
+        if (tracker === 'disconnected') {
+            expect(trackerReads).toBe(1);
+            expect(JSON.stringify(result)).toContain('taskSourceUnavailable');
+            expect(transcript).toEqual([]);
+            return;
+        }
+        if (tracker === 'connected') {
+            expect(result, JSON.stringify(result)).not.toHaveProperty('isError', true);
+            expect(trackerReads).toBe(1);
+            expect(session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.plan.trackerDestination).toEqual(trackerDestination);
+            expect(transcript).toHaveLength(1);
+            expect(transcript[0]?.meta).toMatchObject({ happier: { payload: { plan: { summary: argumentsForOffer.plan.summary } } } });
+            expect(JSON.stringify(transcript[0]?.meta)).not.toContain('trackerDestination');
+            return;
+        }
         if (continuing) {
             expect(result, JSON.stringify(result)).not.toHaveProperty('isError', true);
             const first = session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer;

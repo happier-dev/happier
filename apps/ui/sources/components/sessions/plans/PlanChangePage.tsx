@@ -29,9 +29,11 @@ import { planTaskChoiceProps } from './OfferedPlanTasks';
 import { PlanSteps } from './PlanCard';
 import { readPlanStepAgent } from './planStepPresentation';
 import { PlanTaskSave } from './PlanTaskSave';
+import { PlanTrackerLine } from './PlanTrackerCopy';
 import { canCopyPlanTasks, type PlanVersionChange } from './planTaskSaveState';
 import { PlanVersionChangeView } from './PlanVersionChangeView';
 import { useOfferedPlan, type ReadOfferedPlan } from './useOfferedPlan';
+import { usePlannedTracker } from './useOfferedPlanJob';
 import { usePlanCardContext } from './usePlanCardContext';
 import { planTaskStepId, usePlanStepAgentDraft } from './usePlanStepAgents';
 import { usePlanTaskSave } from './usePlanTaskSave';
@@ -70,7 +72,8 @@ function PlanChange({ sessionId, serverId, source, plan, answer }: PlanChangePag
     const router = useRouter();
     const { theme } = useUnistyles();
     const answered = answer !== undefined;
-    const save = usePlanTaskSave({ sessionId, serverId, source, tasks: plan.tasks, milestones: plan.milestones, visible: true, answered });
+    const save = usePlanTaskSave({ sessionId, serverId, source, tasks: plan.tasks, milestones: plan.milestones,
+        trackerDestination: plan.trackerDestination, visible: true, answered });
     const { state, compare, openHref, taskHref, useNewVersion: changeJob } = save;
     const { lead } = usePlanCardContext(sessionId, serverId, false);
     const stepAgents = usePlanStepAgentDraft({ tasks: plan.tasks, taskSave: save, serverId, sessionId, editable: !answered && save.ready, version: plan.version });
@@ -100,6 +103,11 @@ function PlanChange({ sessionId, serverId, source, plan, answer }: PlanChangePag
     const used = !answered && state.kind === 'saved' && shown !== null;
     React.useEffect(() => { if (used && openHref) router.replace(openHref as never); }, [openHref, router, used]);
 
+    const canCopy = canCopyPlanTasks(state);
+    // What a press sends to a tracker is said before it, for each of the two presses on its own.
+    const tracker = usePlannedTracker({ sessionId, serverId, destination: save.trackerDestination, tasks: plan.tasks,
+        parts: change ? change.added.length : canCopy ? plan.tasks.length : 0 });
+
     const heading = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/m.exec(plan.text)?.[1];
     const reason = firstMarkdownProse(plan.text);
     const suggests = !lead ? null : change?.job ? t('session.planOutput.versionSuggested', { agent: lead.name, job: change.job }) : t('session.planOutput.versionSuggestedAlone', { agent: lead.name });
@@ -114,11 +122,12 @@ function PlanChange({ sessionId, serverId, source, plan, answer }: PlanChangePag
             </View> : undefined}
             answers={change && !answered ? [
                 <RoundButton key="leave" testID="plan-change-leave" size="small" display="secondary" disabled={using || choosing} title={t('session.planOutput.leaveAsIs')} onPress={leave} />,
-                <RoundButton key="use" testID="plan-change-use" size="small" loading={using} disabled={using || choosing} title={t('session.planOutput.useNewPlan')} action={async () => { await changeJob(stepAgents.draftTasks, stepAgents.assignments); }} />,
+                <RoundButton key="use" testID="plan-change-use" size="small" loading={using} disabled={using || choosing} title={t('session.planOutput.useNewPlan')} action={async () => { await changeJob(stepAgents.draftTasks, stepAgents.assignments, tracker?.destination); }} />,
             ] : undefined}
         >
             {answer ? <PlanAnswerWords permission={answer.permission} serverId={serverId ?? undefined} planAnswer={answer.words} /> : null}
             {choosing && !answered ? <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state" {...planTaskChoiceProps(save, serverId, 'plan-change-state')} /> : null}
+            {tracker && !answered ? <PlanTrackerLine copy={tracker.copy} added={change ? true : undefined} testID="plan-change-tracker" /> : null}
             {change ? <PlanVersionChangeView change={change} serverId={serverId} onOpenTask={openTask} renderNewTaskAgent={renderNewTaskAgent} testID="plan-change" />
                 : (state.kind === 'unsaved' && save.known) || (answered && state.kind === 'changed' && state.look === 'failed') ? <View style={styles.unread}>
                     <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>
@@ -126,11 +135,11 @@ function PlanChange({ sessionId, serverId, source, plan, answer }: PlanChangePag
                 </View>
                 : state.kind === 'unsaved' || (state.kind === 'changed' && state.look !== 'failed') || used ? <ActivitySpinner size="small" color={theme.colors.text.secondary} />
                 : choosing ? null : <>
-                    {canCopyPlanTasks(state) ? <PlanSteps steps={steps} leadMark={lead?.mark} renderAgentPicker={stepAgents.renderPicker} /> : null}
+                    {canCopy ? <PlanSteps steps={steps} leadMark={lead?.mark} renderAgentPicker={stepAgents.renderPicker} /> : null}
                     <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state"
                         onOpen={openHref ? () => router.push(openHref as never) : undefined}
                         onCheck={answered ? undefined : async () => { await save.check(); }}
-                        onSaveAsNew={answered ? undefined : async () => { await save.saveAsNew(undefined, stepAgents.draftTasks, stepAgents.assignments); }}
+                        onSaveAsNew={answered ? undefined : async () => { await save.saveAsNew(undefined, stepAgents.draftTasks, stepAgents.assignments, tracker?.destination); }}
                         onCompare={() => void compare()} />
                 </>}
         </PlanChangeFrame>

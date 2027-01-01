@@ -1,0 +1,141 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { mergeSavedJobTrackerCopy, projectSavedJobTrackerCopy, readSavedJobTrackerSource } from './jobTrackerCopy.js';
+
+const destination = {
+    source: { pluginId: 'happier.linear', localId: 'issues' },
+    kindId: 'issue',
+    sourceInstanceId: '199bcf49-ad27-419a-9954-7a2c661b313d',
+};
+const entryRef = { source: destination.source, kindId: 'issue', collisionScope: 'workspace', entryId: 'opaque' };
+const tasks = [
+    { taskId: 'job', title: 'The job', about: entryRef, designation: 'SHOP-44' },
+    { taskId: 'part-a', title: 'A', version: 3, trackerCopyAttempt: { ...destination, refused: true as const } },
+    { taskId: 'part-b', title: 'B', version: 8, trackerCopyAttempt: destination },
+];
+
+describe('saved job tracker copy', () => {
+    it('recovers the tracker from Tasks after their offer was replaced', () => {
+        const root = tasks[0];
+        expect(readSavedJobTrackerSource([{ ...root, creationIntent: 'adopted' }]).source).toBeUndefined();
+        expect(readSavedJobTrackerSource([{ ...root, creationIntent: 'tracker_copy' }]).source).toBe(entryRef);
+        expect(readSavedJobTrackerSource(tasks).source).toMatchObject(destination);
+    });
+
+    it('uses the displayed number, carries a refusal, and only confirms the unresolved version', () => {
+        const send = vi.fn();
+        const result = projectSavedJobTrackerCopy({
+            destination, job: 'The job', place: 'Linear', tasks, send,
+            press: { kind: 'settled', result: { kind: 'copied', jobTaskId: 'job', items: [
+                { taskId: 'part-a', outcome: { kind: 'refused', reason: 'providerRefused' } },
+                { taskId: 'part-b', outcome: { kind: 'unknown' } },
+            ] } },
+        });
+        expect([...result.issues]).toEqual([
+            ['job', { kind: 'made', number: 'SHOP-44' }],
+            ['part-a', { kind: 'missing' }],
+            ['part-b', { kind: 'unknown' }],
+        ]);
+        result.copy.news?.[0]?.kind === 'refused' && result.copy.news[0].onSend?.();
+        expect(send).toHaveBeenNthCalledWith(1, [], ['part-a']);
+        result.copy.news?.[1]?.kind === 'unknown' && result.copy.news[1].onSend?.();
+        expect(send).toHaveBeenNthCalledWith(2, [{ taskId: 'part-b', expectedVersion: 8 }], ['part-b']);
+    });
+
+    it('scopes an Action refusal or a lost response to the parts selected by the press', () => {
+        const send = vi.fn();
+        const neverSent = [
+            { taskId: 'target', title: 'Target' },
+            { taskId: 'local', title: 'Local' },
+            { taskId: 'other', title: 'Other tracker', about: { ...entryRef, source: { pluginId: 'happier.github', localId: 'issues' } } },
+        ];
+        const input = { destination, job: 'The job', place: 'Linear', tasks: neverSent, send };
+        const targets = ['target'];
+        const result = mergeSavedJobTrackerCopy(undefined, { kind: 'refused', reason: 'denied' }, { jobTaskId: 'job', targets });
+        const cases = [
+            { press: { kind: 'settled', result }, kind: 'refused', issue: 'missing' },
+            { press: { kind: 'unknown', targets }, kind: 'unknown', issue: 'unknown' },
+        ] as const;
+        for (const { press, kind, issue } of cases) {
+            send.mockClear();
+            const projection = projectSavedJobTrackerCopy({ ...input, press });
+            expect([...projection.issues]).toEqual([['target', { kind: issue }]]);
+            expect(projection.copy.news).toMatchObject([{ kind, titles: ['Target'] }]);
+            const notice = projection.copy.news?.[0];
+            if (notice?.kind !== kind) throw new Error('Expected the press outcome');
+            notice.onSend?.();
+            expect(send).toHaveBeenCalledExactlyOnceWith([], targets);
+        }
+    });
+
+    it('keeps the previous progress and news while only the chosen part is sending', () => {
+        const previous = { kind: 'copied' as const, jobTaskId: 'job', items: [
+            { taskId: 'part-a', outcome: { kind: 'refused' as const, reason: 'providerRefused' } },
+            { taskId: 'part-b', outcome: { kind: 'unknown' as const } },
+        ] };
+        const press = { kind: 'making' as const, targets: ['part-a'], previous };
+        const result = projectSavedJobTrackerCopy({
+            destination, job: 'The job', place: 'Linear', press,
+            tasks: [tasks[0], { ...tasks[1], about: entryRef }, tasks[2]],
+        });
+        expect(result.copy).toMatchObject({
+            pluginId: 'happier.linear', made: 1,
+            news: [{ kind: 'refused', titles: ['A'], sending: true }, { kind: 'unknown', titles: ['B'] }],
+        });
+        expect([...result.issues]).toEqual([
+            ['job', { kind: 'made', number: 'SHOP-44' }], ['part-a', { kind: 'making' }], ['part-b', { kind: 'unknown' }],
+        ]);
+    });
+
+    it('keeps progress during a repeat even if the earlier response was lost', () => {
+        const result = projectSavedJobTrackerCopy({
+            destination, job: 'The job', place: 'Linear', tasks,
+            press: { kind: 'making', repeat: true, targets: ['part-b'] },
+        });
+        expect(result.copy).toMatchObject({ made: 1, news: [
+            { kind: 'refused', titles: ['A'] }, { kind: 'unknown', titles: ['B'], sending: true },
+        ] });
+        expect([...result.issues]).toEqual([
+            ['job', { kind: 'made', number: 'SHOP-44' }], ['part-a', { kind: 'missing' }], ['part-b', { kind: 'making' }],
+        ]);
+    });
+
+    it('shows the original place and only offers to confirm parts sent to the pressed destination', () => {
+        const send = vi.fn();
+        const pressedDestination = { ...destination, sourceInstanceId: '23beeb3e-d5db-45c5-ab66-1915f6462011' };
+        const result = projectSavedJobTrackerCopy({
+            destination: pressedDestination, job: 'The job', place: 'Other connection', send,
+            tasks: [tasks[2], { taskId: 'part-c', title: 'C', version: 4, trackerCopyAttempt: pressedDestination }],
+            press: { kind: 'settled', result: { kind: 'copied', jobTaskId: 'job', items: [
+                { taskId: 'part-b', outcome: { kind: 'alreadyCopying', place: 'First connection' } },
+                { taskId: 'part-c', outcome: { kind: 'unknown' } },
+            ] } },
+        });
+        expect(result.copy.made).toBe(0);
+        const [unknown, alreadyCopying] = result.copy.news ?? [];
+        expect(alreadyCopying).toEqual({ kind: 'alreadyCopying', place: 'First connection', titles: ['B'] });
+        if (unknown?.kind !== 'unknown') throw new Error('Expected the unanswered notice for this destination');
+        unknown.onSend?.();
+        expect(send).toHaveBeenCalledExactlyOnceWith([{ taskId: 'part-c', expectedVersion: 4 }], ['part-c']);
+    });
+
+    it('offers the unanswered notice a web address from an issue made in this job', () => {
+        const url = 'https://linear.app/happier/issue/SHOP-44';
+        const result = projectSavedJobTrackerCopy({ destination, job: 'The job', place: 'Linear', tasks,
+            press: { kind: 'settled', result: { kind: 'copied', jobTaskId: 'job', items: [
+                { taskId: 'job', outcome: { kind: 'made', entryRef, number: 'SHOP-44', url } },
+            ] } },
+        });
+        expect(result.copy.news).toMatchObject([{ kind: 'refused', titles: ['A'] }, { kind: 'unknown', titles: ['B'], url }]);
+    });
+
+    it('waits for live approval and restores the known refusal and unanswered part after reopening', () => {
+        const input = { destination, job: 'The job', place: 'Linear', tasks };
+        const waiting = projectSavedJobTrackerCopy({ ...input, press: { kind: 'waiting', targets: ['part-a', 'part-b'] } });
+        expect(waiting.copy.news).toEqual([{ kind: 'waiting' }]);
+        expect([...waiting.issues]).toEqual([['job', { kind: 'made', number: 'SHOP-44' }]]);
+        const reopened = projectSavedJobTrackerCopy(input);
+        expect(reopened.copy.made).toBe(1);
+        expect(reopened.copy.news).toMatchObject([{ kind: 'refused', titles: ['A'] }, { kind: 'unknown', titles: ['B'] }]);
+    });
+});

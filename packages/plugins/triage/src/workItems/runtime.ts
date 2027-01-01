@@ -298,7 +298,10 @@ async function readWorkItems(
             ...(snapshot.state.nativeLabel === undefined ? {} : { categoryLabel: snapshot.state.nativeLabel }),
             ...(snapshot.relations?.parent === undefined ? {} : { parentItemId: buildTriageEntryRouteSegmentV1(snapshot.relations.parent) }),
             linkedSessions,
-            ...(task.sourcePiece ? { source: { tracker } } : {}),
+            ...(task.sourcePiece ? { source: {
+                tracker, ...(snapshot.designation ? { designation: snapshot.designation } : {}),
+                ...(row.content.outcome.locator.webUrl === undefined ? {} : { url: row.content.outcome.locator.webUrl }),
+            } } : {}),
             page: {
                 pageId: task.sourcePiece ? TRIAGE_APP_PAGE_LOCAL_ID_V1 : TRIAGE_TASKS_PAGE_LOCAL_ID_V1,
                 subPath: buildTriageRouteSubPathV1({

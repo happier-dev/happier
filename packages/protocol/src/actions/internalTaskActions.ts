@@ -38,6 +38,7 @@ export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(To
   canChooseSavedLead: z.optional(z.literal(true)),
   start: z.optional(InternalTaskStartAdmissionV1Schema),
   savedLeadSessionId: z.optional(asProtocolZod(SessionIdSchema)),
+  savedPlanJobTaskId: z.optional(z.string()),
   lastReturned: z.optional(z.strictObject({ by: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema),
     version: TaskResourceV1Schema.shape.version, addedAtSave: z.optional(z.literal(true)) })),
   /** A worker had it and left it. Which Sessions that were stays with the Task. */
@@ -51,7 +52,7 @@ const expectedVersion = z.optional(TaskResourceV1Schema.shape.version);
 export const InternalTaskListInputSchema = lazyZodSchema(() => z.strictObject({
   selection: z.optional(TaskResourceSelectionV1Schema),
   parent: z.optional(TaskResourceAddressV1Schema),
-  descendantsOf: z.optional(z.extend(TaskResourceAddressV1Schema, { includeGroups: z.optional(z.literal(true)) })),
+  descendantsOf: z.optional(z.extend(TaskResourceAddressV1Schema, { includeGroups: z.optional(z.literal(true)), savedPlanParts: z.optional(z.literal(true)) })),
   state: z.optional(TodoStateV1Schema),
   owner: z.optional(z.string().check(z.minLength(1))),
   label: z.optional(z.string().check(z.minLength(1))),
@@ -109,7 +110,7 @@ export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObj
   /** A request to create issues for the job and its parts through a tracker connection. */
   trackerCopy: z.optional(z.literal(true)),
 }).check(z.refine(plan => validPlanMilestoneReferences(plan) && !(plan.copy && plan.revision)
-  && !(plan.trackerCopy && (plan.compare || plan.revision))
+  && !(plan.trackerCopy && plan.compare)
   && plan.tasks.every(task => (task.endedAttempt === undefined || (plan.source.kind === 'session_work' && task.work === undefined))
     && (plan.source.kind === 'session_work'
       || (task.representedBy === undefined && (task.about === undefined || !isInternalTaskReferenceV1(task.about))))))) }));
@@ -195,7 +196,7 @@ const refused = z.strictObject({ status: z.literal('refused'), reason: z.string(
 const startRefused = lazyZodSchema(() => z.extend(refused, { baseUnavailable: z.optional(InternalTaskBaseUnavailableV1Schema) }));
 export const InternalTaskListOutputSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ok'), scope: InternalTaskScopeSchema, todos: z.array(exactAnswerPart(InternalTaskSnapshotSchema)), undoneOrder: z.array(z.string()), completedOrder: z.array(z.string()),
-    descendantsOf: z.optional(z.extend(TaskResourceAddressV1Schema, { complete: z.boolean(), claimedByOfferRecipient: z.optional(z.literal(true)) })),
+    descendantsOf: z.optional(z.extend(TaskResourceAddressV1Schema, { complete: z.boolean(), claimedByOfferRecipient: z.optional(z.literal(true)), savedPlan: z.optional(z.literal(true)) })),
     unavailableTasks: z.optional(z.array(TaskResourceUnavailableV1Schema)), labelCatalog: z.optional(z.array(TodoLabelColorV1Schema)),
     unknownSpendingLimits: z.optional(z.array(TaskResourceAddressV1Schema)),
     manualStartOnlyTasks: z.optional(z.array(TaskResourceAddressV1Schema)),
@@ -238,6 +239,10 @@ export const InternalTaskPlanCreateAppliedSchema = createAnswerReadSchema(lazyZo
   jobTaskId: z.optional(taskAddress.taskId),
   phases: z.optional(z.array(z.strictObject({ milestoneId: z.optional(taskAddress.taskId), taskId: taskAddress.taskId }))),
   alreadySaved: z.optional(z.array(taskAddress.taskId).check(z.minLength(1))),
+  /** Only Tasks whose plan text was current when this save was confirmed. */
+  trackerCopyTasks: z.optional(z.array(z.strictObject({
+    taskId: taskAddress.taskId, title: TodoItemV1Schema.shape.title, notes: TodoItemV1Schema.shape.notes,
+  }))),
   tasks: z.array(z.strictObject({ planTaskId: z.string().check(z.minLength(1)), taskId: taskAddress.taskId, agent: z.optional(PlanStepAgentV1Schema) })),
 })));
 export const InternalTaskPlanComparisonSchema = lazyZodSchema(() => z.strictObject({

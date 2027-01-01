@@ -32,7 +32,8 @@ import {
     TRIAGE_VIEWER_INVOLVEMENTS_V1,
 } from './constants.js';
 import { defineTriageStringUnionV1, defineTriageSingleLineStringV1 } from './strings.js';
-import { MAX_TRIAGE_CONFIGURATION_TOKEN_UTF8_BYTES_V1, TRIAGE_SOURCE_FAILURE_CLASSES_V1 } from './constants.js';
+import { TriageSourceScopeUnitIdV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import { TRIAGE_SOURCE_FAILURE_CLASSES_V1 } from './constants.js';
 
 export const TriageTaskVersionV1Schema = defineProtocolNumber({ integer: true, minimum: 0 });
 
@@ -59,10 +60,6 @@ export function createTriageListSourceSchemasV1(fieldBytes: number) {
         collisionScope: TriageCollisionScopeV1ProtocolSchema,
         entryId: TriageIdentifierV1ProtocolSchema,
     }, { policy: 'closed' });
-
-    const TriageSourceScopeUnitIdV1Schema = defineTriageSingleLineStringV1(
-        MAX_TRIAGE_CONFIGURATION_TOKEN_UTF8_BYTES_V1,
-    );
 
     const TriageEntryLocatorV1Schema = defineProtocolObject({
         v: defineProtocolLiteral(1),

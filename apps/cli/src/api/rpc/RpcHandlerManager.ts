@@ -1893,7 +1893,7 @@ export class RpcHandlerManager {
             | 'callerAuthority' | 'callerInputConstraints' | 'sessionActionOrigin' | 'originalActionEnvelope'
             | 'followHostResource' | 'requesterSessionBootstrap' | 'localActionContext' | 'workspaceSyncSourceWriterTargetRouting'
             | 'retainedCheckoutTeardown' | 'sessionProjectOpenRows' | 'verifiedLocalPeer' | 'reviewedChildActionContext'
-            | 'readAnswerConsentProposal'>;
+            | 'readAnswerConsentProposal' | 'readPlanTrackerDestination'>;
     }>): Promise<unknown> {
         return await this.invokeLocalHandler(method, params, this.handlers.get(this.getPrefixedMethod(method)), options);
     }
@@ -1999,6 +1999,7 @@ export class RpcHandlerManager {
                         callerInputAuthorization: options.rpcContext.callerInputAuthorization,
                         sessionActionOrigin: options.rpcContext.sessionActionOrigin,
                         readAnswerConsentProposal: options.rpcContext.readAnswerConsentProposal,
+                        readPlanTrackerDestination: options.rpcContext.readPlanTrackerDestination,
                         originalActionEnvelope: options.rpcContext.originalActionEnvelope,
                         followHostResource: options.rpcContext.followHostResource,
                         requesterSessionBootstrap: options.rpcContext.requesterSessionBootstrap,

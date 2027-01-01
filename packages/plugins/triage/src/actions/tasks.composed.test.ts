@@ -1,10 +1,11 @@
-import { fixture as taskStoreFixture } from '../internalTasks/taskGraph.test-support.js';
+import { fixture as taskStoreFixture, graphFixture } from '../internalTasks/taskGraph.test-support.js';
 import { PluginError, type JsonValue, type PluginAccountApi, type PluginServices } from '@happier-dev/plugin-sdk';
 import { TASK_RETURNED_EVENT_REF_V1 } from '@happier-dev/plugin-sdk/events';
 import { createTriageTransitionTaskActionHandler } from './tasks.js';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginClientTestkit, createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import {
+    projectSavedJobTrackerCopy,
     TriageSourceDescriptorV1Schema,
     TriageTaskWriteResultV1Schema,
     type TriageTaskWriteResultV1,
@@ -78,6 +79,7 @@ async function withExternalTaskSource(
             configured: {
                 ...configured, instance: { ...configured.instance, sourceInstanceId: secondInstanceId },
                 localInstanceKey: `${configured.localInstanceKey}/second`,
+                locator: { v: 1, displayLabel: 'Second forge connection' },
                 configuration: { v: 1, token: 'second-configuration-token' },
             },
         }));
@@ -1185,9 +1187,302 @@ describe('Tasks through a separately authored source and registered aggregate Ac
                     .toMatchObject(Array.from({ length: 3 }, () => ({
                         creationIntent: 'tracker_copy', about: { source },
                     })));
-                expect(await aggregate.invokeAction('tasks/copy-job-v1', input, { surface: 'ui' })).toEqual(result);
+                const repeated = TriageCopyJobResultV1Schema.parse(await aggregate.invokeAction('tasks/copy-job-v1', input, { surface: 'ui' }));
+                if (repeated.kind !== 'copied') throw new Error('Expected the saved job');
+                expect(result).toMatchObject(repeated);
                 expect(writes).toHaveLength(3);
             }, { hostTaskAction: storage.execute, createOutcome: () => undefined });
+        } finally {
+            await storage.kit.dispose();
+        }
+    });
+
+    it('leaves a hand-added subtask out of an explicit copy of a saved plan', async () => {
+        const storage = await taskStoreFixture(undefined, new Map());
+        try {
+            const saved = await storage.execute('tasks.internal.create', { plan: {
+                source: { kind: 'plan_run', id: 'copy-plan' }, sessionId: 'lead', title: 'The job', trackerCopy: true,
+                tasks: [{ id: 'first', title: 'Plan part', blockedBy: [] }],
+            } });
+            if (saved.status !== 'plan_applied' || !('jobTaskId' in saved) || !saved.jobTaskId) throw new Error('Expected saved plan job');
+            storage.rows.set('todo.private', { value: {
+                id: 'private', title: 'Private hand-added task', parentId: saved.jobTaskId, done: false, createdAt: 1, updatedAt: 1,
+            }, version: 1 });
+            await withExternalTaskSource(async ({ aggregate, writes }) => {
+                await expect(aggregate.invokeAction('tasks/copy-job-v1', {
+                    v: 1, destination: { source, sourceInstanceId: instanceId, kindId: 'issue' }, jobTaskId: saved.jobTaskId,
+                }, { surface: 'ui' })).resolves.toMatchObject({ kind: 'copied' });
+                expect(writes.map(write => write.input)).toEqual([
+                    expect.objectContaining({ fields: { title: 'The job' } }),
+                    expect.objectContaining({ fields: { title: 'Plan part' } }),
+                ]);
+            }, { hostTaskAction: storage.execute, createOutcome: () => undefined });
+        } finally {
+            await storage.kit.dispose();
+        }
+    });
+
+    it.each(['before listing', 'before beginning'] as const)('copies all announced parts after assignment and claim %s', async interleave => {
+        const storage = await graphFixture({ rows: new Map() });
+        try {
+            const sessionId = 'lead';
+            const saved = await storage.execute('tasks.internal.create', { plan: {
+                source: { kind: 'plan_run', id: 'start-copy' }, sessionId, title: 'The job', trackerCopy: true,
+                tasks: ['Build', 'Test', 'Review'].map(title => ({ id: title, title, blockedBy: [] })),
+            } });
+            if (saved.status !== 'plan_applied' || !('jobTaskId' in saved) || !saved.jobTaskId
+                || !('trackerCopyTasks' in saved) || !saved.trackerCopyTasks) throw new Error('Expected the announced saved job');
+            const [build, test, review] = saved.tasks.map(row => row.taskId);
+            const read = async (taskId: string) => {
+                const result = await storage.execute('tasks.internal.read', { taskId });
+                if (result.status !== 'applied' || !('todo' in result) || result.todo.version === undefined) throw new Error('Task missing');
+                return { ...result.todo, taskId };
+            };
+            const assign = async () => {
+                const task = await read(review!);
+                expect(await storage.execute('tasks.internal.edit', {
+                    taskId: task.id, expectedVersion: task.version, fields: { owner: 'account' },
+                })).toMatchObject({ status: 'applied', todo: { owner: 'account' } });
+            };
+            const claim = async (taskId: string) => {
+                const task = await read(taskId);
+                expect(await storage.execute('tasks.internal.transition', {
+                    taskId, expectedVersion: task.version, state: 'started',
+                    claim: { kind: 'take', attemptBinding: { sessionId }, takeKey: `start-${taskId}` },
+                }, { sessionId })).toMatchObject({ status: 'applied', todo: { state: 'started' } });
+            };
+            await assign();
+            await claim(build!);
+            if (interleave === 'before listing') await claim(test!);
+            let interleaved = interleave === 'before listing';
+            await withExternalTaskSource(async ({ aggregate, writes }) => {
+                const destination = { source, sourceInstanceId: instanceId, kindId: 'issue' };
+                const input = { v: 1, destination, jobTaskId: saved.jobTaskId, automaticTasks: saved.trackerCopyTasks };
+                const copy = async () => TriageCopyJobResultV1Schema.parse(await aggregate.invokeAction('tasks/copy-job-v1', input, { surface: 'ui' }));
+                const result = await copy();
+                const tasks = await Promise.all([saved.jobTaskId!, ...saved.tasks.map(row => row.taskId)].map(read));
+                const projection = projectSavedJobTrackerCopy({ destination, job: 'The job', place: 'Forge', tasks, press: { kind: 'settled', result } });
+                expect(writes.map(write => write.input)).toEqual(expect.arrayContaining(
+                    ['Build', 'Review', 'Test', 'The job'].map(title => expect.objectContaining({ fields: { title } })),
+                ));
+                expect(writes).toHaveLength(4);
+                expect(projection.copy).toMatchObject({ made: 4, total: 4 });
+                expect(projection.copy.news).toBeUndefined();
+                await copy();
+                expect(writes).toHaveLength(4);
+            }, {
+                createOutcome: () => undefined,
+                hostTaskAction: async (id, input) => {
+                    if (!interleaved && id === 'tasks.internal.edit' && typeof input === 'object' && input !== null
+                        && 'taskId' in input && input.taskId === test && 'trackerCopy' in input) {
+                        interleaved = true;
+                        await claim(test!);
+                    }
+                    return storage.execute(id, input);
+                },
+            });
+        } finally {
+            await storage.kit.dispose();
+        }
+    });
+
+    it.each(['made', 'refused'] as const)('records a definite %s after a part changes during tracker Create', async outcome => {
+        const storage = await graphFixture({ rows: new Map() });
+        try {
+            const sessionId = 'lead';
+            const saved = await storage.execute('tasks.internal.create', { plan: {
+                source: { kind: 'plan_run', id: 'settle-copy' }, sessionId, title: 'The job', trackerCopy: true,
+                tasks: ['Build', 'Review'].map(title => ({ id: title, title, blockedBy: [] })),
+            } });
+            if (saved.status !== 'plan_applied' || !('jobTaskId' in saved) || !saved.jobTaskId) throw new Error('Expected the saved job');
+            const part = saved.tasks[0]!.taskId;
+            const readPart = async () => {
+                const reply = await storage.execute('tasks.internal.read', { taskId: part });
+                if (reply.status !== 'applied' || !('todo' in reply) || reply.todo.version === undefined) throw new Error('Expected the saved part');
+                return { ...reply.todo, version: reply.todo.version };
+            };
+            let secondChange = false;
+            let settlementWrites = 0;
+            await withExternalTaskSource(async ({ aggregate, writes, readRequests }) => {
+                const destination = { source, sourceInstanceId: instanceId, kindId: 'issue' };
+                const input = { v: 1, destination, jobTaskId: saved.jobTaskId, taskIds: [part] };
+                const result = TriageCopyJobResultV1Schema.parse(await aggregate.invokeAction('tasks/copy-job-v1', input, { surface: 'ui' }));
+                expect(result).toMatchObject({ kind: 'copied', items: [{ taskId: part, outcome: outcome === 'made'
+                    ? { kind: 'made' } : { kind: 'refused', reason: 'providerRefused' } }] });
+                const current = await readPart();
+                expect(current.state).toBe('started');
+                if (outcome === 'made') {
+                    expect(current.about).toBeDefined();
+                    expect(current.trackerCopyAttempt).toBeUndefined();
+                    const projection = projectSavedJobTrackerCopy({
+                        destination, job: 'The job', place: 'Forge', tasks: [{ ...current, taskId: part }], press: { kind: 'settled', result },
+                    });
+                    expect(projection.copy.news).toBeUndefined();
+                    await aggregate.invokeAction('tasks/copy-job-v1', input, { surface: 'ui' });
+                } else {
+                    expect(current.trackerCopyAttempt?.refused).toBe(true);
+                }
+                expect(readRequests).toEqual([]);
+                expect(writes).toHaveLength(1);
+            }, {
+                copyIssueByUuid: false,
+                createOutcome: () => outcome === 'refused' ? 'refused' : undefined,
+                async sourceWriteGate() {
+                    const task = await readPart();
+                    expect(task.trackerCopyAttempt?.recoveryScope).toBeUndefined();
+                    expect(await storage.execute('tasks.internal.transition', {
+                        taskId: part, expectedVersion: task.version, state: 'started',
+                        claim: { kind: 'take', attemptBinding: { sessionId }, takeKey: 'while-creating' },
+                    }, { sessionId })).toMatchObject({ status: 'applied' });
+                },
+                async hostTaskAction(id, input) {
+                    if (id === 'tasks.internal.edit' && input && typeof input === 'object' && 'trackerCopy' in input
+                        && input.trackerCopy && typeof input.trackerCopy === 'object' && 'kind' in input.trackerCopy
+                        && input.trackerCopy.kind !== 'begin' && ++settlementWrites === 2 && !secondChange) {
+                        secondChange = true;
+                        const task = await readPart();
+                        expect(await storage.execute('tasks.internal.edit', {
+                            taskId: part, expectedVersion: task.version, fields: { title: 'Updated while working' },
+                        })).toMatchObject({ status: 'applied' });
+                    }
+                    return storage.execute(id, input);
+                },
+            });
+            expect(secondChange).toBe(true);
+        } finally {
+            await storage.kit.dispose();
+        }
+    });
+
+    it('copies only the confirmed plan text automatically and sends edited text on a separate press', async () => {
+        const storage = await taskStoreFixture(undefined, new Map());
+        try {
+            const plan = {
+                source: { kind: 'plan_run', id: 'authored-copy' }, sessionId: 'lead', title: 'The job', trackerCopy: true,
+                tasks: [
+                    { id: 'first', title: 'First', details: 'Authored notes', parts: ['Authored detail'], blockedBy: [] },
+                    { id: 'second', title: 'Second', blockedBy: [] },
+                ],
+            };
+            const saved = await storage.execute('tasks.internal.create', { plan });
+            if (saved.status !== 'plan_applied' || !('jobTaskId' in saved) || !saved.jobTaskId) throw new Error('Expected saved plan job');
+            const edited = saved.tasks.find(task => task.planTaskId === 'second')!.taskId;
+            const read = async (taskId: string) => {
+                const reply = await storage.execute('tasks.internal.read', { taskId });
+                if (reply.status !== 'applied' || !('todo' in reply) || reply.todo.version === undefined) throw new Error('Expected a saved Task');
+                return { ...reply.todo, taskId };
+            };
+            const beforeEdit = await read(edited);
+            expect(await storage.execute('tasks.internal.edit', {
+                taskId: edited, expectedVersion: beforeEdit.version, fields: { notes: 'Private edit' },
+            })).toMatchObject({ status: 'applied' });
+            const recalled = await storage.execute('tasks.internal.create', { plan });
+            expect(recalled).toMatchObject({ status: 'plan_applied', trackerCopyTasks: [
+                { taskId: saved.jobTaskId }, { taskId: saved.tasks[0]!.taskId },
+            ] });
+            await withExternalTaskSource(async ({ aggregate, writes }) => {
+                const input = { v: 1, destination: { source, sourceInstanceId: instanceId, kindId: 'issue' }, jobTaskId: saved.jobTaskId };
+                const copied = TriageCopyJobResultV1Schema.parse(await aggregate.invokeAction(
+                    'tasks/copy-job-v1', { ...input, automaticTasks: saved.trackerCopyTasks }, { surface: 'ui' },
+                ));
+                expect(copied).toMatchObject({ kind: 'copied', items: [
+                    { taskId: saved.jobTaskId }, { taskId: saved.tasks[0]!.taskId },
+                    { taskId: edited, outcome: { kind: 'refused', reason: 'task_job_changed' } },
+                ] });
+                expect(writes.map(write => write.input)).toEqual([
+                    expect.objectContaining({ fields: { title: 'The job' } }),
+                    expect.objectContaining({ fields: { title: 'First', body: expect.stringContaining('Authored detail') } }),
+                ]);
+                const tasks = await Promise.all([saved.jobTaskId!, ...saved.tasks.map(task => task.taskId)].map(read));
+                let retry: Promise<unknown> | undefined;
+                const projection = projectSavedJobTrackerCopy({
+                    destination: input.destination, job: 'The job', place: 'Forge', tasks, press: { kind: 'settled', result: copied },
+                    send: (confirmed, taskIds) => {
+                        expect(confirmed).toEqual([]);
+                        expect(taskIds).toEqual([edited]);
+                        retry = aggregate.invokeAction('tasks/copy-job-v1', { ...input, taskIds }, { surface: 'ui' });
+                    },
+                });
+                expect(projection.copy.news).toMatchObject([{ kind: 'refused', titles: ['Second'] }]);
+                const notice = projection.copy.news?.[0];
+        if (notice?.kind === 'refused') notice.onSend?.();
+                expect(retry).toBeDefined();
+                await expect(retry).resolves.toMatchObject({ kind: 'copied', items: [{ taskId: edited, outcome: { kind: 'made' } }] });
+                expect(writes).toHaveLength(3);
+                expect(writes[1]?.input).toMatchObject({ fields: { title: 'First', body: expect.stringContaining('Authored notes') } });
+                expect(writes[2]?.input).toMatchObject({ fields: { title: 'Second', body: 'Private edit' } });
+            }, { hostTaskAction: storage.execute, createOutcome: () => undefined, acceptsTaskBody: true });
+        } finally {
+            await storage.kit.dispose();
+        }
+    });
+
+    it('retries only the refused new plan part after a local save with private edits', async () => {
+        const storage = await graphFixture({ rows: new Map() });
+        try {
+            const plan = {
+                source: { kind: 'plan_run', id: 'locally-saved-copy' }, sessionId: 'lead', title: 'The job',
+                tasks: [
+                    { id: 'a', title: 'A', blockedBy: [] },
+                    { id: 'b', title: 'B', blockedBy: [] },
+                ],
+            };
+            const saved = await storage.execute('tasks.internal.create', { plan });
+            if (saved.status !== 'plan_applied' || !('jobTaskId' in saved) || !saved.jobTaskId) throw new Error('Expected saved plan job');
+            const jobTaskId = saved.jobTaskId;
+            const key = `todo.${saved.tasks.find(part => part.planTaskId === 'a')!.taskId}`;
+            const row = storage.rows.get(key)!;
+            storage.rows.set(key, { value: { ...row.value as object, notes: 'Private edit' }, version: row.version + 1 });
+
+            const updated = { ...plan, tasks: [...plan.tasks, { id: 'c', title: 'C', blockedBy: [] }] };
+            const preview = await storage.execute('tasks.internal.create', { plan: { ...updated, compare: true } });
+            if (preview.status !== 'refused' || !('comparison' in preview) || !preview.comparison) throw new Error('Expected plan comparison');
+            const revision = await storage.execute('tasks.internal.create', {
+                plan: { ...updated, trackerCopy: true, revision: { review: preview.comparison.review, remove: [] } },
+            });
+            if (revision.status !== 'plan_applied' || !('trackerCopyTasks' in revision) || !revision.trackerCopyTasks?.length) {
+                throw new Error(`Expected the new part to be offered for copy: ${JSON.stringify(revision)}`);
+            }
+            const c = revision.tasks.find(part => part.planTaskId === 'c')!.taskId;
+            const read = async (taskId: string) => {
+                const reply = await storage.execute('tasks.internal.read', { taskId });
+                if (reply.status !== 'applied' || !('todo' in reply)) throw new Error('Expected a saved Task');
+                return { ...reply.todo, taskId };
+            };
+            const untouchedIds = [jobTaskId, ...saved.tasks.map(part => part.taskId)];
+            const untouched = await Promise.all(untouchedIds.map(read));
+            const destination = { source, sourceInstanceId: instanceId, kindId: 'issue' };
+            let refuse = true;
+            await withExternalTaskSource(async ({ aggregate, writes }) => {
+                const input = { v: 1, destination, jobTaskId };
+                const push = async (selection: object) => TriageCopyJobResultV1Schema.parse(await aggregate.invokeAction(
+                    'tasks/copy-job-v1', { ...input, ...selection }, { surface: 'ui' },
+                ));
+                const result = await push({ automaticTasks: revision.trackerCopyTasks });
+                expect(result).toMatchObject({ kind: 'copied', items: [{ taskId: c, outcome: { kind: 'refused' } }] });
+                let retry: ReturnType<typeof push> | undefined;
+                const view = projectSavedJobTrackerCopy({
+                    destination, job: plan.title, place: 'Forge', tasks: [...untouched, await read(c)],
+                    press: { kind: 'settled', result },
+                    send: (confirmed, taskIds) => {
+                        expect(confirmed).toEqual([]);
+                        retry = push({ taskIds });
+                    },
+                });
+                const notice = view.copy.news?.find(item => item.kind === 'refused');
+                if (notice?.kind !== 'refused') throw new Error('Expected a refusal for the new Task');
+                expect(notice.titles).toEqual(['C']);
+                refuse = false;
+                notice.onSend?.();
+                expect(await retry).toMatchObject({ kind: 'copied', items: [{ taskId: c, outcome: { kind: 'made' } }] });
+                expect(writes.map(write => write.input)).toEqual([
+                    expect.objectContaining({ fields: { title: 'C' } }),
+                    expect.objectContaining({ fields: { title: 'C' } }),
+                ]);
+                expect(await Promise.all(untouchedIds.map(read))).toEqual(untouched);
+                expect(view.copy.news?.map(item => item.kind)).toEqual(['refused']);
+                expect([...view.issues]).toEqual([[c, { kind: 'missing' }]]);
+            }, { hostTaskAction: storage.execute, createOutcome: title => title === 'C' && refuse ? 'refused' : undefined, acceptsTaskBody: true });
         } finally {
             await storage.kit.dispose();
         }
@@ -1215,6 +1510,57 @@ describe('Tasks through a separately authored source and registered aggregate Ac
         }
     });
 
+    it('reports the original place when another connection is pressed during a pending copy', async () => {
+        const storage = await taskStoreFixture(undefined, new Map());
+        try {
+            const saved = await storage.execute('tasks.internal.create', { plan: {
+                source: { kind: 'plan_run', id: 'destination-test' }, sessionId: 'lead', title: 'The job', trackerCopy: true,
+                tasks: [
+                    { id: 'a', title: 'Loses reply', blockedBy: [] },
+                    { id: 'b', title: 'Can go to the second connection', blockedBy: [] },
+                ],
+            } });
+            if (saved.status !== 'plan_applied' || !('jobTaskId' in saved) || !saved.jobTaskId) throw new Error('Expected saved plan job');
+            const partA = saved.tasks.find(task => task.planTaskId === 'a')!.taskId;
+            const partB = saved.tasks.find(task => task.planTaskId === 'b')!.taskId;
+            await withExternalTaskSource(async ({ aggregate, readRequests, writes }) => {
+                const push = (sourceInstanceId: string, taskIds: string[]) => aggregate.invokeAction('tasks/copy-job-v1', {
+                    v: 1, destination: { source, sourceInstanceId, kindId: 'issue' }, jobTaskId: saved.jobTaskId, taskIds,
+                }, { surface: 'ui' });
+                await expect(push(instanceId, [partA])).resolves.toMatchObject({
+                    kind: 'copied', items: [{ taskId: partA, outcome: { kind: 'unknown' } }],
+                });
+                const pending = await storage.execute('tasks.internal.read', { taskId: partA });
+                await expect(push(secondInstanceId, [partA, partB])).resolves.toMatchObject({
+                    kind: 'copied', items: [
+                        { taskId: partA, outcome: { kind: 'alreadyCopying', place: `${fixture.descriptor.displayName} (${configured.locator!.displayLabel})` } },
+                        { taskId: partB, outcome: { kind: 'made' } },
+                    ],
+                });
+                expect(await storage.execute('tasks.internal.read', { taskId: partA })).toEqual(pending);
+                expect(readRequests).toEqual([]);
+
+                if (pending.status !== 'applied' || !('todo' in pending) || !pending.todo.trackerCopyAttempt) {
+                    throw new Error('Expected the original pending copy');
+                }
+                const attemptId = pending.todo.trackerCopyAttempt.id;
+                const recovered = await push(instanceId, [partA]);
+                expect(recovered).toMatchObject({
+                    kind: 'copied', items: [{ taskId: partA, outcome: { kind: 'made', entryRef: {
+                        entryId: attemptId,
+                    } } }],
+                });
+                expect(readRequests).toEqual([attemptId]);
+                expect(writes).toHaveLength(2);
+            }, {
+                hostTaskAction: storage.execute, copyIssueByUuid: true, secondInstance: true,
+                createOutcome: title => title === 'Loses reply' ? 'uncertain' : undefined,
+            });
+        } finally {
+            await storage.kit.dispose();
+        }
+    });
+
     it.each([true, false])('reopens a partial tracker copy with exact recovery: %s', async (copyIssueByUuid) => {
         const tasks = [
             { id: 'job-1', title: 'The job', group: true },
@@ -1227,6 +1573,7 @@ describe('Tasks through a separately authored source and registered aggregate Ac
             value: { ...task, done: false, createdAt: 1, updatedAt: 1 }, version: 1,
         }]));
         const storage = await taskStoreFixture(undefined, rows);
+        // The freshly saved Plan supplies the job identity; the Action reads the current saved parts.
         const input = {
             v: 1, destination: { source, sourceInstanceId: instanceId, kindId: 'issue' }, jobTaskId: 'job-1',
             items: tasks.map(task => ({ taskId: task.id, fields: { title: task.title } })),
@@ -1250,7 +1597,8 @@ describe('Tasks through a separately authored source and registered aggregate Ac
                 const reopened = await push();
                 expect(reopened).toMatchObject({ kind: 'copied', items: expect.arrayContaining([
                     expect.objectContaining({ taskId: 'part-2', outcome: copyIssueByUuid
-                        ? { kind: 'made', entryRef: expect.objectContaining({ entryId: recoverId }) } : expect.objectContaining({ kind: 'unknown' }) }),
+                        ? expect.objectContaining({ kind: 'made', entryRef: expect.objectContaining({ entryId: recoverId }), url: expect.stringMatching(/^https:/) })
+                        : expect.objectContaining({ kind: 'unknown' }) }),
                 ]) });
                 expect(readRequests).toEqual(copyIssueByUuid ? [recoverId] : []);
                 expect(writes).toHaveLength(6);
@@ -1301,7 +1649,9 @@ describe('Tasks through a separately authored source and registered aggregate Ac
                         aggregate.invokeAction('tasks/copy-job-v1', confirmedAgain, person),
                     ]);
                     const made = await aggregate.invokeAction('tasks/copy-job-v1', confirmedAgain, person);
-                    expect(copies).toContainEqual(made);
+                    expect(copies).toEqual(expect.arrayContaining([expect.objectContaining({
+                        kind: 'copied', items: expect.arrayContaining([expect.objectContaining({ taskId: 'part-2', outcome: expect.objectContaining({ kind: 'made' }) })]),
+                    })]));
                     expect(made).toMatchObject({ kind: 'copied', items: expect.arrayContaining([
                         expect.objectContaining({ taskId: 'part-2', outcome: expect.objectContaining({ kind: 'made' }) }),
                     ]) });

@@ -78,6 +78,7 @@ import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/s
 import type { ActionId, AccountSettings, ActionExecutorContext, ActionExecutorDeps, ApprovalRequestOriginV1, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1, TriageReadConfiguredSourceInstancesResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { ReadChannelAnswerRouteResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { CHANNELS_PLUGIN_ID, READ_CHANNEL_ANSWER_ROUTE_ACTION_ID, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1/action-ids';
 import { isMemorySessionSearchHitV1, negotiateMemorySearchV1 } from '@happier-dev/protocol/memory/memorySearch';
@@ -690,6 +691,20 @@ function createHappierMcpToolRuntime(
           ...(origin ? { rpcContext: {
             callerAuthority: 'account_automation' as const,
             sessionActionOrigin: origin,
+            ...(method === SESSION_RPC_METHODS.SESSION_PLAN_OFFER ? {
+              readPlanTrackerDestination: (async (destination, signal) => {
+                const outcome = await accountExecutor.execute(ACTION_INVOKE_ACTION_ID_V1, {
+                  action: TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
+                  input: { v: 1, source: destination.source },
+                }, { surface: 'agent', actionCaller: origin.caller, signal });
+                const catalog = outcome.ok ? TriageReadConfiguredSourceInstancesResultV1Schema.safeParse(outcome.result) : null;
+                if (!catalog?.success || catalog.data.kind !== 'read') return 'taskSourceUnavailable';
+                return catalog.data.instances.some(({ configured, lifecycle }) =>
+                  lifecycle === 'active' && configured.instance.sourceInstanceId === destination.sourceInstanceId
+                  && !('source' in configured.binding && configured.binding.source === 'accountData'))
+                  ? null : 'taskSourceUnavailable';
+              }) satisfies NonNullable<RpcHandlerContext['readPlanTrackerDestination']>,
+            } : {}),
             ...(method === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE ? {
               readAnswerConsentProposal: (async (proposal, signal) => {
                 if (proposal.actionRef !== SEND_CHANNEL_ANSWER_ACTION_REF) return null;

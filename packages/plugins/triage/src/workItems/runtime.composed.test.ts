@@ -490,7 +490,7 @@ it.each(['permission', 'transient', 'thrown', 'refused', 'disconnected'] as cons
                     if (failure === 'thrown' || failure === 'disconnected') throw new Error('Source unreachable');
                     return { kind: 'unresolved', localRef, failure: { class: failure, code: 'source_read_failed' } };
                 }
-                return { kind: 'present', localRef, locator, snapshot: testkitSnapshot({ title: `Current title ${localRef.entryId}` }), viewer: testkitViewer() };
+                return { kind: 'present', localRef, locator, snapshot: testkitSnapshot({ title: `Current title ${localRef.entryId}`, designation: `EX-${localRef.entryId}` }), viewer: testkitViewer() };
             },
         } as unknown as PluginServices['actions'];
         const source = testkitReadOnlySourceSnapshot().contributions[0]!;
@@ -503,8 +503,11 @@ it.each(['permission', 'transient', 'thrown', 'refused', 'disconnected'] as cons
                 const request = { serverId: 'home', sessionIds: ['lead'], includeNativeTaskFacts: true as const };
                 expect((await findLinkedTriageWorkItems(request, context)).itemIds).toEqual(expect.arrayContaining(itemIds));
                 const visible = await resolveTriageWorkItems({ ...request, itemIds }, context);
-                expect(itemIds.map(id => visible[id]?.title)).toEqual(['Current title 17', 'Current title 42']);
+                expect(itemIds.map(id => visible[id]?.title)).toEqual(['EX-17 Current title 17', 'EX-42 Current title 42']);
                 expect(visible[itemIds[0]!]!.page).toBeDefined();
+                expect(visible[itemIds[0]!]!.source).toMatchObject({
+                    tracker: 'Example source', designation: 'EX-17', url: locator.webUrl,
+                });
                 stillAvailable = false;
                 if (failure === 'disconnected') {
                     expect(await removeConfiguredSourceInstance({ collections, sourceInstanceId })).toMatchObject({ kind: 'removed' });

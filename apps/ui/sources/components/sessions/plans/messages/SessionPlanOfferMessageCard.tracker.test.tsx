@@ -1,0 +1,145 @@
+import * as React from 'react';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import type { PluginAccountApi, PluginServices } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1 as copyAction, TriageSourceDescriptorV1Schema } from '@happier-dev/triage-protocol/v1';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+
+import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+
+import { CORPUS_SESSION_LINKS_COLLECTION_ID, CORPUS_SOURCE_INSTANCES_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../../../../../packages/plugins/triage/src/corpus/collections/ids';
+import { toCorpusStoredValue } from '../../../../../../../packages/plugins/triage/src/corpus/collections/rowCodec';
+import { createTestkitCorpusCollections } from '../../../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support';
+import { createExternalTaskSource, externalTaskSourceFixture } from '../../../../../../../packages/plugins/triage/src/corpus/testkit/externalTaskSource.test-support';
+import { PLUGIN_MANIFEST, TRIAGE_PLUGIN, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../../../../../../../packages/plugins/triage/src/manifest';
+
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('@/components/ui/popover/Popover', async importOriginal =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+
+/** What the computer answers, by RPC method. */
+const replies = new Map<string, (params: unknown) => unknown>();
+installSessionActionRpcBoundary(({ method, params }) => {
+    const reply = replies.get(method.slice(method.indexOf(':') + 1));
+    if (!reply) throw new Error(`Unexpected RPC ${method}`);
+    return reply(params);
+});
+const { registerCurrentUiContextActionPort } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+const { createCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+const { storage } = await import('@/sync/domains/state/storage');
+const { installShippedTriage, mountPlanSaveHome } = await import('../planSaveHomeTestHelpers');
+const { SessionPlanOfferMessageCard } = await import('./SessionPlanOfferMessageCard');
+const { ModalProvider } = await import('@/modal/ModalProvider');
+const { deriveTranscriptInteractionFromSession } = await import('@/utils/sessions/deriveTranscriptInteraction');
+
+afterEach(async () => { replies.clear(); await standardCleanup(); });
+
+type TaskActionInput = Parameters<typeof executeInternalTaskAction>[0];
+
+/** The Triage plugin with its real copy Action, its Tasks on the given Home, and one stand-in tracker connected to it. */
+async function connectTracker(taskAction: (actionId: string, input: unknown) => Promise<unknown>) {
+    const tracker = createExternalTaskSource({ createOutcome: () => undefined });
+    const contributor = await createPluginTestkit({ manifest: tracker.definition.manifest, module: tracker.definition });
+    const { collections, control } = createTestkitCorpusCollections();
+    const { source } = externalTaskSourceFixture;
+    control.sourceInstances.seed(toCorpusStoredValue({
+        instanceTag: 'a'.repeat(43), sourceQualifiedId: `${source.pluginId}/${source.localId}`,
+        lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured: tracker.configured,
+    }));
+    let triage!: PluginTestkit;
+    // The host's plugin registry: real opaque operations, with the descriptors that the testkit leaves out.
+    const targetedContributions = { observeForSelf: () => ({
+        readCurrent: async () => {
+            const snapshot = triage.readTargetedContributionFixture(TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1);
+            return { ...snapshot, contributions: snapshot.contributions.map(entry => {
+                const declaration = [tracker.definition.manifest, PLUGIN_MANIFEST].find(({ id }) => id === entry.contributor.pluginId)
+                    ?.contributes?.targetedPluginContributions?.find(({ id }) => id === entry.contributor.contributionId);
+                return { ...entry, descriptor: TriageSourceDescriptorV1Schema.parse(declaration?.descriptor), surfaces: {} };
+            }) };
+        },
+        dispose: () => {},
+    }) } as unknown as PluginServices['targetedContributions'];
+    triage = await createPluginTestkit({
+        manifest: PLUGIN_MANIFEST,
+        module: { ...TRIAGE_PLUGIN, activateAccount(api: PluginAccountApi) {
+            TRIAGE_PLUGIN.activateAccount({ ...api, actions: { register: (id, handler, options) => api.actions.register(id,
+                (input, context) => handler(input, { ...context, services: { ...context.services, targetedContributions } }), options) } });
+        } },
+        targetedContributionContributors: [contributor],
+        services: {
+            storage: { account: { collection: ({ id }: { id: string }) => id === CORPUS_SESSION_LINKS_COLLECTION_ID ? collections.sessionLinks
+                : id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID ? collections.sourceInstances : collections.userMarks } } as unknown as PluginServices['storage'],
+            actions: { execute: taskAction } as unknown as PluginServices['actions'],
+        },
+    });
+    onTestFinished(async () => { await triage.dispose(); await contributor.dispose(); });
+    return { triage, writes: tracker.writes };
+}
+
+it('makes one issue for the job and one for its part when Start is pressed on the card', async () => {
+    const { source, instanceId } = externalTaskSourceFixture;
+    const copyErrors: unknown[] = [];
+    let created = 0;
+    const { triage, writes } = await connectTracker(async (actionId, input) => executeInternalTaskAction({
+        actionId: actionId as TaskActionInput['actionId'], input, scope: { serverId, accountId: 'owner' },
+        port: home.taskStore, requireCurrent() {}, createId: () => `created-${created++}`,
+    }));
+    const answers: unknown[] = [];
+    replies.set(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, params => { answers.push(params); return { ok: true }; });
+    const home = await mountPlanSaveHome({ versioned: true });
+    const serverId = home.offer.serverId!;
+    await installShippedTriage(async input => {
+        try {
+            return await triage.invokeAction(copyAction.localId, input as Parameters<PluginTestkit['invokeAction']>[1], { surface: 'ui' });
+        } catch (error) {
+            copyErrors.push(error);
+            throw error;
+        }
+    });
+    onTestFinished(registerCurrentUiContextActionPort((invocationSurface, hostAction) =>
+        createCurrentUiContextVoiceToolPort({ invocationSurface, hostAction, readProjection: readCurrentAppShellPluginUiProjection, readNavigationBinding: () => null,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} } })));
+
+    const plan = { summary: 'Open the shop', sections: [], tasks: [{ id: 'build', title: 'Build the shop page' }] };
+    const offer = { offerId: 'shop-offer', mode: 'wait', held: true, status: 'waiting' } as const;
+    const agentState = AgentStateSchema.parse({ controlledByUser: false, waitingSessionPlanOfferV1: { createdAt: 2, offer: { ...offer,
+        plan: { ...plan, trackerDestination: { source, sourceInstanceId: instanceId, kindId: 'issue' } } } } });
+    const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState });
+    storage.getState().applySessions([session]);
+    const transcript = createTestSessionTranscriptSource({
+        serverId, sessionId: 'lead', agentState, navigate: vi.fn(), interaction: deriveTranscriptInteractionFromSession(session),
+        actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
+    });
+    const screen = await renderWithSessionTranscriptSource(<ModalProvider>
+        <SessionPlanOfferMessageCard offer={{ ...offer, plan }} sessionId="lead" serverId={serverId} canSendMessages />
+    </ModalProvider>, { ...transcript, kind: 'app' });
+    await vi.waitFor(() => expect(screen.findByTestId('plan-card-tracker')).toBeTruthy());
+    expect(writes).toEqual([]);
+
+    await screen.pressByTestIdAsync('plan-card-start');
+
+    await vi.waitFor(async () => {
+        expect(copyErrors).toEqual([]);
+        const saved = (await home.taskStore.list()).filter(({ key }) => key !== 'todo.index');
+        expect(saved).toHaveLength(2);
+        for (const { value } of saved) expect(value).toMatchObject({ about: { source, kindId: 'issue' } });
+        expect(new Set(saved.map(({ value }) => JSON.stringify(value.about))).size).toBe(2);
+    });
+    // The stand-in tracker got exactly one Create for the job and one for its part.
+    expect(writes.map(({ role }) => role)).toEqual(['create', 'create']);
+    expect(writes.map(({ input }) => input)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ fields: expect.objectContaining({ title: 'Build the shop page' }) }),
+    ]));
+    expect(answers).toEqual([expect.objectContaining({ offerId: 'shop-offer', decision: 'start' })]);
+
+    // This Home takes no message for the chat, so the card offers Retry. That sends the message again, not the issues.
+    await vi.waitFor(() => expect(screen.findByTestId('plan-card-retry')).toBeTruthy());
+    await screen.pressByTestIdAsync('plan-card-retry');
+    await vi.waitFor(() => expect(screen.findByTestId('plan-card-retry')).toBeTruthy());
+    expect(writes).toHaveLength(2);
+});

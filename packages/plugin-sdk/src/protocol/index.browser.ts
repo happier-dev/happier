@@ -163,6 +163,7 @@ export { MAX_CONVERSATION_PROVIDER_DIAGNOSTIC_UTF8_BYTES } from './conversationD
 export { MAX_CONVERSATION_PROVIDER_MESSAGE_ID_UTF8_BYTES } from './conversationDelivery.js';
 export { MAX_TRIAGE_COLLISION_SCOPE_UTF8_BYTES_V1 } from './triageEntryRef.js';
 export { MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1 } from './triageEntryRef.js';
+export { MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1 } from './triageEntryRef.js';
 export type { OpenedDeploymentArtifactV1 } from './deployment.js';
 export { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from './collectionContractRef.js';
 export { PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 } from './launchProfilePreferences.js';
@@ -323,6 +324,8 @@ export { TriageEntryRefV1Schema } from './triageEntryRef.js';
 export { TriageIdentifierV1ProtocolSchema } from './triageEntryRef.js';
 export type { TriageSourceInstanceIdV1 } from './triageEntryRef.js';
 export { TriageSourceInstanceIdV1Schema } from './triageEntryRef.js';
+export { TriageSourceScopeUnitIdV1Schema } from './triageEntryRef.js';
+export { TriageTaskCreationDestinationV1Fields } from './triageEntryRef.js';
 export { UNATTENDED_FIX_DEFAULT_CHECKOUT_V1 } from './launchProfilePreferences.js';
 export { WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1 } from './taskClaims.js';
 export { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from './workflowMetricSeries.js';

@@ -17,6 +17,7 @@ import { normalizeToolNameForView } from '@/components/tools/normalization/polic
 import { nativePlanTaskSource, sessionPlanOfferTaskSource, type PlanChangeSource } from './planChangeRoute';
 
 export type OfferedPlanVersion = Readonly<{ text: string; tasks: NonNullable<PlanOutputV1['tasks']>; milestones?: PlanOutputV1['milestones'];
+    trackerDestination?: PlanOutputV1['trackerDestination'];
     version: number | readonly [requestId: string, createdAt?: number | null];
 }>;
 type Permission = NonNullable<ToolCall['permission']>;
@@ -158,6 +159,7 @@ export function useOfferedPlan(sessionId: string, serverId: string | null | unde
             if (!tasks?.length) return GONE;
             return { kind: 'read', source: sessionPlanOfferTaskSource(offer), plan: {
                 text: summary, tasks, milestones,
+                trackerDestination: ownOffer === SHARED_TRANSCRIPT ? undefined : offer.plan.trackerDestination,
                 version: [offer.offerId, createdAt],
             } };
         }

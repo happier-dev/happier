@@ -37,6 +37,10 @@ export function defineTriageCompositeIdentifierStringV1(maxUtf8Bytes: number): P
   });
 }
 
+/** Existing source configuration field boundary, also used for creation places. */
+export const MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1 = 7_336;
+export const TriageSourceScopeUnitIdV1Schema = defineTriageSingleLineStringV1(MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1);
+
 export const TriageIdentifierV1ProtocolSchema = defineTriageSingleLineStringV1(MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1);
 export const TriageCollisionScopeV1ProtocolSchema = defineTriageCompositeIdentifierStringV1(MAX_TRIAGE_COLLISION_SCOPE_UTF8_BYTES_V1);
 
@@ -126,4 +130,16 @@ export const TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1 =
 export const TriageSourceInstanceIdV1Schema = defineProtocolString({
   minLength: 36, maxLength: 36, pattern: TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1,
 });
+export const TriageTaskCreationDestinationV1Fields = {
+  source: PluginContributionIdentityV1Schema,
+  sourceInstanceId: TriageSourceInstanceIdV1Schema,
+  kindId: TriageIdentifierV1ProtocolSchema,
+  placeId: TriageSourceScopeUnitIdV1Schema.optional(),
+  initialStatusId: TriageIdentifierV1ProtocolSchema.optional(),
+};
+export const TriageTaskCreationDestinationV1Schema = defineProtocolObject(
+  TriageTaskCreationDestinationV1Fields, { policy: 'closed' },
+);
+export type TriageTaskCreationDestinationV1 = ReturnType<typeof TriageTaskCreationDestinationV1Schema.parse>;
+
 export type TriageSourceInstanceIdV1 = ReturnType<typeof TriageSourceInstanceIdV1Schema.parse>;

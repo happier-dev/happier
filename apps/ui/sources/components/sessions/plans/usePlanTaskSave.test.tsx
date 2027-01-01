@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import * as React from 'react';
+import { TaskResourceMutateRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { SESSION_WORK_EVENT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -11,6 +12,7 @@ import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttp
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { KvItem } from '@/sync/api/account/apiKv';
+import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 
 import { sendPlanAdoption } from './sendPlanAdoption';
@@ -114,6 +116,55 @@ it('prepares only the agent step when Start includes a step given to a person', 
         taskIds: [{ planTaskId: 'build', taskId: build!.taskId }],
         taskInstructions: expect.stringContaining('Do only the steps listed here.'),
     });
+});
+
+it.each(['started', 'conflict'] as const)('sends the announced tracker parts after Start claims finish (%s)', async claimResult => {
+    const claiming = createDeferred<void>();
+    const finishClaim = createDeferred<void>();
+    let blocked = false;
+    const home = await mountPlanSaveHome({ versioned: true, async route(request) {
+        if (request.method !== 'PUT' || !/^\/v1\/tasks\/owner\/[^/]+$/.test(request.path)) return;
+        const { content } = TaskResourceMutateRequestV1Schema.parse(request.body);
+        if (blocked || content.t !== 'plain' || !('state' in content.v) || content.v.state !== 'started') return;
+        blocked = true;
+        claiming.resolve();
+        await finishClaim.promise;
+        if (claimResult === 'conflict') return Response.json({ error: 'task_version_conflict' }, { status: 409 });
+    } });
+    storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId: home.offer.serverId })]);
+    const trackerDestination = {
+        source: { pluginId: 'happier.linear', localId: 'issues' },
+        sourceInstanceId: '199bcf49-ad27-419a-9954-7a2c661b313d', kindId: 'issue',
+    };
+    const card = await home.mount({ ...home.offer, visible: false, trackerDestination,
+        tasks: [...home.offer.tasks, { id: 'test', title: 'Test' }] });
+    expect(card.getCurrent().trackerDestination).toEqual(trackerDestination);
+    let work!: ReturnType<ReturnType<typeof usePlanTaskSave>['prepareStart']>;
+    await act(async () => {
+        work = card.getCurrent().prepareStart(undefined, undefined, giveReview, 'offer', card.getCurrent().trackerDestination);
+        void work.catch(() => {});
+        await claiming.promise;
+    });
+    try {
+        expect(card.getCurrent().trackerPress.press).toBeNull();
+    } finally {
+        await act(async () => {
+            finishClaim.resolve();
+            if (claimResult === 'conflict') await expect(work).rejects.toThrow();
+            else expect((await work)?.forAgent?.tasks.map(task => task.planTaskId)).toEqual(['build', 'test']);
+        });
+    }
+    const saved = card.getCurrent().saved!;
+    const [build, review, test] = saved.tasks.map(task => task.taskId);
+    if (claimResult === 'started') {
+        expect(home.task(build!)).toMatchObject({ state: 'started' });
+        expect(home.task(test!)).toMatchObject({ state: 'started' });
+    }
+    expect(home.task(review!)).toMatchObject({ state: 'unstarted', owner: 'peer' });
+    await vi.waitFor(() => expect(card.getCurrent().trackerPress.press).toMatchObject({
+        jobTaskId: saved.jobTaskId, destination: trackerDestination,
+        state: { targets: [saved.jobTaskId, build, review, test] },
+    }));
 });
 
 it.each(['save and start', 'save then reopen'] as const)('leaves a step explicitly assigned to You unstarted on %s', async mode => {
@@ -300,6 +351,7 @@ it('returns the committed job and Task ids to Start', async () => {
     expect(home.writes).toBe(1);
     expect(card.getCurrent().openHref).toContain(card.getCurrent().saved!.jobTaskId!);
     expect(home.chatLookups).toHaveLength(0);
+    expect(card.getCurrent().trackerPress.press).toBeNull();
 });
 
 it('lets the person cancel or choose an existing Task before saving the plan', async () => {
@@ -352,41 +404,50 @@ it('stores the phase and piece ranks from Save as tasks', async () => {
     expect(home.unfinishedTitlesInOrder()).toEqual(['Move the project', 'Build', 'Ship', 'Compile', 'Test', 'Publish']);
 });
 
-it('leaves a shared Session proposal unsaved until the colleague saves it to their own list', async () => {
+it.each([
+    { viewer: 'colleague', accessLevel: 'edit' },
+    { viewer: 'guest', accessLevel: 'view' },
+] as const)('saves a shared plan to the $viewer list without copying it to the owner’s tracker', async ({ viewer, accessLevel }) => {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const ownerRows = new Map<string, KvItem>();
-    const colleagueRows = new Map<string, KvItem>();
+    const viewerRows = new Map<string, KvItem>();
     const kv = {
         owner: createAccountKvHttpFixture({ rows: ownerRows }),
-        colleague: createAccountKvHttpFixture({ rows: colleagueRows }),
+        [viewer]: createAccountKvHttpFixture({ rows: viewerRows }),
     };
     const served = await serveActionHomes({
-        homes: [{ key: 'home', serverUrl: 'https://shared-plan-save.test', accountId: 'colleague', currentAccount: true }],
+        homes: [{ key: 'home', serverUrl: 'https://shared-plan-save.test', accountId: viewer, currentAccount: true }],
         async route({ accountId, url, method, path, body }) {
             if (path === '/v1/tasks') return Response.json({ tasks: [] });
-            if (accountId !== 'owner' && accountId !== 'colleague') return undefined;
+            if (accountId !== 'owner' && accountId !== viewer) return undefined;
             return await kv[accountId].handleFetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body) }) ?? undefined;
         },
     });
     onTestFinished(served.dispose);
     const serverId = served.homes.home!.id;
     const sessionId = 'owners-lead';
-    const { storage } = await import('@/sync/domains/state/storage');
     storage.getState().applySessions([createSessionFixture({
-        id: sessionId, serverId, ownerAccountId: 'owner', accessLevel: 'edit',
+        id: sessionId, serverId, ownerAccountId: 'owner', accessLevel,
     })]);
     const card = await renderHook(usePlanTaskSave, { initialProps: {
         sessionId, serverId, source: { kind: 'plan_run', id: 'proposed-run' },
         tasks: [{ id: 'check', title: 'Check the fixtures' }], visible: true,
+        trackerDestination: {
+            source: { pluginId: 'happier.linear', localId: 'issues' },
+            sourceInstanceId: '199bcf49-ad27-419a-9954-7a2c661b313d', kindId: 'issue',
+        },
     } });
     expect(ownerRows.size).toBe(0);
-    expect(colleagueRows.size).toBe(0);
+    expect(viewerRows.size).toBe(0);
     await act(async () => {
         const saved = await card.getCurrent().save();
         expect(saved?.tasks.map(task => task.planTaskId)).toEqual(['check']);
-        expect(colleagueRows.has(`todo.${saved!.tasks[0]!.taskId}`)).toBe(true);
+        expect(viewerRows.has(`todo.${saved!.tasks[0]!.taskId}`)).toBe(true);
     });
     expect(ownerRows.size).toBe(0);
+    expect(card.getCurrent().trackerPress.press).toBeNull();
+    expect(card.getCurrent().trackerDestination).toBeUndefined();
+    expect(card.getCurrent().saved?.jobTaskId).toBeUndefined();
 });
 
 it.each(['lost', 'unreadable'] as const)('checks a %s commit reply without creating a second job', async reply => {
@@ -622,6 +683,80 @@ it('drops a pending answer when the offered tasks change', async () => {
     expect(home.writes).toBe(1);
 });
 
+it('reopens a single Task saved locally with a tracker destination in the offer', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId: home.offer.serverId })]);
+    const trackerDestination = {
+        source: { pluginId: 'happier.linear', localId: 'issues' },
+        sourceInstanceId: '199bcf49-ad27-419a-9954-7a2c661b313d', kindId: 'issue',
+    };
+    const offer = { ...home.offer, tasks: home.offer.tasks.slice(0, 1), trackerDestination };
+    const card = await home.mount(offer);
+    expect(card.getCurrent().trackerDestination).toEqual(trackerDestination);
+    await act(async () => { await card.getCurrent().save(); });
+    const saved = card.getCurrent().saved;
+    expect(saved?.tasks).toHaveLength(1);
+    expect(card.getCurrent().trackerPress.press).toBeNull();
+    expect(saved?.jobTaskId).toBeUndefined();
+    await card.unmount();
+
+    const beforeLookup = await home.mount({ ...offer, visible: false });
+    await act(async () => {
+        await beforeLookup.getCurrent().save(undefined, undefined, undefined, beforeLookup.getCurrent().trackerDestination);
+    });
+    expect(beforeLookup.getCurrent().saved?.tasks).toEqual(saved?.tasks);
+    expect(beforeLookup.getCurrent().trackerPress.press).toBeNull();
+    expect(home.writes).toBe(1);
+    await beforeLookup.unmount();
+
+    const reopened = await home.mount(offer);
+    await vi.waitFor(() => expect(reopened.getCurrent().state.kind).toBe('saved'));
+    expect(reopened.getCurrent().saved?.tasks).toEqual(saved?.tasks);
+    expect(reopened.getCurrent().trackerPress.press).toBeNull();
+});
+
+it.each(['save', 'check'] as const)('copies a tracked single-part job after %s confirms the save', async operation => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId: home.offer.serverId })]);
+    const offer = {
+        ...home.offer, tasks: home.offer.tasks.slice(0, 1),
+        trackerDestination: {
+            source: { pluginId: 'happier.linear', localId: 'issues' },
+            sourceInstanceId: '199bcf49-ad27-419a-9954-7a2c661b313d', kindId: 'issue',
+        },
+    };
+    const card = await home.mount(offer);
+    if (operation === 'check') {
+        home.onNextWrite(() => { throw new TypeError('connection lost after commit'); });
+        await act(async () => { expect(await card.getCurrent().save(undefined, undefined, undefined, card.getCurrent().trackerDestination)).toBeNull(); });
+        expect(card.getCurrent().trackerPress.press).toBeNull();
+    }
+    await act(async () => {
+        if (operation === 'check') await card.getCurrent().check();
+        else await card.getCurrent().save(undefined, undefined, undefined, card.getCurrent().trackerDestination);
+    });
+    const saved = card.getCurrent().saved;
+    expect(saved).toMatchObject({
+        jobTaskId: expect.any(String), tasks: [{ planTaskId: 'build', taskId: expect.any(String) }],
+    });
+    expect(card.getCurrent().state.kind).toBe('saved');
+    await vi.waitFor(() => expect(card.getCurrent().trackerPress.press).toMatchObject({
+        jobTaskId: saved?.jobTaskId, destination: offer.trackerDestination, state: { kind: 'unknown' },
+    }));
+    const firstPress = card.getCurrent().trackerPress.press;
+    await act(async () => { expect(await card.getCurrent().save()).toEqual(saved); });
+    expect(card.getCurrent().trackerPress.press).toBe(firstPress);
+    expect(home.writes).toBe(1);
+    await card.rerender({ ...offer, trackerDestination: undefined });
+    expect(card.getCurrent().trackerDestination).toBeUndefined();
+    expect(card.getCurrent().trackerPress.press).toBe(firstPress);
+    await card.unmount();
+
+    const reopened = await home.mount(offer);
+    await vi.waitFor(() => expect(reopened.getCurrent().saved).toEqual(saved));
+    expect(reopened.getCurrent().trackerPress.press).toBeNull();
+});
+
 it('shows the saved mapping when a suspended transcript returns after the commit reply', async () => {
     const home = await mountPlanSaveHome();
     const committed = createDeferred<void>();
@@ -660,6 +795,7 @@ it('shows the saved mapping when a suspended transcript returns after the commit
 
 it('compares by request and recovers a revised job after keeping a discussed Task and losing the reply', async () => {
     const home = await mountPlanSaveHome({ versioned: true });
+    storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId: home.offer.serverId })]);
     const offer = { ...home.offer, tasks: [...home.offer.tasks, { id: 'hidden', title: 'Private follow-up' }] };
     const card = await home.mount(offer);
     await act(async () => { await card.getCurrent().save(); });
@@ -669,6 +805,10 @@ it('compares by request and recovers a revised job after keeping a discussed Tas
     home.hideTaskContent(hidden.taskId);
     await card.rerender({
         ...offer,
+        trackerDestination: {
+            source: { pluginId: 'happier.linear', localId: 'issues' },
+            sourceInstanceId: '199bcf49-ad27-419a-9954-7a2c661b313d', kindId: 'issue',
+        },
         milestones: [{ id: 'test', title: 'Testing' }, { title: 'Release' }],
         tasks: [{ id: 'build', title: 'Build', milestoneId: 'test' }, { id: 'verify', title: 'Verify', milestoneId: 'test' }],
     });
@@ -700,7 +840,9 @@ it('compares by request and recovers a revised job after keeping a discussed Tas
     expect(home.writes).toBe(1);
 
     home.onNextWrite(() => { throw new TypeError('revision reply lost after commit'); });
-    await act(async () => { expect(await card.getCurrent().useNewVersion()).toBeNull(); });
+    const destination = card.getCurrent().trackerDestination;
+    expect(destination).toBeDefined();
+    await act(async () => { expect(await card.getCurrent().useNewVersion(undefined, undefined, destination)).toBeNull(); });
     expect(card.getCurrent().state).toEqual({ kind: 'unsure' });
     await act(async () => {
         expect(await card.getCurrent().check()).toMatchObject({
@@ -711,6 +853,9 @@ it('compares by request and recovers a revised job after keeping a discussed Tas
     expect(card.getCurrent().state).toEqual({ kind: 'saved', count: 2 });
     expect(home.batches.map(batch => batch.removals.map(({ taskId }) => taskId))).toEqual([[review.taskId], []]);
     expect(home.taskIds()).toEqual(expect.arrayContaining([review.taskId, hidden.taskId]));
+    await vi.waitFor(() => expect(card.getCurrent().trackerPress.press).toMatchObject({
+        jobTaskId: original.jobTaskId, state: { kind: 'unknown' },
+    }));
     expect(home.writes).toBe(2);
 });
 

@@ -41,6 +41,7 @@ export type ExternalTaskSourceOptions = Readonly<{
     versionedEdits?: boolean;
     taskParent?: typeof entryRef;
     copyIssueByUuid?: boolean;
+    acceptsTaskBody?: boolean;
     createOutcome?: (title: string) => 'refused' | 'uncertain' | undefined;
 }>;
 
@@ -64,7 +65,7 @@ export function createExternalTaskSource(options: ExternalTaskSourceOptions = {}
             taskCapabilities: {
                 ...(options.completedScanSupport === false ? {} : { completedScan: true }),
                 ...(options.copyIssueByUuid ? { requestedCreateIdCollisionScope: entryRef.collisionScope } : {}),
-                createFields: options.declaresDiscussion ? ['title', 'discussion'] : ['title'],
+                createFields: ['title', ...(options.declaresDiscussion ? ['discussion'] : []), ...(options.acceptsTaskBody ? ['body'] : [])],
                 editFields: options.declaresDiscussion ? ['title', 'discussion'] : ['title'],
                 completingTransitionId: 'finish',
                 transitions: [{ id: 'begin', label: 'Begin', state: { presentation: 'active', nativeLabel: 'Started', stage: 'started' } },

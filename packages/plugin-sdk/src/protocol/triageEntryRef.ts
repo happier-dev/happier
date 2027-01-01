@@ -32,6 +32,15 @@ export const TRIAGE_SINGLE_LINE_STRING_PATTERN_V1 = canonical.TRIAGE_SINGLE_LINE
 export const TRIAGE_COMPOSITE_IDENTIFIER_PATTERN_V1 = canonical.TRIAGE_COMPOSITE_IDENTIFIER_PATTERN_V1;
 export const TriageSourceInstanceIdV1Schema: ProtocolComposableSchema<string> = canonical.TriageSourceInstanceIdV1Schema;
 export type TriageSourceInstanceIdV1 = string;
+export const MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1 = canonical.MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1;
+export const TriageSourceScopeUnitIdV1Schema: ProtocolComposableSchema<string> = canonical.TriageSourceScopeUnitIdV1Schema;
+export const TriageTaskCreationDestinationV1Fields: {
+    readonly source: ProtocolComposableSchema<PluginContributionIdentity>;
+    readonly sourceInstanceId: ProtocolComposableSchema<string>;
+    readonly kindId: ProtocolComposableSchema<string>;
+    readonly placeId: ProtocolComposableSchema<string | undefined>;
+    readonly initialStatusId: ProtocolComposableSchema<string | undefined>;
+} = canonical.TriageTaskCreationDestinationV1Fields;
 export const TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1 = canonical.TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1;
 export const INTERNAL_TASK_SOURCE_V1: Readonly<PluginContributionIdentity> = canonical.INTERNAL_TASK_SOURCE_V1;
 export const internalTaskLocalRefV1: (taskId: string, ownerAccountId?: string) => Omit<TriageEntryRefV1, 'source'> = canonical.internalTaskLocalRefV1;

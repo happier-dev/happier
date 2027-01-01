@@ -589,7 +589,7 @@ function createSessionInteractionActionSpecs() {
   {
     id: SESSION_PLAN_OFFER_ACTION_ID_V1, approval: { result: 'none' },
     title: 'Offer a plan',
-    description: 'Show or update the plan in your own Session. Use wait when the person or setting asks you to wait. Use continue for very large work when you can go ahead with parts that are right either way. For a step with smaller planned parts, list their names in plan.tasks[].parts. List parts already begun separately, with their titles and the plan Task IDs where applicable. Publishing creates no Tasks.',
+    description: 'Show or update the plan in your own Session. Use wait when the person or setting asks you to wait. Use continue for very large work when you can go ahead with parts that are right either way. For a step with smaller planned parts, list their names in plan.tasks[].parts. List parts already begun separately, with their titles and the plan Task IDs where applicable. Set plan.trackerDestination to the configured tracker address only if the person asked to track the job there. Publishing creates no Tasks.',
     sideEffectClass: 'write', changesAccount: false,
     executionPlacement: 'session', agentMachineReach: 'outside',
     safety: 'safe', placements: [],

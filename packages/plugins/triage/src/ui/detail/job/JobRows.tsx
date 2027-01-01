@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { Button, Collection, Icon, Row, Stack, Text, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import { Button, Collection, Icon, Row, Stack, Text, useHappierCollection, usePluginTheme, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { HappierFilterChip, PieceMark } from '@happier-dev/plugin-ui/components';
 import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
 import type { TriageJobDoer, TriageJobWords } from './jobWords.js';
+import type { TriageJobTracker } from './JobTracker.js';
 import { TriageSourceMark } from '../../list/sourceMark.js';
 import { useTriageJobIssue, type TriageJobIssue } from './jobIssues.js';
 
@@ -17,6 +18,8 @@ type RowsProps = Readonly<{
   renderWho: (piece: TriageJobPiece) => React.ReactNode;
   /** The same by name, once it is read. */
   doerOf?: (piece: TriageJobPiece) => TriageJobDoer | undefined;
+  /** The whole job goes to a tracker: each Task names its issue beside its title. */
+  tracker?: TriageJobTracker | null;
 }>;
 
 /** What a Task that waits for the person offers in its row or on its card: its own page, where the answer is given. */
@@ -28,6 +31,7 @@ export function TriageJobPieceStep(props: Readonly<{ piece: TriageJobPiece; word
 }
 
 const LINE = Object.freeze({ flexShrink: 1, minWidth: 0 });
+const MAKING_STYLE = Object.freeze({ width: 42, height: 8, borderRadius: 4, alignSelf: 'center' as const });
 const OUTSIDE_MARK = Object.freeze({ flexShrink: 0 });
 
 export type TriageJobPieceRow = TriageJobPiece & Readonly<{ issue?: TriageJobIssue }>;
@@ -48,8 +52,25 @@ export function TriageJobOutsideMark({ issue, followed }: Readonly<{
   </Row>;
 }
 
+/** The job's own tracker has this issue: its number stands behind the title, so the line under it leaves it out. */
+function isTrackerIssue(piece: TriageJobPieceRow, tracker: TriageJobTracker): boolean {
+  return piece.issue?.source.pluginId === tracker.copy.pluginId;
+}
+
+/** A part's issue, or what stands in its place until there is one. */
+function TriageJobPieceIssue({ piece, tracker, words: { text } }: Readonly<{ piece: TriageJobPieceRow; tracker: TriageJobTracker; words: TriageJobWords }>): React.ReactElement | null {
+  const theme = usePluginTheme();
+  const issue = tracker.issues.get(piece.ref.entryId);
+  const number = (isTrackerIssue(piece, tracker) ? piece.issue?.designation : undefined) ?? (issue?.kind === 'made' ? issue.number : undefined);
+  return number !== undefined ? <Text variant="code" tone="secondary" value={number} />
+    : issue?.kind === 'making' ? <Stack style={{ ...MAKING_STYLE, backgroundColor: theme.colors.control }} />
+    : issue?.kind === 'missing' ? <Text variant="meta" emphasis="medium" tone="danger" value={text('plugins.triage.tasks.job.tracker.noIssue', 'No issue')} />
+    : issue?.kind === 'unknown' ? <Text variant="meta" emphasis="medium" tone="secondary" value={text('plugins.triage.tasks.job.tracker.noAnswer', 'No answer')} />
+    : null;
+}
+
 /** A Task of a job in every list of its page and on its Board: its mark and title, and under them who does it and why it stands there. */
-export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, onOpen }: RowsProps & Readonly<{ onOpen: (task: TriageJobTask) => void }>): CollectionAnatomy<TriageJobPieceRow> {
+export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, tracker = null, onOpen }: RowsProps & Readonly<{ onOpen: (task: TriageJobTask) => void }>): CollectionAnatomy<TriageJobPieceRow> {
   const { text } = words;
   const phases = React.useMemo(() => new Map(model.phases.map(phase => [phase.key, phase.task?.title])), [model]);
   return React.useMemo(() => {
@@ -58,10 +79,11 @@ export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, onOp
     const facts = (piece: TriageJobPieceRow, lines: number) => {
       const who = renderWho(piece);
       const said = line(piece);
-      return who === null && said === '' && piece.issue === undefined ? null : (
+      const outside = tracker !== null && isTrackerIssue(piece, tracker) ? undefined : piece.issue;
+      return who === null && said === '' && outside === undefined ? null : (
         <Row gap="small" align="center" style={LINE}>
           {who}
-          <TriageJobOutsideMark issue={piece.issue} followed={said !== ''} />
+          <TriageJobOutsideMark issue={outside} followed={said !== ''} />
           {said === '' ? null : <Stack style={LINE}><Text variant="meta" tone="secondary" value={said} numberOfLines={lines} /></Stack>}
         </Row>
       );
@@ -72,13 +94,17 @@ export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, onOp
       columnTitles: { title: text('plugins.triage.tasks.job.task', 'Task') },
       title: piece => piece.title,
       titleQuiet: piece => piece.group === 'waiting' || piece.group === 'done' || piece.group === 'canceled',
+      ...(tracker === null ? {} : {
+        titleSuffix: (piece: TriageJobPieceRow) => <TriageJobPieceIssue piece={piece} tracker={tracker} words={words} />,
+        titleSuffixOnTitleLine: () => true,
+      }),
       byline: piece => facts(piece, 1),
       card: { dense: true, emptyNarrow: true, facts: piece => facts(piece, 2), footer: { heightAtNormalText: 28,
         render: piece => piece.group === 'ready_for_review' || piece.group === 'needs_you' ? <TriageJobPieceStep piece={piece} words={words} onOpen={onOpen} /> : null } },
       needsYou: piece => piece.group === 'needs_you' ? { unopened: true } : null,
       accessibilityLabel: piece => [piece.title, piece.issue?.designation, words.group[piece.group], line(piece)].filter(Boolean).join(', '),
     };
-  }, [doerOf, onOpen, phases, renderWho, text, words]);
+  }, [doerOf, onOpen, phases, renderWho, text, tracker, words]);
 }
 
 /** Some Tasks of a job, named once above them, with the rest one press away. */

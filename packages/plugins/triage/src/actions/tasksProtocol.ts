@@ -1,17 +1,14 @@
-import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, InternalTaskGraphPreviewV1ProtocolSchema, InternalTaskPlanCreateInputV1ProtocolSchema, ScmHostingRepositoryIdentityV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TriageIdentifierV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, InternalTaskGraphPreviewV1ProtocolSchema, ScmHostingRepositoryIdentityV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TriageIdentifierV1ProtocolSchema, TriageTaskCreationDestinationV1Fields } from '@happier-dev/plugin-sdk/protocol';
 import { SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
 export { TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import {
     TriageEntryLocatorV1Schema,
     TriageEntryRefV1Schema,
     TriageSourceInstanceIdV1Schema,
-    TriageSourceScopeUnitIdV1Schema,
     TriageTaskCreateFieldsV1Schema,
     TriageTaskFieldsV1Schema,
     TriageTaskWriteResultV1Schema,
     TriageTaskWriteInvocationFailureV1Schema,
-    TriageSourceFailureV1Schema,
     TriageTaskTransitionFieldValuesV1Schema,
     TriageTaskVersionV1Schema,
 } from '@happier-dev/triage-protocol/v1';
@@ -72,14 +69,7 @@ export const TriageTaskDraftLaunchV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1), kind: defineProtocolLiteral('createTask'), draftId: defineProtocolString(),
 }, { policy: 'closed' });
 
-const taskCreationDestination = {
-    source: PluginContributionIdentityV1Schema,
-    sourceInstanceId: TriageSourceInstanceIdV1Schema,
-    kindId: TriageListKindIdV1Schema,
-    /** Source-owned selection returned by listCreationPlaces. */
-    placeId: TriageSourceScopeUnitIdV1Schema.optional(),
-    initialStatusId: TriageIdentifierV1ProtocolSchema.optional(),
-};
+const taskCreationDestination = TriageTaskCreationDestinationV1Fields;
 
 /** Callers name a configured address; only the Account owner supplies its configuration. */
 export const TriageCreateTaskActionInputV1Schema = defineProtocolObject({
@@ -154,41 +144,6 @@ export const TriageDeleteTaskActionResultV1Schema = defineProtocolUnion([
 export type TriageDeleteTaskActionResultV1 = ReturnType<typeof TriageDeleteTaskActionResultV1Schema.parse>;
 
 export { TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1 } from '@happier-dev/plugin-sdk/protocol';
-const copyDestination = defineProtocolObject(taskCreationDestination, { policy: 'closed' });
-const copyItems = defineProtocolArray(defineProtocolObject({
-    taskId: taskIdentifier,
-    fields: TriageTaskCreateFieldsV1Schema,
-}, { policy: 'closed' }), { minItems: 1 });
-export const TriageCopyJobInputV1Schema = defineProtocolUnion([
-    defineProtocolObject({
-        v: defineProtocolLiteral(1),
-        jobTaskId: taskIdentifier,
-        confirmMissingTasks: defineProtocolArray(defineProtocolObject({
-            taskId: taskIdentifier, expectedVersion: TriageTaskVersionV1Schema,
-        }, { policy: 'closed' }), { minItems: 1 }).optional(),
-        destination: copyDestination,
-        items: copyItems,
-    }, { policy: 'closed' }),
-    defineProtocolObject({
-        v: defineProtocolLiteral(1),
-        draft: InternalTaskPlanCreateInputV1ProtocolSchema,
-        destination: copyDestination,
-        jobFields: TriageTaskCreateFieldsV1Schema,
-        items: copyItems,
-    }, { policy: 'closed' }),
-]);
-const copyPartOutcomeV1 = defineProtocolObject({
-    taskId: taskIdentifier,
-    outcome: defineProtocolUnion([
-        defineProtocolObject({ kind: defineProtocolLiteral('made'), entryRef: TriageEntryRefV1Schema }, { policy: 'closed' }),
-        defineProtocolObject({ kind: defineProtocolLiteral('refused'), reason: taskIdentifier, failure: TriageSourceFailureV1Schema.optional() }, { policy: 'closed' }),
-        defineProtocolObject({ kind: defineProtocolLiteral('unknown'), expectedVersion: TriageTaskVersionV1Schema.optional(),
-            failure: TriageSourceFailureV1Schema.optional() }, { policy: 'closed' }),
-    ]),
-}, { policy: 'closed' });
-export const TriageCopyJobResultV1Schema = defineProtocolUnion([
-    defineProtocolObject({ kind: defineProtocolLiteral('copied'), jobTaskId: taskIdentifier, items: defineProtocolArray(copyPartOutcomeV1) }, { policy: 'closed' }),
-    defineProtocolObject({ kind: defineProtocolLiteral('refused'), reason: taskIdentifier }, { policy: 'closed' }),
-]);
-export type TriageCopyJobInputV1 = ReturnType<typeof TriageCopyJobInputV1Schema.parse>;
-export type TriageCopyJobResultV1 = ReturnType<typeof TriageCopyJobResultV1Schema.parse>;
+export {
+    TriageCopyJobInputV1Schema, TriageCopyJobResultV1Schema, type TriageCopyJobInputV1, type TriageCopyJobResultV1,
+} from '@happier-dev/triage-protocol/v1';

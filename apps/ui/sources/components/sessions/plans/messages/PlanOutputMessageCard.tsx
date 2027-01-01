@@ -18,9 +18,10 @@ import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/
 import { readMessageHappierMetaEnvelope } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
-import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components/sessions/plans/planCardModel';
+import type { PlanCardContent, PlanCardModel, PlanCardState, PlanSavedJob } from '@/components/sessions/plans/planCardModel';
 import { useSharedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
+import { useOfferedPlanJob } from '@/components/sessions/plans/useOfferedPlanJob';
 import { usePlanStart } from '@/components/sessions/plans/usePlanStart';
 import { usePlanStarter } from '@/components/sessions/plans/usePlanStarter';
 import { readNewestRunPlan } from '@/components/sessions/plans/useOfferedPlan';
@@ -300,6 +301,7 @@ type PlanOutputBodyProps = PlanOutputMessageCardProps & Readonly<{
     taskSave?: ReturnType<typeof usePlanTaskSave>;
     stepAgents?: ReturnType<typeof usePlanStepAgentDraft>;
     draftTasks?: PlanOutputV1['tasks'];
+    savedJob?: PlanSavedJob;
 }>;
 
 function PlanOutputWithTasks(props: PlanOutputBodyProps) {
@@ -317,7 +319,8 @@ function PlanOutputWithTasks(props: PlanOutputBodyProps) {
         version: props.payload.generatedAtMs,
         editable: props.canSendMessages && !props.runs.started && !props.runs.declined && !props.runs.changed && !props.runs.queued && !props.runs.observedTurnId,
     });
-    return <PlanOutputMessageCardBody {...props} taskSave={taskSave} stepAgents={stepAgents} draftTasks={stepAgents.draftTasks} />;
+    const savedJob = useOfferedPlanJob(props.sessionId, taskSave);
+    return <PlanOutputMessageCardBody {...props} savedJob={savedJob} taskSave={taskSave} stepAgents={stepAgents} draftTasks={stepAgents.draftTasks} />;
 }
 
 function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
@@ -512,6 +515,7 @@ function PlanOutputMessageCardBody(props: PlanOutputBodyProps) {
         ) : undefined}
         tasks={props.taskSave && props.canSendMessages
             ? <OfferedPlanTasks save={props.taskSave} titles={(props.payload.tasks ?? []).map(task => task.title)} onSaveAsNew={saveAsNew} /> : null}
+        savedJob={props.canSendMessages ? props.savedJob : undefined}
         saved={props.canSendMessages && model.state.kind !== 'overtaken' ? savedPlanTasks(props.taskSave) : undefined}
         supplement={<>
             {props.payload.recommendedBackendId ? (

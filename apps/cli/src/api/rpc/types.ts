@@ -142,6 +142,10 @@ export type RpcHandlerContext = Readonly<{
     /** Native executor bound to the retained Session sign-in by authenticated Home ingress. */
     requesterApprovalExecutor?: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutor;
     /** The bound Session Action host opens the exact Channels route for an answer consent proposal. */
+    readPlanTrackerDestination?: (
+        destination: import('@happier-dev/protocol/tasks/entryRefV1').TriageTaskCreationDestinationV1,
+        signal: AbortSignal,
+    ) => Promise<'taskSourceUnavailable' | null>;
     readAnswerConsentProposal?: (
         proposal: import('@happier-dev/protocol/sessions/permissions/questionV1').SessionAnswerConsentProposalInputV1,
         signal: AbortSignal,
@@ -240,7 +244,7 @@ export type RpcHandlerInvoker = Readonly<{
     invokeLocal: (method: string, params: unknown, options?: Readonly<{
         signal?: AbortSignal;
         localActionContext?: RpcLocalActionContext;
-        rpcContext?: Pick<RpcHandlerContext, 'callerAuthority' | 'sessionActionOrigin' | 'readAnswerConsentProposal'>;
+        rpcContext?: Pick<RpcHandlerContext, 'callerAuthority' | 'sessionActionOrigin' | 'readAnswerConsentProposal' | 'readPlanTrackerDestination'>;
         /** Only the signed peer-grant admission may supply this host-side context. */
         verifiedPeerAuthority?: 'present_user' | 'account_automation';
     }>) => Promise<unknown>;

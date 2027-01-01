@@ -3,11 +3,16 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { useBundledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
+import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { t } from '@/text';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
+import { PlanSavedJobCard } from '@/components/sessions/plans/PlanSavedJobCard';
 import { PlanTaskSave } from '@/components/sessions/plans/PlanTaskSave';
-import type { PlanCardContent, PlanCardModel, PlanCardState, PlanCardStep } from '@/components/sessions/plans/planCardModel';
+import type { PlanCardContent, PlanCardModel, PlanCardState, PlanCardStep, PlanTrackerCopy, PlanTrackerIssue } from '@/components/sessions/plans/planCardModel';
 
-export const PLAN_CARD_SCENES = ['waiting', 'askMe', 'saveUnsure', 'oneText', 'small', 'overtaken', 'notSent', 'started', 'closed', 'attention', 'readOnly', 'who', 'whoGiven', 'whoRefused', 'whoOpen'] as const;
+export const PLAN_CARD_SCENES = ['waiting', 'askMe', 'saveUnsure', 'oneText', 'small', 'overtaken', 'notSent', 'started', 'closed', 'attention', 'readOnly', 'who', 'whoGiven', 'whoRefused', 'whoOpen', 'trackerPlan', 'trackerMaking', 'trackerMade', 'trackerRefused', 'trackerRetry', 'trackerUnknown', 'trackerElsewhere', 'trackerWaiting', 'trackerLongGerman', 'tasksMaking', 'tasksMade', 'tasksRefused', 'tasksRetry', 'tasksUnknown', 'tasksWaiting', 'tasksPlain'] as const;
 export type PlanCardScene = typeof PLAN_CARD_SCENES[number];
 
 const SALE: PlanCardContent = {
@@ -50,6 +55,44 @@ function givenSteps(scene: PlanCardScene): PlanCardContent['steps'] {
             { ...checkout, who: SAM, assignment: { kind: 'uncertain', reason: 'task_write_unconfirmed', grantApplied: true }, retryAssignment: nobody }];
 }
 
+const savedToTracker = (scene: PlanCardScene) => scene.startsWith('tracker') && scene !== 'trackerPlan';
+
+function TrackerMark() {
+    const brand = useBundledPluginBrandPresentation('happier.linear', 'Linear');
+    return brand ? <HappierBrandMark brand={brand} pixelSize={16} externallyLabelled /> : null;
+}
+
+/** The job goes to a tracker as well: one issue for it and one for each part. */
+function trackerFor(scene: PlanCardScene): PlanTrackerCopy | undefined {
+    const copy = { place: 'Linear', mark: <TrackerMark />, job: 'Spring sale', total: 5 };
+    const email = ['Draft the email'];
+    switch (scene) {
+        case 'trackerPlan': case 'trackerMaking': return copy;
+        case 'trackerMade': return { ...copy, made: 5 };
+        case 'trackerRefused': case 'trackerRetry': return { ...copy, made: 4,
+            news: [{ kind: 'refused', titles: email, reason: 'too many at once', sending: scene === 'trackerRetry', onSend: noop }] };
+        case 'trackerUnknown': return { ...copy, made: 4, news: [{ kind: 'unknown', titles: email, onOpenPlace: noop, onSend: noop }] };
+        case 'trackerElsewhere': return { ...copy, made: 4, news: [{ kind: 'alreadyCopying', titles: email, place: 'Linear (Shop)' }] };
+        case 'trackerWaiting': return { ...copy, news: [{ kind: 'waiting' }] };
+        case 'trackerLongGerman': return { ...copy, place: 'Linear, Vertrieb und Kundendienst', made: 4, news: [{ kind: 'unknown', titles: ['Die E-Mail an alle Kundinnen und Kunden schreiben'], onOpenPlace: noop, onSend: noop }] };
+        default: return undefined;
+    }
+}
+
+const PARTS = [['page', 'Sale page', 'Laying out the products', 'SHOP-44'], ['pictures', 'Pictures', '3 of 12 pictures done', 'SHOP-45'], ['email', 'Email', 'Writing the text', 'SHOP-47'], ['help', 'Help article', 'Reading your other help articles', 'SHOP-46']] as const;
+/** The same job once it has started: its Tasks in the chat, each with its issue. */
+function SavedJobSample({ scene }: Readonly<{ scene: PlanCardScene }>) {
+    const email: PlanTrackerIssue | undefined = scene === 'tasksRefused' ? { kind: 'missing' } : scene === 'tasksUnknown' ? { kind: 'unknown' } : scene === 'tasksRetry' ? { kind: 'making' } : { kind: 'made', number: 'SHOP-47' };
+    const none = scene === 'tasksMaking' ? { kind: 'making' } as const : undefined;
+    const before = scene === 'tasksMaking' || scene === 'tasksWaiting';
+    const copy = trackerFor(scene.replace('tasks', 'tracker') as PlanCardScene);
+    return <PlanSavedJobCard testID="plan-saved-job" job={{ title: 'Spring sale', onOpen: noop,
+        ...(copy ? { tracker: { ...copy, news: copy.news?.map(news => news.kind === 'waiting' ? news : { ...news, titles: ['Email'] }) } } : {}),
+        issue: before || !copy ? none : { kind: 'made', number: 'SHOP-43' },
+        parts: PARTS.map(([taskId, title, line, number]) => ({ taskId, title, line, state: 'working' as const, onOpen: noop,
+            issue: before || !copy ? none : taskId === 'email' ? email : { kind: 'made' as const, number } })) }} />;
+}
+
 function modelFor(scene: PlanCardScene, edited: PlanCardContent | null, onEdit: (content: PlanCardContent) => void): PlanCardModel {
     const content = edited ?? (scene === 'oneText' ? ONE_TEXT : scene === 'small' ? SMALL : scene.startsWith('who') ? { ...SALE, steps: givenSteps(scene) } : SALE);
     const state: PlanCardState = scene === 'overtaken' ? { kind: 'overtaken', onOpenCurrent: noop }
@@ -61,6 +104,7 @@ function modelFor(scene: PlanCardScene, edited: PlanCardContent | null, onEdit: 
         version: edited || scene === 'overtaken' ? 2 : 1,
         lead: { mark: <AgentIcon agentId="claude" size={16} />, name: 'Claude', ...(structured && !scene.startsWith('who') ? { helpers: 2 } : {}) },
         content,
+        tracker: trackerFor(scene),
         options: scene === 'small' ? [] : [
             { id: 'agents', value: structured ? 'Claude and 2 agents' : 'Claude' },
             { id: 'where', value: 'Nora’s laptop', ...(scene === 'attention' ? { attention: 'This computer is off' } : {}), onPress: noop },
@@ -71,7 +115,7 @@ function modelFor(scene: PlanCardScene, edited: PlanCardContent | null, onEdit: 
         primary: scene === 'askMe' ? 'save' : 'start',
         startHeld: scene === 'saveUnsure',
         onStart: noop,
-        ...(structured && scene !== 'saveUnsure' ? { onSave: noop } : {}),
+        ...(structured && scene !== 'saveUnsure' && !savedToTracker(scene) ? { onSave: noop } : {}),
         onEdit: async content => { onEdit(content); return true; },
         onDecline: noop,
     };
@@ -83,10 +127,11 @@ export function PlanCardSpecimen(props: Readonly<{ scene: PlanCardScene | null }
     return (
         <ScrollView contentContainerStyle={styles.page}>
             {(props.scene ? [props.scene] : PLAN_CARD_SCENES).map(scene => (
-                <View key={scene} style={styles.column}><PlanCard model={modelFor(scene, edited, setEdited)} testID={`plan-${scene}`}
+                scene.startsWith('tasks') ? <View key={scene} style={styles.column}><SavedJobSample scene={scene} /></View> : <View key={scene} style={styles.column}><PlanCard model={modelFor(scene, edited, setEdited)} testID={`plan-${scene}`}
                     tasks={scene === 'overtaken' ? <PlanTaskSave state={{ kind: 'saved', count: 4, fromEarlierPlan: true }} count={4} onOpen={noop} />
                         : scene === 'whoOpen' ? <PlanTaskSave state={{ kind: 'saved', count: 5 }} count={5} onOpen={noop} />
-                        : scene === 'saveUnsure' ? <PlanTaskSave state={{ kind: 'unsure' }} count={4} onCheck={noop} /> : null} /></View>
+                        : scene === 'saveUnsure' ? <PlanTaskSave state={{ kind: 'unsure' }} count={4} onCheck={noop} /> : null}
+                    saved={savedToTracker(scene) ? { count: 4, open: <RoundButton size="small" display="secondary" title={t('session.planOutput.openSavedTasks')} onPress={noop} /> } : undefined} /></View>
             ))}
         </ScrollView>
     );
