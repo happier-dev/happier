@@ -286,7 +286,9 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
                     ...(result.errorCode ? { errorCode: result.errorCode } : {}) };
                 return { status: 'loaded', uri: result.source.uri, byteLength: result.source.byteLength, mimeType: result.source.mimeType, cleanup: cleanupPreviewSource(result.source) };
             } catch (error) {
-                const errorCode = readTransferFailureCode(error);
+                // A resource may name its own reason, such as a copy this reader may not open.
+                const errorCode = readTransferFailureCode(error)
+                    ?? (error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined);
                 return { status: 'error', error: error instanceof Error ? error.message : t('files.fileReadFailed'),
                     ...(errorCode ? { errorCode } : {}) };
             }
