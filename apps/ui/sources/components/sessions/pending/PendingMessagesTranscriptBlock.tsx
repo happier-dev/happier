@@ -1492,6 +1492,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         const isArchivedUncertainty = message.discardedReason === 'dismissed_uncertain'
             || message.discardedReason === 'resent_as_new';
         const canManageDiscarded = canManageQueue && !isArchivedUncertainty;
+        const canRequeue = canManageDiscarded && message.pendingRecovery?.restoreBlocked !== true;
         const canEdit = canManageDiscarded && !isHostFollowInput && !followInput && !returnedAnswer
             && message.pendingDecryption?.kind !== 'loading' && !message.pendingDecryptFailure
             && resolvePendingMessageEditMode(message, accountActorViewerScope, session) !== null;
@@ -1511,7 +1512,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         const sessionAction = sessionFailure?.action;
         const stepControl = sessionAction ? <TextLinkButton testID={`pendingMessages.recovery:${message.id}`} label={sessionAction.label}
             size="meta" tone="strong" disabled={sessionAction.disabled} onPress={sessionAction.onPress} />
-            : waitsForSessionStep ? null : <TextLinkButton testID={`pendingMessages.discarded.requeue:${message.id}`}
+            : !canRequeue || waitsForSessionStep ? null : <TextLinkButton testID={`pendingMessages.discarded.requeue:${message.id}`}
                 label={requeueLabel} size="meta" tone="strong" onPress={() => handleRequeueDiscarded(message.id)} />;
 
         const menuItems: DropdownMenuItem[] = [
@@ -1521,8 +1522,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 title: t('common.copy'),
                 icon: <Icon name="copy" size={16} color={theme.colors.text.secondary} />,
             } as const] : []),
-            ...(canManageDiscarded ? [
+            ...(canRequeue ? [
                 { id: 'requeue', testID: `pendingMessages.discarded.menu.requeue:${message.id}`, title: requeueLabel, icon: <Icon name="arrow-elbow-up-left" size={16} color={theme.colors.text.secondary} /> },
+            ] : []),
+            ...(canManageDiscarded ? [
                 ...(canEdit ? [{ id: 'edit', ...(offersRecovery ? { testID: `pendingMessages.discarded.edit:${message.id}` } : {}), title: t('session.pendingMessages.actions.edit'), icon: <Icon name="pencil" size={16} color={theme.colors.text.secondary} /> }] : []),
                 // Remove stays last, as on a queued row.
                 { id: 'remove', ...(offersRecovery ? { testID: `pendingMessages.discarded.remove:${message.id}` } : {}), title: t('common.remove'), icon: <Icon name="trash" size={16} color={theme.colors.text.secondary} /> },
@@ -1687,12 +1690,14 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 ) : null}
                                 {canManageDiscarded ? (
                                     <>
-                                        <IconAction
-                                            testID={`pendingMessages.discarded.requeue:${message.id}`}
-                                            accessibilityLabel={t('session.pendingMessages.actions.requeue')}
-                                            icon="arrow-elbow-up-left"
-                                            onPress={() => handleRequeueDiscarded(message.id)}
-                                        />
+                                        {canRequeue ? (
+                                            <IconAction
+                                                testID={`pendingMessages.discarded.requeue:${message.id}`}
+                                                accessibilityLabel={t('session.pendingMessages.actions.requeue')}
+                                                icon="arrow-elbow-up-left"
+                                                onPress={() => handleRequeueDiscarded(message.id)}
+                                            />
+                                        ) : null}
                                         {canEdit ? (
                                             <IconAction
                                                 testID={`pendingMessages.discarded.edit:${message.id}`}

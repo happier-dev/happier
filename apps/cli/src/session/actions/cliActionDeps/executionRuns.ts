@@ -1123,7 +1123,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
       }
       if (localActionContext && machineId !== params.machineActionDirectTargetTransport?.machineId) {
-        return unavailable('direct_machine_mismatch');
+        return { ok: false, code: 'target_not_local',
+          details: withExecutionRunStartFailureDetails({ phase: 'target_session_locality' }, 'noRunCreated') };
       }
       const admittedMachineId = normalizeStringValue(opts?.exactMachineId);
       if (admittedMachineId && machineId !== admittedMachineId) {

@@ -61,7 +61,7 @@ import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/rec
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
 import { buildVisiblePendingDiscardedWhere, ordinaryPendingMessageWhere, pendingQueueCountChange, readPendingQueueCountsInTx, visibleMainPendingMessageWhere } from './pendingQueueVisibility';
 import { readAdmittedHomeSessionMessagePicture } from '@/app/session/inputPictures/readCommittedHomeSessionInputPicture';
-import { mapPendingMessageRow, projectPendingDeliveryRecovery, readEndedPersonalWait } from "@/app/session/pending/mapPendingMessageRow";
+import { isPendingReplyRestoreBlocked, mapPendingMessageRow, projectPendingDeliveryRecovery, readEndedPersonalWait } from "@/app/session/pending/mapPendingMessageRow";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type MachineDriveCaller, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
 import {
@@ -6962,7 +6962,7 @@ export async function restorePendingMessage(params: {
                 return { ok: false, error: 'delivery-settlement-conflict' } as const;
             }
             if (!existing || isPendingDeliveryRetainedResolutionV1(existing)) return { ok: false, error: "not-found" } as const;
-            if (existing.replyProgress !== null && existing.status === 'discarded' && !readEndedPersonalWait(existing.replyProgress)) {
+            if (existing.status === 'discarded' && isPendingReplyRestoreBlocked(existing.replyProgress)) {
                 return { ok: false, error: 'delivery-settlement-conflict' } as const;
             }
             if (existing.status === "discarded" && isPendingDeliveryArchivedUncertaintyReasonV1(existing.discardedReason)) {

@@ -716,6 +716,20 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     if (launch === 'error') expect(result).toMatchObject({ message: expect.stringContaining('launch refused') });
   });
 
+  it('reports the Session computer when a local Run start targets another computer', async () => {
+    serveSessionRecord({ id: 'session-1', active: true, machineId: 'session-computer' });
+    const invoke = vi.fn();
+    const credentials = { token: ownerToken, encryption: null };
+    const deps = createCliActionDeps({ token: ownerToken, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
+      machineActionDirectTargetTransport: { machineId: 'another-computer', invoke },
+    });
+    const result = await deps.executionRunStart('session-1', { instructions: 'Inspect' }, { workDepth: 1 });
+    expect(result).toMatchObject({ ok: false, code: 'target_not_local',
+      details: { phase: 'target_session_locality', executionRunStart: { runCreation: 'noRunCreated' } } });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(callSessionRpc).not.toHaveBeenCalled();
+  });
+
   it('carries admitted depth and write ceiling in the exact-daemon private context, not Run input', async () => {
     const invoke = vi.fn(async () => ({ runId: 'run-1' }));
     const credentials = { token: ownerToken, encryption: null };

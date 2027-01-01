@@ -1135,6 +1135,42 @@ describe('original Session input reply custody', () => {
         expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(0);
     });
 
+    it('projects when a Workflow owns recovery of a discarded input', async () => {
+        const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), installationId: randomUUID(), accountId: guest.id,
+            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const session = await db.session.create({ data: { accountId: guest.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        await db.accessKey.create({ data: { accountId: guest.id, machineId: machine.id, sessionId: session.id, data: 'encrypted' } });
+        const workflow = { purpose: 'invocation', runId: randomUUID(), invocationRecordId: randomUUID() } as const;
+        const request = { v: 2, producer: 'workflow', caller: { kind: 'host' }, workflow, permission: {}, replyIntent: { mode: 'wait' } } as const;
+        const localId = deriveWorkflowSessionInputLocalIdV2(workflow);
+        const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Review the proposal' },
+            meta: withSessionInputRequest({}, request) } };
+        expect(await enqueuePendingMessageByAuthenticatedMachine({ accountId: guest.id, sourceMachineId: machine.id,
+            targetMachineId: machine.id, sessionId: session.id, localId, content,
+            reply: { mode: 'wait' }, requestedAction: { v: 1, kind: 'enqueue' } })).toEqual({ status: 'accepted', localId });
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const headers = { 'x-test-user-id': guest.id };
+            const queue = `/v2/sessions/${session.id}/pending`;
+            const input = `${queue}/${encodeURIComponent(localId)}`;
+            const discard = await app.inject({ method: 'POST', url: `${input}/discard`, headers, payload: { reason: 'resume_failed' } });
+            expect(discard.statusCode, discard.body).toBe(200);
+            const restore = await app.inject({ method: 'POST', url: `${input}/restore`, headers });
+            expect(restore.statusCode, restore.body).toBe(409);
+            expect(restore.json()).toMatchObject({ error: 'delivery-settlement-conflict' });
+            const read = await app.inject({ method: 'GET', url: `${queue}?includeDiscarded=true`, headers });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json()).toMatchObject({ pending: [expect.objectContaining({ localId, status: 'discarded',
+                recovery: { canSendAsNew: false, restoreBlocked: true } })] });
+        });
+    });
+
     it.each(['a native question answer', 'pass', 'a second question', 'Stop', 'failure', 'an unknown link', 'a foreign link', 'an ordinary message'] as const)('projects the original waiting reply after %s', async kind => {
         const keys = tweetnacl.box.keyPair();
         const account = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });

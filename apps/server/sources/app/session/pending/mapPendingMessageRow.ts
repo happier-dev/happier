@@ -102,6 +102,11 @@ export type PendingMessageRowRaw = {
     authorAccountId: string | null;
 };
 
+/** A discarded reply can only be restored when the person’s own wait ended before a turn. */
+export function isPendingReplyRestoreBlocked(replyProgress: unknown): boolean {
+    return replyProgress !== null && readEndedPersonalWait(replyProgress) === null;
+}
+
 /** How a person's own wait for the answer ended before an Agent took the input. An Agent's, a Workflow's or a Discussion's stays theirs. */
 export function readEndedPersonalWait(replyProgress: unknown): 'failed' | 'cancelled' | null {
     const progress = getReplyProgressSchema().safeParse(replyProgress).data;
@@ -112,6 +117,9 @@ export function readEndedPersonalWait(replyProgress: unknown): 'failed' | 'cance
 
 /** Shared with Send as new admission. A terminal standalone reply stays on the original. */
 export function projectPendingDeliveryRecovery(status: PendingDeliveryStatusV1, replyProgress: unknown): PendingDeliveryRecoveryV1 {
+    if (status.status === 'discarded') {
+        return { canSendAsNew: false, ...(isPendingReplyRestoreBlocked(replyProgress) ? { restoreBlocked: true } : {}) };
+    }
     if (status.status !== 'blocked' || !isPendingDeliveryProviderEffectPossibleV1(status)) return { canSendAsNew: false };
     if (replyProgress === null) return { canSendAsNew: true };
     return { canSendAsNew: status.reason === 'team_access_removed' && readEndedPersonalWait(replyProgress) === 'failed' };

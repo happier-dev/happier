@@ -5,20 +5,6 @@ import { omitAccountsReplacedByProvider } from './leftOutConnectedAccounts';
 const SUPPRESSED_SERVICE = { pluginId: 'happier.agent.codex', localId: 'openai-api-key' } as const;
 const KEPT_SERVICE = { pluginId: 'happier.agent.codex', localId: 'other-service' } as const;
 
-function makeHandoff(suppressIds: readonly string[], ownedEnvKeys: readonly string[] = []) {
-  return {
-    sessionBindingMetadata: {
-      runtimeBindingBasis: {
-        agentSupport: {
-          authIsolation: {
-            suppressConnectedServiceIds: suppressIds,
-            ownedEnvKeys,
-          },
-        },
-      },
-    },
-  } as unknown as Parameters<typeof omitAccountsReplacedByProvider>[0]['handoff'];
-}
 
 function makeAccounts(services: readonly Readonly<{ pluginId: string; localId: string; purpose: string }>[]) {
   return services.map(({ pluginId, localId, purpose }) => ({
@@ -32,7 +18,7 @@ describe('omitAccountsReplacedByProvider', () => {
     const resolveConnectedAccountLaunchCatalogEntry = vi.fn(async () => null);
     const accounts = makeAccounts([{ ...KEPT_SERVICE, purpose: 'model_upstream' }]);
     const result = await omitAccountsReplacedByProvider({
-      handoff: makeHandoff(['happier.agent.codex/openai-api-key']),
+      authIsolation: { suppressConnectedServiceIds: ['happier.agent.codex/openai-api-key'], ownedEnvKeys: [] },
       accounts,
       agent: {
         catalogEntry: {
@@ -65,7 +51,7 @@ describe('omitAccountsReplacedByProvider', () => {
       { ...KEPT_SERVICE, purpose: 'secondary' },
     ]);
     const result = await omitAccountsReplacedByProvider({
-      handoff: makeHandoff(['happier.agent.codex/openai-api-key'], ['OPENAI_BASE_URL']),
+      authIsolation: { suppressConnectedServiceIds: ['happier.agent.codex/openai-api-key'], ownedEnvKeys: ['OPENAI_BASE_URL'] },
       accounts,
       agent: {
         catalogEntry: {

@@ -2268,6 +2268,21 @@ describe('PendingMessagesTranscriptBlock', () => {
             await expectPendingMutation('restore', 'n1');
         });
 
+        it('leaves a Workflow’s discarded input for the Run to resume', async () => {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            sessionValue = { active: true, presence: 'online', thinking: false };
+            const notSent = createDiscardedPendingMessageFixture({ ...queuedMessage('step', 1),
+                discardedAt: 1, discardedReason: 'model_not_granted',
+                pendingRecovery: { canSendAsNew: false, restoreBlocked: true },
+                accountActor: { v: 1, serverId: homeA, accountId: 'account-a', profile: null } });
+            const screen = await renderScreen(<PendingMessagesTranscriptBlock sessionId="s1" serverId={homeA} pendingMessages={[]}
+                discardedMessages={[notSent]} />);
+            expect(shows(screen, 'discarded.requeue', 'step')).toBe(false);
+            await screen.pressByTestIdAsync('pendingMessages.discarded.more:step');
+            expect(shows(screen, 'discarded.menu.requeue', 'step')).toBe(false);
+            expect(shows(screen, 'discarded.menu.copy', 'step')).toBe(true);
+        });
+
         it('leaves a usage limit to the card above the composer, in the queue and under "Not sent"', async () => {
             const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
             sessionValue = { active: true, presence: 'online', thinking: false };

@@ -132,6 +132,7 @@ export function projectPendingDeliveryFailureRuntimeIssueV1(
 /** Read-only custody eligibility; recovery mutations still check current server state. */
 export const PendingDeliveryRecoveryV1Schema = lazyZodSchema(() => z.strictObject({
   canSendAsNew: z.boolean(),
+  restoreBlocked: z.optional(z.literal(true)),
 }));
 export type PendingDeliveryRecoveryV1 = z.infer<typeof PendingDeliveryRecoveryV1Schema>;
 
