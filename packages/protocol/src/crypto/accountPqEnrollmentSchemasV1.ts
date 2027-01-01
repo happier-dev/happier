@@ -49,11 +49,26 @@ export const AccountPqEnrollmentV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type AccountPqEnrollmentV1 = z.infer<typeof AccountPqEnrollmentV1Schema>;
 
+/** What a Plain Account signs to enroll its signing key alone: it has no recipient and no predecessor cohort to name. */
+export const AccountSigningKeyEnrollmentBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  homeId: AccountPqEnrollmentFactsV1Schema.shape.homeId,
+  accountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
+  ed25519Pk: AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk,
+  mlDsa65Pk: AccountPqEnrollmentKeyFieldsV1Schema.shape.mlDsa65Pk,
+}));
+export type AccountSigningKeyEnrollmentBindingV1 = z.infer<typeof AccountSigningKeyEnrollmentBindingV1Schema>;
+
 export const AccountPqEnrollmentMutationRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('prepare_pq_enrollment') }),
   z.strictObject({
     operation: z.literal('enroll_pq'),
     ...AccountPqEnrollmentKeyFieldsV1Schema.shape,
+    ...AccountPqEnrollmentProofsV1Schema.shape,
+  }),
+  z.strictObject({
+    operation: z.literal('enroll_signing_key'),
+    mlDsa65Pk: AccountPqEnrollmentKeyFieldsV1Schema.shape.mlDsa65Pk,
     ...AccountPqEnrollmentProofsV1Schema.shape,
   }),
 ]));
@@ -66,7 +81,16 @@ export const AccountPqEnrollmentConflictResponseSchema = lazyZodSchema(() => z.s
 }));
 
 export const AccountPqEnrollmentMutationResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('ready'), ...AccountPqEnrollmentFactsV1Schema.shape }),
+  z.strictObject({
+    status: z.literal('ready'),
+    ...AccountPqEnrollmentFactsV1Schema.shape,
+    // A Plain Account that already proves itself with this signing key; its conversion to E2EE keeps the key.
+    mlDsa65Pk: z.optional(AccountPqEnrollmentKeyFieldsV1Schema.shape.mlDsa65Pk),
+  }),
   z.strictObject({ status: z.literal('enrolled'), enrollment: AccountPqCurrentBindingProofSchema }),
+  z.strictObject({
+    status: z.literal('signing_key_enrolled'),
+    mlDsa65Pk: AccountPqEnrollmentKeyFieldsV1Schema.shape.mlDsa65Pk,
+  }),
 ]));
 export type AccountPqEnrollmentMutationResponseV1 = z.infer<typeof AccountPqEnrollmentMutationResponseV1Schema>;

@@ -790,10 +790,40 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             requireCurrentScope();
             recipientProof = { targetAccountRecipient: enrollment };
         } else if (preparedE2eeKey && expectedAudience) {
+            const continuationSecret = transitionSecret ?? preparedE2eeKey.seed;
+            const signContinuation: NonNullable<NonNullable<
+                Parameters<typeof buildAccountEncryptionMigrateToE2eeRequest>[0]['recipientProof']
+            >['signContinuation']> = async operation => {
+                requireCurrentScope();
+                const response = await homeRequest('/v1/auth/challenge', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ expectedAccountId: accountId, continuation: operation }),
+                    signal: params.signal,
+                }, { includeAuth: false, retry: 'none' });
+                // A Home that is only busy says nothing about its version.
+                if (response.status >= 500 || response.status === 429) {
+                    throw new HappyError(t('errors.serverError'), true, { status: response.status, kind: 'server' });
+                }
+                if (!response.ok) throw new AccountRecipientKeyUnavailableError('update_required');
+                const challenge = KeyChallengeV2IssueResponseSchema.parse(await response.json());
+                requireCurrentScope();
+                const { signature } = await authChallengeProofV3(continuationSecret, {
+                    proofSuite: 'ml-dsa-65', credentialKind: 'account', purpose: operation.kind,
+                    locator: recoveryLocator,
+                    challenge, expectedAudience, expectedAccountId: accountId,
+                    acceptAlternateOrigin: true,
+                    readReportedAddress: () => readReportedHomeAddress(homeRequest),
+                    continuation: { operation, credentialKind: 'account' },
+                });
+                requireCurrentScope();
+                return { proofSuite: 'ml-dsa-65', challengeId: challenge.challengeId,
+                    signature: encodeBase64(signature, 'base64') };
+            };
             const response = await prepareRetainedRecipient();
             requireCurrentScope();
             if (response?.status === 'ready') {
-                // A keyed Plain Account never enrolled: this conversion enrolls it, exactly as for a keyless one.
+                // A keyed Plain Account has no recipient yet: this conversion enrolls it, exactly as for a keyless one.
                 // A Machine that predates enrollment has to update first; the Home refuses to admit it unnamed.
                 if (response.predecessorInstallations.length !== 0) throw new AccountRecipientKeyUnavailableError('update_required');
                 const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
@@ -801,7 +831,11 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     recoverySecret: preparedE2eeKey.seed, randomBytes: getRandomBytes,
                 });
                 requireCurrentScope();
-                recipientProof = { targetAccountRecipient: enrollment };
+                if (response.mlDsa65Pk && response.mlDsa65Pk !== enrollment.binding.mlDsa65Pk) {
+                    throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+                }
+                // The Home already admits this Account by its signing key, so that key signs the conversion.
+                recipientProof = { targetAccountRecipient: enrollment, ...(response.mlDsa65Pk ? { signContinuation } : {}) };
             } else if (response?.status !== 'enrolled') throw new AccountRecipientKeyUnavailableError('update_required');
             else {
                 let admitted: AccountPqCurrentBindingProof;
@@ -820,37 +854,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     }
                     admitted = initial;
                 }
-                const continuationSecret = transitionSecret ?? preparedE2eeKey.seed;
-                recipientProof = {
-                    targetAccountRecipient: admitted,
-                    signContinuation: async operation => {
-                        requireCurrentScope();
-                        const response = await homeRequest('/v1/auth/challenge', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ expectedAccountId: accountId, continuation: operation }),
-                            signal: params.signal,
-                        }, { includeAuth: false, retry: 'none' });
-                        // A Home that is only busy says nothing about its version.
-                        if (response.status >= 500 || response.status === 429) {
-                            throw new HappyError(t('errors.serverError'), true, { status: response.status, kind: 'server' });
-                        }
-                        if (!response.ok) throw new AccountRecipientKeyUnavailableError('update_required');
-                        const challenge = KeyChallengeV2IssueResponseSchema.parse(await response.json());
-                        requireCurrentScope();
-                        const { signature } = await authChallengeProofV3(continuationSecret, {
-                            proofSuite: 'ml-dsa-65', credentialKind: 'account', purpose: operation.kind,
-                            locator: recoveryLocator,
-                            challenge, expectedAudience, expectedAccountId: accountId,
-                            acceptAlternateOrigin: true,
-                            readReportedAddress: () => readReportedHomeAddress(homeRequest),
-                            continuation: { operation, credentialKind: 'account' },
-                        });
-                        requireCurrentScope();
-                        return { proofSuite: 'ml-dsa-65', challengeId: challenge.challengeId,
-                            signature: encodeBase64(signature, 'base64') };
-                    },
-                };
+                recipientProof = { targetAccountRecipient: admitted, signContinuation };
             }
         }
         const sessionModes = new Map<string, Readonly<{ sessionId: string; encryptionMode: 'plain' | 'e2ee' }>>();

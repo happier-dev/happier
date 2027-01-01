@@ -513,6 +513,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                     mode: "plain",
                     version: 7,
                     settingsVersion: 11,
+                    signingKeyEnrollmentRequired: true,
                     signingKeyFingerprint:
                         computeAccountEncryptionMigrateKeyFingerprintV1(
                             new Uint8Array(

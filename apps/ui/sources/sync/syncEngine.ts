@@ -3545,6 +3545,13 @@ class Sync {
         return identity?.mode === 'e2ee' && !identity.signedXWingRecipient && !identity.rotatedContentKeyFingerprint ? identity : null;
     }
 
+    /** A Plain Account proves itself with the recovery key too. It gets the signing key alone, whatever its held keys are for. */
+    private isPlainAccountAwaitingSigningKey(credentials: AuthCredentials, target: SyncServerTarget): boolean {
+        if (!isLegacyAuthCredentials(credentials) || credentials.recoveryLocator) return false;
+        const identity = readScopedAccountEncryptionIdentity(target.serverId, credentials);
+        return identity?.mode === 'plain' && identity.signingKeyEnrollmentRequired === true;
+    }
+
     private scheduleAppliedAccountPqEnrollment(
         credentials: AuthCredentials,
         appliedServerTarget: SyncServerTarget,
@@ -3558,10 +3565,13 @@ class Sync {
             if (this.settingsUpgradeOpening === opening && opening.state === 'pending') this.settingsSync.invalidate();
         };
         const identity = this.readAccountAwaitingKeySetup(credentials, appliedServerTarget);
-        if (!identity) return settle();
+        // No content opens with a signing key, so the first Settings opening doesn't wait for it.
+        if (!identity) settle();
+        const signingKeyOnly = !identity && this.isPlainAccountAwaitingSigningKey(credentials, appliedServerTarget);
+        if (!identity && !signingKeyOnly) return;
         const { serverId, serverUrl, runtimeOrigin, homeCarrier, certificateEndpoint } = appliedServerTarget;
         // A key-free socket observation can carry the verifier hint without the proof.
-        const verifyExistingRecipient = identity.pqEnrollmentAvailable === true;
+        const verifyExistingRecipient = identity?.pqEnrollmentAvailable === true;
 
         const isScopeCurrent = this.createAppliedTransportScopeGuard(appliedServerTarget);
         const enrollmentCredentialScope = resolveAuthCredentialsScopeKey(credentials);
@@ -3569,8 +3579,9 @@ class Sync {
             && resolveAuthCredentialsScopeKey(this.credentials) === enrollmentCredentialScope;
         fireAndForget(scheduleCreatedAccountPqEnrollment({
             serverId,
-            ...(verifyExistingRecipient && identity.recipientEnvelopeReadiness?.status === 'available'
+            ...(verifyExistingRecipient && identity?.recipientEnvelopeReadiness?.status === 'available'
                 ? { recipientAlreadyAvailable: true as const } : {}),
+            ...(signingKeyOnly ? { signingKeyOnly: true as const } : {}),
             resolveHome: async () => {
                 // Signed Features can replace the transport even when the Home identity is already pinned.
                 const snapshot = await (features ?? refreshAuthenticatedServerFeaturesSnapshot({

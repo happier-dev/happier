@@ -817,6 +817,8 @@ async function mountCurrentEncryptionHome(params: Readonly<{
     mode: 'plain' | 'e2ee';
     retainedCredential?: boolean;
     retainedRecipientHomeMismatch?: boolean;
+    /** The Plain Account proves itself with this signing key and has no recipient yet. */
+    signingKeyOnly?: true;
     ownerMaterialUnavailable?: boolean;
     provider?: 'mtls' | 'github';
     password?: boolean;
@@ -934,9 +936,16 @@ async function mountCurrentEncryptionHome(params: Readonly<{
                 // Plain-to-E2EE conversion asks Home for the restored Account key's retained recipient proof
                 // (ddc394808f6); Home returns only an already enrolled binding.
                 const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+                const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
                 const { projection } = await makeSignedAccountResourceRecipient({
+                    ...(params.signingKeyOnly ? { pqSigningSeed: deriveAccountSigningSeedV2(new Uint8Array(32).fill(7)) } : {}),
                     homeId: params.retainedRecipientHomeMismatch ? `srv_${crypto.randomUUID()}` : homeIdentity, accountId: 'account-a',
                     recoverySecret: new Uint8Array(32).fill(7), incumbentSigningSeed: new Uint8Array(32).fill(7) });
+                if (params.signingKeyOnly) {
+                    const { ed25519Pk, mlDsa65Pk } = projection.signedXWingRecipient.binding;
+                    return Response.json({ status: 'ready', homeId: homeIdentity, accountId: 'account-a', ed25519Pk, mlDsa65Pk,
+                        predecessorInstallations: [] });
+                }
                 return Response.json({ status: 'enrolled', enrollment: projection.signedXWingRecipient });
             }
             if (path === '/v1/auth/challenge' && method === 'POST' && params.retainedCredential
@@ -1213,6 +1222,26 @@ describe('Account encryption current Home authority', () => {
                 material: resolveAccountScopedCryptoMaterialFromCredentials(home.credentials), ciphertext: content.c,
             })?.value).toMatchObject({ clientEncryptionRequirementV1: 'follow_account' });
             expect(home.alert).not.toHaveBeenCalled();
+        } finally { await home.dispose(); }
+    });
+
+    it('turns encryption on with the signing key a Plain Account already uses', async () => {
+        const home = await mountCurrentEncryptionHome({ mode: 'plain', retainedCredential: true, signingKeyOnly: true });
+        try {
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const { ACCOUNT_SETTINGS } = await import('@/components/settings/account/accountSettings');
+            const result = await createDefaultActionExecutor().execute('settings.invoke', {
+                anchor: ACCOUNT_SETTINGS.settings.encryptionMode.anchor,
+                input: { kind: 'account_encryption_mode_convert', toMode: 'e2ee' },
+            }, { serverId: home.account.serverId, surface: 'ui', authority: 'present_user', bypassApprovals: true });
+            expect(home.migrations, JSON.stringify(result)).toHaveLength(1);
+            const migration = home.migrations[0];
+            const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const signingKey = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(new Uint8Array(32).fill(7)))).toString('base64url');
+            expect(migration).toMatchObject({ toMode: 'e2ee', keyProof: { proofSuite: 'ml-dsa-65', challengeId: expect.any(String) },
+                targetAccountRecipient: { binding: { v: 1, mlDsa65Pk: signingKey, predecessorInstallations: [] } } });
+            expect(home.mode).toBe('e2ee');
         } finally { await home.dispose(); }
     });
 

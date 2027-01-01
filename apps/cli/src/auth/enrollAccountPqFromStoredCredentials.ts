@@ -5,6 +5,7 @@ import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams
 import {
     AccountPqEnrollmentMutationResponseV1Schema,
     enrollAccountFromRecoverySecretV1,
+    enrollAccountSigningKeyFromRecoverySecretV1,
 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 
 import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
@@ -24,6 +25,7 @@ function requireAccountPqHttpSuccess(response: Readonly<{ status: number; data: 
 /**
  * Enroll an ordinary E2EE Account's PQ verification and X-Wing recipient keys
  * using the incumbent recovery secret before it is discarded or rotated.
+ * A Plain Account gets its verification key alone (`signingKeyOnly`).
  */
 export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
     accountId: string;
@@ -34,6 +36,7 @@ export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
     signal?: AbortSignal;
     credentialIsCurrent: () => Promise<boolean>;
     acquirePresentUserToken?: () => Promise<Buffer>;
+    signingKeyOnly?: boolean;
 }>): Promise<void> {
     const headers = {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
@@ -45,7 +48,8 @@ export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
     try {
         enrollmentToken = await input.acquirePresentUserToken?.();
         if (enrollmentToken) lease = registerSensitiveDiagnosticValues([enrollmentToken.toString('utf8')]);
-        await enrollAccountFromRecoverySecretV1({
+        const enroll = input.signingKeyOnly ? enrollAccountSigningKeyFromRecoverySecretV1 : enrollAccountFromRecoverySecretV1;
+        await enroll({
             homeId: input.homeId,
             accountId: input.accountId,
             recoverySecret,
@@ -64,7 +68,7 @@ export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
                         throw Object.assign(new AccountRecipientKeyUnavailableError(refusal.data.reason), { status: response.status });
                     }
                 }
-                if (response.status === 409 && body.operation === 'enroll_pq' && response.data !== null
+                if (response.status === 409 && body.operation !== 'prepare_pq_enrollment' && response.data !== null
                     && typeof response.data === 'object' && 'error' in response.data
                     && response.data.error === 'account_pq_enrollment_conflict') return null;
                 requireAccountPqHttpSuccess(response);
@@ -96,12 +100,15 @@ export async function enrollAccountPqFromStoredCredentials(input: Readonly<{
     token: string;
     signal?: AbortSignal;
     isCurrent: () => boolean;
+    signingKeyOnly?: boolean;
 }>): Promise<void> {
     const readIncumbentSecret = async () => {
         if (!input.isCurrent()) return null;
         const credentials = await readStoredCredentialsForServerId(input.serverId);
         if (!input.isCurrent() || !credentials || credentials.token !== input.token
-            || !hasStoredSessionCredentialProvenance(credentials) || readAccountE2eeCustody(credentials) !== 'active'
+            || !hasStoredSessionCredentialProvenance(credentials)
+            // The keys of a Plain Account are historical custody; its recovery secret still proves the Account.
+            || (!input.signingKeyOnly && readAccountE2eeCustody(credentials) !== 'active')
             || credentials.encryption?.type !== 'legacy' || credentials.encryption.recoveryLocator) return null;
         return credentials.encryption.secret;
     };
@@ -116,6 +123,7 @@ export async function enrollAccountPqFromStoredCredentials(input: Readonly<{
             token: input.token,
             recoverySecret: expectedSecret,
             signal: input.signal,
+            signingKeyOnly: input.signingKeyOnly,
             credentialIsCurrent: async () => {
                 const current = await readIncumbentSecret();
                 return current !== null && current.byteLength === expectedSecret.byteLength && timingSafeEqual(current, expectedSecret);

@@ -8851,7 +8851,8 @@ export class ApiMachineClient {
                 }
                 try {
                     const currentness = await observation.read(signal);
-                    if (currentness.mode === 'e2ee' && !currentness.pqEnrollmentAvailable) {
+                    const signingKeyOnly = currentness.mode === 'plain' && currentness.signingKeyEnrollmentRequired === true;
+                    if (signingKeyOnly || (currentness.mode === 'e2ee' && !currentness.pqEnrollmentAvailable)) {
                         const homeId = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
                         if (homeId) {
                             const token = this.token;
@@ -8862,7 +8863,7 @@ export class ApiMachineClient {
                                 && configuration.activeServerId === serverId && this.machineRuntimeServerHttpBaseUrl === serverBaseUrl
                                 && this.lifecycleDependencies.resolveCurrentServerIdentityId?.() === homeId;
                             void import('@/auth/enrollAccountPqFromStoredCredentials').then(({ enrollAccountPqFromStoredCredentials }) =>
-                                enrollAccountPqFromStoredCredentials({ accountId, homeId, serverId, serverBaseUrl, token, signal, isCurrent }),
+                                enrollAccountPqFromStoredCredentials({ accountId, homeId, serverId, serverBaseUrl, token, signal, isCurrent, signingKeyOnly }),
                             ).catch(error => {
                                 if (isCurrent()) logger.warn('[API MACHINE] Account proof enrollment did not complete', {
                                     code: error instanceof Error && 'code' in error ? error.code : 'unknown',

@@ -448,6 +448,7 @@ it.each(['partial', 'unenrolled', 'contradicting'] as const)(
                 return Response.json({ error: 'recipient_key_unavailable', reason: 'encryption_inconsistent' }, { status: 409 });
             }
             if (body.operation === 'prepare_pq_enrollment') return Response.json({ status: 'ready', ...facts });
+            if (body.operation !== 'enroll_pq') throw new Error(`Unexpected enrollment: ${body.operation}`);
             const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = body;
             const enrollment = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
             expect(await verifyAccountPqEnrollmentV1(enrollment, facts)).not.toBeNull();

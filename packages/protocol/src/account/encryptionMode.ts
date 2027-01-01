@@ -66,6 +66,8 @@ export const AccountEncryptionCurrentnessResponseSchema = exactAnswerPart(lazyZo
   settingsVersion: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
   // Omitted by predecessor Homes. Null is the inactive Account write policy.
   pqEnrollmentAvailable: z.optional(z.literal(true)),
+  // A Plain Account that signs in with a recovery key and has no ML-DSA-65 signing key yet.
+  signingKeyEnrollmentRequired: z.optional(z.literal(true)),
   accountScopedWriteV2At: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)))),
   accountScopedResealComplete: z.optional(z.literal(true)),
   signingKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),

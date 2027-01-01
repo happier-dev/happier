@@ -92,8 +92,9 @@ who kept a copy of an old content key can still open data encrypted with it.
 Existing sign-in tokens follow the usual expiry and revocation rules.
 
 Once your Account has its new keys, it signs in with ML-DSA-65, a post-quantum
-signature. Computers and connection permissions still use Ed25519 signatures,
-which are not post-quantum.
+signature. An Account with encryption off that signs in with a recovery key gets the
+new signature key too, and no encryption keys. Computers and connection permissions
+still use Ed25519 signatures, which are not post-quantum.
 
 Replacing your recovery key gives new writes fresh keys and keeps your history
 readable. It signs you out everywhere: sign in to the app again with the new key, or

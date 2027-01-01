@@ -2560,11 +2560,22 @@ keys. A contradictory key or an incompatible retained binding returns
 history rules out returning to the initial recipient even if its proof survives.
 When the cohort changes during the first enrollment, a still-current client
 can prepare and sign the new cohort.
-`enroll_pq` stays refused for Plain Accounts. For an unenrolled Plain Account,
-`prepare_pq_enrollment` replies `ready` with the enrollment facts, and the
-Account's first conversion to E2EE admits the enrollment inside the conversion.
-That admission requires a Plain Account with no PQ enrollment, no recovery
-history and no predecessor reader, and it refuses a candidate that names one.
+`enroll_pq` stays refused for Plain Accounts. A Plain Account that signs in with
+a recovery key enrolls its ML-DSA-65 signing key alone with `enroll_signing_key`:
+the original key and the new key sign one binding of Home, Account, locator and
+new key. Home stores that key and no content key, recipient or write policy, so
+`Account.encryptionMode` and every content decision stay as they were. Currentness
+reports `signingKeyEnrollmentRequired` until then, and the app, the daemon and an
+explicit CLI recovery-key sign-in act on it. A repeat with the same key succeeds;
+another key is refused. Accounts without a recovery key never get the field.
+
+For a Plain Account without a recipient, `prepare_pq_enrollment` replies `ready`
+with the enrollment facts and the signing key it already has, and the
+Account's first conversion to E2EE admits the full enrollment inside the conversion.
+That admission requires no recipient, no recovery history and no predecessor
+reader, and it refuses a candidate that names one or changes the signing key. An
+Account with a signing key signs the conversion with it. Turning encryption off
+keeps the keys, so turning it on again uses the same signing key.
 
 Issued 0.3 Account proofs explicitly name Ed25519 for bootstrap or ML-DSA-65
 for an enrolled Account. The signed input includes the Home audience, locator,

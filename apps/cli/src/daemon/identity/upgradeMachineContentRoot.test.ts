@@ -186,6 +186,7 @@ it('acknowledges the retained 0.2 installation when authenticated Account curren
             if (!url.endsWith('/v1/account/encryption')) throw new Error(`Unexpected PATCH ${url}`);
             const body = AccountPqEnrollmentMutationRequestV1Schema.parse(raw);
             if (body.operation === 'prepare_pq_enrollment') return { status: 200, data: { status: 'ready', ...facts } };
+            if (body.operation !== 'enroll_pq') throw new Error(`Unexpected enrollment: ${body.operation}`);
             const { operation: _, incumbentSignature, possessionSignature, ...keys } = body;
             enrollment = { binding: { v: 1, ...facts, ...keys }, incumbentSignature, possessionSignature };
             expect(await verifyAccountPqEnrollmentV1(enrollment, facts)).not.toBeNull();

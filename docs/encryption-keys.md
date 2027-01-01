@@ -284,6 +284,8 @@ signed predecessor installation cohort. Existing Accounts start with all five
 fields unset. The incumbent Ed25519 public key remains the Account locator.
 The internal admission owner verifies the incumbent and possession signatures
 against the exact Home, Account and cohort under the Account mutation fence.
+A Plain Account with a recovery key fills the signing key alone and leaves the
+other four unset until it turns encryption on.
 Noble supplies pure, hedged ML-DSA-65 and loads on demand. Clients enroll with
 `PATCH /v1/account/encryption`. The Home activates the Account's current
 write policy after enrollment and reader readiness are complete.

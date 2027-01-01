@@ -300,6 +300,7 @@ function createFreshSavedSecretHome(setup: 'enroll' | 'refuse' | 'overlap' = 'en
                 }
                 return Response.json(AccountPqEnrollmentMutationResponseV1Schema.parse({ status: 'ready', ...facts }));
             }
+            if (request.operation !== 'enroll_pq') throw new Error(`Unexpected enrollment: ${request.operation}`);
             const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
             const candidate: AccountPqEnrollmentV1 = {
                 binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature,

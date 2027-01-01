@@ -2131,6 +2131,7 @@ without an installation key requires re-pairing.
   terminal sign-in. A Machine-bound terminal needs current Full custody on the
   authenticated Account. The v2 content-key wrapper requires direct execution.
   PQ enrollment preparation (`prepare_pq_enrollment`), PQ enrollment (`enroll_pq`),
+  a Plain Account's signing key enrollment (`enroll_signing_key`),
   and Account-scoped reseal completion (`reseal/complete`) instead accept any
   person-class credential (CLI and daemon included), because the incumbent-key
   enrollment proof and server-verified reseal state are the barrier; mode changes
