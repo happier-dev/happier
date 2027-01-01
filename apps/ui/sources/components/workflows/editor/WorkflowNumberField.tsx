@@ -32,7 +32,7 @@ export function isAuthoredPositiveInteger(value: number): boolean {
     return Number.isSafeInteger(value) && value > 0;
 }
 
-function parseAuthoredDuration(text: string): number | undefined {
+export function parseWorkflowTimeLimit(text: string): number | undefined {
     if (text.trim().length === 0) return undefined;
     return parsePolicyDuration(text, { unit: 'ms', minimum: 1 }) ?? Number.NaN;
 }
@@ -88,7 +88,7 @@ export function WorkflowNumberField(props: Readonly<{
     // What the draft holds for a given text: a required field has no omitted
     // reading, so its empty text is the unresolved number.
     const valueMeant = React.useCallback((candidate: string): number | undefined => {
-        const parsed = duration ? parseAuthoredDuration(candidate) : parseAuthoredNumber(candidate);
+        const parsed = duration ? parseWorkflowTimeLimit(candidate) : parseAuthoredNumber(candidate);
         return parsed === undefined && required === true ? Number.NaN : parsed;
     }, [duration, required]);
     const [text, setText] = useWorkflowNumberText(value, valueMeant, formatValue);

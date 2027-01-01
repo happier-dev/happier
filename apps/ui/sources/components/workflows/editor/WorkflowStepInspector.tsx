@@ -1,9 +1,13 @@
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import * as React from 'react';
-import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
+import { View } from 'react-native';
+import { HappierFieldStepper, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { Text } from '@/components/ui/text/Text';
+import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
+import { Switch } from '@/components/ui/forms/Switch';
+import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
+import { Text, TextInput } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -16,8 +20,8 @@ import { withoutWorkflowAuthoringEngine } from '@/sync/domains/workflows/workflo
 
 import type { SessionAuthoringFieldId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 
-import { WorkflowNumberField } from './WorkflowNumberField';
-import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
+import { formatWorkflowTimeLimit, isAuthoredPositiveInteger, parseWorkflowTimeLimit, useWorkflowNumberText } from './WorkflowNumberField';
+import { WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 import { workflowEditorStyles } from './workflowEditorStyles';
 import { Typography } from '@/constants/Typography';
 import { fadeThemeColor } from '@/theme/parseThemeColor';
@@ -27,30 +31,105 @@ import { fadeThemeColor } from '@/theme/parseThemeColor';
  * chooses its own, the way back to the workflow's, and its deadline.
  */
 
+/** What turning the limit on starts from (lab `tlOn`). */
+const STARTING_TIME_LIMIT_MS = 15 * 60_000;
+
+/** The units of `formatWorkflowTimeLimit`'s own grammar. A stored value that only milliseconds hold exactly adds `ms`. */
+const TIME_LIMIT_UNITS = ['min', 'h', 's', 'd'] as const;
+type TimeLimitUnit = typeof TIME_LIMIT_UNITS[number] | 'ms';
+
+/** One duration text ("15 min") as its two controls: the number as typed and its unit. */
+function splitTimeLimitText(text: string): Readonly<{ amount: string; unit: TimeLimitUnit }> {
+    const match = /^(.*?)\s*(ms|min|h|s|d)$/u.exec(text);
+    return match === null ? { amount: text, unit: 'min' } : { amount: match[1]!, unit: match[2] as TimeLimitUnit };
+}
+
 /**
- * A step's result-wait deadline: the exact value the author types, in the unit
- * the field states; empty is omission ("no authored deadline").
+ * A step's result-wait deadline (lab `timeRow`): a switch (off is omission, "no authored deadline"), then the exact
+ * number the author types or steps, and its unit.
  */
 export function WorkflowStepTimeoutField(props: Readonly<{
     timeoutMs: number | undefined;
     onChange: (timeoutMs: number | undefined) => void;
     testIDPrefix: string;
 }>): React.ReactElement {
-    // One row on the options' label track: the field on the control column at the shared field width (the same row as
-    // Workspace beside it), its placeholder the one "No deadline". What it means is the
-    // field's hint, not a paragraph in the row (WF-ACCEPT-1118B item 1, WF-ACCEPT-1119 item 1).
-    return renderWorkflowCardFieldRow('timeout', t('workflows.editor.timeoutTitle'), (
-        <WorkflowNumberField
-            presentation="track"
-            format="duration"
-            label={t('workflows.editor.timeoutTitle')}
-            value={props.timeoutMs}
-            onChange={props.onChange}
-            placeholder={t('workflows.editor.noDeadline')}
-            accessibilityHint={t('workflows.editor.timeoutExplain')}
-            testID={`${props.testIDPrefix}-timeout`}
-        />
-    ));
+    const { onChange, timeoutMs } = props;
+    const { theme } = useUnistyles();
+    const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
+    const [text, setText] = useWorkflowNumberText(timeoutMs, parseWorkflowTimeLimit, formatWorkflowTimeLimit);
+    const { amount, unit } = splitTimeLimitText(text);
+    const count = Number(amount.trim().replace(',', '.'));
+    const write = (nextAmount: string, nextUnit: TimeLimitUnit) => {
+        const next = `${nextAmount} ${nextUnit}`;
+        setText(next);
+        onChange(parseWorkflowTimeLimit(next));
+    };
+    const on = timeoutMs !== undefined;
+    const invalid = on && !isAuthoredPositiveInteger(timeoutMs);
+    const label = t('workflows.editor.timeoutTitle');
+    const testID = `${props.testIDPrefix}-timeout`;
+    const units = React.useMemo(() => (unit === 'ms' ? [...TIME_LIMIT_UNITS, unit] : TIME_LIMIT_UNITS)
+        .map(id => ({ id, title: id === 'ms' ? id : t(`workflows.editor.timeoutUnits.${id}`) })), [unit]);
+    return (
+        <View style={[workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null]}>
+            <WorkflowFieldPair
+                label={label}
+                trackKey="timeout"
+                labelAlign="control"
+                note={!on ? undefined : invalid ? (
+                    <Text testID={`${testID}.error`} accessibilityRole="alert" style={workflowEditorStyles.issueText}>
+                        {t('workflows.editor.timeoutAmountRequired')}
+                    </Text>
+                ) : <Text style={workflowEditorStyles.actionFieldNote}>{t('workflows.editor.timeoutFails')}</Text>}
+            >
+                <View style={styles.timeLimit}>
+                    <Switch
+                        testID={`${testID}-switch`}
+                        accessibilityLabel={label}
+                        accessibilityHint={t('workflows.editor.timeoutExplain')}
+                        value={on}
+                        onValueChange={(next) => onChange(next ? STARTING_TIME_LIMIT_MS : undefined)}
+                    />
+                    {on ? <>
+                        <HappierFieldStepper
+                            compact
+                            colors={resolveFieldBoxColors(theme, invalid ? 'invalid' : 'idle')}
+                            focusColor={theme.colors.border.focus}
+                            decreaseLabel={`${t('common.decrease')} ${label}`}
+                            increaseLabel={`${t('common.increase')} ${label}`}
+                            canDecrement={count > 1}
+                            canIncrement={!(count >= Number.MAX_SAFE_INTEGER)}
+                            // From "1.5" a press goes to the whole number beside it.
+                            onStep={(step) => write(String(!Number.isFinite(count) ? 1
+                                : step === 1 ? Math.floor(count) + 1 : Math.max(1, Math.ceil(count) - 1)), unit)}
+                            renderSymbol={(symbol) => <Text style={workflowEditorStyles.actionFieldLabel}>{symbol}</Text>}
+                            testID={`${testID}-step`}
+                        >
+                            <TextInput
+                                testID={testID}
+                                style={[styles.timeLimitAmount, { width: 12 + 8 * Math.max(2, amount.length) }]}
+                                value={amount}
+                                keyboardType="decimal-pad"
+                                selectTextOnFocus
+                                accessibilityLabel={label}
+                                {...(invalid ? { accessibilityHint: t('workflows.editor.timeoutAmountRequired') } : {})}
+                                onChangeText={(next) => write(next, unit)}
+                            />
+                        </HappierFieldStepper>
+                        <ValueFieldSelect
+                            testID={`${testID}-unit`}
+                            label={t('workflows.triggers.popover.interval.unit')}
+                            items={units}
+                            selectedId={unit}
+                            compact
+                            fieldSpan="intrinsic"
+                            onSelect={(id) => write(amount, id as TimeLimitUnit)}
+                        />
+                    </> : <Text style={styles.timeLimitWords}>{t('workflows.editor.noDeadline')}</Text>}
+                </View>
+            </WorkflowFieldPair>
+        </View>
+    );
 }
 
 /** The Agent and model arm, set as one choice (the engine); the step's other Session fields sit beside it. */
@@ -79,6 +158,15 @@ export function withoutWorkflowStepEngine(execution: WorkflowStep['execution']):
 const QUIET_ACTION_START = { justifyContent: 'flex-start' } as const;
 
 const styles = StyleSheet.create((theme) => ({
+    timeLimit: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+    timeLimitAmount: {
+        ...Typography.variant('body', 'semiBold'),
+        ...Typography.tabular(),
+        color: theme.colors.text.primary,
+        padding: 0,
+        textAlign: 'center',
+    },
+    timeLimitWords: { ...Typography.variant('body'), color: theme.colors.text.secondary, flexShrink: 1 },
     place: {
         alignSelf: 'flex-start',
         gap: theme.space.s6,

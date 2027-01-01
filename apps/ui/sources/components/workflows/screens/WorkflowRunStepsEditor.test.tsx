@@ -112,7 +112,7 @@ describe('WorkflowRunStepsEditor', () => {
         expect(screen.findByTestId(`${P}-save`)).toBeNull();
         await screen.pressByTestIdAsync(`${P}-step-collect-customize`);
         expect(screen.findByTestId(`${P}-inspector-retry.increment`)).toBeNull();
-        expect(screen.findByTestId(`${P}-inspector-timeout`)).toBeNull();
+        expect(screen.findByTestId(`${P}-inspector-timeout-switch`)).toBeNull();
     });
 
     it('says on a phone too who changed a step and what a change still reaches, and lets the step be changed', async () => {
@@ -379,7 +379,8 @@ describe('WorkflowRunStepsEditor', () => {
         await screen.pressByTestIdAsync(`${P}-step-write-open`);
         await screen.pressByTestIdAsync(`${P}-step-io-tabs:settings`);
         const timeout = `${P}-inspector-timeout`;
-        await act(async () => { screen.changeTextByTestId(timeout, '20'); });
+        await act(async () => { screen.findByTestId(`${timeout}-switch`)!.props.onValueChange(true); });
+        await act(async () => { screen.changeTextByTestId(timeout, '0'); });
         expect(screen.findByTestId(`${timeout}.error`)).not.toBeNull();
         await screen.pressByTestIdAsync(`${P}-step-io-close`);
         await save(screen);
@@ -393,7 +394,7 @@ describe('WorkflowRunStepsEditor', () => {
         const screen = await open();
         expect(reach(screen, 'tell')).toBe(t('workflows.run.stepsEdit.reaches', { count: 1 }));
         await screen.pressByTestIdAsync(`${P}-action-tell-options`);
-        expect(screen.findByTestId(`${P}-inspector-timeout`)).not.toBeNull();
+        expect(screen.findByTestId(`${P}-inspector-timeout-switch`)).not.toBeNull();
         expect(screen.findByTestId(`${P}-inspector-on-failure-stop`)).toBeNull();
     });
 

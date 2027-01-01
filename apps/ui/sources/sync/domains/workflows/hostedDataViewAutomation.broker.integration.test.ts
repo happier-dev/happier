@@ -1347,19 +1347,20 @@ it.each([
                             const button = `view-check-look-step-${step.id}-customize`;
                             await vi.waitFor(() => expect(window.findByTestId(button), window.getTextContent()).not.toBeNull());
                             await window.pressByTestIdAsync(button);
-                            await vi.waitFor(() => expect(window.findByTestId(timeoutField)).not.toBeNull());
+                            await vi.waitFor(() => expect(window.findByTestId(`${timeoutField}-switch`)).not.toBeNull());
                         };
                         await useWindow(record, async window => {
                             await openOptions(window);
                             expect(window.findByTestId(timeoutField)?.props.value).toBeTruthy();
-                            window.changeTextByTestId(timeoutField, '');
+                            await act(async () => { window.findByTestId(`${timeoutField}-switch`)!.props.onValueChange(false); });
                             await act(async () => vi.mocked(Modal.show).mock.lastCall?.[0].onRequestClose?.());
                             await window.pressByTestIdAsync('view-check.submit');
                             await closed(window);
                         });
                         await useWindow(await readSaved(checkId), async window => {
                             await openOptions(window);
-                            expect(window.findByTestId(timeoutField)?.props.value).toBe('');
+                            expect(window.findByTestId(`${timeoutField}-switch`)?.props.value).toBe(false);
+                            expect(window.findByTestId(timeoutField)).toBeNull();
                         });
                         return;
                     }

@@ -3674,20 +3674,32 @@ describe('workflow editor body', () => {
         // The step options popover, over the same draft owner; the deadline is under Advanced.
         const options = screen;
         const timeLimit = 'workflow-editor-inspector-timeout';
-        expect(options.findHostByTestId(timeLimit)?.props.placeholder).toBe('workflows.editor.noDeadline');
-        await act(async () => { options.changeTextByTestId(timeLimit, '5 s'); });
-        expect((draft.blocks[0] as { timeoutMs?: number }).timeoutMs).toBe(5000);
-        expect(harness.validateWorkflowEditorDraft(draft).normalizedDefinition?.blocks[0]).toMatchObject({ timeoutMs: 5000 });
-        await act(async () => { options.changeTextByTestId(timeLimit, '1.5 min'); });
+        const limit = () => (draft.blocks[0] as { timeoutMs?: number }).timeoutMs;
+        const chooseUnit = async (unit: string) => {
+            await options.pressByTestIdAsync(`${timeLimit}-unit.trigger`);
+            await options.pressByTestIdAsync(`${timeLimit}-unit:${unit}`);
+        };
+        // Off is no deadline: no number, no unit. On starts at 15 minutes.
+        expect(options.findHostByTestId(timeLimit)).toBeNull();
+        await act(async () => { options.findByTestId(`${timeLimit}-switch`)!.props.onValueChange(true); });
+        expect(limit()).toBe(900_000);
+        expect(options.findHostByTestId(timeLimit)?.props.value).toBe('15');
+        await options.pressByTestIdAsync(`${timeLimit}-step.increment`);
+        expect(limit()).toBe(960_000);
+        await act(async () => { options.changeTextByTestId(timeLimit, '1.5'); });
         expect(harness.validateWorkflowEditorDraft(draft).normalizedDefinition?.blocks[0]).toMatchObject({ timeoutMs: 90_000 });
-        await act(async () => { options.changeTextByTestId(timeLimit, '0.5 ms'); });
+        // The unit changes what the number means, and the typed number stays.
+        await chooseUnit('s');
+        expect(limit()).toBe(1500);
+        expect(options.findHostByTestId(timeLimit)?.props.value).toBe('1.5');
+        await act(async () => { options.changeTextByTestId(timeLimit, ''); });
         const invalidLimit = harness.validateWorkflowEditorDraft(draft);
         expect(invalidLimit.valid).toBe(false);
         expect(invalidLimit.issues).toEqual(expect.arrayContaining([expect.objectContaining({ path: '/blocks/0/timeoutMs' })]));
         expect(options.findByTestId(`${timeLimit}.error`)).not.toBeNull();
-        await act(async () => { options.changeTextByTestId(timeLimit, ''); });
+        await act(async () => { options.findByTestId(`${timeLimit}-switch`)!.props.onValueChange(false); });
         expect(draft.blocks[0]).not.toHaveProperty('timeoutMs');
-        expect(options.findHostByTestId(timeLimit)?.props.value).toBe('');
+        expect(options.findHostByTestId(timeLimit)).toBeNull();
     });
 
     /**
