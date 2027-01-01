@@ -15,8 +15,7 @@ describe('Office copy of a kept file in a Session', () => {
         const address = { v: 1, source, sha256: 'a'.repeat(64),
             place: { format: 'xlsx', sheet: 'Sheet', range: 'A1' }, label: 'Sheet A1' };
         const edit = OfficeEditInputSchema.parse({ address,
-            operations: [{ kind: 'setCells', sheet: 'Sheet', cells: [{ ref: 'A1', value: 'red' }] }] });
-        if (!('address' in edit)) throw new Error('Expected an edit with an address');
+            operations: [{ kind: 'setCells', sheet: 'Sheet', cells: [{ ref: 'A1', value: 'red', was: null }] }] });
 
         const change = OfficeChangeSchema.parse({
             changeId: '078797ca-4088-4cf3-9c29-2c97f4d2534e', source: edit.address.source,

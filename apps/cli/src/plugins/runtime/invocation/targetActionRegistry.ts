@@ -202,7 +202,9 @@ export type TargetActionInvocationRegistration = Readonly<{
 }>;
 
 export type TargetActionInvocationResult = TargetActionExecutionResult & Pick<ActionExecuteResult, 'automationNotices'>
-    & Pick<Extract<ActionExecuteResult, { ok: true }>, 'allowedInSession'>;
+    & Pick<Extract<ActionExecuteResult, { ok: true }>, 'allowedInSession'>
+    /** The input of an approved request no longer fits the form the Action has now. */
+    & Readonly<{ savedInputOutdated?: true }>;
 
 type TargetActionPreDispatchResult = Readonly<{
     status: 'unavailable' | 'invalid';
@@ -1469,10 +1471,12 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             });
             if (preparedInput.kind === 'settled') {
                 try {
-                    return Object.freeze({ kind: 'settled' as const,
-                        result: projectTargetActionFailure({ ...preparedInput.result, actionHandlerInvocation: 'notStarted' }, params.redactDiagnosticText
+                    return Object.freeze({ kind: 'settled' as const, result: {
+                        ...projectTargetActionFailure({ ...preparedInput.result, actionHandlerInvocation: 'notStarted' }, params.redactDiagnosticText
                             ? value => params.redactDiagnosticText!(diagnosticScope, value) : undefined,
-                            rawInput.success ? { input: rawInput.data, secretInputPaths: indexed.registration.definition.secretInputPaths ?? [] } : undefined) });
+                            rawInput.success ? { input: rawInput.data, secretInputPaths: indexed.registration.definition.secretInputPaths ?? [] } : undefined),
+                        ...(invocation.isApprovalReplay && preparedInput.result.status === 'invalid' && !preparedInput.result.issues
+                            ? { savedInputOutdated: true as const } : {}) } });
                 } finally { await complete(); }
             }
             if (invocation.readObservation && !invocation.readObservation.authorityPurpose && !indexed.registration.observeRead) {

@@ -22,7 +22,7 @@ import { DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1 } from '@happier-dev/protocol/ar
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { pluginActionIsInternalStep } from '@happier-dev/protocol/plugins/actions/internalStep';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/protocol/plugins/actions/invocation';
+import { pluginActionDeclarationIsReadOnlyForInput, readPluginActionCallerRefusal } from '@happier-dev/protocol/plugins/actions/invocation';
 import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -1559,6 +1559,15 @@ async function settleDaemonActionPresentUserIntent(
         }
     } else if (continuesPersonPress(input, projectedAction)) {
         declarationAuthority = await signedInInvocationAuthority({ ...input, invocationSurface }, addressed?.binding.serverId);
+    }
+    // Only a person may run this one: anybody else is refused before a question, as in the gate below. A press on its own
+    // plugin's page still asks where that page comes from another person's computer.
+    if (projectedAction.personOnly === true && !isPressedForAction(input, identity, hostContext, projectedAction)
+        && readPluginActionCallerRefusal(projectedAction, { surface: invocationSurface,
+            invocationAuthority: hostContext?.agentAuthoredContent === true || hostContext?.contentFromAnotherPerson === true
+                ? 'account_automation' : declarationAuthority,
+        }) === 'present_user_required') {
+        return clientActionFailure('present_user_required', { message: t('settingsActions.reasons.presentUserRequired'), effectAttempted: false });
     }
     if (!requiresContributedActionCurrentIntent(identity, invocationSurface, projectedAction, normalizedInput,
         invocationAuthority, hostContext, undefined, requestedByDaemon, declarationAuthority)) {

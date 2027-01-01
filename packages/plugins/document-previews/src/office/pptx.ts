@@ -11,7 +11,7 @@ import { editPptxText, inspectPptxText, type PptxTextOperation } from './pptxTex
 
 export type PptxOperation =
     | ({ kind: 'replaceText' } & PptxTextOperation)
-    | { kind: 'replacePicture'; place: PptxPicturePlace; image?: { path: string } | { base64: string }; description?: string };
+    | { kind: 'replacePicture'; place: PptxPicturePlace; image?: { path: string } | { kind: 'sent'; base64: string }; description?: string };
 
 type PptxChange = { place: PptxPicturePlace; label: string; before: string; after: string; part?: 'picture' | 'pictureDescription' };
 
@@ -35,7 +35,7 @@ export async function inspectPptx(bytes: Uint8Array, place: PptxPicturePlace) {
     rejectPassword(bytes);
     try {
         const picture = await inspectPptxPicture({ bytes, place });
-        if (picture.replaceable) return { kind: 'picture' as const, description: picture.description, replaceable: true };
+        if (picture.replaceable) return { kind: 'picture' as const, description: picture.description, replaceable: true, name: picture.name };
         if (picture.reason !== 'notAPicture') {
             if (picture.description === undefined) throw new PluginError({ code: picture.reason });
             return { kind: 'picture' as const, description: picture.description, replaceable: false, reason: picture.reason };

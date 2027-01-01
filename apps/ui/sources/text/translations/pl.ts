@@ -3156,6 +3156,7 @@ export const pl: TranslationStructure = {
     staleCredentialNotCurrent: "Token API użyty do wysłania prośby jest już nieważny. Nic nie wykonano. Uruchom działanie samodzielnie.",
     staleSessionChanged: "Sesja, która o to poprosiła, została zatrzymana lub zmieniona, więc nic nie zostało wykonane.",
     staleProfileChanged: "Profil zmienił się od czasu prośby, więc nic nie zostało wykonane. Poproś ponownie, aby użyć nowych ustawień.",
+    staleInputOutdated: "Ta prośba pochodzi sprzed aktualizacji, więc nic nie zostało wykonane. Poproś ponownie.",
     artifactEncryptionInconsistent: "Nie można było zapisać zatwierdzenia, ponieważ dane szyfrowania konta się nie zgadzają. Spróbuj ponownie na innym urządzeniu, które może otworzyć zaszyfrowaną zawartość tego konta.",
     requestNotSupported: "Tutaj nie możesz poprosić o zatwierdzenie. Zrób to w aplikacji Happier, w której masz aktywne logowanie na swoje konto.",
     continuationNotSupported: "Tutaj nie możesz kontynuować zatwierdzania. Otwórz Happier, aby kontynuować.",

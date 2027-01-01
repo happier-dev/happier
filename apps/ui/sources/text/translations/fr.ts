@@ -3145,6 +3145,7 @@ export const fr: TranslationStructure = {
     staleCredentialNotCurrent: "Le jeton d’API à l’origine de la demande n’est plus valide. Rien n’a été exécuté. Relancez l’action vous-même.",
     staleSessionChanged: "La session qui l’a demandé a été arrêtée ou a changé, donc rien n’a été exécuté.",
     staleProfileChanged: "Le profil a changé depuis la demande, donc rien n’a été exécuté. Refaites la demande pour utiliser les nouveaux réglages.",
+    staleInputOutdated: "Cette demande date d’avant une mise à jour, donc rien n’a été exécuté. Refaites la demande.",
     artifactEncryptionInconsistent: "L’approbation n’a pas pu être enregistrée, car les données de chiffrement du compte ne correspondent pas. Réessaie depuis un autre appareil qui peut ouvrir le contenu chiffré de ce compte.",
     requestNotSupported: "Tu ne peux pas demander d’approbation ici. Fais la demande depuis une app Happier connectée à ton compte.",
     continuationNotSupported: "Tu ne peux pas poursuivre l’approbation ici. Ouvre Happier pour continuer.",

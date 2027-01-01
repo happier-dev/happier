@@ -653,6 +653,11 @@ describe('runtime refusal outcome', () => {
             .not.toBe(t('approvals.staleProfileChanged'));
     });
 
+    it('asks for a new request when an update changed what the approved one needs', () => {
+        expect(presentRecordedApprovalFailure({ errorCode: 'approval_stale', error: 'approval_stale',
+            details: { reason: 'input_outdated' } }).reason).toBe(t('approvals.staleInputOutdated'));
+    });
+
     it('says why an approved Browser open failed, from the refusal\'s own reason, with no raw code as the reason', () => {
         const request = ApprovalRequestV1Schema.parse({ v: 1, status: 'failed', createdAtMs: 1, updatedAtMs: 2,
             createdBy: { surface: 'agent', sessionId: 'session' }, requestedSurface: 'agent',

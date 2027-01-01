@@ -6,6 +6,7 @@ import { acquireBetterOfficeExecutable, betterOfficeWordReaderId, type BetterOff
 import type { ReplaceTextOperation } from './contracts.js';
 import { docxParagraphAt, docxParagraphIndexFromRef } from './docxAddress.js';
 import { textSpan } from './typing/textSpan.js';
+import { otherPresentContent } from './refusal.js';
 
 type Place = Extract<OfficePlace, { format: 'docx' }>;
 type TextRun = { id: string; text: string };
@@ -13,7 +14,7 @@ type FixedRun = { id: string; kind: string };
 type RunParagraph = { ref: string; revision: number; text: string; runs: (TextRun | FixedRun)[] };
 
 const invalidReply = () => new PluginError({ code: 'office_engine_invalid_result' });
-const staleTarget = () => new PluginError({ code: 'STALE_TARGET' });
+const staleTarget = () => new PluginError({ code: 'STALE_TARGET', message: otherPresentContent });
 const unsupportedTarget = () => new PluginError({ code: 'UNSUPPORTED_TARGET' });
 
 function record(value: unknown): Record<string, unknown> {

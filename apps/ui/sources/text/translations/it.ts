@@ -3138,6 +3138,7 @@ export const it: TranslationStructure = {
     staleCredentialNotCurrent: "Il token API che ha fatto la richiesta non è più valido. Non è stato eseguito nulla. Avvia di nuovo l’azione tu.",
     staleSessionChanged: "La sessione che l’ha chiesto è stata fermata o è cambiata, quindi non è stato eseguito nulla.",
     staleProfileChanged: "Il profilo è cambiato dopo la richiesta, quindi non è stato eseguito nulla. Ripeti la richiesta per usare le nuove impostazioni.",
+    staleInputOutdated: "Questa richiesta è precedente a un aggiornamento, quindi non è stato eseguito nulla. Ripeti la richiesta.",
     artifactEncryptionInconsistent: "Non è stato possibile salvare l’approvazione perché i dati di crittografia dell’account non coincidono. Riprova da un altro dispositivo che può aprire i contenuti crittografati di questo account.",
     requestNotSupported: "Qui non puoi chiedere un’approvazione. Chiedila da un’app Happier in cui hai effettuato l’accesso al tuo account.",
     continuationNotSupported: "Qui non puoi proseguire con l’approvazione. Apri Happier per continuare.",

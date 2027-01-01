@@ -2443,6 +2443,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     staleCredentialNotCurrent: "發出此請求的 API 權杖已失效。未執行任何操作。請自行重新發起操作。",
     staleSessionChanged: "發出請求的工作階段已停止或已變更，因此未執行任何操作。",
     staleProfileChanged: "請求發出後，設定檔已變更，因此未執行任何操作。請重新發出請求以使用新設定。",
+    staleInputOutdated: "此請求是在更新之前發出的，因此未執行任何操作。請重新發出請求。",
     artifactEncryptionInconsistent: "帳戶的加密資訊不符，無法儲存核准請求。請改用能開啟此帳戶加密內容的另一部裝置再試。",
     requestNotSupported: "這裡無法請求核准。請在已登入你的帳戶的 Happier App 中請求核准。",
     continuationNotSupported: "這裡無法繼續核准。請開啟 Happier 以繼續。",

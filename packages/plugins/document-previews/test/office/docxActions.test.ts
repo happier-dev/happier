@@ -156,10 +156,11 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
     onCleanup(() => kit.dispose());
     const inspect = (edition: Omit<typeof address, 'source' | 'sha256'> & { sha256?: string; source: typeof source | typeof artifactSource | (Omit<typeof artifactSource, 'revision'> & { revision: string }) } = address) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: edition }, { requesterAccount, surface: 'ui' });
     const edit = (edition: Parameters<typeof inspect>[0] = address, forAgent = true, changeId?: string) => kit.invokeAction(OFFICE_ACTION_IDS.edit, {
-        address: edition, ...(changeId === undefined ? {} : { changeId }), operations: [{ kind: 'replaceText', place: edition.place, text: replacement }],
+        address: edition, ...(changeId === undefined ? {} : { changeId }), operations: [{ kind: 'replaceText', text: replacement,
+            place: { format: 'docx', paragraphNumber: edition.place.paragraph + 1, text: edition.place.text } }],
     }, { requesterAccount, agentCaller: forAgent, surface: forAgent ? 'agent' : 'ui', sessionId: 'word-agent' });
     const review = (changeId: string) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { changeId }, { requesterAccount, surface: 'ui' });
-    const follow = (changeId: string, operation: object) => kit.invokeAction(OFFICE_ACTION_IDS.edit, { changeId, operation }, { requesterAccount, surface: 'ui' });
+    const follow = (changeId: string, operation: object) => kit.invokeAction(OFFICE_ACTION_IDS.settle, { changeId, operation }, { requesterAccount, surface: 'ui' });
     const reopenReview = (afterSha256: string, changeId?: string) => kit.invokeAction(OFFICE_ACTION_IDS.inspect,
         { source, observedSha256: afterSha256, ...(changeId ? { changeId } : {}) },
         { requesterAccount, surface: 'ui' });
@@ -185,8 +186,8 @@ test('inspects neighboring root paragraphs and edits the selected duplicate thro
     const { originalText, replacement } = file;
     expect(await file.inspect()).toMatchObject({ kind: 'inspected', outline: [], paragraphs: [
         { paragraph: 0, text: originalText }, { paragraph: 1, text: originalText }, { paragraph: 2, text: '' },
-    ] });
-    await expect(file.edit({ ...file.address, place: { ...file.address.place, text: 'wrong edition' } })).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    ], operationPlace: { format: 'docx', paragraphNumber: 2, text: originalText } });
+    await expect(file.edit({ ...file.address, place: { ...file.address.place, text: 'wrong edition' } })).rejects.toMatchObject({ code: 'STALE_TARGET', message: expect.stringMatching(/given as its present content/u) });
     expect(file.opened()).toEqual(file.original);
     const applied = await file.edit();
     expect(applied).toMatchObject({ kind: 'edited', change: {
@@ -306,7 +307,7 @@ test('edits the exact kept Word revision through the Artifact actions, and Undo 
         { paragraph: 0, text: file.originalText }, { paragraph: 1, text: file.originalText }, { paragraph: 2, text: '' },
     ] });
     await expect(file.edit({ ...address, sha256: '0'.repeat(64) })).rejects.toMatchObject({
-        code: 'STALE_TARGET', message: 'The file has changed since it was read, so it stays as it is. Read it again first.' });
+        code: 'STALE_TARGET', message: 'The file has changed since it was read, so it stays as it is.' });
     expect(file.editions.size).toBe(1);
     const edited = await file.edit(address);
     if (edited.kind !== 'edited') throw new Error('Expected the edited revision');

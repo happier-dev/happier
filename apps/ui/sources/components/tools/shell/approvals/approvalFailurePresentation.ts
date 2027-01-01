@@ -78,6 +78,7 @@ export function presentApprovalFailure(
         return { reason: t(stale.success && stale.data.reason === 'session_changed' ? 'approvals.staleSessionChanged'
             : stale.success && stale.data.reason === 'proposal_key_evidence_unavailable' ? 'approvals.askAgentToRequestAgain'
             : stale.success && stale.data.reason === 'credential_not_current' ? 'approvals.staleCredentialNotCurrent'
+            : stale.success && stale.data.reason === 'input_outdated' ? 'approvals.staleInputOutdated'
             : stale.success && stale.data.reason === 'launch_profile_unrecorded' ? 'approvals.staleProfileChanged' : 'approvals.staleFailure'),
             code: null };
     }

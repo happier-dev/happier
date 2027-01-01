@@ -7,6 +7,7 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { createOfficeTyping } from '../../src/office/typing/createOfficeTyping.js';
 import { pptxTyping } from '../../src/office/typing/pptx.js';
+import { inspectPptxText } from '../../src/office/pptxText.js';
 
 function presentationEditor(deck: ReturnType<typeof openPresentation>) {
     return {
@@ -125,4 +126,21 @@ it('reviews and replaces the same shape after its slide was reordered', async ()
         deck.dispose();
         external.dispose();
     }
+});
+
+it('gives a selected text the words that a change to it is checked against', async () => {
+    await initWasm();
+    const files = unzipSync(await readFile(new URL('./fixtures/several-paragraphs.pptx', import.meta.url)));
+    const slide = 'ppt/slides/slide1.xml';
+    const long = 'A long line for the opening of the shop in spring. '.repeat(4);
+    files[slide] = strToU8(strFromU8(files[slide]!).replace(/<a:r>/u, `<a:r><a:t>${long}</a:t></a:r><a:br/><a:r>`));
+    const bytes = zipSync(files);
+    const deck = openPresentation(bytes);
+    try {
+        const read = deck.readContent();
+        if (!read.ok) throw new Error('Expected the slides');
+        const story = read.stories.find(item => item.shapeId === 'slide:0:256:shape:0')!;
+        expect(story.text).toContain(`${long}\n`);
+        await expect(inspectPptxText(bytes, { format: 'pptx', slide: 0, shapeId: story.shapeId })).resolves.toMatchObject({ text: story.text });
+    } finally { deck.dispose(); }
 });

@@ -5982,6 +5982,20 @@ describe('present-user confirmation for daemon-target Actions', () => {
         // An Agent that calls by itself, without anybody's press.
         ['board_button_agent_caller', 'document-previews', 'office/edit', 'asks', ''],
         ['board_button_other_person', 'document-previews', 'office/edit', 'asks', ''],
+        // Keep, Undo and Apply again name only the change, so a question about them could show nobody what they do.
+        // The person's press at the file decides; no button or page that an Agent made reaches them.
+        ['own_page', 'document-previews', 'office/settle', 'runs', ''],
+        ['own_page', 'document-previews', 'office/settle', 'asks', 'on another person\'s computer'],
+        ['board_button', 'document-previews', 'office/settle', 'refused', ''],
+        ['board_button_agent_caller', 'document-previews', 'office/settle', 'refused', ''],
+        ['board_button_other_person', 'document-previews', 'office/settle', 'refused', ''],
+        ['html', 'document-previews', 'office/settle', 'refused', ''],
+        // One that always asks: the person's own press still gets its question, and the answer runs it.
+        ['own_page', 'analytics-views', 'hosted-consent', 'asks', ''],
+        ['board_button', 'analytics-views', 'hosted-consent', 'refused', ''],
+        ['board_button_agent_caller', 'analytics-views', 'hosted-consent', 'refused', ''],
+        ['board_button_other_person', 'analytics-views', 'hosted-consent', 'refused', ''],
+        ['html', 'analytics-views', 'hosted-consent', 'refused', ''],
         // An agent's document also retains its caller's confirmation policy.
         ['board_button_agent_caller', 'channels', 'binding/create-v1', 'asks', ''],
         ['html', 'channels', 'binding/create-v1', 'asks', ''],
@@ -5990,6 +6004,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
             : plugin === 'database-workbench' ? await import('../../../../../../packages/plugins/database-workbench/src/manifest')
             : plugin === 'social' ? await import('../../../../../../packages/plugins/social/src/manifest')
             : plugin === 'seo' ? await import('../../../../../../packages/plugins/seo/src/manifest')
+            : plugin === 'analytics-views' ? await import('../../../../../../packages/plugins/analytics-views/src/manifest')
             : plugin === 'document-previews' ? await import('../../../../../../packages/plugins/document-previews/src/manifest')
             : await import('../../../../../../packages/plugins/scm-github/src/manifest');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -6026,6 +6041,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
             : localId === 'office/edit' ? { address: { v: 1, source: { kind: 'workspaceFile', workspaceId: 'workspace-1', machineId, path: 'prices.xlsx' },
                 sha256: 'a'.repeat(64), place: { format: 'xlsx', sheet: 'Prices', range: 'B6' }, label: 'Prices, B6' },
                 operations: [{ kind: 'setCells', sheet: 'Prices', cells: [{ ref: 'B6', value: 19 }] }] }
+            : localId === 'office/settle' ? { changeId: '078797ca-4088-4cf3-9c29-2c97f4d2534e', operation: { kind: 'undo' } }
             : localId === 'connections/read-personal-secret' ? { ownerAccountId: 'owner', connectionId: 'connection-1' } : { bindingId: 'binding-1' };
 
         // The Machine is the boundary: it answers the RPC, or the Home's confirmed-Action request.
@@ -6051,7 +6067,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
             machineId: variant.startsWith('naming the person\'s other computer') ? 'machine-own-other' : machineId,
             tokenEpoch: 0, requesterInvocation: 'optional',
             failure: result => result === personRequired ? personRequired : null,
-            execute: (value, { invocation }) => declared.personOnly && !invocation?.presentUserConfirmation
+            // The Machine takes the authority a call arrives with. Nobody tells it that an Agent made the button.
+            execute: (value, { invocation }) => declared.personOnly && !invocation?.presentUserConfirmation && invocation?.authority !== 'present_user'
                 ? personRequired : settle((value as { input?: unknown }).input) });
         const viewerMode = from.startsWith('board_button_viewer_') ? from.slice('board_button_viewer_'.length) : null;
         const approvalRequests: string[] = [];
@@ -6177,7 +6194,14 @@ describe('present-user confirmation for daemon-target Actions', () => {
         expect(effects).toEqual(outcome === 'runs' ? [input] : []);
         if (outcome === 'refused') {
             // A document is answered with the refusal; a page's own call throws it. Neither read anything.
-            if (declared.personOnly) { if (from === 'own_page') expect(refusal).toMatchObject({ code: 'present_user_required' }); return; }
+            if (declared.personOnly) {
+                if (from === 'own_page') expect(refusal).toMatchObject({ code: 'present_user_required' });
+                if (from.startsWith('board_button')) {
+                    const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);
+                    expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).toBe(t('settingsActions.reasons.presentUserRequired'));
+                }
+                return;
+            }
             // A page gets the refusal as its answer; the App's own button shows it to the person.
             if (from === 'own_page') { expect(refusal).toMatchObject({ code: 'permission_denied' }); return; }
             const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);

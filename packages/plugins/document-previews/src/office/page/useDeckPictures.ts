@@ -4,6 +4,7 @@ import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import type { OfficePlace, OfficeSource } from '../address.js';
+import { OfficeInspectResultSchema } from '../contracts.js';
 import { OFFICE_ACTION_REFS } from '../officeActionIds.js';
 import type { PptxOperation } from '../pptx.js';
 import { exactPptxShape, pptxReplacementImageMime, type PptxPicturePlace } from '../pptxPicture.js';
@@ -76,10 +77,19 @@ export function useDeckPictures({ host, file, content, review, name, signal }: D
         return { v: 1, source: file.source, place, sha256: content.sha256, label: name(place) };
     }
 
+    /** The place as a change names it: with which picture stands there now. */
+    async function writtenPlace(place: PptxPicturePlace) {
+        const result = OfficeInspectResultSchema.parse(await host.executeAction(OFFICE_ACTION_REFS.inspect, { address: address(place) }, { signal }));
+        if (result.kind !== 'inspected' || !('picture' in result)) throw new PluginError({ code: 'office_edit_unavailable' });
+        // A picture that can't be changed has no such place. Its own reason says why.
+        if (!result.operationPlace) throw new PluginError({ code: result.picture.reason ?? 'office_edit_unavailable' });
+        return result.operationPlace;
+    }
+
     async function send(operation: PictureOperation, joins?: string) {
         const result = await host.executeAction(OFFICE_ACTION_REFS.edit, {
             address: address(operation.place),
-            operations: [operation],
+            operations: [{ ...operation, place: await writtenPlace(operation.place) }],
             ...(joins ? { joins } : {}),
         }, { signal });
         if (!result || typeof result !== 'object' || !('kind' in result) || result.kind !== 'edited'
@@ -145,7 +155,7 @@ export function useDeckPictures({ host, file, content, review, name, signal }: D
                     setProblem({ copy: 'officePage.pictureKind' });
                     return;
                 }
-                await replace({ kind: 'replacePicture', place: pictureShape(place), image: { base64: encodeBase64(bytes, 'base64') } });
+                await replace({ kind: 'replacePicture', place: pictureShape(place), image: { kind: 'sent', base64: encodeBase64(bytes, 'base64') } });
             });
         },
         fromFiles(place: OfficePlace) {

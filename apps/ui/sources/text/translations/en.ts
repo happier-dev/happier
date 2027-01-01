@@ -1942,6 +1942,7 @@ const enApprovals = {
   staleCredentialNotCurrent: "The API token that asked is no longer valid. Nothing ran. Start the action again yourself.",
   staleSessionChanged: "The Session that asked was stopped or changed, so nothing ran.",
   staleProfileChanged: "The Profile changed after this was asked, so nothing ran. Ask again to use the new settings.",
+  staleInputOutdated: "This request is from before an update, so nothing ran. Ask again.",
   artifactEncryptionInconsistent: "The approval couldn’t be saved because the Account’s encryption details don’t match. Try again from another device that can open this Account’s encrypted content.",
   requestNotSupported: "You can’t ask for approval here. Request approval from a Happier app signed in to your Account.",
   continuationNotSupported: "You can’t continue the approval here. Open Happier to continue.",

@@ -1,6 +1,7 @@
 import type { ApprovalExecutionV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
+import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildTargetActionApprovalDecisionResult } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { projectDatabaseReadAccessCreateApprovalRecoveryV1, projectReturnedDatabaseFailureV1 } from '@happier-dev/protocol/actions/databaseActionMetadata';
@@ -27,9 +28,11 @@ export async function persistTargetActionReceipt(input: Readonly<{
   const { details, ...receipt } = execution;
   const recovery = execution.ok ? undefined : projectDatabaseReadAccessCreateApprovalRecoveryV1(
     request.qualifiedActionId, execution.errorCode, details ?? input.failureDetails);
+  const stale = !execution.ok && execution.errorCode === 'approval_stale'
+    ? ApprovalStaleFailureDetailsSchema.safeParse(details ?? input.failureDetails) : undefined;
   const terminal: TargetActionApprovalRequestV1 = {
     ...request, status: execution.ok ? 'executed' : 'failed', updatedAtMs: executedAtMs,
-    execution: { ...receipt, executedAtMs, ...(recovery ?? (details === undefined ? {} : { details })),
+    execution: { ...receipt, executedAtMs, ...(recovery ?? (stale?.success ? { details: stale.data } : details === undefined ? {} : { details })),
       ...(execution.ok || execution.operationCredentialUses?.length ? { effectAttempted: true } : {}) },
   };
   const settled = !execution.ok && isActionOutcomeUnknownErrorCodeV1(execution.errorCode)

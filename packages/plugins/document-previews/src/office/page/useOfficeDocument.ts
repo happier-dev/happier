@@ -380,7 +380,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 showReview({ ...review, busy: kind });
                 try {
                     const result = OfficeEditResultSchema.parse(
-                        await host.executeAction(OFFICE_ACTION_REFS.edit, { changeId: requested, operation: { kind } }, { signal }),
+                        await host.executeAction(OFFICE_ACTION_REFS.settle, { changeId: requested, operation: { kind } }, { signal }),
                     );
                     if (signal.aborted || changeId !== requested) return;
                     if (result.kind === 'kept' || result.kind === 'undone') {

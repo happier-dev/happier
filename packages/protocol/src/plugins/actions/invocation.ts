@@ -928,6 +928,8 @@ export function createPluginActionInvocation(params: Readonly<{
       if (!validates(inputValidator, normalizedInput)) {
         const issue = retainedAccountIssue();
         if (issue) return settled(invalidInputFromParserIssues([issue]));
+        // The parser didn't run on this input, so it can't be what disagrees with the schema.
+        if (options.inputAlreadyNormalized) return settled(invalidInput);
         return settled(inputParser ? inputSchemaProjectionMismatch : inputValidator
           ? invalidInputFromParserIssues(projectActionInputJsonSchemaIssues(inputValidator, normalizedInput)
             .map(issue => ({ ...issue, message: issue.message ?? invalidInput.message })))

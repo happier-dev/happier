@@ -3136,6 +3136,7 @@ export const zhHans: TranslationStructure = {
     staleCredentialNotCurrent: "发出此请求的 API 令牌已失效。未执行任何操作。请自行重新发起操作。",
     staleSessionChanged: "发起请求的会话已停止或已更改，因此未执行任何操作。",
     staleProfileChanged: "请求发出后，配置文件已更改，因此未执行任何操作。请重新发起请求以使用新设置。",
+    staleInputOutdated: "此请求是在更新之前发出的，因此未执行任何操作。请重新发起请求。",
     artifactEncryptionInconsistent: "帐户的加密信息不匹配，无法保存审批请求。请换一台能打开此帐户加密内容的设备重试。",
     requestNotSupported: "此处无法请求审批。请在已登录你的账户的 Happier 应用中请求审批。",
     continuationNotSupported: "此处无法继续审批。请打开 Happier 以继续。",

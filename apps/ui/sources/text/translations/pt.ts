@@ -3356,6 +3356,7 @@ export const pt: TranslationStructure = {
     staleCredentialNotCurrent: "O token de API usado no pedido não é mais válido. Nada foi executado. Inicie a ação novamente por conta própria.",
     staleSessionChanged: "A sessão que pediu foi parada ou mudou, então nada foi executado.",
     staleProfileChanged: "O perfil mudou desde o pedido, então nada foi executado. Peça novamente para usar as novas configurações.",
+    staleInputOutdated: "Este pedido é anterior a uma atualização, então nada foi executado. Peça novamente.",
     artifactEncryptionInconsistent: "Não foi possível guardar a aprovação porque os dados de encriptação da conta não correspondem. Tenta novamente noutro dispositivo que consiga abrir o conteúdo encriptado desta conta.",
     requestNotSupported: "Aqui não podes pedir aprovação. Pede-a numa aplicação Happier com sessão iniciada na tua conta.",
     continuationNotSupported: "Aqui não podes continuar a aprovação. Abre o Happier para continuar.",

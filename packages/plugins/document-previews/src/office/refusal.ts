@@ -2,9 +2,12 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
 const unreadable = 'This file can’t be read as an Office file.';
 const placeGone = 'This place is no longer in the file, so the file stays as it was.';
-const changedSince = 'The file has changed since it was read, so it stays as it is. Read it again first.';
+const changedSince = 'The file has changed since it was read, so it stays as it is.';
 const notPossible = 'This change can’t be made here, so the file stays as it was.';
 const toolStopped = 'The tool for Office files stopped before it was done, so the file stays as it was.';
+
+/** The file is the one that was read, but a call gave something else as what stands at the place now. */
+export const otherPresentContent = 'The file doesn’t hold what was given as its present content here, so it stays as it is. An Agent reads the place again first.';
 
 // Every code here is thrown before the file is written.
 const words: Readonly<Record<string, string>> = {

@@ -88,7 +88,13 @@ export function readApprovalEngineReference(value: unknown): ApprovalActionRefer
 export function readApprovalArtifactReference(value: unknown): ApprovalActionReference | undefined {
   const ref = isRecord(value) && isRecord(value.ref) && holdsOnly(value, ['ref']) ? value.ref : value;
   return isRecord(ref) && holdsOnly(ref, ['kind', 'serverId', 'artifactId']) && (ref.kind === undefined || ref.kind === 'artifact') && typeof ref.serverId === 'string' && typeof ref.artifactId === 'string' && ref.artifactId.trim()
-    ? { kind: 'artifact', id: ref.artifactId } : undefined;
+    ? { kind: 'artifact', id: ref.artifactId } : readApprovalArtifactRevisionReference(ref);
+}
+
+/** One revision of saved content of the asking Home (`{ kind: 'artifact', artifactId, revision }`), as a file kept in Happier is addressed. */
+function readApprovalArtifactRevisionReference(ref: unknown): ApprovalActionReference | undefined {
+  return isRecord(ref) && holdsOnly(ref, ['kind', 'artifactId', 'revision']) && ref.kind === 'artifact' && typeof ref.revision === 'string'
+    && typeof ref.artifactId === 'string' && ref.artifactId.trim() ? { kind: 'artifact', id: ref.artifactId, unavailableWithoutName: true } : undefined;
 }
 
 function projectApprovalConnectedAccountGroupReference(

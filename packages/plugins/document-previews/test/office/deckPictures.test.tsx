@@ -12,6 +12,7 @@ import { useDeckPictures, type DeckPictureOptions } from '../../src/office/page/
 
 const source = { kind: 'workspaceFile', workspaceId: 'ws', machineId: 'machine', path: 'deck.pptx' } as const;
 const place = { format: 'pptx', slide: 1, shapeId: 'slide:1:257:shape:4' } as const;
+const operationPlace = { format: 'pptx', slideNumber: 2, shapeId: place.shapeId, picture: '1 · Original description' };
 const sha256 = 'a'.repeat(64);
 const changeId = 'c0d0e0f0-1234-1234-1234-123456789012';
 
@@ -28,9 +29,16 @@ test('reads the original picture, sends both picture sources, and joins only the
     });
     const base64 = (await readFile(new URL('./fixtures/new.png', import.meta.url))).toString('base64');
     let response: unknown = { kind: 'edited', change: { changeId } };
+    let refusal: Error | undefined;
     const executeAction = vi.fn<DeckPictureOptions['host']['executeAction']>(async (ref, input) => {
-        if (ref !== OFFICE_ACTION_REFS.inspect) return response;
-        if (input && typeof input === 'object' && 'address' in input) return { kind: 'inspected', picture: { description: 'Original description' } };
+        if (ref !== OFFICE_ACTION_REFS.inspect) {
+            const refused = refusal;
+            refusal = undefined;
+            if (refused) throw refused;
+            return response;
+        }
+        if (input && typeof input === 'object' && 'address' in input) return { kind: 'inspected', address: { v: 1, source, sha256, place, label: 'Slide 2, the picture' },
+            picture: { description: 'Original description', replaceable: true }, operationPlace };
         return { kind: 'picture_before', contentType: 'image/png', base64 };
     });
     const pickWorkspaceFile = vi.fn<NonNullable<DeckPictureOptions['host']['pickWorkspaceFile']>>()
@@ -57,12 +65,12 @@ test('reads the original picture, sends both picture sources, and joins only the
     await act(async () => view.fromFiles(place));
     expect(executeAction).toHaveBeenLastCalledWith(OFFICE_ACTION_REFS.edit, {
         address: { v: 1, source, place, sha256, label: 'Slide 2, the picture' },
-        operations: [{ kind: 'replacePicture', place, image: { path: 'images/old.png' } }],
+        operations: [{ kind: 'replacePicture', place: operationPlace, image: { path: 'images/old.png' } }],
     }, expect.anything());
     await act(async () => view.describe(place, 'Kept formatting'));
     expect(executeAction).toHaveBeenLastCalledWith(OFFICE_ACTION_REFS.edit, {
         address: { v: 1, source, place, sha256, label: 'Slide 2, the picture' }, joins: changeId,
-        operations: [{ kind: 'replacePicture', place, description: 'Kept formatting' }],
+        operations: [{ kind: 'replacePicture', place: operationPlace, description: 'Kept formatting' }],
     }, expect.anything());
     expect(onEdited).toHaveBeenCalledTimes(2);
     options = { ...options, review: null };
@@ -77,7 +85,7 @@ test('reads the original picture, sends both picture sources, and joins only the
     await act(async () => view.fromDevice(place, new File([Buffer.from(base64, 'base64')], 'input.png')));
     expect(executeAction).toHaveBeenLastCalledWith(OFFICE_ACTION_REFS.edit, {
         address: { v: 1, source, place, sha256, label: 'Slide 2, the picture' },
-        operations: [{ kind: 'replacePicture', place, image: { base64 } }],
+        operations: [{ kind: 'replacePicture', place: operationPlace, image: { kind: 'sent', base64 } }],
     }, expect.anything());
     response = { kind: 'no_review' };
     await act(async () => {
@@ -85,12 +93,12 @@ test('reads the original picture, sends both picture sources, and joins only the
     });
     expect(executeAction).toHaveBeenLastCalledWith(OFFICE_ACTION_REFS.edit, {
         address: { v: 1, source, place, sha256, label: 'Slide 2, the picture' },
-        operations: [{ kind: 'replacePicture', place, description: 'A refused description' }],
+        operations: [{ kind: 'replacePicture', place: operationPlace, description: 'A refused description' }],
     }, expect.anything());
     expect(view.problem).toEqual({ copy: 'typing.notSaved' });
 
     const refusedWith = async (error: Error) => {
-        executeAction.mockRejectedValueOnce(error);
+        refusal = error;
         await act(async () => view.fromDevice(place, new File([Buffer.from(base64, 'base64')], 'input.png')));
         return view.problem;
     };
@@ -117,12 +125,12 @@ test('reads the original picture, sends both picture sources, and joins only the
         .toEqual({ copy: 'officePage.notSentYet' });
     expect(view.waitsAt({ ...place, text: 'any words' })).toBe(true);
     expect(view.waitsAt({ ...place, shapeId: 'slide:1:257:shape:5' })).toBe(false);
-    executeAction.mockRejectedValueOnce(new PluginError({ code: 'machine_offline' }));
+    refusal = new PluginError({ code: 'machine_offline' });
     await act(async () => view.again());
     expect(view.waitsAt(place)).toBe(true);
     response = { kind: 'edited', change: { changeId } };
     await act(async () => view.again());
-    expect(edits().slice(-3)).toEqual(Array(3).fill(expect.objectContaining({ operations: [{ kind: 'replacePicture', place, image: { base64 } }] })));
+    expect(edits().slice(-3)).toEqual(Array(3).fill(expect.objectContaining({ operations: [{ kind: 'replacePicture', place: operationPlace, image: { kind: 'sent', base64 } }] })));
     expect([view.waitsAt(place), view.problem]).toEqual([false, null]);
     const sent = edits().length;
     await act(async () => view.again());

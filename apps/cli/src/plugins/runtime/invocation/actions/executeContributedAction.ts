@@ -20,6 +20,7 @@ import { runTracedExternalActionStage } from '@/daemon/externalActions/externalA
 import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { hasOwnWorkflowStepSecretsV1, readAccountChangeRefusalV1, readHostingAccountRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { pluginActionRequiresPresentUserIntent, pluginActionDeclarationAlwaysNeedsAccountOwner, pluginActionDeclarationChangesAccountForInput, pluginActionDeclarationReadsAccountContentForInput, pluginActionDeclarationRequiresConfirmationForInput, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { projectPluginActionReadOnlySideEffectClass } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -1513,6 +1514,10 @@ export async function executeContributedAction(params: Readonly<{
               ...(beforeExecutionOrigin.executionMaterialization ? { executionMaterialization: beforeExecutionOrigin.executionMaterialization } : {}) }
             : {}),
         };
+      }
+      // Admission checked an approved request's input before the person was asked, so what no longer fits is an update's change.
+      if (targetResult.savedInputOutdated) {
+        return { ...buildApprovalOriginFailure('input_outdated'), actionHandlerInvocation: 'notStarted' };
       }
       const inputFailure = targetResult.status === 'invalid' && targetResult.code === 'plugin_action_input_schema_invalid'
         && targetResult.issues ? actionInputIssueFailure(...targetResult.issues.map(issue => {

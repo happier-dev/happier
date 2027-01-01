@@ -161,7 +161,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             const id = primitive.shapeId;
             if (!id) continue;
             const prior = parts.get(id);
-            const excerpt = text.get(id)?.trim().slice(0, 100);
+            const words = text.get(id);
+            const excerpt = words?.trim().slice(0, 100);
             const kind = primitive.kind === 'image' ? 'picture' : (primitive.kind === 'textBox' || excerpt) ? 'text' : 'shape';
             if (prior && (prior.kind === 'picture' || kind === 'shape')) continue;
             const alt = layout.altText?.[id];
@@ -182,7 +183,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 };
             }
             parts.set(id, {
-                id, kind, text: excerpt, look: look ?? prior?.look,
+                id, kind, text: words, look: look ?? prior?.look,
                 label: excerpt || alt?.title || alt?.description || ('name' in primitive && primitive.name) || id,
                 bounds: { x: primitive.x, y: primitive.y, width: primitive.w, height: primitive.h },
             });

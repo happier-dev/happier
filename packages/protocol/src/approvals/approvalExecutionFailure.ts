@@ -965,6 +965,8 @@ export function readApprovalExecutionFailure(
     if (recovery) return { ...failure, ...recovery };
     const notApplied = readDatabaseChangeNotAppliedV1(currentExecution.details);
     if (notApplied) return { ...failure, details: notApplied };
+    const stale = errorCode === 'approval_stale' ? ApprovalStaleFailureDetailsSchema.safeParse(currentExecution.details) : null;
+    if (stale?.success) return { ...failure, details: stale.data };
     const startRefusal = readActionFailurePresentationV1(errorCode, currentExecution.details)?.startRefusal;
     return startRefusal ? { ...failure, details: startRefusal } : failure;
   }

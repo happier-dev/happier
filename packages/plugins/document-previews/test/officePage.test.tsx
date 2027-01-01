@@ -434,11 +434,17 @@ it.each([
     const root = createRoot(container);
     mounted.push(root);
     let answers = false;
+    const operationPlace = { format: 'pptx' as const, slideNumber: 1, shapeId: 'slide:0:256:shape:1', picture: '1' };
     const edits: unknown[] = [];
     page.action.mockImplementation(async (_ref, input) => {
+        const refusal = new PluginError({ code: 'unavailable', diagnostics: [{ code: `plugin_surface_contributed_action_unavailable:${reason}`, severity: 'error' }] });
+        if (input && typeof input === 'object' && 'address' in input && !('operations' in input)) {
+            if (!answers && narrow) throw refusal;
+            return { kind: 'inspected', address: input.address, picture: { description: '', replaceable: true }, operationPlace };
+        }
         if (!input || typeof input !== 'object' || !('operations' in input)) return { kind: 'no_review' };
         edits.push(input.operations);
-        if (!answers) throw new PluginError({ code: 'unavailable', diagnostics: [{ code: `plugin_surface_contributed_action_unavailable:${reason}`, severity: 'error' }] });
+        if (!answers) throw refusal;
         return { kind: 'edited', change };
     });
     const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => {
@@ -466,8 +472,8 @@ it.each([
     answers = true;
     await act(async () => { control('office-picture-again')!.click(); });
     await settle(() => expect(control('office-picture-again')).toBeNull());
-    expect(edits).toHaveLength(2);
-    expect(edits[1]).toEqual(edits[0]);
+    expect(edits).toHaveLength(narrow ? 1 : 2);
+    for (const edit of edits) expect(edit).toEqual([{ kind: 'replacePicture', place: operationPlace, image: { kind: 'sent', base64: expect.any(String) } }]);
     expect(container.textContent).not.toContain('still here');
 });
 

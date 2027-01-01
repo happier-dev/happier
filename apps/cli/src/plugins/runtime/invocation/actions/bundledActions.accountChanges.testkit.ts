@@ -79,7 +79,7 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
       + ' connection/prepare-v1 connection/retest-v1 binding/read-v1 binding/batch-read-v1 binding/resolve-v1 binding/automation-targets-list-v1',
     'database-workbench': 'rows/export-download statement/run statement/explain edits/apply activity/cancel stats/enable insights/findings/dismiss',
     design: 'screenshot guide',
-    'document-previews': OFFICE_ACTION_IDS.edit,
+    'document-previews': `${OFFICE_ACTION_IDS.edit} ${OFFICE_ACTION_IDS.settle}`,
     devcontainer: 'prepare-build prepare-destroy acquire bootstrap resize power destroy rebuild exec stream put-file',
     'machine-lima': 'prepare-build prepare-destroy acquire bootstrap resize power destroy exec stream put-file',
     'machine-lume': 'prepare-build prepare-destroy acquire bootstrap power destroy',

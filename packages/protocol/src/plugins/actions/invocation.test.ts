@@ -872,6 +872,15 @@ describe('createPluginActionInvocation', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it('says that a saved input no longer fits, and never blames a parser that did not run', () => {
+    const inputParser = vi.fn(() => ({ success: true as const, data: { title: 'Release' } }));
+    const invocation = createInvocation({ inputParser, inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false } });
+    expect(invocation.prepare({ changeId: 'saved' }, { inputAlreadyNormalized: true })).toMatchObject({ kind: 'settled', result: {
+      status: 'invalid', code: 'plugin_action_input_schema_invalid' } });
+    expect(inputParser).not.toHaveBeenCalled();
+    expect(invocation.prepare({ title: 'Release' }, { inputAlreadyNormalized: true })).toMatchObject({ kind: 'ready' });
+  });
+
   it('normalizes handler results through the executable parser at the canonical invocation owner', async () => {
     const resultParser = vi.fn((input: unknown) => Object.freeze({
       success: true as const,

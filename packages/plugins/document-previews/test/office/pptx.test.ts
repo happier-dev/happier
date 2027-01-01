@@ -17,6 +17,16 @@ import { runBetterOfficeCli } from './betterOfficeCli.js';
 
 const picture = { format: 'pptx', slide: 0, shapeId: 'slide:0:256:shape:1' } as const;
 const missing = 'slide:0:256:shape:99';
+type Kit = Awaited<ReturnType<typeof createPluginTestkit>>;
+/** An edit names its slide and its picture as the question shows them. A test that gives no picture takes what Inspect answers. */
+const editDeck = async (kit: Kit, input: unknown, caller: Parameters<Kit['invokeAction']>[2]) => {
+    const { operations, ...rest } = input as { address: object; operations?: { kind: string; place: { slide: number; picture?: string } }[] };
+    return kit.invokeAction(OFFICE_ACTION_IDS.edit, { ...rest, ...(operations ? { operations: await Promise.all(operations.map(async ({ place: { slide, ...place }, ...operation }) => {
+        const picture = operation.kind !== 'replacePicture' ? undefined : place.picture ?? await kit.invokeAction(OFFICE_ACTION_IDS.inspect,
+            { address: { ...rest.address, place: { ...place, slide } } }, caller).then(result => (result as { operationPlace?: { picture?: string } }).operationPlace?.picture, () => undefined) ?? '?';
+        return { ...operation, place: { ...place, slideNumber: slide + 1, ...(picture === undefined ? {} : { picture }) } };
+    })) } : {}) }, caller);
+};
 const fixture = (name: string) => readFile(new URL('./fixtures/' + name, import.meta.url));
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
@@ -109,20 +119,33 @@ async function workspaceDeck(onCleanup: (callback: () => Promise<void>) => void,
 test.skipIf(!process.env.PRICE_TEST_BETTEROFFICE)('publishes real text and picture editing in one guarded Action write', async ({ onTestFinished }) => {
     const { kit, agent, person, original, address, directory, opened, writes } = await workspaceDeck(onTestFinished);
     const title = { ...picture, shapeId: 'slide:0:256:shape:0' };
+    const inspected = await kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: { ...address(), place: title } }, agent) as { operationPlace: { slideNumber: number; text: string } };
+    const { slideNumber, ...place } = inspected.operationPlace;
+    // The answer's place is what an operation takes: the slide counted from 1, as the question shows it.
+    expect(slideNumber).toBe(1);
+    const read = { ...place, slide: slideNumber - 1 };
     const operations = [
-        { kind: 'replaceText', place: title, text: 'Updated outline' },
+        { kind: 'replaceText', place: read, text: 'Updated outline' },
         { kind: 'replacePicture', place: picture, image: { path: 'image.png' }, description: 'Updated caption' },
     ] as const;
-    await expect(kit.invokeAction(OFFICE_ACTION_IDS.edit, { address: address(), operations: [
+    await expect(editDeck(kit, { address: address(), operations: [
         operations[0], { ...operations[1], place: { ...picture, shapeId: missing } },
     ] }, agent)).rejects.toMatchObject({ code: 'placeNotFound', message: 'This place is no longer in the file, so the file stays as it was.' });
+    // The question shows the words the Agent gave as the present ones, so others in the file stop the change.
+    await expect(editDeck(kit, { address: address(), operations: [
+        { ...operations[0], place: { ...read, text: 'Another title' } },
+    ] }, agent)).rejects.toMatchObject({ code: 'STALE_TARGET', message: expect.stringMatching(/given as its present content/u) });
+    // The same for the picture: the other one of the slide has another name.
+    await expect(editDeck(kit, { address: address(), operations: [
+        { ...operations[1], place: { ...picture, picture: '9 · Another picture' } },
+    ] }, agent)).rejects.toMatchObject({ code: 'STALE_TARGET', message: expect.stringMatching(/given as its present content/u) });
     const layout = 'layout:ppt/slideLayouts/slideLayout7.xml:0';
-    expect(await kit.invokeAction(OFFICE_ACTION_IDS.edit, { address: address(), operations: [{ ...operations[1], place: { ...picture, shapeId: layout } }] }, agent).then(() => '', (error: Error) => error.message)).toMatch(/file stays as it was\.$/u);
+    expect(await editDeck(kit, { address: address(), operations: [{ ...operations[1], place: { ...picture, shapeId: layout } }] }, agent).then(() => '', (error: Error) => error.message)).toMatch(/file stays as it was\.$/u);
     expect(writes()).toBe(0);
     expect(opened()).toEqual(original);
 
     const changeId = randomUUID();
-    const result = await kit.invokeAction(OFFICE_ACTION_IDS.edit, { address: address(), changeId, operations }, agent);
+    const result = await editDeck(kit, { address: address(), changeId, operations }, agent);
     expect(result).toMatchObject({ kind: 'edited', change: { changeId,
         before: { sha256: digest(original) }, after: { sha256: digest(opened()) },
         changes: [{ place: title, after: 'Updated outline' }, { place: picture, part: 'picture', after: 'Updated caption' }],
@@ -134,14 +157,14 @@ test.skipIf(!process.env.PRICE_TEST_BETTEROFFICE)('publishes real text and pictu
         .resolves.toMatchObject({ kind: 'inspected', pptxText: { text: 'Updated outline' } });
     await expect(kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: address() }, person))
         .resolves.toMatchObject({ kind: 'inspected', picture: { description: 'Updated caption' } });
-    await kit.invokeAction(OFFICE_ACTION_IDS.edit, { changeId, operation: { kind: 'undo' } }, person);
+    await kit.invokeAction(OFFICE_ACTION_IDS.settle, { changeId, operation: { kind: 'undo' } }, person);
     expect(opened()).toEqual(original);
 }, 30_000);
 
 test('joins a workspace picture change, keeps the first before, and guards picture bytes from agents', async ({ onTestFinished }) => {
     const { kit, source, person, agent, original, address, directory, opened, loseReply } = await workspaceDeck(onTestFinished);
     const changeId = randomUUID();
-    const published = await kit.invokeAction(OFFICE_ACTION_IDS.edit, {
+    const published = await editDeck(kit, {
         address: address(), changeId, operations: [{ kind: 'replacePicture', place: picture, image: { path: 'image.png' } }],
     }, agent);
     expect(published).toMatchObject({ kind: 'edited', change: { changeId,
@@ -155,7 +178,7 @@ test('joins a workspace picture change, keeps the first before, and guards pictu
     expect(await kit.invokeAction(OFFICE_ACTION_IDS.inspect, { changeId, pictureBefore: picture }, {
         requesterAccount: { accountId: 'other' }, surface: 'ui',
     })).toEqual({ kind: 'no_review' });
-    const joined = await kit.invokeAction(OFFICE_ACTION_IDS.edit, {
+    const joined = await editDeck(kit, {
         address: address(), joins: changeId, operations: [{ kind: 'replacePicture', place: picture, description: 'Final description' }],
     }, person);
     expect(joined).toMatchObject({ kind: 'edited', change: { changeId,
@@ -168,7 +191,7 @@ test('joins a workspace picture change, keeps the first before, and guards pictu
     expect(joinedReview).toBeDefined();
     expect((await readdir(join(review, joinedReview!))).sort()).toEqual(['after.pptx', 'answered', 'change.json']);
     loseReply(true);
-    await expect(kit.invokeAction(OFFICE_ACTION_IDS.edit, {
+    await expect(editDeck(kit, {
         address: address(), joins: changeId, operations: [{ kind: 'replacePicture', place: picture, description: 'Recovered description' }],
     }, person)).rejects.toThrow();
     loseReply(false);
@@ -177,10 +200,10 @@ test('joins a workspace picture change, keeps the first before, and guards pictu
             changes: [{ place: picture, part: 'picture', after: 'Recovered description' }] } });
     expect(await kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: address() }, person))
         .toMatchObject({ kind: 'inspected', picture: { description: 'Recovered description', replaceable: true } });
-    expect(await kit.invokeAction(OFFICE_ACTION_IDS.edit, { changeId, operation: { kind: 'undo' } }, person))
+    expect(await kit.invokeAction(OFFICE_ACTION_IDS.settle, { changeId, operation: { kind: 'undo' } }, person))
         .toMatchObject({ kind: 'undone' });
     expect(opened()).toEqual(original);
-    const standalone = await kit.invokeAction(OFFICE_ACTION_IDS.edit, {
+    const standalone = await editDeck(kit, {
         address: address(), operations: [{ kind: 'replacePicture', place: picture, description: 'Standalone description' }],
     }, person);
     expect(standalone).toMatchObject({ kind: 'edited', change: { before: { sha256: digest(original) },
@@ -190,7 +213,7 @@ test('joins a workspace picture change, keeps the first before, and guards pictu
 
 test('a deck change is over once somebody puts the original back, also after another picture was joined to it', async ({ onTestFinished }) => {
     const { kit, source, person, original, address, opened, loseReply, putBack } = await workspaceDeck(onTestFinished);
-    const edit = (input: unknown) => kit.invokeAction(OFFICE_ACTION_IDS.edit, input, person);
+    const edit = (input: object) => 'operation' in input ? kit.invokeAction(OFFICE_ACTION_IDS.settle, input, person) : editDeck(kit, input, person);
     const reopen = () => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source, observedSha256: digest(opened()) }, person);
     const describe = (description: string) => [{ kind: 'replacePicture', place: picture, description }];
     const changeId = randomUUID();
@@ -216,7 +239,7 @@ test.for(['a.pptx', 'b.pptx'])('reports the kept workspace edition notice for %s
     const { kit, source, person, original, address, opened, directory } = await workspaceDeck(onTestFinished, name);
     const changeId = randomUUID();
     const edition = name === 'b.pptx' ? { previousPictureMayRemain: true } : {};
-    const edit = (input: unknown) => kit.invokeAction(OFFICE_ACTION_IDS.edit, input, person);
+    const edit = (input: object) => 'operation' in input ? kit.invokeAction(OFFICE_ACTION_IDS.settle, input, person) : editDeck(kit, input, person);
     const inspect = (observedSha256: string) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source, observedSha256 }, person);
     await edit({ address: address(), changeId, operations: [{ kind: 'replacePicture', place: picture, image: { path: 'image.png' } }] });
     expect(await inspect(digest(opened()))).toMatchObject({ kind: 'review', state: 'prepared', ...edition });
@@ -242,7 +265,7 @@ const caption = { kind: 'replacePicture', place: picture, description: 'Caption 
 test('keeps the warning on a separate workspace caption edit after Keep', async ({ onTestFinished }) => {
     const { kit, source, person, address, opened } = await workspaceDeck(onTestFinished);
     const changeId = randomUUID();
-    const edit = (input: unknown) => kit.invokeAction(OFFICE_ACTION_IDS.edit, input, person);
+    const edit = (input: object) => 'operation' in input ? kit.invokeAction(OFFICE_ACTION_IDS.settle, input, person) : editDeck(kit, input, person);
     await edit({ address: address(), changeId, operations: [{ kind: 'replacePicture', place: picture, image: { path: 'image.png' } }] });
     await edit({ changeId, operation: { kind: 'keep' } });
     await edit({ address: address(), operations: [caption] });
@@ -253,7 +276,7 @@ test('keeps the warning on a separate workspace caption edit after Keep', async 
 test('ends a joined workspace warning when the last shared picture is removed', async ({ onTestFinished }) => {
     const { kit, person, address, opened } = await workspaceDeck(onTestFinished);
     const changeId = randomUUID();
-    const edit = (input: unknown) => kit.invokeAction(OFFICE_ACTION_IDS.edit, input, person);
+    const edit = (input: object) => 'operation' in input ? kit.invokeAction(OFFICE_ACTION_IDS.settle, input, person) : editDeck(kit, input, person);
     const replacements = sharedPicturePlaces.map(place => ({ kind: 'replacePicture', place, image: { path: 'image.png' } }));
     await edit({ address: address(), changeId, operations: replacements.slice(0, 1) });
     const final = await edit({ address: address(), joins: changeId, operations: replacements.slice(1) });
@@ -319,13 +342,13 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
     const person = { requesterAccount: { accountId: 'deck-reader' }, surface: 'ui' } as const;
     const source = () => ({ kind: 'artifact', artifactId, revision: String(head) } as const);
     const address = () => ({ v: 1, source: source(), sha256: digest(editions.get(head)!.bytes), place: picture, label: 'Picture' });
-    const edit = (input: unknown) => kit.invokeAction(OFFICE_ACTION_IDS.edit, input, person);
+    const edit = (input: object) => 'operation' in input ? kit.invokeAction(OFFICE_ACTION_IDS.settle, input, person) : editDeck(kit, input, person);
     const inspect = (input: unknown) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, input, person);
     const changeId = randomUUID();
     const previousPictureMayRemain = name === 'b.pptx' ? true : undefined;
 
     const first = await edit({ address: address(), changeId, operations: [
-        { kind: 'replacePicture', place: picture, image: { base64: image.toString('base64') } },
+        { kind: 'replacePicture', place: picture, image: { kind: 'sent', base64: image.toString('base64') } },
     ] });
     expect(first).toMatchObject({ kind: 'edited', change: { before: { revision: '6' }, after: { revision: '7' },
         notices: previousPictureMayRemain ? ['previousPictureMayRemain'] : [],
@@ -337,7 +360,7 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
     expect(await inspect({ changeId, pictureBefore: picture })).toEqual(before);
     const title = { ...picture, shapeId: 'slide:0:256:shape:0' };
     const textEdits = process.env.PRICE_TEST_BETTEROFFICE
-        ? [{ kind: 'replaceText', place: title, text: 'Updated outline' }] : [];
+        ? [{ kind: 'replaceText', place: { ...title, text: (await inspectPptx(original, title) as { text: string }).text }, text: 'Updated outline' }] : [];
     expect(await edit({ address: address(), joins: changeId, operations: [
         ...textEdits,
         { kind: 'replacePicture', place: picture, description: 'Final caption' },
@@ -355,7 +378,7 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
 
     const keptId = randomUUID();
     await edit({ address: address(), changeId: keptId, operations: [
-        { kind: 'replacePicture', place: picture, image: { base64: image.toString('base64') } },
+        { kind: 'replacePicture', place: picture, image: { kind: 'sent', base64: image.toString('base64') } },
     ] });
     expect(await edit({ changeId: keptId, operation: { kind: 'keep' } })).toEqual({
         kind: 'kept', ...(previousPictureMayRemain ? { previousPictureMayRemain } : {}),
@@ -371,7 +394,7 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
         await edit({ address: address(), changeId: captionId, operations: [caption] });
         expect.soft(editions.get(head)?.previousPictureMayRemain).toBe(true);
         const replacements = sharedPicturePlaces.slice(1).map(place => ({
-            kind: 'replacePicture', place, image: { base64: image.toString('base64') },
+            kind: 'replacePicture', place, image: { kind: 'sent', base64: image.toString('base64') },
         }));
         await edit({ address: address(), joins: captionId, operations: replacements });
         expect(editions.get(head)?.previousPictureMayRemain).toBe(true);

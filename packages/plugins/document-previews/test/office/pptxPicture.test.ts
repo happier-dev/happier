@@ -310,3 +310,18 @@ describe('PowerPoint picture edits', () => {
         }
     });
 });
+
+it('tells the pictures of a slide apart, by their number and their description', async () => {
+    const files = unzipSync(readFileSync(new URL('./fixtures/b.pptx', import.meta.url)));
+    const slide = strFromU8(files['ppt/slides/slide1.xml']!);
+    const source = /<p:pic>.*?<\/p:pic>/su.exec(slide)![0];
+    const described = (text: string) => source.replace(/ descr="[^"]*"/u, '').replace('<p:cNvPr ', `<p:cNvPr ${text ? `descr="${text}" ` : ''}`);
+    const names = async (...pictures: string[]) => {
+        const bytes = zipSync({ ...files, 'ppt/slides/slide1.xml': strToU8(slide.replace(source, () => pictures.join(''))) });
+        return Promise.all(pictures.map(async (_, index) => {
+            const read = await inspectPptxPicture({ bytes, place: { format: 'pptx', slide: 0, shapeId: `slide:0:256:shape:${index + 1}` } });
+            return read.replaceable ? read.name : read.reason;
+        }));
+    };
+    expect(await names(described('Two pots'), described('Two pots'), described(''))).toEqual(['1 · Two pots', '2 · Two pots', '3']);
+});

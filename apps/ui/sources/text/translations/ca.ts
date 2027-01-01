@@ -3158,6 +3158,7 @@ export const ca: TranslationStructure = {
         staleCredentialNotCurrent: "El token d’API que va fer la sol·licitud ja no és vàlid. No s’ha executat res. Torna a iniciar l’acció tu mateix.",
         staleSessionChanged: "La sessió que ho va demanar s’ha aturat o ha canviat, així que no s’ha executat res.",
         staleProfileChanged: "El perfil ha canviat des que es va demanar, així que no s’ha executat res. Torna-ho a demanar per fer servir la configuració nova.",
+        staleInputOutdated: "Aquesta sol·licitud és d’abans d’una actualització, així que no s’ha executat res. Torna-ho a demanar.",
         artifactEncryptionInconsistent: "No s’ha pogut desar l’aprovació perquè les dades de xifratge del compte no coincideixen. Torna-ho a provar des d’un altre dispositiu que pugui obrir el contingut xifrat del compte.",
         requestNotSupported: "Aquí no es pot demanar aprovació. Demana-la des d’una aplicació Happier amb la sessió iniciada al teu compte.",
         continuationNotSupported: "Aquí no es pot continuar l’aprovació. Obre Happier per continuar.",

@@ -9,13 +9,14 @@ import { hasWordArtifactRevision, readOfficeArtifactRevision, readWordArtifact, 
 import { acquireBetterOffice } from './betterOffice.js';
 import {
     OfficeChangeRecordSchema,
-    type OfficeChangeRecord as OfficeChange, type OfficeEditInput, type OfficeEditOperation, type OfficeEditResult, type OfficeInspectInput, type OfficeInspectResult,
+    type OfficeChangeRecord as OfficeChange, type OfficeEditInput, type OfficeEditOperation, type OfficeEditResult, type OfficeInspectInput, type OfficeInspectResult, type OfficeSettleInput,
 } from './contracts.js';
 import { editDocx, inspectDocx } from './docx.js';
 import { DOCX_TRACKED_MARKS_PRESENT, inspectDocxNotices } from './docxNotices.js';
 import { rejectPassword } from './password.js';
 import { editPptx, inspectPptx, mergePptxChanges, type PptxOperation } from './pptx.js';
 import { exactPptxShape, inspectPptxPicture, type PptxPictureEdition } from './pptxPicture.js';
+import { otherPresentContent } from './refusal.js';
 import { compareXlsx, editXlsx, inspectXlsx, rejectMacros } from './xlsx.js';
 
 type WorkspaceSource = Extract<OfficeSource, { kind: 'workspaceFile' }>;
@@ -38,6 +39,23 @@ function exactPptxPlace(place: OfficePlace) {
     const shape = exactPptxShape(place);
     if (!shape) throw new PluginError({ code: 'placeNotFound' });
     return shape;
+}
+
+/** The operations of a call name their places as the question shows them, counted from 1. */
+function placed(operations: OfficeEditInput['operations']): readonly OfficeEditOperation[] {
+    return operations.map((operation): OfficeEditOperation => {
+        if (operation.kind === 'setCells') return operation;
+        if (operation.kind === 'replacePicture') {
+            const { slideNumber, ...place } = operation.place;
+            return { ...operation, place: { ...place, slide: slideNumber - 1 } };
+        }
+        if (operation.place.format === 'docx') {
+            const { paragraphNumber, ...place } = operation.place;
+            return { ...operation, place: { ...place, paragraph: paragraphNumber - 1 } };
+        }
+        const { slideNumber, ...place } = operation.place;
+        return { ...operation, place: { ...place, slide: slideNumber - 1 } };
+    });
 }
 
 function versionExtension(format: OfficePlace['format'], path: string) {
@@ -191,6 +209,13 @@ async function prepareDeck(
         run: async (...args) => (await (runner ??= acquireBetterOffice(context)))(...args),
         readImage, edition: openedEdition,
     });
+    // The question showed these words and this picture. The file has to hold them.
+    for (const operation of operations) {
+        if (operation.kind === 'setCells') continue;
+        const held = await inspectPptx(bytes, exactPptxPlace(operation.place));
+        if (operation.kind === 'replaceText' ? held.kind !== 'text' || held.text !== operation.place.text
+            : held.kind !== 'picture' || held.name !== operation.place.picture) throw new PluginError({ code: 'STALE_TARGET', message: otherPresentContent });
+    }
     return { bytes: await readFile(afterPath), comparison, notices, edition };
 }
 
@@ -220,19 +245,20 @@ function joinDeckChange(
 }
 
 async function editKeptArtifact(
-    input: Extract<OfficeEditInput, { address: OfficeAddress }>, context: PluginInvocationContext,
+    input: OfficeEditInput, context: PluginInvocationContext,
     base: string, source: Extract<OfficeSource, { kind: 'artifact' }>,
 ): Promise<OfficeEditResult> {
     const { format } = input.address.place;
     if (format === 'xlsx') throw new PluginError({ code: 'office_format_unsupported' });
-    const joins = 'joins' in input ? input.joins : undefined;
+    const { joins } = input;
+    const operations = placed(input.operations);
     const opened = await readWordArtifact(context, source.artifactId, source.revision);
     if (sha256(opened.bytes) !== input.address.sha256) throw new PluginError({ code: 'STALE_TARGET' });
     if (format === 'docx') {
         rejectPassword(opened.bytes);
         await rejectMacros(opened.bytes, context.signal);
     }
-    const changeId = 'joins' in input ? input.joins : input.changeId ?? randomUUID();
+    const changeId = joins ?? input.changeId ?? randomUUID();
     const root = join(base, changeId);
     let previous: OfficeChange | undefined;
     if (joins) {
@@ -255,13 +281,13 @@ async function editKeptArtifact(
         const afterPath = join(directory, `after.${format}`);
         await writeFile(beforePath, opened.bytes, { mode: 0o600 });
         const prepared = await (async () => {
-            if (format === 'docx') return prepareWord(context, opened.bytes, beforePath, afterPath, input.operations);
+            if (format === 'docx') return prepareWord(context, opened.bytes, beforePath, afterPath, operations);
             const openedEdition = openedDeckEdition(
                 previous ? { change: previous } : opened.edition?.previousPictureMayRemain
                     ? await findReview(base, source, input.address.sha256, context.signal, opened.artifact.header.officeWordReview) : {},
                 input.address.sha256, opened.edition,
             );
-            return prepareDeck(context, opened.bytes, beforePath, afterPath, input.address, input.operations, async () => {
+            return prepareDeck(context, opened.bytes, beforePath, afterPath, input.address, operations, async () => {
                 throw new PluginError({ code: 'office_source_unsupported' });
             }, openedEdition);
         })();
@@ -323,7 +349,7 @@ async function recordArtifactChange(directory: string, change: OfficeChange) {
 }
 
 async function settleKeptArtifact(
-    input: Extract<OfficeEditInput, { operation: object }>, context: PluginInvocationContext, directory: string,
+    input: OfficeSettleInput, context: PluginInvocationContext, directory: string,
     initial: OfficeChange, source: ArtifactSource,
 ): Promise<OfficeEditResult> {
     const { kind } = input.operation;
@@ -600,10 +626,13 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
         const inspected = await inspectPptx(opened.bytes, exactPptxPlace(place));
         if (inspected.kind === 'picture') {
             const { description, replaceable } = inspected;
+            const { shapeId } = exactPptxPlace(place);
             return { kind: 'inspected', address, picture: { description, replaceable,
-                ...('reason' in inspected ? { reason: inspected.reason } : {}) } };
+                ...('reason' in inspected ? { reason: inspected.reason } : {}) },
+                ...(inspected.name === undefined ? {} : { operationPlace: { format: 'pptx', slideNumber: place.slide + 1, shapeId, picture: inspected.name } }) };
         }
-        return { kind: 'inspected', address, pptxText: { text: inspected.text, editable: inspected.editable } };
+        return { kind: 'inspected', address, pptxText: { text: inspected.text, editable: inspected.editable },
+            operationPlace: { format: 'pptx', slideNumber: place.slide + 1, shapeId: exactPptxPlace(place).shapeId, text: inspected.text } };
     }
     rejectPassword(opened.bytes);
     const directory = await stage(await requesterDirectory(context), context.signal);
@@ -612,7 +641,8 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
         await writeFile(path, opened.bytes, { mode: 0o600 });
         if (place.format === 'docx') {
             const read = await inspectDocx(context, path, place, asked.sha256 === undefined);
-            return { kind: 'inspected', address: { ...address, place: read.place }, outline: read.outline, paragraphs: read.paragraphs };
+            return { kind: 'inspected', address: { ...address, place: read.place }, outline: read.outline, paragraphs: read.paragraphs,
+                operationPlace: { format: 'docx', paragraphNumber: read.place.paragraph + 1, text: read.place.text } };
         }
         const run = await acquireBetterOffice(context);
         const inspected = await inspectXlsx(run, path, place.sheet, place.range, opened.bytes, context.signal);
@@ -622,56 +652,57 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
     }
 }
 
+export async function settleOffice(input: OfficeSettleInput, context: PluginInvocationContext): Promise<OfficeEditResult> {
+    const base = await requesterDirectory(context);
+    const directory = join(base, input.changeId);
+    const initial = await readChange(directory);
+    if (initial.source.kind === 'artifact') return settleKeptArtifact(input, context, directory, initial, initial.source);
+    const kind = input.operation.kind;
+    if (kind === 'keep') {
+        if (initial.changes[0]?.place.format === 'pptx') {
+            const source = workspace(initial.source);
+            const opened = await readFileVersion(await admit(context, source, 'read'), source.path);
+            const { change } = await reviewEdition(directory, initial, opened.sha256);
+            const notice = openedDeckEdition({ change }, opened.sha256);
+            if (notice.previousPictureMayRemain) {
+                await writeFile(join(directory, 'kept.json'), JSON.stringify(change), { mode: 0o600 });
+                await rm(join(directory, 'change.json'));
+                await discardStage(context, join(directory, `before.${versionExtension('pptx', source.path)}`));
+                await discardStage(context, join(directory, `after.${versionExtension('pptx', source.path)}`));
+                await discardJoinedEditions(context, directory);
+            } else await discardStage(context, directory);
+            return notice.previousPictureMayRemain
+                ? { kind: 'kept', previousPictureMayRemain: true } : { kind: 'kept' };
+        }
+        if (workspaceWord(initial)) await rename(join(directory, 'change.json'), join(directory, 'kept.json'));
+        else await rm(directory, { recursive: true });
+        return { kind: 'kept' };
+    }
+    const source = workspace(initial.source);
+    const checkout = await admit(context, source, 'write');
+    const undo = kind === 'undo';
+    const format = initial.changes[0]?.place.format ?? 'xlsx';
+    const current = format === 'pptx' ? await readFileVersion(checkout, source.path) : undefined;
+    const selected = await reviewEdition(directory, initial, current?.sha256);
+    const { change } = selected;
+    const bytes = await readFile(join(undo ? directory : selected.directory,
+        `${undo ? 'before' : 'after'}.${versionExtension(format, source.path)}`));
+    const answered = join(selected.directory, ANSWERED);
+    // Until this write is answered the change is open again; a refused write leaves it as it was.
+    const wasAnswered = (await readdir(selected.directory)).includes(ANSWERED);
+    await rm(answered, { force: true });
+    await replace(checkout, source.path, bytes, undo ? change.after.sha256 : change.before.sha256, async () => {
+        if (wasAnswered) await writeFile(answered, '', { mode: 0o600 });
+    });
+    if (undo) await discardStage(context, directory);
+    else await writeFile(answered, '', { mode: 0o600 }).catch(() => undefined);
+    return { kind: undo ? 'undone' : 'edited', change };
+}
+
 export async function editOffice(input: OfficeEditInput, context: PluginInvocationContext): Promise<OfficeEditResult> {
     const base = await requesterDirectory(context);
-    if (!('address' in input)) {
-        const directory = join(base, input.changeId);
-        const initial = await readChange(directory);
-        if (initial.source.kind === 'artifact') return settleKeptArtifact(input, context, directory, initial, initial.source);
-        const kind = input.operation.kind;
-        if (kind === 'keep') {
-            if (initial.changes[0]?.place.format === 'pptx') {
-                const source = workspace(initial.source);
-                const opened = await readFileVersion(await admit(context, source, 'read'), source.path);
-                const { change } = await reviewEdition(directory, initial, opened.sha256);
-                const notice = openedDeckEdition({ change }, opened.sha256);
-                if (notice.previousPictureMayRemain) {
-                    await writeFile(join(directory, 'kept.json'), JSON.stringify(change), { mode: 0o600 });
-                    await rm(join(directory, 'change.json'));
-                    await discardStage(context, join(directory, `before.${versionExtension('pptx', source.path)}`));
-                    await discardStage(context, join(directory, `after.${versionExtension('pptx', source.path)}`));
-                    await discardJoinedEditions(context, directory);
-                } else await discardStage(context, directory);
-                return notice.previousPictureMayRemain
-                    ? { kind: 'kept', previousPictureMayRemain: true } : { kind: 'kept' };
-            }
-            if (workspaceWord(initial)) await rename(join(directory, 'change.json'), join(directory, 'kept.json'));
-            else await rm(directory, { recursive: true });
-            return { kind: 'kept' };
-        }
-        const source = workspace(initial.source);
-        const checkout = await admit(context, source, 'write');
-        const undo = kind === 'undo';
-        const format = initial.changes[0]?.place.format ?? 'xlsx';
-        const current = format === 'pptx' ? await readFileVersion(checkout, source.path) : undefined;
-        const selected = await reviewEdition(directory, initial, current?.sha256);
-        const { change } = selected;
-        const bytes = await readFile(join(undo ? directory : selected.directory,
-            `${undo ? 'before' : 'after'}.${versionExtension(format, source.path)}`));
-        const answered = join(selected.directory, ANSWERED);
-        // Until this write is answered the change is open again; a refused write leaves it as it was.
-        const wasAnswered = (await readdir(selected.directory)).includes(ANSWERED);
-        await rm(answered, { force: true });
-        await replace(checkout, source.path, bytes, undo ? change.after.sha256 : change.before.sha256, async () => {
-            if (wasAnswered) await writeFile(answered, '', { mode: 0o600 });
-        });
-        if (undo) await discardStage(context, directory);
-        else await writeFile(answered, '', { mode: 0o600 }).catch(() => undefined);
-        return { kind: undo ? 'undone' : 'edited', change };
-    }
-
     const { address } = input;
-    const operations: readonly OfficeEditOperation[] = input.operations;
+    const operations = placed(input.operations);
     if (address.source.kind === 'artifact') return editKeptArtifact(input, context, base, address.source);
     const source = address.source;
     const format = address.place.format === 'pptx' ? 'pptx' : editablePlace(address.place).format;
@@ -682,8 +713,8 @@ export async function editOffice(input: OfficeEditInput, context: PluginInvocati
         await rejectMacros(opened.bytes, context.signal);
     }
 
-    const joins = 'joins' in input ? input.joins : undefined;
-    const changeId = 'joins' in input ? input.joins : input.changeId ?? randomUUID();
+    const { joins } = input;
+    const changeId = joins ?? input.changeId ?? randomUUID();
     const root = join(base, changeId);
     let previous: OfficeChange | undefined;
     if (joins) {

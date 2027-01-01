@@ -5,6 +5,7 @@ import type { BetterOffice } from './betterOffice.js';
 import type { OfficeChange, OfficeInspectResult, XlsxOperation, XlsxValue } from './contracts.js';
 
 import { cellPosition, consequenceOrder } from './xlsxFormulaOrder.js';
+import { otherPresentContent } from './refusal.js';
 
 type Cell = { value: XlsxValue; formula?: string; isText?: true };
 type CellLabels = Map<number, { column: number; name: string }[]>;
@@ -259,7 +260,7 @@ async function requireReadCells(run: BetterOffice, file: string, operations: rea
     }
     // An answered question passes on the message, not the details; the message names the cells and never what they hold.
     if (found.length) throw new PluginError({ code: 'hash_mismatch', details: { cells: found },
-        message: `${found.map(({ sheet, ref }) => `${sheet} ${ref}`).join(', ')}: the cell doesn't hold what "was" says. Inspect it again; "was" is the stored value, or "=" and the formula when the cell has one.` });
+        message: `${found.map(({ sheet, ref }) => `${sheet} ${ref}`).join(', ')}: ${otherPresentContent}` });
 }
 
 export async function compareXlsx(

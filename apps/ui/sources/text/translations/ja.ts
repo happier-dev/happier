@@ -3302,6 +3302,7 @@ export const ja: TranslationStructure = {
     staleCredentialNotCurrent: "このリクエストに使われた API トークンは無効になりました。何も実行されていません。ご自身でアクションをもう一度開始してください。",
     staleSessionChanged: "依頼したセッションが停止または変更されたため、何も実行されませんでした。",
     staleProfileChanged: "依頼後にプロファイルが変更されたため、何も実行されませんでした。新しい設定を使うには、もう一度依頼してください。",
+    staleInputOutdated: "この依頼は更新前のものなので、何も実行されませんでした。もう一度依頼してください。",
     artifactEncryptionInconsistent: "アカウントの暗号化情報が一致しないため、承認を保存できませんでした。このアカウントの暗号化されたコンテンツを開ける別のデバイスからやり直してください。",
     requestNotSupported: "ここからは承認をリクエストできません。アカウントにサインインした Happier アプリからリクエストしてください。",
     continuationNotSupported: "ここからは承認を続けられません。続けるには Happier を開いてください。",

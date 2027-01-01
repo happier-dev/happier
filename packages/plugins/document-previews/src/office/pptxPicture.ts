@@ -33,7 +33,7 @@ export class PptxPictureError extends Error {
 export type PptxPictureImage = Readonly<{ part: string; bytes: Uint8Array; contentType: string }>;
 export type PptxPictureSnapshot = Readonly<{ description: string; image?: PptxPictureImage }>;
 export type PptxPictureInspection =
-    | (PptxPictureSnapshot & { replaceable: true; image: PptxPictureImage })
+    | (PptxPictureSnapshot & { replaceable: true; image: PptxPictureImage; name: string })
     | (Partial<PptxPictureSnapshot> & { replaceable: false; reason: PptxPictureRefusal });
 
 type InspectInput = Readonly<{ bytes: Uint8Array; place: PptxPicturePlace }>;
@@ -322,6 +322,14 @@ export async function locatePptxShape(bytes: Uint8Array, place: PptxPicturePlace
         modifyProtected: !!child(deck.root, 'modifyVerifier', presentation) };
 }
 
+/** Which picture of its slide this is, as a person can find it: counted from 1, with its description when it has one. */
+function pictureName(root: XmlNode, picture: XmlNode, description: string) {
+    const picturesIn = (node: XmlNode | undefined): XmlNode[] => (node?.children ?? []).flatMap(item =>
+        is(item, 'pic', presentation) ? [item] : is(item, 'grpSp', presentation) ? picturesIn(item) : []);
+    const number = picturesIn(child(child(root, 'cSld', presentation), 'spTree', presentation)).indexOf(picture) + 1;
+    return description.trim() ? `${number} · ${description.trim()}` : String(number);
+}
+
 async function locatePicture(bytes: Uint8Array, place: PptxPicturePlace) {
     const located = await locatePptxShape(bytes, place);
     const { find, read, types, owner, shape: picture } = located;
@@ -365,7 +373,7 @@ export async function inspectPptxPicture(input: InspectInput): Promise<PptxPictu
         const picture = await locatePicture(input.bytes, input.place);
         const reason = replacementReason(picture);
         if (reason) return { ...picture.before, replaceable: false, reason };
-        return { ...picture.before, image: picture.image!, replaceable: true };
+        return { ...picture.before, image: picture.image!, replaceable: true, name: pictureName(picture.xml.root, picture.picture, picture.before.description) };
     } catch (error) {
         return { replaceable: false, reason: refusal(error).code };
     }
