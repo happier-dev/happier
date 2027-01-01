@@ -333,8 +333,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       destination?: DeploymentEnvironmentDestinationV1;
       onNavigate?: (destination: DeploymentEnvironmentDestinationV1) => void;
       /** The Action owner's target-membership Actions (Delete environment, Link and Unlink target); absent where the page cannot write. */
-      disposition?: Pick<ReturnType<typeof createDeploymentActions>, 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'setBindings'>
-        & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'updateEnvironment' | 'readStoppedTargets'>> | null;
+      disposition?: Pick<ReturnType<typeof createDeploymentActions>, 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'setBindings' | 'readStoppedTargets'>
+        & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'updateEnvironment'>> | null;
       detachReview?: Readonly<{ targetLinkId: string; onOpened: () => void }>;
       proposedServiceEdit?: DeploymentEnvironmentProposedServiceEditV1 | null;
       onDismissProposedServiceEdit?: () => void;
@@ -1209,9 +1209,10 @@ export const DeploymentEnvironmentDetail = React.memo(
         detail.targetLinks.map(row => row.targetLink)));
       // These headers can't prove a finished stop, and earlier servers keep their last deploy. Home decides it from the
       // signed stops, so a stopped app goes without its Machine. Anything it can't confirm keeps the full review.
+      // Removal still sends the teardown receipt IDs from history. Home's cleanup read returns target link IDs.
       const stopped = !imported && knownHistory !== null && teardownLinks.length > 0
         && dispositionLink?.source.kind !== 'plugin' && dispositionLink?.activeDeploymentId === undefined
-        && await props.disposition?.readStoppedTargets?.(detail.environment.id).then(
+        && await props.disposition?.readStoppedTargets(detail.environment.id).then(
           ids => teardownLinks.every(link => ids.includes(link.id)), () => false) === true;
       const requiresTeardown = imported || (teardownLinks.length > 0 && !stopped);
       const running = !stopped && (subject ? subject.activeDeploymentId !== null : links.some((link) => link.activeDeploymentId !== null));

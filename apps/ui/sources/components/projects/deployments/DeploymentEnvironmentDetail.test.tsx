@@ -2951,11 +2951,15 @@ describe('Project deployments page', () => {
     const { createDeploymentActions } = await import('./deploymentActions');
     const environmentPath = `/v1/deployments/environments/${detail.environment.id}`;
     const links = detail.targetLinks.map(item => item.targetLink);
-    homes.answer(scope.serverId, `GET ${environmentPath}`, { select: (_body, request) => ({ body: {
-      ok: true, environment: { ...detail.environment, serverId: homeIdentity }, targetLinks: links,
-      ...(new URL(request.url).searchParams.get('includeRetainedTargetLinkCleanup') === 'true'
-        ? { retainedTargetLinkCleanupCompleteIds: links.slice(unproven ? 1 : 0).map(link => link.id) } : {}),
-    } }) });
+    let cleanupReads = 0;
+    homes.answer(scope.serverId, `GET ${environmentPath}`, { select: (_body, request) => {
+      const includeCleanup = new URL(request.url).searchParams.get('includeRetainedTargetLinkCleanup') === 'true';
+      if (includeCleanup) cleanupReads += 1;
+      return { body: {
+        ok: true, environment: { ...detail.environment, serverId: homeIdentity }, targetLinks: links,
+        ...(includeCleanup ? { retainedTargetLinkCleanupCompleteIds: links.slice(unproven ? 1 : 0).map(link => link.id) } : {}),
+      } };
+    } });
     homes.answer(scope.serverId, `POST ${environmentPath}/delete`, { select: body => {
       expect(body).toMatchObject({ expectedRevision: detail.environment.revision, teardownDeploymentIds: ['signed-stop'] });
       return { body: { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1, detached: false } };
@@ -2972,14 +2976,17 @@ describe('Project deployments page', () => {
       return { ok: false, errorCode: 'action_failed', error: 'target_unavailable' };
     });
     const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
-    const done = vi.fn();
+    const actions = createDeploymentActions(lifetime, scope.projectSourceId);
     try {
-      const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller}
-        environmentId={detail.environment.id} demand={shown} accountId={scope.accountId} serverId={scope.serverId}
-        phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} lifetime={lifetime}
-        destination={press === 'unlink' ? { tab: 'settings', section: null } : undefined}
-        disposition={createDeploymentActions(lifetime, scope.projectSourceId)} onDeleted={done}
-      /></ModalProvider>);
+      if (press === 'delete') routerMock.module.router.setParams({ deploymentEnvironment: detail.environment.id });
+      const screen = await renderScreen(<ModalProvider>{press === 'delete'
+        ? <ProjectDeploymentsView controller={controller} demand={shown} accountId={scope.accountId}
+            serverId={scope.serverId} lifetime={lifetime} sourceId={scope.projectSourceId} actions={actions} />
+        : <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+            demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false}
+            deploy={null} review={noReview} onOpenReceipt={() => {}} lifetime={lifetime}
+            destination={{ tab: 'settings', section: null }} disposition={actions} />}
+      </ModalProvider>);
       if (press === 'unlink') {
         await waitForContent(screen, 'project-deployments.environment.settings.servers-build.unlink');
         await screen.pressByTestIdAsync('project-deployments.environment.settings.servers-build.unlink');
@@ -2991,6 +2998,7 @@ describe('Project deployments page', () => {
       }
       const confirm = 'project-deployments.disposition.confirm';
       await waitForContent(screen, confirm);
+      expect(cleanupReads, 'Home reads stopped targets when the review opens').toBe(1);
       if (unproven) {
         await screen.pressByTestIdAsync('project-deployments.disposition.choice:remove');
         await waitForContent(screen, 'project-deployments.disposition.volumes.error');
@@ -3009,7 +3017,7 @@ describe('Project deployments page', () => {
       await screen.pressByTestIdAsync(confirm);
       await waitForHomeGovernance(() => expect(homes.requestsFor(removalPath)).toHaveLength(previousRemovals + 1));
       await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.disposition')).toBeNull());
-      if (press === 'delete') expect(done).toHaveBeenCalledOnce();
+      if (press === 'delete') expect(screen.findByTestId('project-deployments.environment')).toBeNull();
       expect(machineRequests).toBe(0);
     } finally { await act(async () => { controller.retire(); }); }
   });
@@ -4542,7 +4550,7 @@ describe('Project deployments page', () => {
       ? { ok: true as const, kind: 'preview' as const, volumes: [] }
       : { ok: true as const, environmentId: detail.environment.id, revision: 3,
         deploymentId: 'teardown-1', deploymentRevision: 1, state: 'running' as const });
-    const disposition = { deleteEnvironment: vi.fn(), unlink, teardown };
+    const disposition = { deleteEnvironment: vi.fn(), unlink, teardown, readStoppedTargets: async () => [] };
     const render = () => renderScreen(
       <ModalProvider>
         <DeploymentEnvironmentDetail
@@ -4622,7 +4630,7 @@ describe('Project deployments page', () => {
       ? { ok: true as const, kind: 'preview' as const, volumes: [] }
       : { ok: true as const, environmentId: detail.environment.id, revision: 3,
         deploymentId: 'teardown-1', deploymentRevision: 1, state: 'running' as const });
-    const disposition = { deleteEnvironment, unlink, teardown };
+    const disposition = { deleteEnvironment, unlink, teardown, readStoppedTargets: async () => [] };
     const screen = await renderScreen(
       <ModalProvider>
         <DeploymentEnvironmentDetail
@@ -4903,7 +4911,7 @@ describe('Project deployments page', () => {
       targetLinkId: 'new-link', targetLinkRevision: 1 }));
     const setBindings = vi.fn(async (_input: unknown) => ({ ok: true as const, environmentId: detail.environment.id, revision: 3,
       secretRecipients: [{ machineId: 'ada-machine', owner: { accountId: 'ada-account', displayName: 'Ada' } }] }));
-    const disposition = { deleteEnvironment: vi.fn(), unlink: vi.fn(), teardown: vi.fn(), link, setBindings };
+    const disposition = { deleteEnvironment: vi.fn(), unlink: vi.fn(), teardown: vi.fn(), link, setBindings, readStoppedTargets: async () => [] };
     const screen = await renderScreen(
       <ModalProvider>
         <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
@@ -4947,7 +4955,8 @@ describe('Project deployments page', () => {
       <ModalProvider>
         <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
           accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} review={noReview}
-          lifetime={lifetime} disposition={{ deleteEnvironment: vi.fn(), unlink: vi.fn(), teardown: vi.fn(), link, setBindings: vi.fn() }}
+          lifetime={lifetime} disposition={{ deleteEnvironment: vi.fn(), unlink: vi.fn(), teardown: vi.fn(), link, setBindings: vi.fn(),
+            readStoppedTargets: async () => [] }}
           environmentActions={{ setController: vi.fn() } as never} onOpenReceipt={() => {}} />
       </ModalProvider>,
     );
@@ -7619,7 +7628,8 @@ it('preserves controllerMachineId: null when opening Use a platform for a Home-h
           serverId={scope.serverId}
           phone={false}
           deploy={null}
-          disposition={{ deleteEnvironment: vi.fn(), unlink: vi.fn(), teardown: vi.fn(), link: vi.fn(), setBindings: vi.fn() }}
+          disposition={{ deleteEnvironment: vi.fn(), unlink: vi.fn(), teardown: vi.fn(), link: vi.fn(), setBindings: vi.fn(),
+            readStoppedTargets: async () => [] }}
           platformLink={{ checkPlatformTarget: vi.fn(), inspectPlatformTarget: vi.fn(), link: vi.fn() }}
           review={noReview}
           onOpenReceipt={() => {}}

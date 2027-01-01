@@ -966,6 +966,7 @@ function specimenActions(deploy: string, restore: string | undefined, tabs: stri
       return { ok: true as const, environmentId: input.environmentId, revision: input.expectedRevision + 1,
         ...(save ? { secretRecipients: save.recipients } : {}) } as never;
     },
+    readStoppedTargets: async () => [],
     // Delete / Unlink reach the review; the fixture refuses, so the sheet shows its refusal line.
     deleteEnvironment: async () => {
       await pause();
