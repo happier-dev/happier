@@ -421,6 +421,15 @@ test('Tauri finalization prepares the bundled WebKit without changing the native
 
 });
 
+test('every Linux desktop job installs what the capture code links', async () => {
+  const action = parse(await loadFile('.github/actions/install-tauri-linux-dependencies/action.yml'));
+  const { run } = action.runs.steps.find((step) => step.name === 'Install native and packaging dependencies');
+  const always = run.slice(run.indexOf('tauri_packages=('), run.indexOf('if [ "$BUNDLED_WEBKIT"')).split(/\s+/u);
+  for (const name of ['libgstreamer1.0-dev', 'libgstreamer-plugins-base1.0-dev', 'libx11-dev']) {
+    assert.ok(always.includes(name), `${name} is installed without the bundled WebKit too`);
+  }
+});
+
 test('Tauri Linux jobs populate the CLI-selected linuxdeploy cache entry', async () => {
   const workflow = parse(await readFile(workflowPath, 'utf8'));
   const actionPath = './.github/actions/install-tauri-linux-dependencies';
