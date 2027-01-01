@@ -3533,7 +3533,7 @@ describe('VoiceConversationController', () => {
       onCanonicalEvent: async () => {},
       clientRequestsResponses: true,
       createToolBarrier: () => createRealtimeToolBarrier({
-        validateCall: () => ({ status: 'allowed' }),
+        validateCalls: calls => calls.map(() => ({ status: 'allowed' })),
         classifyCall: () => 'mutation',
         executeCall: async (call, _signal, _origin, _responseSignal, personTurnSeq, _attachImage, stopSignal) => {
           executed.push({ callId: call.callId, personTurnSeq, stopSignal });

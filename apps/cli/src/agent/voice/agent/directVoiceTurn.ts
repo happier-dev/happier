@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { decodeVoiceAssistantActions, getVoiceActionFunctionTools, VOICE_ACTION_FUNCTION_NAME, type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
+import { createVoiceSendRecipientRepair, decodeVoiceAssistantActions, getVoiceActionFunctionTools, VOICE_ACTION_FUNCTION_NAME, type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import { parseVoiceToolResultsFollowUp, VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
 
 import type { ExecutionRunVoiceTurnImage } from '@happier-dev/protocol/execution/runs/streaming';
@@ -49,6 +49,7 @@ export function bindDirectVoiceTurn(
   const toolNames = new Set(tools.map(({ name }) => name));
   const repairInstruction = 'To correct an invalid Voice Action, use the returned input issues to retry that same function with corrected arguments. Do not repeat successful Actions. If you cannot complete the request, explain that plainly.';
   const stream = createStreaming(tools);
+  const sendRepair = createVoiceSendRecipientRepair();
   let pending: Readonly<{ firstEffectId?: string; calls: readonly PendingCall[] }> | undefined;
   const send: DirectVoiceTurn = async ({
     userText, prompt, firstEffectId, signal, onTextDelta, settleToolSpeech = noToolSpeech, onPromptCommitted, images,
@@ -67,6 +68,7 @@ export function bindDirectVoiceTurn(
       turn = { toolResults, followUpInstruction: instruction, signal, onTextDelta, settleToolSpeech };
     } else {
       pending = undefined;
+      sendRepair.complete();
     }
     const sentPreparedPrompt = 'text' in turn;
     const rejectedBatches: { calls: { name: string; args: unknown }[]; refusal: string }[] = [];
@@ -78,7 +80,7 @@ export function bindDirectVoiceTurn(
       const decoded = decodeVoiceAssistantActions(result.toolCalls.map(({ name, args }) => {
         if (!toolNames.has(name)) return undefined;
         return name === VOICE_ACTION_FUNCTION_NAME ? args : { t: name, args };
-      }));
+      }), '', undefined, undefined, sendRepair);
       if (!decoded.invalidActionBlock) {
         pending = decoded.actions.length > 0 ? {
           firstEffectId,

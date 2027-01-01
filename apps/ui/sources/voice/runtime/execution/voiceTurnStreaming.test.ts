@@ -38,7 +38,7 @@ afterEach(async () => {
     finally { disposeStreamingFixture = undefined; }
 });
 
-async function createStreamingFixture(options: Readonly<{ streaming?: boolean; target?: boolean | 'available'; targetWithoutTerminal?: boolean; persistent?: boolean; resumabilityMode?: 'replay'; idleTtlSeconds?: number; staleRpc?: boolean; bootstrapReceipt?: boolean; beforePendingRequest?: (path: string, init?: RequestInit) => void; daemon?: Awaited<ReturnType<typeof createPictureTurnDaemon>>; handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null> }> = {}) {
+async function createStreamingFixture(options: Readonly<{ streaming?: boolean; target?: boolean | 'available'; targetWithoutTerminal?: boolean; namedRecipients?: boolean; persistent?: boolean; resumabilityMode?: 'replay'; idleTtlSeconds?: number; staleRpc?: boolean; bootstrapReceipt?: boolean; beforePendingRequest?: (path: string, init?: RequestInit) => void; daemon?: Awaited<ReturnType<typeof createPictureTurnDaemon>>; handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null> }> = {}) {
     const starts: Array<ReturnType<typeof ExecutionRunTurnStreamStartRequestSchema.parse>> = [];
     const reads: Array<ReturnType<typeof ExecutionRunTurnStreamReadRequestSchema.parse>> = [];
     let events: ExecutionRunTurnStreamEvent[] = [{ t: 'done', assistantText: 'assistant reply', actions: [] }];
@@ -84,7 +84,7 @@ async function createStreamingFixture(options: Readonly<{ streaming?: boolean; t
         },
     });
     const target = createSessionFixture({ id: 'streaming-target', active: true, activeAt: Date.now(), metadata: {
-        ...createSessionFixture().metadata!, flavor: options.targetWithoutTerminal ? 'codex' : 'claude', summary: { text: 'STREAMING_TARGET_SENTINEL', updatedAt: 1 },
+        ...createSessionFixture().metadata!, flavor: options.targetWithoutTerminal ? 'codex' : 'claude', summary: { text: options.namedRecipients ? 'Cedar' : 'STREAMING_TARGET_SENTINEL', updatedAt: 1 },
         path: '/private/STREAMING_PATH_SENTINEL', agentRuntimeCapabilitiesV1: { localControl: options.targetWithoutTerminal ? null : { supported: true } },
     } });
     const pending = options.daemon ? createSessionPendingHttpBoundary('voice-parent') : null;
@@ -103,6 +103,9 @@ async function createStreamingFixture(options: Readonly<{ streaming?: boolean; t
         } } : {}),
         mode: 'off', sessions: [
             ...(options.target ? [target] : []),
+            ...(options.namedRecipients ? ['Willow', 'Birch'].map(name => createSessionFixture({
+                ...target, id: name.toLowerCase(), metadata: { ...target.metadata!, summary: { text: name, updatedAt: 1 } },
+            })) : []),
             ...(options.staleRpc ? [createSessionFixture({ id: 'current-resume-publication', metadata: {
                 ...createSessionFixture().metadata!,
                 agentRuntimeFacetsV1: AgentRuntimeFacetsV1Schema.parse({ v: 1, transcriptSource: { supported: true, followLeaseSupported: true } }),
@@ -901,7 +904,7 @@ describe('Voice streaming through retained initialization, execution transport a
         }
     });
 
-    async function createSessionSendTurnFixture(loseReceipt: boolean) {
+    async function createSessionSendTurnFixture(loseReceipt: boolean, namedRecipients = false) {
         const daemon = await createPictureTurnDaemon('unsupported');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { SESSION_MESSAGE_SEND_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
@@ -909,9 +912,13 @@ describe('Voice streaming through retained initialization, execution transport a
         const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
         const { SessionMessageSendResultV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
         const pending = createSessionPendingHttpBoundary('streaming-target');
-        const received: Array<{ localId: string; message: string }> = [];
+        const pendingBySession = new Map([
+            ['streaming-target', pending],
+            ...(namedRecipients ? ['willow', 'birch'].map(id => [id, createSessionPendingHttpBoundary(id)] as const) : []),
+        ]);
+        const received: Array<{ sessionId: string; localId: string; message: string }> = [];
         let handleAction: ((path: string, init?: RequestInit) => Promise<Response | null>) | undefined;
-        const f = await createStreamingFixture({ daemon, target: true, async handleRequest(path, init) {
+        const f = await createStreamingFixture({ daemon, target: true, namedRecipients, async handleRequest(path, init) {
             return await handleAction?.(path, init) ?? null;
         } });
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -928,10 +935,12 @@ describe('Voice streaming through retained initialization, execution transport a
         const action = await createExternalActionAccountHttpBoundary({ ...home, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
             async execute(input, { requestId }) {
                 const send = SessionSendMessageInputSchema.parse(input);
-                if (send.sessionId !== 'streaming-target' || !('message' in send)) throw new Error('Expected the authored input for the target Session');
+                if (typeof send.sessionId !== 'string') throw new Error('Expected a plain fixture Session id');
+                const targetPending = pendingBySession.get(send.sessionId);
+                if (!targetPending || !('message' in send)) throw new Error('Expected the authored input for a fixture Session');
                 const localId = send.localId ?? `action-request:${requestId}`;
-                received.push({ localId, message: send.message });
-                const response = pending.handle(new URL(`/v2/sessions/${send.sessionId}/pending`, serverUrl), {
+                received.push({ sessionId: send.sessionId, localId, message: send.message });
+                const response = targetPending.handle(new URL(`/v2/sessions/${send.sessionId}/pending`, serverUrl), {
                     method: 'POST', body: JSON.stringify({ localId, requestedAction: send.requestedAction ?? { v: 1, kind: 'steer_if_active' },
                         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: send.message }, meta: send.messageMeta } },
                     }),
@@ -952,7 +961,7 @@ describe('Voice streaming through retained initialization, execution transport a
             runVoiceAgentTurnWithTools({ sessionId: f.controlSessionId, userText, durableLocalId: userText,
                 voiceAgentSessions: f.transport, currentToolSessionAddress: f.binding.targetSessionAddress,
                 currentToolSessionId: f.binding.targetSessionAddress?.sessionId, ...options });
-        return { daemon, run, received, pending };
+        return { daemon, run, received, pending, pendingBySession, address: f.binding.targetSessionAddress! };
     }
 
     const sendCall = (id: string, message: string) => ({ id, action: { t: 'sendSessionMessage', args: {
@@ -966,6 +975,164 @@ describe('Voice streaming through retained initialization, execution transport a
             type: 'function_call', call_id: id, name: getVoiceActionFunctionTool().name, arguments: JSON.stringify(action),
         })) } },
     );
+
+    describe.each(['Local', 'Hosted'] as const)('%s Session send repair', transport => {
+        it.each([
+            { label: 'named to open', first: { sessionTitle: 'Willow' }, repair: { sessionTitle: null }, failure: 'invalid' },
+            { label: 'named to another name', first: { sessionTitle: 'Willow' }, repair: { sessionTitle: 'Birch' }, failure: 'invalid' },
+            { label: 'missing to open', first: {}, repair: { sessionTitle: null }, failure: 'invalid' },
+            { label: 'unknown name to open', first: { sessionTitle: 'Maple' }, repair: { sessionTitle: null }, failure: 'session_not_found' },
+            { label: 'same named Session', first: { sessionTitle: 'Willow' }, repair: { sessionTitle: 'Willow' }, failure: 'invalid', deliveredTo: 'willow' },
+            { label: 'explicit open Session', first: { sessionTitle: null }, repair: { sessionTitle: null }, failure: 'invalid', deliveredTo: 'streaming-target' },
+        ])('preserves the intended recipient for $label', async ({ first, repair, failure, deliveredTo }) => {
+            const f = await createSessionSendTurnFixture(false, true);
+            const firstCall = { id: 'first', action: { t: 'sendSessionMessage',
+                args: { ...first, reply: 'none', message: failure === 'invalid' ? 5 : 'Check the build.' } } };
+            const repairedCall = { id: 'repair', action: { t: 'sendSessionMessage',
+                args: { ...repair, reply: 'none', message: 'Check the build.' } } };
+            const freshCalls = [sendCall('open', 'Run the checks.'), {
+                id: 'named', action: { t: 'sendSessionMessage',
+                    args: { sessionTitle: 'Willow', reply: 'none', message: 'Read the report.' } },
+            }];
+            const repairFailure = failure === 'invalid' ? 'invalid_parameters' : 'voice_tool_requires_user_input';
+            const guidance = failure === 'invalid' && !deliveredTo ? {
+                issues: [expect.objectContaining({ path: ['sessionTitle'], message: 'sessionTitle' in first
+                    ? 'Keep the recipient of the refused call. To message another Session, ask the person first.'
+                    : "The refused call didn't say which Session. Use the name the person said; if they meant the open Session or you aren't sure, ask them.",
+                })],
+            } : undefined;
+            const checkRepairDelivery = () => {
+                expect(f.received).toMatchObject(deliveredTo ? [
+                    { sessionId: deliveredTo, message: 'Check the build.' },
+                ] : []);
+            };
+            if (transport === 'Local') {
+                f.daemon.script.push(async () => proposeActions([firstCall]), async () => proposeActions([repairedCall]));
+                const result = await f.run('Check the build.');
+                const outputs = f.daemon.bodies.flatMap(body => body.input.filter(item => item.type === 'function_call_output'));
+                const toolResult = (id: string) => JSON.parse(String(outputs.find(item => item.call_id === id)?.output));
+                const code = (id: string) => toolResult(id).errorCode;
+                expect(code('first')).toBe(failure === 'invalid' ? 'invalid_parameters' : failure);
+                checkRepairDelivery();
+                if (deliveredTo) {
+                    expect(result.toolResultBatches[0]?.[0]?.result).toMatchObject({
+                        ok: true, status: 'accepted', localId: f.received[0]!.localId,
+                    });
+                } else {
+                    expect(code('repair')).toBe(repairFailure);
+                    if (guidance) expect(toolResult('repair').details).toMatchObject(guidance);
+                }
+
+                f.daemon.script.push(async () => proposeActions(freshCalls));
+                const fresh = await f.run('Run the checks here and ask Willow to read the report.');
+                expect(fresh.toolResultBatches[0]?.map(entry => entry.result)).toMatchObject([
+                    ...f.received.slice(-2).map(({ localId }) => ({ ok: true, status: 'accepted', localId })),
+                ]);
+            } else {
+                const { createDefaultRealtimeToolBarrier } = await import('@/voice/tools/defaultRealtimeToolBarrier');
+                const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+                const decisionLedger = createVoiceSpokenDecisionLedger();
+                const barrier = createDefaultRealtimeToolBarrier({
+                    decisionLedger, resolveSessionId: () => f.address.sessionId,
+                    resolveCurrentSessionAddress: async () => f.address, currentServerId: f.address.serverId,
+                    submitResults: async () => {}, continueResponse: async () => {},
+                });
+                onTestFinished(barrier.dispose);
+                const run = (responseId: string, personTurnSeq: number, calls: readonly { id: string; action: VoiceAssistantAction }[]) =>
+                    barrier.run({ responseId, personTurnSeq, turnOrigin: 'person', calls: calls.map(({ id, action }, order) => ({
+                        v: 1, responseId, callId: id, order, toolName: action.t, arguments: JSON.stringify(action.args),
+                    })) });
+                const turn = decisionLedger.beginPersonTurn();
+                const firstResult = await run('first-response', turn, [firstCall]);
+                expect(firstResult.results).toMatchObject([{ status: 'error', errorCode: failure === 'invalid' ? 'invalid_tool_call' : failure }]);
+                const repairResult = await run('repair-response', turn, [repairedCall]);
+                checkRepairDelivery();
+                expect(repairResult.results).toMatchObject([deliveredTo
+                    ? { status: 'success', output: { status: 'accepted', localId: f.received[0]!.localId } }
+                    : { status: 'error', errorCode: failure === 'invalid' ? 'invalid_tool_call' : repairFailure },
+                ]);
+                if (guidance) expect(repairResult.results[0]).toMatchObject({ errorDetails: guidance });
+                const fresh = await run('next-response', decisionLedger.beginPersonTurn(), freshCalls);
+                expect(fresh.results).toMatchObject([
+                    ...f.received.slice(-2).map(({ localId }) => ({ status: 'success', output: { status: 'accepted', localId } })),
+                ]);
+            }
+            expect(f.received.slice(deliveredTo ? 1 : 0).map(({ sessionId, message }) => [sessionId, message])).toEqual([
+                ['streaming-target', 'Run the checks.'], ['willow', 'Read the report.'],
+            ]);
+            for (const { sessionId, localId } of f.received) {
+                expect(f.pendingBySession.get(sessionId)?.enqueued.has(localId)).toBe(true);
+            }
+            expect(f.pendingBySession.get('birch')?.enqueued.size).toBe(0);
+        });
+    });
+
+    describe.each(['Willow first', 'Cedar first'] as const)('two Session sends with %s', order => {
+        const willowFirst = order === 'Willow first';
+        const willow = { id: 'willow-first', action: { t: 'sendSessionMessage',
+            args: { sessionTitle: 'Willow', reply: 'none', message: 5 } } };
+        const cedar = sendCall('cedar-first', 'Run the checks.');
+        const repair = { id: 'willow-repair', action: { t: 'sendSessionMessage',
+            args: { ...willow.action.args, message: 'Read the report.' } } };
+        const first = willowFirst ? [willow, cedar] : [cedar, willow];
+
+        it('locally repairs the whole answer when it includes the refused recipient', async () => {
+            const f = await createSessionSendTurnFixture(false, true);
+            const cedarOnly = sendCall('cedar-only', 'Run the checks.');
+            const cedarRetry = sendCall('cedar-retry', 'Run the checks.');
+            const repaired = willowFirst ? [repair, cedarRetry] : [cedarRetry, repair];
+            f.daemon.script.push(async () => proposeActions(first), async () => proposeActions([cedarOnly]),
+                async () => proposeActions(repaired));
+            const result = await f.run('Tell Willow to read the report and Cedar to run the checks.');
+            expect(f.received.map(({ sessionId, message }) => [sessionId, message])).toEqual(willowFirst
+                ? [['willow', 'Read the report.'], ['streaming-target', 'Run the checks.']]
+                : [['streaming-target', 'Run the checks.'], ['willow', 'Read the report.']]);
+            expect(result.toolResultBatches[0]?.map(({ result }) => result)).toMatchObject(
+                f.received.map(({ localId }) => ({ ok: true, status: 'accepted', localId })),
+            );
+            for (const { sessionId, localId } of f.received) {
+                expect(f.pendingBySession.get(sessionId)?.enqueued.has(localId)).toBe(true);
+            }
+            const outputs = f.daemon.bodies.flatMap(body => body.input.filter(item => item.type === 'function_call_output'));
+            expect(JSON.parse(String(outputs.find(item => item.call_id === cedarOnly.id)?.output))).toMatchObject({
+                errorCode: 'invalid_parameters',
+            });
+        });
+
+        it('on Hosted admits the other send when the refused recipient is repaired', async () => {
+            const f = await createSessionSendTurnFixture(false, true);
+            const { createDefaultRealtimeToolBarrier } = await import('@/voice/tools/defaultRealtimeToolBarrier');
+            const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+            const decisionLedger = createVoiceSpokenDecisionLedger();
+            const barrier = createDefaultRealtimeToolBarrier({
+                decisionLedger, resolveSessionId: () => f.address.sessionId,
+                resolveCurrentSessionAddress: async () => f.address, currentServerId: f.address.serverId,
+                submitResults: async () => {}, continueResponse: async () => {},
+            });
+            onTestFinished(barrier.dispose);
+            const personTurnSeq = decisionLedger.beginPersonTurn();
+            const run = (responseId: string, calls: readonly { id: string; action: VoiceAssistantAction }[]) =>
+                barrier.run({ responseId, personTurnSeq, turnOrigin: 'person', calls: calls.map(({ id, action }, order) => ({
+                    v: 1, responseId, callId: id, order, toolName: action.t, arguments: JSON.stringify(action.args),
+                })) });
+            const initial = await run('first-response', first);
+            // The barrier validates every sibling before admitting any effect.
+            expect(initial.results).toMatchObject(first.map(({ id }) => id === willow.id
+                ? { status: 'error', errorCode: 'invalid_tool_call' }
+                : { status: 'cancelled', errorCode: 'tool_cancelled' }));
+            expect(f.received).toEqual([]);
+            const cedarRetry = sendCall('cedar-retry', 'Run the checks.');
+            const repaired = await run('repair-response', willowFirst ? [repair, cedarRetry] : [cedarRetry, repair]);
+            expect(f.received.map(({ sessionId, message }) => [sessionId, message])).toEqual(willowFirst
+                ? [['willow', 'Read the report.'], ['streaming-target', 'Run the checks.']]
+                : [['streaming-target', 'Run the checks.'], ['willow', 'Read the report.']]);
+            expect(repaired.results).toMatchObject(f.received
+                .map(({ localId }) => ({ status: 'success', output: { status: 'accepted', localId } })));
+            for (const { sessionId, localId } of f.received) {
+                expect(f.pendingBySession.get(sessionId)?.enqueued.has(localId)).toBe(true);
+            }
+        });
+    });
 
     it('receives both original send receipts after Stop before handoff and does not send either input again', async () => {
         const { daemon, run, received, pending } = await createSessionSendTurnFixture(false);

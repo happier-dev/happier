@@ -15,6 +15,7 @@ import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { createVoiceSendRecipientRepair, type VoiceSendRecipientRepair } from '@happier-dev/protocol/voice/actions';
 
 export type VoiceApprovalGuidance = 'tap_required' | 'spoken_decision';
 export const VOICE_SHARE_USE_APPROVAL_PREFIX = 'voice-share-use:';
@@ -38,6 +39,7 @@ export type VoiceSpokenDecisionLedger = Readonly<{
   /** The person turn in which Voice had to ask who a message is for, until a message has its recipient. */
   readSendRecipientAskedTurn(): VoiceSendRecipientQuestion | undefined;
   recordSendRecipientAskedTurn(question: VoiceSendRecipientQuestion | undefined): void;
+  readSendRecipientRepair(personTurnSeq: number | undefined): VoiceSendRecipientRepair | undefined;
   /** Records a request observed by Voice at the current turn; still unanswerable until it is read out. */
   recordRequestObserved(requestKey: string, options?: VoiceRequestObservation): void;
   /** Only a lookup that returns one open request can nominate it for the next reply. */
@@ -64,6 +66,7 @@ export type VoiceSpokenDecisionLedger = Readonly<{
 export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
   let currentTurnSeq = 0;
   let sendRecipientAskedTurn: VoiceSendRecipientQuestion | undefined;
+  const sendRecipientRepair = createVoiceSendRecipientRepair();
   let lookupReadout: Readonly<{ key: string; turn: number }> | undefined;
   /** Waits for the next spoken reply (the person turn it came in), or for host playback. */
   const pendingReadout = new Map<string, VoiceReadout | (() => void)>();
@@ -123,6 +126,7 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
 
   return Object.freeze({
     beginPersonTurn() {
+      sendRecipientRepair.complete();
       currentTurnSeq += 1;
       return currentTurnSeq;
     },
@@ -134,6 +138,9 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     },
     recordSendRecipientAskedTurn(question) {
       sendRecipientAskedTurn = question;
+    },
+    readSendRecipientRepair(personTurnSeq) {
+      return personTurnSeq === currentTurnSeq ? sendRecipientRepair : undefined;
     },
     recordRequestObserved(requestKey, options) {
       if (!requestKey) return;

@@ -303,7 +303,7 @@ describe('realtime tool barrier', () => {
       return value;
     });
     const barrier = createRealtimeToolBarrier({
-      validateCall: () => ({ status: 'allowed' as const }),
+      validateCalls: calls => calls.map(() => ({ status: 'allowed' })),
 
       executeCall: async (input) => {
         if (input.callId === 'inventory') {
@@ -489,7 +489,7 @@ describe('realtime tool barrier', () => {
   it('rejects an invalid voice action before execution', async () => {
     const executeCall = vi.fn(async () => ({ ok: true }));
     const barrier = createRealtimeToolBarrier({
-      validateCall: () => ({ status: 'rejected' as const, code: 'invalid_tool_call' }),
+      validateCalls: calls => calls.map(() => ({ status: 'rejected', code: 'invalid_tool_call' })),
       executeCall,
       redactResult: (value) => value,
       submitResults: async () => undefined,

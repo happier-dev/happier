@@ -28,7 +28,7 @@ type VoiceToolStep<Result> = Readonly<{
 /** Validate a whole response, then overlap reads between ordered effects. */
 export async function executeVoiceToolSequence<Call, Result>(
   calls: readonly Call[],
-  prepare: (call: Call) => VoiceToolStep<Result> | Readonly<{ refusal: Result }>,
+  prepare: (call: Call, index: number) => VoiceToolStep<Result> | Readonly<{ refusal: Result }>,
   signal: AbortSignal | undefined,
   cancelUnstarted: (call: Call) => Result,
 ): Promise<Result[]> {

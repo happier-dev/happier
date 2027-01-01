@@ -2,7 +2,7 @@ import { readSessionReplyTimeoutFailureDetailsV1 } from '@happier-dev/protocol/s
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { VOICE_REALTIME_AWAITING_SESSION_REPLY, VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema, type VoiceRealtimeToolCallV1, type VoiceRealtimeToolDelivery, type VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import type { VoiceMediaImagePart } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
-import { decodeVoiceToolInput, resolveVoiceExecutionSpec } from './voiceActionExecution';
+import { type decodeVoiceToolInput, validateVoiceToolCalls, resolveVoiceExecutionSpec } from './voiceActionExecution';
 import { executeVoiceToolSequence, fingerprintVoiceToolCall, matchRetainedVoiceToolCall } from './executeVoiceToolSequence';
 import { isVoiceActionApprovalPending } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveVoiceToolExecutionFailure } from './voiceToolExecutionFailure';
@@ -77,7 +77,7 @@ export type BeginSessionReply = (target: SessionAddress) => ((result: VoiceRealt
 export type QueueSessionReply = (readResult: () => VoiceRealtimeToolResultV1 | null) => void;
 
 type RealtimeToolBarrierDeps = Readonly<{
-  validateCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolValidation;
+  validateCalls?: (calls: readonly VoiceRealtimeToolCallV1[], personTurnSeq?: number) => readonly RealtimeToolValidation[];
   classifyCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolEffectClass;
   canSubmitImage?: () => boolean;
   executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, responseSignal: AbortSignal,
@@ -322,14 +322,9 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
 
   const cancelUnstarted = (call: VoiceRealtimeToolCallV1) => terminalResult(call, 'cancelled', 'tool_cancelled');
 
-  const prepareCall = (call: VoiceRealtimeToolCallV1):
+  const prepareCall = (call: VoiceRealtimeToolCallV1, validation: RealtimeToolValidation):
     | { admittedCall: VoiceRealtimeToolCallV1; effectClass: RealtimeToolEffectClass }
     | { refusal: RetainedToolResult } => {
-    const validation = deps.validateCall?.(call) ?? (() => {
-      const input = decodeVoiceToolInput(call.toolName, call.arguments);
-      return input.ok ? { status: 'allowed' as const, call: { ...call, toolName: input.toolName, arguments: input.arguments } }
-        : { status: 'rejected' as const, code: 'invalid_tool_call', failure: input };
-    })();
     if (validation.status === 'rejected') {
       const errorCode = validation.code ?? 'invalid_tool_call';
       return { refusal: validation.failure ? redactFailure(call, 'error', { ...validation.failure, errorCode })
@@ -463,8 +458,9 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     }
     // Keep pictures on this invocation's delivery path, outside retained effect outcomes.
     const images = deps.canSubmitImage?.() ? new Map<string, ToolImage>() : undefined;
-    const completedResults = await executeVoiceToolSequence(calls, call => {
-      const prepared = prepareCall(call);
+    const validations = deps.validateCalls?.(calls, record.personTurnSeq) ?? validateVoiceToolCalls(calls);
+    const completedResults = await executeVoiceToolSequence(calls, (call, index) => {
+      const prepared = prepareCall(call, validations[index]!);
       if ('refusal' in prepared) return prepared;
       const fingerprint = effectFingerprint(call);
       const priorOutcome = matchRetainedVoiceToolCall(effectOutcomes.get(call.callId), fingerprint);

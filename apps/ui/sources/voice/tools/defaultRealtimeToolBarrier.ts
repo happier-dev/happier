@@ -20,7 +20,7 @@ import {
   type VoiceToolHandler,
 } from '@/voice/tools/handlers';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
-import { decodeVoiceToolInput, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
+import { decodeVoiceToolInput, resolveVoiceExecutionSpec, validateVoiceToolCalls, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
 import { readActionReadoutDisposition, resolveSpokenActionOutcome } from '@/voice/context/spokenActionOutcome';
 import { isCurrentUiContextActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -93,15 +93,14 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
     queueSessionReply: deps.queueSessionReply,
     beginSessionReply: deps.beginSessionReply,
     canSubmitImage: deps.canSubmitImage,
-    validateCall: (call) => {
-      const rejected = { status: 'rejected' as const, code: 'invalid_tool_call' };
-      if (deps.exposure === 'current_ui_only') {
-        const spec = resolveVoiceExecutionSpec(call.toolName);
-        if (!spec || !isCurrentUiContextActionId(spec.id)) return rejected;
+    validateCalls: (calls, personTurnSeq) => {
+      if (deps.exposure !== 'current_ui_only') {
+        return validateVoiceToolCalls(calls, deps.decisionLedger?.readSendRecipientRepair(personTurnSeq));
       }
-      const input = decodeVoiceToolInput(call.toolName, call.arguments);
-      return input.ok ? { status: 'allowed', call: { ...call, toolName: input.toolName, arguments: input.arguments } }
-        : { ...rejected, failure: input };
+      return validateVoiceToolCalls(calls).map((validation, index) => {
+        const spec = resolveVoiceExecutionSpec(calls[index]!.toolName);
+        return spec && isCurrentUiContextActionId(spec.id) ? validation : { status: 'rejected', code: 'invalid_tool_call' };
+      });
     },
     classifyCall: (call) => resolveVoiceToolEffectClass(call.toolName, call.arguments),
     executeCall: async (call, signal, turnOrigin, _responseSignal, personTurnSeq, attachImage, stopSignal, stopFurtherEffects, endInReply, onSessionReplyAwaited, deferredReplyStopSignal) => {

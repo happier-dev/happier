@@ -1,9 +1,11 @@
 import {
   decodeVoiceActionRequest,
+  decodeVoiceActionRequests,
   resolveVoiceActionRoute,
   VOICE_ACTION_EXECUTE_TOOL_NAME,
+  type VoiceSendRecipientRepair,
 } from '@happier-dev/protocol/voice/actions';
-import type { VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
+import type { VoiceRealtimeJsonValue, VoiceRealtimeToolCallV1 } from '@happier-dev/protocol/voice/realtime/events';
 
 export { VoiceActionExecuteInputSchema, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/voice/actions';
 
@@ -15,6 +17,18 @@ export function resolveVoiceActionExecution(parameters: unknown) {
 export function resolveVoiceExecutionSpec(toolName: string, parameters?: unknown) {
   const route = resolveVoiceActionRoute(toolName, parameters);
   return route.ok ? route.spec : undefined;
+}
+
+export function validateVoiceToolCalls(calls: readonly VoiceRealtimeToolCallV1[], sendRepair?: VoiceSendRecipientRepair) {
+  const decoded = decodeVoiceActionRequests(calls.map(call => ({ t: call.toolName, args: call.arguments })), undefined, sendRepair);
+  return decoded.map((entry, index) => {
+    if ('ok' in entry) return { status: 'rejected' as const, code: 'invalid_tool_call', failure: entry };
+    const { t, args } = entry.action;
+    return {
+      status: 'allowed' as const,
+      call: { ...calls[index]!, toolName: t, arguments: args as VoiceRealtimeJsonValue },
+    };
+  });
 }
 
 /** Decode the Action at the shared boundary before adapting the realtime transport. */
