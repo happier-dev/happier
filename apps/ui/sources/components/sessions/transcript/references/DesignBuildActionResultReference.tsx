@@ -49,7 +49,7 @@ function BuildPair({ reference, contentDemand }: Readonly<{ reference: Reference
         const reading = new AbortController();
         void loadDesignBuildPairModel(reference, {
             readBuild: input => run(binding, 'builtRead', input, reading.signal),
-            canOpenDesign: designArtifactRef => run(binding, 'builtList', { designArtifactRef }, reading.signal).then(() => true),
+            canOpenDesign: designArtifactRef => run(binding, 'builtList', { designArtifactRef, projection: 'newest' }, reading.signal).then(() => true),
         }).then(next => { if (!reading.signal.aborted) setModel(next); });
         return () => reading.abort();
     }, [binding, contentDemand, model, reference]);

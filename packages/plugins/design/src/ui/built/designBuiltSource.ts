@@ -2,7 +2,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactBlobReferenceV1Schema, type ArtifactRevisionV1, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import { z } from 'zod';
-import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import type { DesignBuildChangeSource } from '../../actions/designBuildActions.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
@@ -107,8 +107,8 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
         if (waiting && isPluginActionApprovalRequestCreated(result)) throw new Error(waiting);
     };
     const designArtifactRef = { kind: 'artifact' as const, serverId: ref.serverId, artifactId: ref.artifactId };
-    const decide = async (input: { number: number } & Record<string, JsonValue>) => {
-        const answer = () => carry(DESIGN_ACTION_IDS.builtAccept, { designArtifactRef, ...input });
+    const decide = async (input: { number: number } & Record<string, JsonValue>, waiting?: string) => {
+        const answer = () => carry(DESIGN_ACTION_IDS.builtAccept, { designArtifactRef, ...input }, waiting);
         // Somebody answered another observation in between; the Action reads their answer first.
         try { await answer(); } catch (error) { if (!isConflict(error)) throw error; await answer(); }
     };
@@ -126,7 +126,8 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
         ...(may.mayAnswer ? {
             accept: (number, observationId, accepted) => decide({ number, observationId, accepted }),
             recordChange: (number, observationId, sessionId, inputId) =>
-                decide({ number, update: { kind: 'change', observationId, sessionId, inputId, at: Date.now() } }),
+                decide({ number, update: { kind: 'change', observationId, sessionId, inputId, at: Date.now() } },
+                    say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.')),
             findChange: async (number, sourceInput, signal) =>
                 MatchedChangeSchema.parse(await execute(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number, sourceInput }, { signal })).change,
         } : {}),
@@ -185,7 +186,7 @@ export type DesignBuiltSource = Readonly<{
     followFirstBuild(sessionId: string): void;
     /** The discussions about pictures changed. */
     commented(): void;
-    /** Record a delivered change request on the Built from which it was sent. */
+    /** Reserve the source input on the Built before requesting a change. */
     recordChange(number: number, observationId: string, sessionId: string, inputId: string): Promise<void>;
     /** Answer the observation belonging to the accepted proposal's source input. */
     takenOver(sourceInput: DesignBuildChangeSource, designVersion: number): Promise<boolean>;
@@ -424,8 +425,8 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             again();
         },
         async recordChange(number, observationId, sessionId, inputId) {
-            // The request has already been sent. If the record fails, the observation stays open.
-            await actions.recordChange?.(number, observationId, sessionId, inputId).catch(() => {});
+            if (!actions.recordChange) throw new PluginError({ code: 'artifact_content_unavailable' });
+            await actions.recordChange(number, observationId, sessionId, inputId);
         },
         async takenOver(sourceInput, version) {
             if (!await answerDesignBuildChange(actions, sourceInput, signal, controls?.versions[0]?.number)) return false;

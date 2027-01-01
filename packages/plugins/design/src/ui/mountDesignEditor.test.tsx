@@ -34,6 +34,7 @@ import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1
 import { SOCIAL_ACTIONS } from '../../../social/src/actionIds.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionExecutionOptions, PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { derivePluginSessionInputLocalIdV1 } from '@happier-dev/plugin-sdk/sessions';
 import { CanvasEditProposeInputV1Schema, DiscussionCreateInputV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type DiscussionOpenedMessageV1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, RegistryAssetPackPayloadV1Schema } from '@happier-dev/plugin-sdk/resources';
@@ -2193,7 +2194,10 @@ describe('hosted Design editor mounted observation', () => {
             messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: `${discussionId}-1` }, docEditProposalDispositionV1: { state: 'open' },
             content: { kind: 'canvas_edit_proposal', proposal: { v: 1, operations: discussionId === 'other' ? otherOperations : operations, target: { v: 1, ref, baseRevision,
                 frameId: frame.frameId, frameRevision, nodeId } } } });
-        const earlier = proposed('earlier', 1, 'earlier-input'), other = proposed('other', 2, 'other-input'), answer = proposed('answer', 3, 'sent');
+        const earlier = proposed('earlier', 1, 'earlier-input'), other = proposed('other', 2, 'other-input');
+        const sessionInputCaller = { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: DESIGN_ACTION_IDS.mixHandoff };
+        let answer: ReturnType<typeof proposed>;
+        let sentInputId: string;
         const decided = new Set<string>();
         const openSideChat = vi.fn(async () => {});
         let listed = [earlier];
@@ -2221,9 +2225,14 @@ describe('hosted Design editor mounted observation', () => {
                 return { v: 1, serverId: 'home', discussionId: input.discussionId, messages, hasMoreOlder: false, messageSeq: rows.at(-1)?.seq ?? 0, incomplete: false };
             }
             if (id === 'session.input.handoff') {
-                const localId = input.input.text === 'Make the red darker.' ? 'reworded-input' : 'sent';
-                if (localId === 'sent') listed = answers ? [answer, earlier] : [other, earlier];
-                else {
+                const localId = derivePluginSessionInputLocalIdV1({
+                    caller: sessionInputCaller, sessionId: 'make', idempotencyKey: input.idempotencyKey,
+                });
+                if (input.input.text !== 'Make the red darker.') {
+                    sentInputId = localId;
+                    answer = proposed('answer', 3, localId);
+                    listed = answers ? [answer, earlier] : [other, earlier];
+                } else {
                     const proposedReply = proposed(answer.discussionId, 4, localId);
                     reply = { ...proposedReply, id: 'answer-2', seq: 2, messageRef: { ...answer.messageRef, messageId: 'answer-2' },
                         replyTarget: { kind: 'message', messageId: answer.id } };
@@ -2259,7 +2268,7 @@ describe('hosted Design editor mounted observation', () => {
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
         await act(async () => { detach = mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal,
             serverId: 'home', chrome: 'studio', selfAccountId: 'me', opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
-            refinement: reworded,
+            refinement: reworded, sessionInputCaller,
             hostApi: { readSession: async () => null, watchSession: async () => {}, publishCurrentUiContext() {}, openSideChat } as never, onImplement: async () => {},
             reopen: async () => ({ artifactId: 'work', title: 'Pricing', ...persisted }), onStatus() {},
             watchDiscussions: async (_artifactId, listener) => { changed = listener; return { dispose() {} }; },
@@ -2303,7 +2312,7 @@ describe('hosted Design editor mounted observation', () => {
             expect(openedBuilt().textContent).not.toContain('As you wanted it');
             expect(button('Build again')).toBeDefined();
             await press('Design');
-            listed = [proposed('answer', 3, 'sent', persisted.revision, persisted.work.frames[frame.frameId]!.frameRevision), other, earlier];
+            listed = [proposed('answer', 3, sentInputId, persisted.revision, persisted.work.frames[frame.frameId]!.frameRevision), other, earlier];
             await act(async () => changed());
             await settle();
             await act(async () => host.querySelector<HTMLButtonElement>('.dce-propchip')!.click());

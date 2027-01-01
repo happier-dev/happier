@@ -41,7 +41,7 @@ it('matches a renamed observation by its continuity in the same view', () => {
     expect(projectDesignBuildPair(design, first)).toMatchObject([{ state: 'first', current: { view: desktop } }]);
 });
 
-function openAfterReadFailure(failedNumber: number, code: string) {
+function openAfterReadFailure(failedNumber: number, code: string | null) {
     const manifest = {
         v: 1, design, author: { kind: 'agent', accountId: 'viewer' },
         selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } }, views: [phone],
@@ -49,15 +49,19 @@ function openAfterReadFailure(failedNumber: number, code: string) {
     return loadDesignBuildPairModel({ designArtifactRef: design, number: 2 }, {
         // The Actions boundary returns the viewer's manifest or a typed refusal from the Home.
         async readBuild({ number }) {
-            if (number === failedNumber) throw new PluginError({ code, message: 'Build could not be opened' });
+            if (number === failedNumber) {
+                if (code === null) return { number, manifest: null };
+                throw new PluginError({ code, message: 'Build could not be opened' });
+            }
             return { number, manifest };
         },
         canOpenDesign: async () => true,
     });
 }
 
-it('shows only this Build and its two pictures after the predecessor was deleted', async () => {
-    const card = await openAfterReadFailure(1, 'artifact_design_build_deleted');
+it.each(['artifact_design_build_deleted', 'artifact_design_build_not_found', 'artifact_content_unavailable', 'artifact_access_forbidden', null])(
+    'shows only this Build and its two pictures when the predecessor is unavailable (%s)', async code => {
+    const card = await openAfterReadFailure(1, code);
     expect(card).toMatchObject({ kind: 'ready', cards: [{ state: 'first', current: {
         number: 2,
         reference: { designArtifactRef: design, number: 2, picture: { viewId: 'phone', kind: 'reference' } },
@@ -68,9 +72,8 @@ it('shows only this Build and its two pictures after the predecessor was deleted
 
 it.each([
     [2, 'artifact_design_build_deleted'],
-    [1, 'artifact_access_forbidden'],
     [2, 'artifact_access_forbidden'],
-    [1, 'artifact_design_build_not_found'],
+    [2, null],
 ])('keeps the card unavailable when read %i reports %s', async (number, code) => {
     await expect(openAfterReadFailure(number, code)).resolves.toEqual({ kind: 'unavailable' });
 });

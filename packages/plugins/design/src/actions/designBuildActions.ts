@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DesignBuildChangeV1Schema, DesignBuildDecisionsV1Schema, DesignBuildFailedLookV1Schema, DesignBuildRepairV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -16,6 +17,8 @@ import { DesignBuildAddressV1Schema, DesignBuildManifestV1Schema, DesignBuildNum
 
 const sourceInputSchema = z.strictObject({ sourceSessionId: z.string().min(1), sourceInputId: z.string().min(1) });
 export type DesignBuildChangeSource = z.output<typeof sourceInputSchema>;
+
+const listInput = DesignBuildAddressV1Schema.extend({ projection: z.literal('newest').optional() });
 
 const readInput = DesignBuildNumberAddressV1Schema.extend({
     projection: z.literal('manifest').optional(),
@@ -195,8 +198,12 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
     });
 }
 
-async function listDesignBuilds({ designArtifactRef }: z.infer<typeof DesignBuildAddressV1Schema>, context: PluginAccountActionContext) {
-    const builds = await buildHost(context).list(designArtifactRef);
+async function listDesignBuilds(
+    { designArtifactRef, projection }: z.output<typeof listInput>, context: PluginAccountActionContext,
+): Promise<JsonValue> {
+    const host = buildHost(context);
+    if (projection === 'newest') return { builds: [], newestBuildNumber: await readNewestBuildNumber(host, designArtifactRef) ?? null };
+    const builds = await host.list(designArtifactRef);
     return { builds: builds.map(({ number, createdAt, bytes, manifest }) => {
         const { title, author, pictureBy } = readManifest(manifest);
         return { number, createdAt, bytes, author, ...(title === undefined ? {} : { title }),
@@ -337,7 +344,7 @@ export const designBuildActions = {
             { changesAccount: true, editsRefArtifact: 'designArtifactRef', personOnly: true, surfaces: ['ui', 'plugin'] }),
         confirmationWhen: { presentUserUi: false },
     },
-    [ids.builtList]: defineDesignAccountAction(ids.builtList, 'List Builds', DesignBuildAddressV1Schema, false, listDesignBuilds,
+    [ids.builtList]: defineDesignAccountAction(ids.builtList, 'List Builds', listInput, false, listDesignBuilds,
         { returnsContent: 'files' }),
     [ids.builtRead]: defineDesignAccountAction(ids.builtRead, 'Open Build', readInput, false,
         async (input, context) => {

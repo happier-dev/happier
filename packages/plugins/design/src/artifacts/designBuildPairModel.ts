@@ -89,25 +89,18 @@ export async function loadDesignBuildPairModel(reference: DesignBuildActionResul
                 : unavailable;
         }
         const read = async (number: number) => {
-            let response: unknown;
-            try {
-                response = await reads.readBuild({ designArtifactRef, number, projection: 'manifest' });
-            } catch (error) {
-                // Both the Action host and the PluginError adapter expose the typed refusal on Error.code.
-                if (number !== reference.number && error instanceof Error && 'code' in error
-                    && error.code === 'artifact_design_build_deleted') {
-                    return undefined;
-                }
-                throw error;
-            }
+            const response = await reads.readBuild({ designArtifactRef, number, projection: 'manifest' });
             const result = buildResult.safeParse(response);
             if (!result.success || result.data.number !== number
                 || result.data.manifest.design.artifactId !== designArtifactRef.artifactId
-                || result.data.manifest.design.serverId !== designArtifactRef.serverId) return null;
+                || result.data.manifest.design.serverId !== designArtifactRef.serverId) return undefined;
             return result.data;
         };
-        const [current, previous] = await Promise.all([read(reference.number), reference.number > 1 ? read(reference.number - 1) : undefined]);
-        if (!current || previous === null) return unavailable;
+        const [current, previous] = await Promise.all([
+            read(reference.number),
+            reference.number > 1 ? read(reference.number - 1).catch(() => undefined) : undefined,
+        ]);
+        if (!current) return unavailable;
         return { kind: 'ready', build: current.manifest, cards: projectDesignBuildPair(designArtifactRef, current, previous) };
     } catch {
         return unavailable;

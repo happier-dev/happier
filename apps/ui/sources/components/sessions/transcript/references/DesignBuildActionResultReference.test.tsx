@@ -117,7 +117,7 @@ it('says that the agent could not look, beside the design', async () => {
     const screen = await renderCard({ failedLook: { title: 'The site did not open', reason: 'The route returned 404', viewIds: [] } });
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.designBuild.notLookedAt'));
     expect(screen.getTextContent()).toContain('artifacts.browser.designBuild.noPictureYet');
-    expect(reads.some(read => read.action === 'builtRead')).toBe(false);
+    expect(reads).toEqual([expect.objectContaining({ action: 'builtList', projection: 'newest' })]);
 });
 
 it.each(['artifact_access_forbidden', 'artifact_design_build_deleted', 'artifact_not_found'])('shows Unavailable for %s', async code => {

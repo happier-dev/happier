@@ -24,7 +24,7 @@ import { listDesignArtifacts, readDesignWorkDocument } from './designArtifactRea
 import { duplicateDesignArtifact } from './designArtifactWrites.js';
 import { createDesignExpressionHost } from './designExpressionHost.js';
 import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput, type DesignRefinementNote } from './mountDesignEditor.js';
-import { DESIGN_PAGE_ID, DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
+import { DESIGN_PAGE_ID, DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PANEL_CARD_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
 import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, openDesignStudio, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioOwner, readDesignStudioProject, readDesignStudioProposal, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile, readDesignStudioVisitorImprovement, type DesignStudioProposal, type PublishedDesignSystemScope, readDesignStudioBuilt, type DesignStudioBuilt } from './designStudioRoutes.js';
 import { readRepoDesignEditor } from './repoDesignEditor.js';
 import { designMixApplyInput, designMixPartKey, type DesignMixPart } from './editor/designNavigation.js';
@@ -248,10 +248,14 @@ export async function mountDesignPage(context: RenderContext) {
         onPanelActive = listener;
         return () => { if (onPanelActive === listener) onPanelActive = undefined; };
     };
+    const widget = surfaceMount.kind === 'embedded' && surfaceMount.role === 'widget';
     const baseEditor = {
         readSessionEngine,
         executeAction, watchDiscussion, watchDiscussions, watchRevision, watchLibrary, watchBackgroundRemoval, waitForMarkupApproval, waitForHandoffApproval, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
         libraryPresentation: { hostApi, surface: context.surface },
+        ...(surfaceMount.kind === 'destination' ? { sessionInputCaller: {
+            pluginId: surfaceMount.destination.pluginId, contributionLocalId: surfaceMount.destination.localId,
+        } } : widget ? { sessionInputCaller: { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: DESIGN_PANEL_CARD_ID } } : {}),
         accountEncryptionMode: context.surface.accountEncryptionMode,
         presentFailure: failureWords,
         expressionHost, fetchPublicReviewDiscussions,
@@ -1470,7 +1474,6 @@ export async function mountDesignPage(context: RenderContext) {
 
     more.addEventListener('click', () => { void load(true); }, options);
     const route = readDesignStudioRoute(subPath);
-    const widget = surfaceMount.kind === 'embedded' && surfaceMount.role === 'widget';
     const launch = isRecord(launchInput) ? launchInput : undefined;
     const artifactId = typeof launch?.artifactId === 'string' ? launch.artifactId : undefined;
     const fromRepoFile = surfaceMount.kind === 'destination' && (

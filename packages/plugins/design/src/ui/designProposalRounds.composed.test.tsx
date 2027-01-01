@@ -10,7 +10,8 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { CanvasEditDecisionInputV1Schema, prepareCanvasDiscussionMutationV1, type ActionExecutionOptions, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiDeviceStateRequestV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
-import { derivePluginSessionInputLocalIdV1 } from '../../../../protocol/src/sessions/messages/sessionInputAdmission.js';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { derivePluginSessionInputLocalIdV1 } from '@happier-dev/plugin-sdk/sessions';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { createDesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
@@ -231,9 +232,9 @@ it.each([
     { scenario: 'another proposal for the same frame and Session', matched: false },
     { scenario: 'a proposal with no source input', matched: false, noSource: true },
     { scenario: 'a send whose decision write failed', matched: false, failWrite: true },
-    { scenario: 'an approved send after reopening', matched: true, approve: true },
-    { scenario: 'approval after closing the editor', matched: true, approve: true, closeBeforeApproval: true },
-    { scenario: 'a rejected send', matched: false, reject: true },
+    { scenario: 'an approved send after closing the sender, on another device after a newer Built', matched: true, approve: true, newer: true, otherDevice: true },
+    { scenario: 'retrying after the send was declined', matched: true, reject: true },
+    { scenario: 'retrying after the Session refused the send', matched: true, refuseSend: true },
     { scenario: 'an accepted proposal whose Built answer failed to save', matched: true, failAnswer: true },
     { scenario: 'an approval lookup that rejects', matched: false, lookup: 'reject' },
     { scenario: 'an approval lookup that ends unsettled', matched: false, lookup: 'unsettled' },
@@ -268,7 +269,7 @@ it.each([
             return { ...stored, decisionHistory: { incomplete: false, earlier } };
         },
         async putDecisions(input) {
-            if ('failWrite' in scenario || refuseAnswer) throw new Error('Decision store unavailable');
+            if ('failWrite' in scenario || refuseAnswer) throw new PluginError({ code: 'artifact_content_unavailable', message: 'Decision store unavailable' });
             const stored = builds.get(input.number)!;
             builds.set(input.number, { ...stored, decisionSnapshot: { version: input.expectedVersion + 1, decisions: input.decisions } });
         },
@@ -276,10 +277,15 @@ it.each([
     };
     const needsApproval = 'approve' in scenario || 'reject' in scenario || 'lookup' in scenario;
     let approvalDecided!: () => void;
-    const approval = new Promise<void>(resolve => { approvalDecided = resolve; });
+    const waitForApprovalDecision = () => new Promise<void>(resolve => { approvalDecided = resolve; });
+    let approval = waitForApprovalDecision();
+    let refuseSend = 'refuseSend' in scenario;
     const onStatus = vi.fn();
     const home = await createDesignMixFixture({
         designBuilds, proposalSessionId: session.sessionId, requireHandoffApproval: needsApproval,
+        sessionSendRefusal: () => refuseSend
+            ? { ok: false, errorCode: 'session_access_denied', error: 'session_access_denied', requestId: 'refused-built-send' }
+            : undefined,
         sessionSendReceipt(write) {
             if (write.actionCaller?.kind !== 'plugin' || !write.idempotencyKey) throw new Error('Expected the Design plugin caller');
             const localId = derivePluginSessionInputLocalIdV1({
@@ -309,12 +315,13 @@ it.each([
     const sibling = { ...observation, id: 'sibling-gap', number: 2, text: 'The header has a second gap.' };
     const { number } = await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3a', 'approve' in scenario ? [observation, sibling] : [observation]);
     const executeAction = homeActions(home);
+    const sessionInputCaller = { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: DESIGN_ACTION_IDS.mixHandoff };
     async function open(device: Map<string, JsonValue>, canEdit = true, sessionRefine = false) {
         const view = surface();
         const reopened = () => ({ artifactId: ref.artifactId, revision: home.revisions.get(ref.artifactId)!,
             title: 'Plans', work: home.rows.get(ref.artifactId)! });
         await act(async () => { view.detach = mountDesignEditor({
-            element: view.element, signal: view.signal, serverId: ref.serverId, canEdit, onStatus,
+            element: view.element, signal: view.signal, serverId: ref.serverId, canEdit, onStatus, sessionInputCaller,
             ...(sessionRefine ? { chrome: 'details', refinement: true, sessionId: session.sessionId } : { chrome: 'studio' }),
             waitForHandoffApproval: async (receipt, signal) => {
                 await approval;
@@ -348,6 +355,13 @@ it.each([
     const first = await open(sendingDevice);
     await first.press(`Built ${number}`);
     await first.press('Change the design');
+    if ('failWrite' in scenario) {
+        expect(home.sends).toHaveLength(0);
+        expect(first.element.querySelector('[role="alert"]')?.textContent).toContain('Decision store unavailable');
+        const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
+        expect(read).not.toHaveProperty('repairs.0');
+        return;
+    }
     if (needsApproval) {
         expect(onStatus).toHaveBeenLastCalledWith('Waiting for approval before it is sent.');
         expect(home.sends).toHaveLength(0);
@@ -358,12 +372,12 @@ it.each([
             await act(async () => { approvalDecided(); });
             expect(onStatus).toHaveBeenLastCalledWith(DESIGN_MARKUP_APPROVAL_INBOX);
             expect(home.sends).toHaveLength(0);
-            expect(builds.get(number)?.decisionSnapshot?.decisions?.repairs).toBeUndefined();
             const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
             expect(read).not.toHaveProperty(['decisions', observation.id]);
+            expect(read).not.toHaveProperty('repairs.0');
             return;
         }
-        if ('closeBeforeApproval' in scenario) await first.close();
+        if ('approve' in scenario) await first.close();
         await act(async () => {
             const decision = await home.decideHandoff('approve' in scenario ? 'approve' : 'reject');
             expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: {
@@ -372,28 +386,49 @@ it.each([
             } });
             approvalDecided();
         });
-        if (!('closeBeforeApproval' in scenario)) expect(first.button('Repair')?.disabled).toBe(false);
+        if ('approve' in scenario) expect(home.sends).toHaveLength(1);
+    }
+    if ('reject' in scenario || 'refuseSend' in scenario) {
+        expect(home.sends).toHaveLength(0);
+        const firstRecord = builds.get(number)?.decisionSnapshot?.decisions?.repairs?.[0];
+        expect(firstRecord).toMatchObject({ kind: 'change', observationId: observation.id, sessionId: session.sessionId });
+        if (firstRecord?.kind !== 'change') throw new Error('Expected the first press to reserve an input');
+        if ('refuseSend' in scenario) expect(first.element.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+
+        const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
+        expect(read).toMatchObject({ decisions: {} });
+        expect(read).not.toHaveProperty('repairs.0');
+
+        await first.close();
+        const reopened = await open(new Map());
+        await reopened.press(`Built ${number}`);
+        expect(reopened.button('Change the design')?.disabled).toBe(false);
+        expect(reopened.button('Repair')?.disabled).toBe(false);
+        refuseSend = false;
+        approval = waitForApprovalDecision();
+        await reopened.press('Change the design');
         if ('reject' in scenario) {
             expect(home.sends).toHaveLength(0);
-            expect(builds.get(number)?.decisionSnapshot?.decisions?.repairs).toBeUndefined();
-            return;
+            await act(async () => {
+                expect(await home.decideHandoff('approve')).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+                approvalDecided();
+            });
         }
+        await reopened.close();
+        expect(home.sends).toHaveLength(1);
+        expect(source?.sourceInputId).not.toBe(firstRecord.inputId);
     }
     const records = builds.get(number)?.decisionSnapshot?.decisions?.repairs;
-    if ('failWrite' in scenario) {
-        expect(records).toBeUndefined();
-        expect(onStatus).toHaveBeenLastCalledWith('Sent to your Session.');
-    }
-    else expect(records).toMatchObject([{ kind: 'change', observationId: observation.id,
+    expect(records?.slice(-1)).toMatchObject([{ kind: 'change', observationId: observation.id,
         sessionId: source?.sourceSessionId, inputId: source?.sourceInputId }]);
     const sent = home.sends.at(-1)!;
     expect(sent).toMatchObject({ session, input: { text: `Change the design so that it matches Built ${number}: ${observation.text}` } });
-    if (!('closeBeforeApproval' in scenario)) await first.close();
+    await first.close();
     const before = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
     expect(before).toMatchObject({ decisions: {} });
     expect(before).not.toHaveProperty('repairs.0');
     if ('newer' in scenario) await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3b', []);
-    if (!matched && !('failWrite' in scenario) && !('noSource' in scenario)) {
+    if (!matched && !('noSource' in scenario)) {
         // A different input really reaches the same Session with the same target.
         await home.executeNative(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
             v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
@@ -404,8 +439,28 @@ it.each([
     const [attachment] = (await home.resolveAttachment(sent.input.attachments![0]!)).attachments;
     expect(attachment?.status).toBe('ready');
     const { target: askedTarget } = JSON.parse(attachment!.context!);
-    await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('With a gap'), target: askedTarget } as Invocation,
-        { surface: 'agent', sessionId: sent.session.sessionId });
+    const agent = { surface: 'agent' as const, sessionId: sent.session.sessionId };
+    let otherProposal: ProposalRef | undefined;
+    if ('approve' in scenario) {
+        const linkedInput = source;
+        await home.executeNative(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+            v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
+            delivery: 'send', input: { text: 'Unrelated design request', attachments: sent.input.attachments },
+            idempotencyKey: 'same-frame-another-input',
+        });
+        expect(await home.decideHandoff('approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
+        const unrelated = home.sends.at(-1)!;
+        expect(unrelated.session).toEqual(sent.session);
+        expect(unrelated.idempotencyKey).not.toEqual(sent.idempotencyKey);
+        const [delivered] = (await home.resolveAttachment(unrelated.input.attachments![0]!)).attachments;
+        expect(delivered?.status).toBe('ready');
+        const { target: unrelatedTarget } = JSON.parse(delivered!.context!);
+        const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate,
+            { ...change('Unrelated'), target: unrelatedTarget } as Invocation, agent) as { firstMessage: { messageRef: ProposalRef } };
+        otherProposal = result.firstMessage.messageRef;
+        source = linkedInput;
+    }
+    await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('With a gap'), target: askedTarget } as Invocation, agent);
     const viewer = await open(new Map(), false);
     await viewer.press(`Built ${'newer' in scenario ? number + 1 : number}`);
     expect(viewer.button('Change the design')).toBeUndefined();
@@ -417,6 +472,11 @@ it.each([
     refuseAnswer = 'failAnswer' in scenario;
     onStatus.mockClear();
     await view.press('Accept');
+    if ('approve' in scenario) {
+        if (otherProposal?.kind !== 'discussion') throw new Error('Expected another discussion proposal');
+        await expect(home.executeNative('discussion.read', { discussionId: otherProposal.discussion.discussionId, messageId: otherProposal.messageId }))
+            .resolves.toMatchObject({ messages: [{ docEditProposalDispositionV1: { state: 'open' } }] });
+    }
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'With a gap' });
     const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
     if ('failAnswer' in scenario) {
@@ -434,6 +494,27 @@ it.each([
     if (matched) expect(reads.filter(read => read.sourceInput)).toEqual([
         { number: 'newer' in scenario ? number + 1 : number, sourceInput: true },
     ]);
+});
+
+it.each([2, 20])('checks access with one newest-number read for %i Builts', async count => {
+    const newestNumber = vi.fn(async () => count);
+    const list = vi.fn(async () => { throw new Error('Opened the build list'); });
+    const read = vi.fn(async () => { throw new Error('Opened a manifest'); });
+    const home = await createDesignMixFixture({
+        designBuilds: {
+            newestNumber, list, read,
+            async save() { throw new Error('Unexpected save'); },
+            async putDecisions() { throw new Error('Unexpected write'); },
+            async delete() { throw new Error('Unexpected delete'); },
+        },
+    });
+    onTestFinished(home.dispose);
+    const designArtifactRef = { kind: 'artifact' as const, ...ref };
+    await expect(home.invoke(DESIGN_ACTION_IDS.builtList, { designArtifactRef, projection: 'newest' }))
+        .resolves.toEqual({ builds: [], newestBuildNumber: count });
+    expect(newestNumber).toHaveBeenCalledExactlyOnceWith(designArtifactRef);
+    expect(list).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
 });
 
 it('closes an earlier held proposal when a colleague declines it', async () => {

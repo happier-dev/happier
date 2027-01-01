@@ -13,6 +13,7 @@ import { DesignLintResultV1Schema, buildDiscussionPublicReviewDisplayV1, decodeB
 import { buildQualifiedPluginContributionKey, computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SIDE_CHAT_ACTION_IDS, SideChatListResultSchema } from '@happier-dev/plugin-sdk/actions';
+import { derivePluginSessionInputLocalIdV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi, PluginUiActionExecutionOptions, RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -216,6 +217,7 @@ export type DesignEditorMountInput = Readonly<{
     & Partial<Pick<PluginUiHostApi, 'readSession' | 'watchSession' | 'watchResource' | 'readResource' | 'openSurface' | 'openResource' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'deviceState' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
   waitForMarkupApproval?: WaitForDesignMarkupApproval;
   waitForHandoffApproval?: WaitForDesignMarkupApproval;
+  sessionInputCaller?: Readonly<{ pluginId: string; contributionLocalId: string }>;
   libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
   socialDraft?: DesignSocialDraft;
   signal: AbortSignal;
@@ -1920,13 +1922,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Asks a Session for a proposal on this part of the design. */
-  const requestProposal = async (serverId: string, sessionId: string, text: string, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef']) =>
+  const requestProposal = async (serverId: string, sessionId: string, text: string, target: CanvasNodeRefV1,
+    options?: { parentMessageRef?: DiscussionOpenedMessageV1['messageRef']; idempotencyKey?: string }) =>
     readDesignHandoff(await input.executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
       v: 1,
       sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId, sessionId }] } },
       delivery: 'send',
-      input: { text, attachments: [designSelectionAttachment(refinementSelection(target, parentMessageRef), DESIGN_REFINEMENT_ATTACHMENT_ID)] },
-      idempotencyKey: `design-refinement:${globalThis.crypto.randomUUID()}`,
+      input: { text, attachments: [designSelectionAttachment(refinementSelection(target, options?.parentMessageRef), DESIGN_REFINEMENT_ATTACHMENT_ID)] },
+      idempotencyKey: options?.idempotencyKey ?? `design-refinement:${globalThis.crypto.randomUUID()}`,
     }, { signal: observationSignal }));
 
   /** Follow the admitted request for as long as its caller needs the result. */
@@ -1964,21 +1967,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (sessionId === undefined) await openRefinementDraft(prompt, target);
     else {
       const serverId = saved.artifact.ref.serverId;
-      const record = async ({ delivered, session, sendResult }: DesignHandoff) => {
-        if (delivered && session && sendResult && 'localId' in sendResult) {
-          await builtSource?.recordChange(number, observationId, session.sessionId, sendResult.localId);
-        }
-      };
-      const handoff = await presentDesignHandoff(input.hostApi, await requestProposal(serverId, sessionId, prompt, target), observationSignal);
+      const caller = input.sessionInputCaller;
+      if (!caller || !builtSource) throw new PluginError({ code: 'artifact_content_unavailable' });
+      const idempotencyKey = `design-refinement:${globalThis.crypto.randomUUID()}`;
+      const localId = derivePluginSessionInputLocalIdV1({ caller, sessionId, idempotencyKey });
+      // Approval can outlive this editor. An undelivered input cannot be the source of a proposal.
+      await builtSource.recordChange(number, observationId, sessionId, localId);
+      const handoff = await presentDesignHandoff(input.hostApi,
+        await requestProposal(serverId, sessionId, prompt, target, { idempotencyKey }), observationSignal);
       if (!handoff.delivered && !handoff.approvalPending) throw new Error(handoff.outcome);
       if (root && !observationSignal.aborted) input.onStatus(handoff.outcome);
       // The press is done once it waits. Somebody may approve it hours later, and the page stays usable until then.
-      if (handoff.approvalPending) {
-        // Keep the admitted Built decision write alive after the editor closes.
-        const signal = new AbortController().signal;
-        void followProposalApproval(handoff, { serverId, sessionId }, signal, next => input.onStatus(next.outcome))
-          .then(next => next ? record(next) : undefined);
-      } else await record(handoff);
+      if (handoff.approvalPending) void followProposalApproval(handoff, { serverId, sessionId }, observationSignal, next => input.onStatus(next.outcome));
     }
   }
 
@@ -2012,7 +2012,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       const destination = { serverId: proposal.ref.discussion.serverId, sessionId: proposal.producerSessionId };
       handoff = await presentDesignHandoff(host,
-        await requestProposal(destination.serverId, destination.sessionId, text, target, proposal.ref), observationSignal);
+        await requestProposal(destination.serverId, destination.sessionId, text, target, { parentMessageRef: proposal.ref }), observationSignal);
       if (handoff.approvalPending) {
         nextContinuation.pending = handoff;
         render();
