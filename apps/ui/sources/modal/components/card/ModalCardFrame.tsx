@@ -22,7 +22,7 @@ import { SHEET_GRABBER_ZONE_PX, SheetDragHandlersProvider, SheetDragZone, SheetG
 import { resolveHappierFlowSheetGeometry } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { ModalCardShownHeightContext, type ModalCardShownHeight } from './modalCardShownHeight';
 import { useBottomFooterReport } from './bottomFooterExtent';
-import { useReportOpenMenuRect } from '@/components/ui/overlays/openMenuRects';
+import { useReportOpenMenuRect, type OpenMenuRect } from '@/components/ui/overlays/openMenuRects';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { useModalCardDimensions, type ModalCardDimensionOptions, type ModalCardSizePreset } from './useModalCardDimensions';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -32,7 +32,7 @@ import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
-import { useModalContentViewport } from '../../context/ModalBoundaryContext';
+import { useIsInsideModalBoundary, useModalContentViewport } from '../../context/ModalBoundaryContext';
 
 const MENU_FOOTER_EDGE = Object.freeze({ paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx });
 
@@ -440,26 +440,33 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     const reportBottomFooter = useBottomFooterReport(framed && props.footer != null
         ? sheet ? props.sheetBottomInset ?? 0 : fullscreen ? props.safeAreaInsets?.bottom ?? 0 : null
         : null);
-    // A centred card can reach as far down as the notice docks: its actions report where they stand, like an open menu.
-    const reportsFooterPlace = framed && !sheet && !fullscreen && props.footer != null;
+    // A centred dialog can stand where the notice docks: it reports its place, like an open menu, and its footer's.
+    const reportsPlace = useIsInsideModalBoundary() && framed && !sheet && !fullscreen;
+    const hasFooter = props.footer != null;
     const footerRef = React.useRef<React.ComponentRef<typeof View>>(null);
-    const reportFooterRect = useReportOpenMenuRect();
-    const measureFooterPlace = React.useCallback(() => {
-        if (!reportsFooterPlace) return;
-        footerRef.current?.measureInWindow((x, y, width, height) => {
-            if (footerRef.current && height > 0) reportFooterRect({ x, y, width, height });
+    const reportPlace = useReportOpenMenuRect();
+    const measurePlace = React.useCallback(() => {
+        const frame = frameRef.current as React.ComponentRef<typeof View> | null;
+        if (!reportsPlace || !frame) return;
+        frame.measureInWindow((x, y, width, height) => {
+            if (!frameRef.current || height <= 0) return;
+            const report = (dialogActions: OpenMenuRect['dialogActions']) => reportPlace({ x, y, width, height, dialogActions });
+            if (!hasFooter || !footerRef.current) { report(null); return; }
+            footerRef.current.measureInWindow((footerX, footerY, footerWidth, footerHeight) => {
+                if (frameRef.current) report({ x: footerX, y: footerY, width: footerWidth, height: footerHeight });
+            });
         });
-    }, [reportFooterRect, reportsFooterPlace]);
+    }, [hasFooter, reportPlace, reportsPlace]);
     React.useLayoutEffect(() => {
-        if (!reportsFooterPlace) return;
+        if (!reportsPlace) return;
         // A resized window moves a centred card without changing its size.
-        measureFooterPlace();
-        return () => reportFooterRect(null);
-    }, [dimensions.maxHeight, dimensions.width, measureFooterPlace, reportFooterRect, reportsFooterPlace]);
+        measurePlace();
+        return () => reportPlace(null);
+    }, [dimensions.maxHeight, dimensions.width, measurePlace, reportPlace, reportsPlace]);
     const onFooterLayout = React.useCallback((event: LayoutChangeEvent) => {
         reportBottomFooter(event);
-        measureFooterPlace();
-    }, [measureFooterPlace, reportBottomFooter]);
+        measurePlace();
+    }, [measurePlace, reportBottomFooter]);
     const dragLayout = dismiss ? drag.onLayout : null;
     const reportFrameHeight = props.onFrameHeightChange;
     const onFrameLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -471,8 +478,8 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
         }
         reportFrameHeight?.(rounded);
         dragLayout?.(event);
-        measureFooterPlace();
-    }, [bounded, dragLayout, measureFooterPlace, reportFrameHeight]);
+        measurePlace();
+    }, [bounded, dragLayout, measurePlace, reportFrameHeight]);
     // A bounded body may grow by the room its card still has under its bound (a row that stacks its control,
     // a command's output); held to its first height, a phone sheet clipped the rest under its footer.
     const bodyCap = bounded && frameHeight > 0
@@ -550,7 +557,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
             {...(framed && Platform.OS === 'web'
                 ? ({ dataSet: { happyModalCardBoundary: 'true' } } as unknown as Record<string, unknown>)
                 : null)}
-            {...(dismiss || bounded || reportFrameHeight ? { onLayout: onFrameLayout } : {})}
+            {...(dismiss || bounded || reportFrameHeight || reportsPlace ? { onLayout: onFrameLayout } : {})}
             {...(bounded && !fitsPerStep && Platform.OS !== 'web' ? { onTouchStart: keepActedHeight } : {})}
             style={[
                 revealStyle,

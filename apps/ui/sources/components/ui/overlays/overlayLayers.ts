@@ -18,8 +18,8 @@ export function resolveBodyFloatingZIndex(baseZIndex: number, modalLayerZIndex: 
 }
 /**
  * The transient notice (toast) floats above every dialog: its Undo stays reachable while the dialog
- * that made the change is still open. It docks at the bottom of the window while a dialog is in front, so it
- * never covers the dialog's title or Close, and above the footer of a phone sheet or fullscreen page
+ * that made the change is still open. It docks at the bottom of the window while a dialog is in front, clear of
+ * the dialog where the window has room beside it, and above the footer of a phone sheet or fullscreen page
  * (`PresentationNoticeHost`, `bottomFooterExtent`). Stacked modals step by `MODAL_Z_INDEX_STEP`,
  * far below this.
  */

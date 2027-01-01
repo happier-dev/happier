@@ -117,6 +117,22 @@ describe('the notice about AI accounts that go along', () => {
     }
     expect(await said([])).toMatchObject({ message: plain.message });
   });
+
+  // One start lends the accounts and then tells of the sign-in: the second telling took the names off the screen.
+  it('keeps the named accounts when the same start then tells of the sign-in, and tells plainly again after it was closed', async () => {
+    const { t } = await import('@/text');
+    const { presentRequesterMachineNotice } = await import('./requesterDisclosureNotice');
+    const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+    const machine = { serverId: 'home', serverIdentityId: 'srv-home', machineId: 'machine-1' };
+    const names = t('machineRequester.accountsGoAlong', { accounts: 'Claude Work', count: 1 });
+    await act(async () => presentRequesterMachineNotice({ ...machine, accountNames: ['Claude Work'] }));
+    await act(async () => presentRequesterMachineNotice({ ...machine, sendsSignIn: true }));
+    expect(readPresentationNotices().map(notice => notice.message)).toEqual([expect.stringContaining(names)]);
+    await act(async () => retirePresentationNotice());
+    await act(async () => presentRequesterMachineNotice({ ...machine, sendsSignIn: true }));
+    expect(readPresentationNotices().map(notice => notice.message)).toEqual([expect.not.stringContaining(names)]);
+    await act(async () => retirePresentationNotice());
+  });
 });
 
 describe('the first-use notice and the access the person has now', () => {

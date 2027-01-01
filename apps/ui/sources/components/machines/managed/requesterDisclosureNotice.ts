@@ -135,13 +135,15 @@ export function requesterMachineNoticeTellsSignIn(params: Readonly<{ serverId: s
     resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId)?.accessClass, 'session') === 'full';
 }
 
-let stopFollowingAccess: (() => void) | undefined;
+let following: Readonly<{ key: string; namesAccounts: boolean; stop(): void }> | undefined;
 
 /** Present the Account's claimed first-use notice, and keep it true while it is up: the access they have, the Machine's name. */
 export function presentRequesterMachineNotice(params: RequesterMachineNotice): void {
   const key = requesterMachineNoticeId(params);
-  if (!params.accountNames?.length && disclosedOnPage.has(key)) return;
-  stopFollowingAccess?.();
+  const namesAccounts = Boolean(params.accountNames?.length);
+  // The same start tells of its accounts and then of the sign-in: the notice with the names says both.
+  if (!namesAccounts && (disclosedOnPage.has(key) || (following?.key === key && following.namesAccounts))) return;
+  following?.stop();
   let said = readRequesterMachineNoticeText(params);
   const publish = () => publishPresentationNotice({ key, severity: 'info', sticky: true, ...said });
   publish();
@@ -158,9 +160,9 @@ export function presentRequesterMachineNotice(params: RequesterMachineNotice): v
     publish();
   });
   const stopNotices = subscribePresentationNotices(() => {
-    if (!readPresentationNotices().some(notice => notice.key === key)) stopFollowingAccess?.();
+    if (!readPresentationNotices().some(notice => notice.key === key)) following?.stop();
   });
-  stopFollowingAccess = () => { stopFollowingAccess = undefined; stopAccess(); stopNotices(); };
+  following = { key, namesAccounts, stop: () => { following = undefined; stopAccess(); stopNotices(); } };
 }
 
 function readRequesterMachineNoticeText(params: RequesterMachineNotice): Readonly<{ emphasis: string; message: string }> {
