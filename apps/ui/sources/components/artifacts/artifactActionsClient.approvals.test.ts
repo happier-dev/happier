@@ -272,7 +272,7 @@ describe('Artifact surface pending approvals', () => {
             await act(async () => { saved = await hook.getCurrent().submit(); });
             expect(saved, JSON.stringify(hook.getCurrent().status)).toEqual(expect.any(String));
             expect(artifacts.list()).toHaveLength(1);
-            expect(decodePlainArtifactStoredContent(artifacts.list()[0]!.body)).not.toHaveProperty('previousPictureMayRemain');
+            expect(decodePlainArtifactStoredContent(artifacts.list()[0]!.body!)).not.toHaveProperty('previousPictureMayRemain');
         } finally { await hook.unmount(); }
     });
 

@@ -332,7 +332,7 @@ describe('native cold history reconciliation at the admitted Session scope', () 
     } } };
     const client = createOpenCodeServerClient({ directory: '/repo', dialect: 'v2', transport: createOpenCodeServerTransport({ managedService: managedServiceHandle({ baseUrl, request: async (request) => {
       const response = await fetch(`${baseUrl}${request.pathAndQuery}`, { method: request.method,
-        ...(request.body ? { body: Buffer.from(request.body) } : {}), signal: request.signal });
+        ...(request.body ? { body: new Uint8Array(request.body) } : {}), signal: request.signal });
       return { ok: response.ok, status: response.status, statusText: response.statusText, headers: Object.fromEntries(response.headers), body: response.body };
     } }) }) });
     const operations = createOpenCodeServerRuntime({ ctx, directory: '/repo', happierSessionId: 'happy_old', client, dialect: 'v2',
