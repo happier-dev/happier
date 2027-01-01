@@ -1,7 +1,7 @@
 // PRs & Issues: pull requests, tickets and errors from many places in one inbox, sorted by who acts next, handed to an agent with one press, and
 // followed until they are merged. Live scenes (../scenes/issues) open the chapters, one familiar thing each; what else is true stands under them.
 //
-// Truth sources: built-in Actions from packages/plugins/triage/src/settings/actions.ts (Ask and Fix draft; Investigate and Explain this PR send;
+// Truth sources: built-in Actions from packages/plugins/triage/src/settings/actions.ts (Ask drafts; Fix takes the issue's Task and starts; Investigate and Explain this PR send;
 // Review prepares the pull request's head; Orchestrate this is offered on issues); bulk strings from ui/list/BulkActionBar.tsx; the evidence that
 // may be attached from definition.ts (insert confirmation); watch modes from triage prWatch strings and docs code/pull-requests (Account default
 // Notify, three fixing rounds, no force-push or merge); a local run is `act` on your Machine and never clears CI; Sentry confirmations from
@@ -103,9 +103,9 @@ export default {
       title: 'One press,<br>and an agent has it all.',
       lede: 'Pick a pull request, an issue, an error or a security finding, then an Action. The session opens beside it with the full evidence attached.',
       html: tubes.html + facts([
-        ['Every Action says what it does', '<b>Ask</b> and <b>Fix</b> write a draft and wait for your Send. <b>Investigate</b> and <b>Explain this PR</b> send right away. <b>Orchestrate this</b> opens New Session with the issue attached.'],
+        ['Every Action says what it does', '<b>Fix</b>, <b>Investigate</b> and <b>Explain this PR</b> start right away. <b>Ask</b> writes a draft and waits for your Send. <b>Orchestrate this</b> opens New Session with the issue attached. The menu lists what this entry can do, your own Actions included.'],
         ['Explain it, or review it', 'Explain this PR reads the diff, the description and the comments without a checkout, so your files stay as they are. Review checks out the exact head in its own worktree, read-only. <a href="/features/reviews#decide-fix">What happens with the findings</a>'],
-        ['Only what fits', 'Review needs a pull request, Investigate an error or another finding. The menu lists what this entry can do, your own Actions included.'],
+        ['Nobody fixes it twice', 'Fix takes the issue’s task before anything is sent. If somebody has it already, you see who, and nothing goes out. <a href="/features/tasks#issues">From an issue to done</a>'],
         ['The agent you choose', 'Claude Code, Codex, Antigravity or another one, from your preset. A big issue can go to several at once. <a href="/features/workflows">How multi-agent runs work</a>'],
       ]),
       mount: tubes.mount,
@@ -135,7 +135,7 @@ export default {
       html: coffee.html + facts([
         ['It sits next to Ask and Fix', 'On every entry you offer it on: pull requests, issues, error groups, deploys or Workflow Runs. Pressing it opens a session with the entry attached.'],
         ['Yours to set', 'A prompt from your Prompt Library, a preset with its agent, what it needs to run, and whether it waits in the composer or sends straight away. <a href="/features/actions#your-actions">Make one, step by step</a>'],
-        ['One after the other', 'Select several and run it as a session each, or one session for all. With <a href="/features/reviews#cards">Review after each turn</a> on, every turn is reviewed before fixes come back to you.'],
+        ['One after the other', 'Select several and run it as a session each, in a folder of their own, or as one session for all. With <a href="/features/reviews#cards">Review after each turn</a> on, every turn is reviewed before fixes come back to you.'],
         ['Or without a press', 'Label GitHub issues <code>agent-ok</code>, and your <a href="/features/software-factory">software factory</a> Workflow takes each one to a pull request. Or let work <a href="/features/software-factory#assigned">start when an issue is given to you</a>.'],
       ]),
       mount: coffee.mount,
@@ -150,7 +150,7 @@ export default {
       html: dandelion.html + facts([
         ['You see each one start', '“Starting 2 of 12…”. Press Stop, and what had not started is left alone. <a href="/use-cases/open-source-maintainer">A maintainer’s day</a>'],
         ['Honest when it’s unclear', 'If Happier could not confirm that one started, it says so and offers Try again. It never counts it as done.'],
-        ['Only what fits', 'An entry your Action isn’t offered on stays where it is, with the reason beside it.'],
+        ['Only what’s free', 'An issue somebody already has stays where it is, and so does an entry your Action isn’t offered on. The reason stands beside it.'],
         ['Which one goes first?', 'Turn them into Tasks and put them in order, so each one knows what it waits for. <a href="/features/tasks#order">Put Tasks in order</a>'],
       ]),
       mount: dandelion.mount,
@@ -224,7 +224,7 @@ export default {
       html: hopscotch.html + facts([
         ['What was tried stands beside it', 'Before and now, and the cases somebody really ran: 212 of 214 work, and the two that don’t come first.'],
         ['No empty steps', 'If no deployment is known, none is shown. A library simply has a shorter line.'],
-        ['Merged on GitHub?', 'It counts here, too. And if your tracker closes the issue by itself, you aren’t asked again.'],
+        ['Merged on GitHub?', 'It counts here, too. If that left the issue open, you close it with one press. If your tracker closed it, you aren’t asked again.'],
         ['The way there', 'Follow the checks, read a red log and publish the release. <a href="/features/ci-releases">CI and releases</a>'],
       ]),
       mount: hopscotch.mount,
@@ -331,7 +331,7 @@ export default {
         { icon: 'target', href: '#explain-evidence', title: 'Choose the evidence', text: 'Add the occurrence you pick; personal data never reaches the agent.' },
         { icon: 'workflow', href: '#custom-actions', title: 'Your own Actions', text: 'Saved prompts on your agent and profile, run on many entries at once.' },
         // Decide
-        { icon: 'chat', href: '#handoff', title: 'Drafts before sends', text: 'Ask and Fix draft in your composer until you press Send.' },
+        { icon: 'chat', href: '#handoff', title: 'Say more first', text: 'Ask waits for your Send, and you can add instructions to a Fix before it starts.' },
         { icon: 'review', href: '#handoff', title: 'Explain or review a PR', text: 'Understand it without a checkout, or review the exact head.' },
         { icon: 'lock', href: '#security-findings', title: 'Security findings', text: 'Dependabot and code scanning, dismissed or fixed honestly.' },
         // Act
@@ -446,7 +446,7 @@ app ──OTLP──▶ Happier collector
       title: 'Questions about PRs &amp; Issues',
       items: [
         ['Which forges, trackers and error monitors work with Happier PRs &amp; Issues?', 'Happier 0.3 ships sources for <strong>GitHub</strong> (github.com: PRs, issues, and opt-in Dependabot and code-scanning alerts), <strong>GitLab</strong> (Cloud and self-managed), <strong>Bitbucket Cloud</strong> (pull requests only), <strong>Azure DevOps</strong> (Services and Server, pull requests only), <strong>Linear</strong>, <strong>Jira Cloud</strong>, <strong>Sentry</strong> (Cloud and self-hosted), <strong>PostHog</strong>, native <strong>Happier exceptions</strong> and built-in Happier tasks. Plugins can add more sources.'],
-        ['How does an entry become an agent session?', 'Press an Action on any entry. <strong>Ask</strong> and <strong>Fix</strong> draft a prompt in your composer until you press Send. <strong>Investigate</strong> and <strong>Explain this PR</strong> send right away. <strong>Review</strong> prepares the pull request’s exact head. <strong>Orchestrate this</strong> opens an editable draft with the issue attached, where you can choose a way of working before you send. You can run the session on an agent you use, such as Claude Code, Codex or Antigravity.'],
+        ['How does an entry become an agent session?', 'Press an Action on any entry. <strong>Ask</strong> drafts a prompt in your composer until you press Send. <strong>Fix</strong> takes the issue’s task and starts, and <strong>Investigate</strong> and <strong>Explain this PR</strong> send right away. <strong>Review</strong> prepares the pull request’s exact head. <strong>Orchestrate this</strong> opens an editable draft with the issue attached, where you can choose a way of working before you send. You can run the session on an agent you use, such as Claude Code, Codex or Antigravity.'],
         ['Can errors be investigated automatically?', 'Yes, when you opt in. Watched Sentry and PostHog alerts check every 5 minutes by default and reuse one Inbox item per source and issue. They wait in your Inbox unless you configure an Action that starts a session on your chosen Machine and agent.'],
         ['Does Happier copy my GitHub, Linear, Jira or Sentry data?', 'No. Entries are read live from their source through your own machine running the Happier daemon. Only configured sources, pins, saved Views, Session links and Actions sync, end-to-end encrypted. Native exceptions and Happier tasks are stored in your Account, end-to-end encrypted.'],
         ['Can I act on many entries at once?', 'Yes. Select several entries and pick an Action, then choose <strong>One session for all</strong>, <strong>A session each</strong>, or <strong>Attach to New Session</strong> to put them all in one draft. With <strong>A session each</strong>, the new sessions stand together in one folder, as a list or a board. Nobody leads them. Later you can let one agent do that, and they keep their chats and their work. Progress shows as each one starts, you can stop it, and any start Happier could not confirm offers Try again.'],
