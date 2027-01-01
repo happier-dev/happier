@@ -64,6 +64,39 @@ it('says by its letter which version of an experiment was kept, never by its ID'
     expect(screen.getTextContent()).not.toContain(ids[2]);
 });
 
+it('shows compact tests in the order waiting, running, planned and finished', async () => {
+    const change = createVisitorChanges()[1]!;
+    const states = ['stopped', 'planned', 'running', 'draft', 'decide'] as const;
+    const entries = states.map((state) => ({
+        change: { ...change, key: state, title: `Example ${state}` },
+        version: createVisitorVersion({ key: state, test: createVisitorTest(state) }),
+    }));
+    const screen = await renderScreen(<DeploymentTestsView entries={deploymentTestEntries(entries.map(({ change, version }) => ({ ...change, environments: [version] })))}
+        nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} />);
+    const words = screen.getTextContent();
+    const positions = ['decide', 'draft', 'running', 'planned', 'stopped'].map((state) => words.indexOf(`Example ${state}`));
+    expect(positions[0]).toBeGreaterThanOrEqual(0);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+});
+
+it('searches rows by page, person, app and state with four running tests', async () => {
+    const change = createVisitorChanges()[1]!;
+    const entries = Array.from({ length: 5 }, (_, index) => {
+        const key = `experiment-${index}`;
+        return { change: { ...change, key, title: `Example ${index}` }, version: createVisitorVersion({
+            key, test: createVisitorTest(index === 4 ? 'planned' : 'running'),
+            ...(index === 0 ? { pageAddress: 'https://shop.example/summer', changedByName: 'Ada Woods', askedBy: ['phone'] } : {}),
+        }) };
+    });
+    const screen = await renderScreen(<DeploymentTestsView entries={entries} nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} />);
+    expect(screen.findByTestId('visitor-tests.experiment-3')).not.toBeNull();
+    for (const [query, matching] of [['shop.example/summer', 0], ['Ada Woods', 0], [t('visitorVersions.appPhone'), 0], [t('visitorVersions.planned'), 4]] as const) {
+        await act(async () => { screen.changeTextByTestId('visitor-tests.search', query); });
+        expect.soft(screen.findByTestId(`visitor-tests.experiment-${matching}`), query).not.toBeNull();
+        expect.soft(screen.findByTestId('visitor-tests.experiment-3'), query).toBeNull();
+    }
+});
+
 it('lets someone take the old code out from a finished test', async () => {
     const change = createVisitorChanges()[1]!;
     const version = change.environments[0]!;

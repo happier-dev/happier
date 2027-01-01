@@ -14,6 +14,7 @@ import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
 import type { DeploymentChangeView, DeploymentVersionView } from './deploymentVersionViews';
+import { flagAppName } from './FlagApps';
 import { VersionsToolbar } from './VersionsToolbar';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -28,13 +29,13 @@ import { changeTitle, versionLetter, versionTestRuns, versionValueWords } from '
 
 export type DeploymentTestEntry = Readonly<{ change: DeploymentChangeView; version: DeploymentVersionView }>;
 
-/** The tests in the Project or in one Environment, in the order waiting, running, finished. */
+/** The tests in the Project or in one Environment, in the order waiting, running, planned, finished. */
 export function deploymentTestEntries(changes: readonly DeploymentChangeView[], environmentId?: string): readonly DeploymentTestEntry[] {
-    const rank = (version: DeploymentVersionView) => testWaits(version.test) ? 0
-        : version.test?.state === 'draft' ? 1 : versionTestRuns(version) ? 2 : version.test?.state === 'planned' ? 3 : 4;
     return changes.flatMap((change) => change.environments.flatMap((version) =>
         version.test && (environmentId === undefined || version.environmentId === environmentId) ? [{ change, version }] : [],
-    )).sort((a, b) => rank(a.version) - rank(b.version) || b.version.changedAtMs - a.version.changedAtMs);
+    )).sort((a, b) => GROUPS.indexOf(deploymentTestGroup(a.version)) - GROUPS.indexOf(deploymentTestGroup(b.version))
+        || Number(a.version.test?.state === 'draft') - Number(b.version.test?.state === 'draft')
+        || b.version.changedAtMs - a.version.changedAtMs);
 }
 
 function testStateLine(version: DeploymentVersionView, nowMs: number, row: boolean): string {
@@ -103,22 +104,32 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     const [state, setState] = React.useState<string | null>(null);
     const [person, setPerson] = React.useState<string | null>(null);
     const wanted = query.trim().toLocaleLowerCase();
-    const found = React.useMemo(() => entries.filter(({ change, version }) => [changeTitle(change), change.key, change.sentence, ...version.choices.flatMap((choice) => [choice.name, versionValueWords(choice)])].filter(Boolean).join(' ').toLocaleLowerCase().includes(wanted)
-        && (state === null || deploymentTestGroup(version) === state) && (person === null || version.changedByName === person)), [entries, wanted, state, person]);
+    const found = React.useMemo(() => entries.filter(({ change, version }) => {
+        if (person !== null && version.changedByName !== person) return false;
+        const group = deploymentTestGroup(version);
+        if (state !== null && group !== state) return false;
+        if (!wanted) return true;
+        return [
+            changeTitle(change), change.key, change.sentence, version.pageAddress, version.changedByName, groupTitle(group),
+            ...(version.askedBy ?? []).map(flagAppName),
+            ...version.choices.flatMap((choice) => [choice.name, versionValueWords(choice)]),
+        ].filter(Boolean).join(' ').toLocaleLowerCase().includes(wanted);
+    }), [entries, wanted, state, person]);
     const versions = React.useMemo(() => found.map(({ version }) => version), [found]);
     const liveReadings = useDeploymentTestReadings(readingSource, versions);
     if (entries.length === 0) {
         return <VersionsEmpty kind="tests" visible={visible} onNew={onNew} />;
     }
-    const running = found.filter(({ version }) => deploymentTestGroup(version) === 'running');
-    const groups = GROUPS.map((id) => ({ id, title: groupTitle(id), rows: found.filter(({ version }) => deploymentTestGroup(version) === id) }));
+    const groups: Record<TestGroup, DeploymentTestEntry[]> = { waits: [], running: [], planned: [], done: [] };
+    for (const entry of found) groups[deploymentTestGroup(entry.version)].push(entry);
+    const { waits, running, planned, done } = groups;
     const people = [...new Set(entries.flatMap(({ version }) => version.changedByName ?? []))].sort((a, b) => a.localeCompare(b));
     const partsOf = ({ change, version }: DeploymentTestEntry) => {
         const reading = (readings ?? liveReadings)[change.key] ?? null;
         return { change, version, reading, ...describeDeploymentTest(version, reading, nowMs, many), onOpen };
     };
-    const inState = (...states: readonly (string | undefined)[]) => found.filter(({ version }) => states.includes(version.test?.state));
-    const ready = inState('draft', 'planned'), waiting = found.filter(({ version }) => testWaits(version.test)), done = found.filter(({ version }) => deploymentTestGroup(version) === 'done');
+    const waiting = waits.filter(({ version }) => version.test?.state !== 'draft');
+    const drafts = waits.filter(({ version }) => version.test?.state === 'draft');
     return (
         <ItemList testID="visitor-tests" pageColumn="wide">
             <PageHeader title={t('visitorVersions.tests')} {...(phone ? {} : { alwaysShowTitle: true, actionsPlacement: 'page' as const })}
@@ -131,27 +142,26 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
                 ]} /> : null}
                 {found.length === 0 ? <EmptyState testID="visitor-tests.none" layout="centered" title={t('visitorVersions.noTestFound')}
                     primaryAction={{ label: t('visitorVersions.showAll'), onPress: () => { setQuery(''); setState(null); setPerson(null); } }} /> : null}
-                {many ? groups.map((group) => group.rows.length === 0 ? null : (
-                    <View key={group.id}>
+                {many ? GROUPS.map((id) => {
+                    const rows = groups[id];
+                    if (rows.length === 0) return null;
+                    return <View key={id}>
                         <View style={styles.groupHead} accessibilityRole="header">
-                            {group.id === 'waits' ? <View style={styles.waits} /> : null}
-                            <Text variant="heading" emphasis="semiBold" style={styles.title}>{group.title}</Text>
-                            <Text variant="heading" style={styles.words}>{group.rows.length}</Text>
+                            {id === 'waits' ? <View style={styles.waits} /> : null}
+                            <Text variant="heading" emphasis="semiBold" style={styles.title}>{groupTitle(id)}</Text>
+                            <Text variant="heading" style={styles.words}>{rows.length}</Text>
                         </View>
-                        {group.rows.map((entry) => <TestRow key={entry.change.key} {...partsOf(entry)} phone={phone} />)}
-                    </View>
-                )) : <>
-                    {ready.length > 0 ? <View style={styles.ready}>{ready.map((entry) => <ReadyTestCard key={entry.change.key} {...partsOf(entry)} />)}</View> : null}
+                        {rows.map((entry) => <TestRow key={entry.change.key} {...partsOf(entry)} phone={phone} />)}
+                    </View>;
+                }) : <>
+                    {waiting.length > 0 ? <View style={phone ? styles.waitingPhone : styles.waiting}>{waiting.map((entry) => <View key={entry.change.key} style={phone ? null : styles.waitingCard}><WaitingTestCard {...partsOf(entry)} /></View>)}</View> : null}
+                    {drafts.length > 0 ? <View style={styles.ready}>{drafts.map((entry) => <ReadyTestCard key={entry.change.key} {...partsOf(entry)} />)}</View> : null}
                     {running.map((entry) => <RunningTestCard key={entry.change.key} {...partsOf(entry)} nowMs={nowMs} />)}
-                    {waiting.length + done.length > 0 ? (
-                        <View style={phone ? styles.lowPhone : styles.low}>
-                            {waiting.length > 0 ? <View style={phone ? styles.waitingPhone : done.length > 0 ? styles.waitingSide : styles.waitingAlone}>{waiting.map((entry) => <WaitingTestCard key={entry.change.key} {...partsOf(entry)} />)}</View> : null}
-                            {done.length > 0 ? (
-                                <View style={phone ? null : styles.done}>
-                                    <View style={styles.doneHead} accessibilityRole="header"><Text variant="heading" emphasis="semiBold" style={styles.title}>{t('visitorVersions.done')}</Text></View>
-                                    {done.map((entry, index) => <DoneTestRow key={entry.change.key} {...partsOf(entry)} phone={phone} first={index === 0} onTakeOut={removable?.has(entry.change.key) ? onTakeOut : undefined} />)}
-                                </View>
-                            ) : null}
+                    {planned.length > 0 ? <View style={styles.ready}>{planned.map((entry) => <ReadyTestCard key={entry.change.key} {...partsOf(entry)} />)}</View> : null}
+                    {done.length > 0 ? (
+                        <View>
+                            <View style={styles.doneHead} accessibilityRole="header"><Text variant="heading" emphasis="semiBold" style={styles.title}>{groupTitle('done')}</Text></View>
+                            {done.map((entry, index) => <DoneTestRow key={entry.change.key} {...partsOf(entry)} phone={phone} first={index === 0} onTakeOut={removable?.has(entry.change.key) ? onTakeOut : undefined} />)}
                         </View>
                     ) : null}
                 </>}
@@ -163,12 +173,9 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
 const styles = StyleSheet.create((theme) => ({
     list: { gap: theme.space.s32, paddingTop: theme.space.s20, paddingBottom: theme.space.s40 },
     ready: { gap: theme.space.s16 },
-    low: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s40 },
-    lowPhone: { gap: theme.space.s32 },
     waitingPhone: { gap: theme.space.s32 },
-    waitingSide: { width: 340, flexShrink: 1, gap: theme.space.s32 },
-    waitingAlone: { width: '100%', maxWidth: 340, gap: theme.space.s32 },
-    done: { flex: 1, minWidth: 0 },
+    waiting: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', gap: theme.space.s32 },
+    waitingCard: { width: 340, maxWidth: '100%' },
     doneHead: { marginBottom: theme.space.s2 },
     title: { color: theme.colors.text.primary, flexShrink: 1 },
     words: { color: theme.colors.text.secondary, flexShrink: 1 },
