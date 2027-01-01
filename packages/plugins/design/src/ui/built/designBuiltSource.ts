@@ -1,11 +1,13 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { DesignBuildFailedLookV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactBlobReferenceV1Schema, type ArtifactRevisionV1, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import { z } from 'zod';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
+import { failedLookViewIds } from '../../actions/savedDesignBuildHandoff.js';
 import type { DesignBuildChangeSource } from '../../actions/designBuildActions.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { readBuildRepairState, savedDesignBuildOrigin } from '../../artifacts/designBuildDecisionsV1.js';
 import { DesignBuildManifestV1Schema } from '../../artifacts/designBuildManifestV1.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { say } from '../designText.js';
@@ -23,12 +25,11 @@ const RepairSchema = z.object({
         place: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }), words: z.string(),
     }).optional(),
 });
-const FailedLookSchema = z.object({ kind: z.literal('failedLook'), sessionId: z.string(), at: z.number(), title: z.string(), reason: z.string(), viewIds: z.array(z.string()) });
 const ReadSchema = z.object({
     manifest: DesignBuildManifestV1Schema,
     decisions: z.record(z.string(), z.object({ state: z.enum(['accepted', 'to_confirm']), fromBuild: z.number(), note: z.string().optional() })).optional(),
     repairs: z.array(RepairSchema).optional(),
-    failedLook: FailedLookSchema.optional(),
+    failedLook: z.optional(DesignBuildFailedLookV1Schema),
     rightSinceByObservation: z.record(z.string(), z.number()).optional(),
     decisionsIncomplete: z.literal(true).optional(),
     rightSinceIncomplete: z.literal(true).optional(),
@@ -43,6 +44,7 @@ type Author = Readonly<{ kind: 'person' | 'agent'; accountId: string; sessionId?
 /** What the page needs of a saved build; the Action's own schema has checked it. */
 export type SavedDesignBuild = Readonly<{
     author: Author;
+    sessionId?: string;
     pictureBy?: 'person';
     selection: Readonly<{ kind: 'revision'; revision: Readonly<{ bodyVersion: number }> }> | Readonly<{ kind: 'mix' | 'repo' }>;
     views: readonly Readonly<{
@@ -60,7 +62,7 @@ export type SavedDesignBuild = Readonly<{
     /** What was sent to an agent from this build, an observation or something drawn on it. */
     repairs?: readonly z.infer<typeof RepairSchema>[];
     /** The look after this build that gave no picture. */
-    failedLook?: z.infer<typeof FailedLookSchema>;
+    failedLook?: z.infer<typeof DesignBuildFailedLookV1Schema>;
     rightSinceByObservation?: Readonly<Record<string, number>>;
     /** Not every earlier, or later, build could be read for these. */
     decisionsIncomplete?: true;
@@ -238,7 +240,8 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     let firstBuildLookup: Promise<void> | undefined;
     let own: Readonly<{ version: number; at: number }> | undefined;
     const sessions = new Map<string, Awaited<ReturnType<NonNullable<SourceInput['session']>['read']>>>();
-    const works = (id: string | undefined) => id !== undefined && sessions.get(id)?.working === true;
+    const working = (id: string) => sessions.get(id)?.working;
+    const works = (id: string | undefined) => id !== undefined && working(id) === true;
     const follow = async (id: string) => {
         const session = input.session;
         if (!session || sessions.has(id)) return;
@@ -249,7 +252,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             const wasAsking = asking;
             sessions.set(id, next);
             if (asking?.request && asking.sessionId === id && !works(id)) asking = undefined;
-            if (Boolean(before?.working) !== Boolean(next?.working) || wasAsking !== asking) again();
+            if (before?.working !== next?.working || wasAsking !== asking) again();
             else if (controls && before?.agent !== next?.agent) publish(controls.versions);
         };
         sessions.set(id, null);
@@ -289,7 +292,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             ...(build.pictureBy || author.kind === 'person' && build.views.some(({ built }) => built && !built.capture) ? { added: true } : {}),
         });
         publish(controls?.versions ?? []);
-        return projectSavedDesignBuild(build, input.threads?.().filter((thread) => thread.number === number), works);
+        return projectSavedDesignBuild(build, input.threads?.().filter((thread) => thread.number === number), working);
     };
     const picture = designBuiltPictures(actions);
     /** The page follows `open`: a new one makes it read the version in view again. */
@@ -323,15 +326,6 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
         // What was drawn is already kept with this build; it is only sent again.
         await ask(drawing ? { intent: 'try_again', number, viewId, feedback: drawn(drawing, item.text) } : { intent: 'repair', number, viewId, feedback: { kind: 'observation', observationId } });
     });
-    const onTryAgain = actions.ask && (async () => {
-        if (!latest) return;
-        const { number, build: { failedLook, views } } = latest;
-        const failed = new Set(failedLook?.viewIds);
-        const viewIds = views.filter(({ id }) => !failed.size || failed.has(id)).map(({ id }) => id);
-        const viewId = viewIds[0] ?? views[0]?.id;
-        if (viewId === undefined) return;
-        await ask({ intent: 'try_again', number, viewId, ...(viewIds.length > 1 ? { viewIds } : {}) });
-    });
     const onChangeDesign = input.changeDesign && (async (number: number, observationId: string) => {
         const { build, item } = await observed(number, observationId);
         const view = item && build.views.find(({ id }) => id === item.viewId);
@@ -360,7 +354,11 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
         const feedback = activeRequest?.intent === 'repair' ? activeRequest.feedback : undefined;
         const repair = feedback?.kind === 'observation' && activeRequest
             ? { number: activeRequest.number, observationId: feedback.observationId } : undefined;
-        const { failedLook } = newest ?? {};
+        const failedLook = newest?.failedLook;
+        const retryViewId = newest?.failedLook && failedLookViewIds(newest.failedLook, newest.views)[0];
+        const onTryAgain = actions.ask && failedLook && retryViewId !== undefined && (async () => {
+            await ask({ intent: 'try_again', number: versions[0]!.number, viewId: retryViewId, failedLookAt: failedLook.at });
+        });
         const { open: onOpen } = input.session ?? {};
         controls = {
             versions: versions.map((version) => {
@@ -368,7 +366,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
                 return { ...version, ...said, ...(author ? savedBy(author) : {}) };
             }), lastNumber: highest,
             open, picture, ...(onDelete ? { onDelete } : {}), ...(onFine ? { onFine } : {}), ...(onClearComment ? { onClearComment } : {}),
-            ...(onRepair ? { onRepair } : {}), ...(onChangeDesign ? { onChangeDesign } : {}), ...(onTryAgain && failedLook ? { onTryAgain } : {}),
+            ...(onRepair ? { onRepair } : {}), ...(onChangeDesign ? { onChangeDesign } : {}), ...(onTryAgain ? { onTryAgain } : {}),
             ...(prepareSay ? { prepareSay, audiences: [...(actions.ask ? ['agent' as const] : []), ...(actions.prepareComment ? ['design' as const] : [])] } : {}),
             ...(asked ? { working: {
                 agent: sessions.get(asked)?.agent ?? say('plugins.design.built.anAgent', 'An agent'),
@@ -438,14 +436,19 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
 }
 
 /** Who may be repairing something of this build now. */
-const repairSessions = (build: SavedDesignBuild) => [
-    ...(build.repairs ?? []).map(({ sessionId }) => sessionId), ...(build.failedLook ? [build.failedLook.sessionId] : []), ...(build.author.sessionId !== undefined && build.observations?.some(({ next }) => next === 'repair') ? [build.author.sessionId] : []),
-];
+const repairSessions = (build: SavedDesignBuild) => {
+    const origin = savedDesignBuildOrigin(build);
+    return [
+        ...(build.repairs ?? []).map(({ sessionId }) => sessionId),
+        ...(build.failedLook ? [build.failedLook.sessionId] : []),
+        ...(origin !== undefined && build.observations?.some(({ next }) => next === 'repair') ? [origin] : []),
+    ];
+};
 
 function projectSavedDesignBuild(build: SavedDesignBuild, threads?: readonly DesignBuiltThread[],
-    works: (sessionId: string | undefined) => boolean = () => false): DesignBuiltOpened {
-    const sent = (sessionId: string | undefined, rightSince: number | undefined) => rightSince !== undefined ? 'open' as const
-        : works(sessionId) ? 'repairing' as const : build.failedLook ? 'repaired' as const : 'open' as const;
+    working: (sessionId: string) => boolean | undefined = () => undefined): DesignBuiltOpened {
+    const { failedLook } = build;
+    const origin = savedDesignBuildOrigin(build);
     const titles = new Set(build.views.map(({ frameId }) => frameId));
     return {
         pairs: build.views.map((view): DesignBuiltPair => {
@@ -477,15 +480,17 @@ function projectSavedDesignBuild(build: SavedDesignBuild, threads?: readonly Des
             .map(({ id, number: _number, viewId, text, reason, next, ...where }): DesignBuiltObservation => {
                 const decided = build.decisions?.[id];
                 const rightSince = build.rightSinceByObservation?.[id];
-                const repair = [...(build.repairs ?? [])].reverse().find(({ observationId }) => observationId === id);
+                const repairs = (build.repairs ?? []).filter(({ observationId }) => observationId === id);
                 return {
                     id, viewId, text, ...(rightSince === undefined ? {} : { rightSince }),
-                    state: decided?.state === 'accepted' ? 'fine' : repair || next ? sent(repair?.sessionId ?? build.author.sessionId, rightSince) : 'open', ...(reason ? { reason } : {}), ...where,
+                    state: decided?.state === 'accepted' ? 'fine' : readBuildRepairState({
+                        rightSince, repairs, announcedBy: next === 'repair' ? origin : undefined, failedLook, working,
+                    }), ...(reason ? { reason } : {}), ...where,
                     ...(decided?.state === 'to_confirm' ? { fineBefore: { number: decided.fromBuild, ...(decided.note ? { note: decided.note } : {}) } } : {}),
                 };
             }).concat((build.repairs ?? []).flatMap(({ at, sessionId, drawing, rightSinceBuild }): DesignBuiltObservation[] => drawing ? [{
                 id: `drawing-${at}`, viewId: drawing.viewId ?? build.views[0]!.id, text: drawing.words, place: drawing.place, drawing: drawing.strokes.map(linePoints),
-                state: sent(sessionId, rightSinceBuild), ...(rightSinceBuild === undefined ? {} : { rightSince: rightSinceBuild }),
+                state: readBuildRepairState({ rightSince: rightSinceBuild, repairs: [{ sessionId, at }], failedLook, working }), ...(rightSinceBuild === undefined ? {} : { rightSince: rightSinceBuild }),
             }] : [])),
         ...(build.decisionsIncomplete || build.rightSinceIncomplete ? { answersMissing: true as const } : {}),
         ...(threads?.length ? { comments: threads.map(({ id, viewId, strokes, text, mine, cleared, canClear }) => ({

@@ -1,3 +1,5 @@
+import type { DesignBuildFailedLookV1 } from '@happier-dev/plugin-sdk/actions';
+
 export const DESIGN_BUILD_INSTRUCTION = `Build the attached design selection in the project code. Use the attached revision, frame and selection as the reference. If it is a draft Mix, use the attached composition exactly. Keep the Design itself as it is.
 
 Work in this Session. For each size and state named by the selection, get the exact Design reference picture and take a real picture of the corresponding build. Keep each picture tied to its view. Record how to open the view and what area you can see.
@@ -23,6 +25,15 @@ export function designBuildFollowupInstruction(viewIds?: readonly string[]): str
         ? `Open the pairs for these view IDs and look at them again first: ${JSON.stringify(viewIds)}.`
         : 'Open the pair you were given and look at it again first.';
     return look + ' If the message names a commit or folder, work there. Repair what is asked, look at all sizes of the design again and save the next Built. If the design has a newer version than the pair, build the version named in the message.';
+}
+
+export function designBuildRetryInstruction({ views, selection }: NonNullable<DesignBuildFailedLookV1['targets']>): string {
+    const named = views.map(({ id, frameId, viewportId, modeId, state }) =>
+        `- ${id}: frame ${frameId}, size ${viewportId}, mode ${modeId}${state === undefined ? '' : `, state ${state}`}`).join('\n');
+    const revision = selection && typeof selection === 'object' && 'revision' in selection ? selection.revision : undefined;
+    const version = revision && typeof revision === 'object' && 'bodyVersion' in revision ? revision.bodyVersion : undefined;
+    const reference = typeof version === 'number' ? `design version ${version}` : 'the exact design selection in the attachment';
+    return `Try these views again using ${reference}:\n${named}`;
 }
 
 export const DESIGN_BUILD_FOLLOWUP_INSTRUCTION = designBuildFollowupInstruction();

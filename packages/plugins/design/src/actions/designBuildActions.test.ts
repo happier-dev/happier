@@ -185,8 +185,9 @@ describe('Design Build Actions', () => {
 
 it('records and retracts repair entries alongside a fine answer and a failed look', async () => {
     const selected = manifest('b'.repeat(64), 'label', 'Label wraps');
-    let version = 0;
-    let stored: unknown;
+    const failedLook = { kind: 'failedLook', sessionId: 'agent', at: 3, title: 'The app did not start', reason: 'Missing simulator', viewIds: [] };
+    let version = 1;
+    let stored: unknown = { v: 1, decisions: {}, failedLook };
     const host = context({
         async read(_design, number) {
             return { number, createdAt: 0, bytes: 0, manifest: selected,
@@ -202,20 +203,15 @@ it('records and retracts repair entries alongside a fine answer and a failed loo
     const repair = { kind: 'repair', sessionId: 'session', at: 1, observationId: 'label' };
     const drawing = { kind: 'repair', sessionId: 'session', at: 2,
         drawing: { viewId: 'view', strokes: [[{ x: 0.1, y: 0.2 }]], place: { x: 0.1, y: 0.2, width: 0, height: 0 }, words: 'This label' } };
-    const failedLook = { kind: 'failedLook', sessionId: 'agent', at: 3, title: 'The app did not start', reason: 'Missing simulator', viewIds: [] };
     await accept.run({ ...address, update: repair }, host);
     await accept.run({ ...address, update: drawing }, host);
     await accept.run({ ...address, observationId: 'label' }, host);
-    await accept.run({ ...address, update: failedLook }, host);
     await expect(read.run(address, host)).resolves.toMatchObject({
         repairs: [repair, drawing], failedLook, decisions: { label: { state: 'accepted' } },
     });
     await expect(accept.run({ ...address, update: repair, remove: true }, host)).resolves.toMatchObject({
         repairs: [drawing], failedLook, decisions: { label: { state: 'accepted' } },
     });
-    const lastWrite = { ...failedLook, at: 2, reason: 'Missing device' };
-    await accept.run({ ...address, update: lastWrite }, host);
-    await expect(read.run(address, host)).resolves.toMatchObject({ failedLook: lastWrite });
     await expect(accept.run({ ...address, update: { ...repair, observationId: 'missing' } }, host))
         .rejects.toMatchObject({ code: 'artifact_design_build_observation_not_found' });
 });

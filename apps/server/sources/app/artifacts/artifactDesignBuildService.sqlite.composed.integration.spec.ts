@@ -122,7 +122,7 @@ type DesignBuilds = NonNullable<PluginAccountActionContext['services']['designBu
 type PublicBuildActions = Readonly<{
     designBuildActions: Readonly<Record<string, { run(input: JsonValue, context: PluginAccountActionContext): JsonValue | Promise<JsonValue> }>>;
 }>;
-type BuildIds = Readonly<{ DESIGN_ACTION_IDS: Readonly<Record<'builtAccept' | 'builtRead' | 'builtDelete', string>> }>;
+type BuildIds = Readonly<{ DESIGN_ACTION_IDS: Readonly<Record<'builtAccept' | 'builtRead' | 'builtDelete' | 'builtSave', string>> }>;
 type EnrolledAccount = Awaited<ReturnType<typeof createEnrolledE2eeFixtureAccount>>;
 type EncryptedCliCredentials = { token: string; encryption: EnrolledAccount['cliEncryption']; credentialProvenance: 'stored_session' };
 type CliBuilds = Readonly<{
@@ -216,10 +216,12 @@ it('saves and reopens a Build answer in an encrypted Account while Home sees cip
                     { designArtifactRef, number: 1, ...input }, context));
         };
         const { builtAccept, builtRead, builtDelete } = ids.DESIGN_ACTION_IDS;
-        const failedLook = { kind: 'failedLook', at: 1, sessionId: 'look-session',
-            title: 'Only this Account can read this answer', reason: 'The test connector was unavailable', viewIds: ['view'] };
-        await expect(open()(builtAccept, { update: failedLook })).resolves.toMatchObject({ failedLook });
-        await expect(open()(builtRead)).resolves.toMatchObject({ number: 1, failedLook });
+        const words = 'Only this Account can read this answer';
+        const repair = { kind: 'repair', at: 1, sessionId: 'repair-session',
+            drawing: { viewId: 'view', words, strokes: [[{ x: 0.1, y: 0.2 }]],
+                place: { x: 0.1, y: 0.2, width: 0, height: 0 } } };
+        await expect(open()(builtAccept, { update: repair })).resolves.toMatchObject({ repairs: [repair] });
+        await expect(open()(builtRead)).resolves.toMatchObject({ number: 1, repairs: [repair] });
 
         const response = await app.inject({
             method: 'GET', url: `/v1/artifacts/${artifactId}/design-builds/1?includeDecisions=true`,
@@ -227,7 +229,7 @@ it('saves and reopens a Build answer in an encrypted Account while Home sees cip
         });
         expect(response.statusCode).toBe(200);
         expect(response.json()).toMatchObject({ decisionSnapshot: { version: 1, decisions: { t: 'encrypted', c: expect.any(String) } } });
-        expect(response.body).not.toContain(failedLook.title);
+        expect(response.body).not.toContain(words);
 
         await expect(open()(builtDelete)).resolves.toEqual({ number: 1 });
         const reopened = open();
@@ -294,7 +296,7 @@ it('opens, accepts and reopens decisions with the requesting Account, refusing v
             load('../../../../cli/src/api/client/serverHttpBaseUrl.ts'),
         ]);
         const cli = Object.assign({}, store, home) as CliBuilds;
-        const { builtAccept, builtRead, builtDelete } = ids.DESIGN_ACTION_IDS;
+        const { builtAccept, builtRead, builtDelete, builtSave } = ids.DESIGN_ACTION_IDS;
         expect(actions.designBuildActions[builtAccept]).toBeDefined();
         const openDevice = async (accountId: string) => {
             const token = await auth.createToken(accountId, undefined,
@@ -307,8 +309,9 @@ it('opens, accepts and reopens decisions with the requesting Account, refusing v
             });
             // The Action invocation boundary supplies the requester's bound service.
             const context = { services: { designBuilds } } as PluginAccountActionContext;
-            return (id: string, number: number, input: Readonly<Record<string, JsonValue>> = {}) =>
-                cli.runWithServerHttpBaseUrl(origin, async () => actions.designBuildActions[id]!.run({ designArtifactRef, number, ...input }, context));
+            return (id: string, number: number | undefined, input: Readonly<Record<string, JsonValue>> = {}) =>
+                cli.runWithServerHttpBaseUrl(origin, async () => actions.designBuildActions[id]!.run(
+                    { designArtifactRef, ...(number === undefined ? {} : { number }), ...input }, context));
         };
         const [ownerDevice, editorDevice, viewerDevice] = await Promise.all([openDevice(owner.id), openDevice(editor.id), openDevice(viewer.id)]);
         await expect(viewerDevice(builtAccept, 1, { observationId: 'first' })).rejects.toMatchObject({ code: 'artifact_view_only' });
@@ -375,12 +378,17 @@ it('opens, accepts and reopens decisions with the requesting Account, refusing v
         const repair = { kind: 'repair', sessionId: 'repair-session', at: Date.now(),
             drawing: { viewId: 'view', words: 'Align the label', strokes: [[{ x: 0.1, y: 0.2 }]],
                 place: { x: 0.1, y: 0.2, width: 0, height: 0 } } };
-        const failedLook = { kind: 'failedLook', sessionId: 'repair-session', at: repair.at,
-            title: 'The app did not start', reason: 'Missing simulator', viewIds: ['view'] };
+        const failure = { title: 'The app did not start', reason: 'Missing simulator', viewIds: ['view'] };
+        const selection = { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } };
+        const view = { id: 'view', frameId: 'ledger', viewportId: 'phone', modeId: 'light' };
+        const failedLook = { ...failure, kind: 'failedLook', sessionId: repair.sessionId,
+            at: expect.any(Number), targets: { selection, views: [view] } };
         await expect(viewerDevice(builtAccept, 2, { update: repair })).rejects.toMatchObject({ code: 'artifact_view_only' });
         await expect(editorDevice(builtAccept, 2, { update: repair })).resolves.toMatchObject({ repairs: [repair] });
-        await expect(viewerDevice(builtAccept, 2, { update: failedLook })).rejects.toMatchObject({ code: 'artifact_view_only' });
-        await expect(editorDevice(builtAccept, 2, { update: failedLook })).resolves.toMatchObject({ failedLook });
+        const failedSave = { requestId: randomUUID(), sessionId: repair.sessionId, selection, failedLook: failure,
+            views: [{ ...view, missing: { reference: 'Unavailable', built: 'Missing simulator' } }] };
+        await expect(viewerDevice(builtSave, undefined, failedSave)).rejects.toMatchObject({ code: 'artifact_view_only' });
+        await expect(editorDevice(builtSave, undefined, failedSave)).resolves.toEqual({ number: 2, failedLook: failure });
         expect(await append('Third', null, '', repair.sessionId)).toEqual({ ok: true, number: 3 });
         await expect(secondAccount(builtRead, 2)).resolves.toMatchObject({
             decisions: { next: { state: 'accepted', fromBuild: 2 } }, failedLook,

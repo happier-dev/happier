@@ -3,8 +3,9 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { isPluginError, PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type { DesignBuildRepairV1 } from '@happier-dev/plugin-sdk/actions';
 
+import { savedDesignBuildOrigin } from '../artifacts/designBuildDecisionsV1.js';
 import { isOlderDesignBuild, readDesignBuild, writeDesignBuildDecision } from './designBuildActions.js';
-import { designBuildSendSettlement, designBuildSendWasDefinitelyRefused, prepareSavedDesignBuildHandoff, savedDesignBuildOrigin, type SavedDesignBuildRequest } from './savedDesignBuildHandoff.js';
+import { designBuildSendSettlement, designBuildSendWasDefinitelyRefused, prepareSavedDesignBuildHandoff, readSavedDesignBuildRetry, savedDesignBuildProjection, type SavedDesignBuildRequest } from './savedDesignBuildHandoff.js';
 
 type Prepared = ReturnType<typeof prepareSavedDesignBuildHandoff>;
 
@@ -27,13 +28,17 @@ function repairUpdate(request: Prepared['savedBuild'], sessionId: string, at: nu
 export async function sendSavedDesignBuildHandoff(input: { savedBuild: SavedDesignBuildRequest; repairAt?: number }, sessionId: string,
     context: PluginAccountActionContext, send: (message: Prepared['message']) => Promise<JsonValue>): Promise<JsonValue> {
     const { savedBuild: request } = input;
-    const { manifest } = await readDesignBuild(request, context);
-    const origin = savedDesignBuildOrigin(manifest);
+    const { manifest, failedLook } = await readDesignBuild({ ...request, projection: savedDesignBuildProjection(request) }, context);
+    const retry = readSavedDesignBuildRetry(request, manifest, failedLook);
+    const origin = retry?.sessionId ?? savedDesignBuildOrigin(manifest);
     if (!origin) throw new PluginError({ code: 'design_build_origin_unavailable' });
     if (sessionId !== origin) throw new PluginError({ code: 'session_target_unavailable' });
     const onOlderBuild = request.intent !== 'build_again' && request.feedback?.kind === 'drawing'
         && await isOlderDesignBuild(request, context);
-    const { message, savedBuild } = prepareSavedDesignBuildHandoff(request, manifest, { onOlderBuild });
+    const retryRequest = request.intent === 'try_again' && retry && !retry.targets
+        ? { designArtifactRef: request.designArtifactRef, number: request.number, viewId: request.viewId,
+            intent: 'try_again' as const, viewIds: retry.viewIds } : request;
+    const { message, savedBuild } = prepareSavedDesignBuildHandoff(retryRequest, manifest, { onOlderBuild, targets: retry?.targets });
     const update = repairUpdate(savedBuild, sessionId, input.repairAt ?? context.invokedAtMs);
     if (!update) return send(message);
     const record = { designArtifactRef: request.designArtifactRef, number: request.number, update };

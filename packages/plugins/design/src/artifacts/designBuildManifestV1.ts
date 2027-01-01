@@ -67,7 +67,7 @@ export const DesignBuildManifestV1Schema = z.strictObject({
 });
 export type DesignBuildManifestV1 = z.infer<typeof DesignBuildManifestV1Schema>;
 
-const failedLookFacts = z.object(DesignBuildFailedLookV1Schema.shape).omit({ kind: true, sessionId: true, at: true }).strict();
+const failedLookFacts = z.object(DesignBuildFailedLookV1Schema.shape).omit({ kind: true, sessionId: true, at: true, targets: true }).strict();
 
 export const DesignBuildSaveResultV1Schema = z.union([
     z.strictObject({ number: z.int().positive() }),

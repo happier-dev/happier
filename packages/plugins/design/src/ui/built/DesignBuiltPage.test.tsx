@@ -378,6 +378,18 @@ it('says what an older version had, since when it is right, and offers no answer
     expect(page.button('Repair')).toBeUndefined();
 });
 
+it('says repaired after a failed look only for the marks whose repair waits for a look', async () => {
+    const missed = { title: 'The app didn’t start', reason: 'It stopped.' };
+    const button: DesignBuiltObservation = { ...price, id: 'button', text: 'The button is too tall' };
+    const heading = async (observations: DesignBuiltObservation[]) => {
+        const page = await open({ missed, open: async () => ({ pairs, observations }), onRepair: async () => {} }, { initialBuilt: 3 });
+        return { said: page.container.querySelector('[role=heading]')?.textContent, text: page.text(), repair: page.button('Repair') };
+    };
+    expect(await heading([price, button])).toMatchObject({ said: 'Two things are left', text: expect.not.stringContaining('not looked at yet'), repair: expect.anything() });
+    expect(await heading([{ ...price, state: 'repaired' }, button])).toMatchObject({ said: 'One thing is left', text: expect.stringContaining('Repaired, not looked at yet'), repair: expect.anything() });
+    expect(await heading([{ ...price, state: 'repaired' }])).toMatchObject({ said: 'One thing is repaired, not looked at yet', repair: undefined });
+});
+
 it('says that answers from other versions could not be read, and only then', async () => {
     const missing = 'Answers from other versions could not all be read. Something accepted or repaired may show as open.';
     expect((await open({ open: async () => ({ pairs, observations: [price], answersMissing: true }) }, { initialBuilt: 3 })).text()).toContain(missing);

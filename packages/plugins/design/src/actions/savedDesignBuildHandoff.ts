@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { DesignBuildFailedLookV1Schema, isPluginActionApprovalRequestCreated, type DesignBuildFailedLookV1 } from '@happier-dev/plugin-sdk/actions';
 import { SessionInputHandoffResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
 import { ProtocolComposerAttachmentAuthorValueV1Schema } from '@happier-dev/plugin-sdk/protocol';
@@ -11,7 +11,7 @@ import { DesignPinnedFrameSchema } from '../artifacts/designExplore.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
 import { normalizeDesignBuildDrawing } from '../artifacts/normalizeDesignBuildDrawing.js';
-import { DESIGN_BUILD_MESSAGE } from './designBuildInstruction.js';
+import { DESIGN_BUILD_MESSAGE, designBuildRetryInstruction } from './designBuildInstruction.js';
 
 const coordinate = z.number().min(0).max(1);
 const drawingFeedback = z.strictObject({
@@ -33,7 +33,7 @@ export const savedDesignBuildRequestSchema = z.discriminatedUnion('intent', [
     anotherBuild,
     tellAgent.extend({ feedback: drawingFeedback }),
     repair.extend({ feedback: z.union([observationAddress, drawingFeedback]).optional() }),
-    retry.extend({ feedback: z.union([observationAddress, drawingFeedback]).optional() }),
+    retry.extend({ failedLookAt: z.int().nonnegative().optional(), feedback: z.union([observationAddress, drawingFeedback]).optional() }),
 ]);
 export type SavedDesignBuildRequest = z.infer<typeof savedDesignBuildRequestSchema>;
 
@@ -51,13 +51,31 @@ export const savedDesignBuildAttachmentSchema = z.strictObject({
         anotherBuild,
         tellAgent.extend({ feedback: drawingFeedback }),
         repair.extend({ feedback: z.union([observationFeedback, drawingFeedback]).optional() }),
-        retry.extend({ feedback: z.union([observationFeedback, drawingFeedback]).optional() }),
+        retry.extend({ targets: DesignBuildFailedLookV1Schema.shape.targets,
+            feedback: z.union([observationFeedback, drawingFeedback]).optional() }),
     ]),
     source: DesignBuildManifestV1Schema.shape.source,
 });
 
-export function savedDesignBuildOrigin(manifest: DesignBuildManifestV1) {
-    return manifest.sessionId ?? (manifest.author.kind === 'agent' ? manifest.author.sessionId : undefined);
+type FailedTargets = NonNullable<DesignBuildFailedLookV1['targets']>;
+
+export function savedDesignBuildProjection(request: SavedDesignBuildRequest) {
+    return request.intent === 'try_again' && request.failedLookAt !== undefined ? 'failedLook' : 'manifest';
+}
+
+export function failedLookViewIds(failedLook: DesignBuildFailedLookV1, views: readonly { id: string }[]) {
+    if (failedLook.targets) return failedLook.targets.views.map(({ id }) => id);
+    const failed = new Set(failedLook.viewIds);
+    return views.filter(({ id }) => !failed.size || failed.has(id)).map(({ id }) => id);
+}
+
+export function readSavedDesignBuildRetry(request: SavedDesignBuildRequest, manifest: DesignBuildManifestV1, failedLook?: DesignBuildFailedLookV1) {
+    if (request.intent !== 'try_again' || request.failedLookAt === undefined) return undefined;
+    const viewIds = failedLook && failedLookViewIds(failedLook, manifest.views);
+    if (!failedLook || failedLook.at !== request.failedLookAt || !viewIds?.includes(request.viewId)) {
+        throw new PluginError({ code: 'artifact_design_build_picture_not_found' });
+    }
+    return { sessionId: failedLook.sessionId, targets: failedLook.targets, viewIds };
 }
 
 function observationSummary(words: string): string {
@@ -87,16 +105,22 @@ type PreparedSavedDesignBuildHandoff = {
 };
 
 export function prepareSavedDesignBuildHandoff(
-    request: SavedDesignBuildRequest, manifest: DesignBuildManifestV1, { onOlderBuild = false } = {},
+    request: SavedDesignBuildRequest, manifest: DesignBuildManifestV1,
+    { onOlderBuild = false, targets }: { onOlderBuild?: boolean; targets?: FailedTargets } = {},
 ): PreparedSavedDesignBuildHandoff {
-    const view = manifest.views.find(item => item.id === request.viewId);
-    if (!view) throw new PluginError({ code: 'artifact_design_build_picture_not_found' });
-    const { source } = manifest;
+    const source = targets ? undefined : manifest.source;
 
     let text = DESIGN_BUILD_MESSAGE;
     let description: string | undefined;
     let savedBuild: SavedDesignBuild;
-    if (request.intent === 'build_again') {
+    const view = manifest.views.find(item => item.id === request.viewId);
+    if (targets) {
+        const { designArtifactRef, number, viewId } = request;
+        savedBuild = { designArtifactRef, number, viewId, intent: 'try_again', targets };
+        text = designBuildRetryInstruction(targets);
+    } else if (!view) {
+        throw new PluginError({ code: 'artifact_design_build_picture_not_found' });
+    } else if (request.intent === 'build_again') {
         const { ref, revision } = request.nextSelection;
         if (ref.serverId !== manifest.design.serverId || ref.artifactId !== manifest.design.artifactId
             || (manifest.selection.kind === 'revision' && revision.bodyVersion <= manifest.selection.revision.bodyVersion)) {
@@ -119,7 +143,7 @@ export function prepareSavedDesignBuildHandoff(
             if (!view[mark.side]) throw new PluginError({ code: 'artifact_design_build_picture_not_found' });
             text = mark.text;
             if (onOlderBuild) description = `On Built ${request.number}`;
-            savedBuild = { ...request, feedback: mark };
+            savedBuild = { ...address, intent: request.intent, ...(viewIds ? { viewIds } : {}), feedback: mark };
         } else if (request.feedback?.kind === 'observation') {
             const { observationId } = request.feedback;
             const observation = manifest.observations?.find(item => item.viewId === view.id && item.id === observationId);

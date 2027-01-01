@@ -286,13 +286,15 @@ function BuiltVersion(props: PageProps & Readonly<{
     }) : undefined;
 
     const count = observations.length;
+    // After a failed look only a repair that was under way waits for a look. All other marks are left.
+    const left = observations.filter(({ state }) => state !== 'repaired').length;
     const unseen = !count && (pair?.missing?.design || pair?.missing?.built);
     // Nobody compared a picture that a person only added, so nothing is said about it.
     const heading = !opened || version.added && !count && !fine.length ? designBuiltName(number)
-        : missed && count ? count === 1 ? say('plugins.design.built.1Repaired', 'One thing is repaired, not looked at yet') : say('plugins.design.built.manyRepaired', '{things} are repaired, not looked at yet', { things: things(count), count })
+        : !older && count && !left ? count === 1 ? say('plugins.design.built.1Repaired', 'One thing is repaired, not looked at yet') : say('plugins.design.built.manyRepaired', '{things} are repaired, not looked at yet', { things: things(count), count })
             : count && older ? count === 1 ? say('plugins.design.built.1Different', 'One thing was different') : say('plugins.design.built.manyDifferent', '{things} were different', { things: things(count), count })
                 : count && observations.every(({ state }) => state === 'repairing') ? count === 1 ? say('plugins.design.built.1Repairing', 'One thing is being repaired') : say('plugins.design.built.manyRepairing', '{things} are being repaired', { things: things(count), count })
-                    : count ? count === 1 ? say('plugins.design.built.1Left', 'One thing is left') : say('plugins.design.built.manyLeft', '{things} are left', { things: things(count), count })
+                    : count ? left === 1 ? say('plugins.design.built.1Left', 'One thing is left') : say('plugins.design.built.manyLeft', '{things} are left', { things: things(left), count: left })
                         : unseen ? say('plugins.design.built.notSeen', 'Not seen')
                             : fine.length ? say('plugins.design.built.asYouWanted', 'As you wanted it') : say('plugins.design.built.looksLikeIt', 'Looks like the design');
     const sizes = opened && opened.pairs.length > 1 && pair ? <Segmented name={say('plugins.design.built.size', 'Size')} value={pair.id}
@@ -453,7 +455,7 @@ function BuiltVersion(props: PageProps & Readonly<{
                             </button>
                             {older ? item.rightSince !== undefined ? <span className="rpn"><DesignIcon name="check" size={15} />{say('plugins.design.built.rightSince', 'Right since {built}', { built: designBuiltName(item.rightSince) })}</span>
                                 : item.state === 'repairing' ? <span className="rpn"><i className="dce-spin" />{say('plugins.design.built.repairingInNewest', 'Being repaired in the newest, {built}', { built: designBuiltName(newest) })}</span> : null
-                                : item.state === 'repairing' || item.state === 'repaired' ? <span className="rpn">{missed || item.state === 'repaired' ? say('plugins.design.built.repairedNotLooked', 'Repaired, not looked at yet')
+                                : item.state === 'repairing' || item.state === 'repaired' ? <span className="rpn">{item.state === 'repaired' ? say('plugins.design.built.repairedNotLooked', 'Repaired, not looked at yet')
                                     : <><i className="dce-spin" />{say('plugins.design.built.repairing', 'Being repaired')}</>}</span>
                                     : mayDecide && (!phone || on) ? <span className="ac">
                                         {act('repair', controls.onRepair && (() => controls.onRepair!(number, item.id)), say('plugins.design.built.repair', 'Repair'), 'secondary')}

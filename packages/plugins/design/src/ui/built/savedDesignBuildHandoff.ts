@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DesignBuildFailedLookV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -6,7 +7,8 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { designBuildSendSettlement, designBuildSendWasDefinitelyRefused, prepareSavedDesignBuildHandoff,
-    savedDesignBuildOrigin, type SavedDesignBuildRequest } from '../../actions/savedDesignBuildHandoff.js';
+    readSavedDesignBuildRetry, savedDesignBuildProjection, type SavedDesignBuildRequest } from '../../actions/savedDesignBuildHandoff.js';
+import { savedDesignBuildOrigin } from '../../artifacts/designBuildDecisionsV1.js';
 import { DesignBuildManifestV1Schema } from '../../artifacts/designBuildManifestV1.js';
 import { readDesignHandoff, type DesignHandoff } from '../designMessages.js';
 
@@ -20,7 +22,9 @@ type SavedDesignBuildHost = Pick<PluginUiHostApi, 'openNewSession'> & {
     executeAction(actionId: string, input: JsonValue, options: { signal: AbortSignal }): Promise<unknown>;
 };
 
-const readResult = z.object({ number: z.int().positive(), manifest: DesignBuildManifestV1Schema });
+const readResult = z.object({
+    number: z.int().positive(), manifest: DesignBuildManifestV1Schema, failedLook: z.optional(DesignBuildFailedLookV1Schema),
+});
 
 type HandoffAttempt = {
     idempotencyKey: string;
@@ -33,11 +37,12 @@ export function createSavedDesignBuildHandoff(host: SavedDesignBuildHost) {
     // Replays of an unresolved press reuse the same admitted input.
     const pending = new Map<string, HandoffAttempt>();
 
-    async function readBuild({ designArtifactRef, number }: SavedDesignBuildRequest, signal: AbortSignal) {
+    async function readBuild(request: SavedDesignBuildRequest, signal: AbortSignal) {
+        const { designArtifactRef, number } = request;
         const build = readResult.safeParse(await host.executeAction(DESIGN_ACTION_IDS.builtRead,
-            { designArtifactRef, number, projection: 'manifest' }, { signal }));
+            { designArtifactRef, number, projection: savedDesignBuildProjection(request) }, { signal }));
         if (!build.success || build.data.number !== number) throw new PluginError({ code: 'artifact_content_unavailable' });
-        return build.data.manifest;
+        return build.data;
     }
 
     return async (
@@ -55,9 +60,12 @@ export function createSavedDesignBuildHandoff(host: SavedDesignBuildHost) {
             };
 
             async function send(): Promise<SavedDesignBuildHandoffResult> {
-                const sessionId = attempt.sessionId ?? savedDesignBuildOrigin(await readBuild(request, signal));
+                if (!attempt.sessionId) {
+                    const { manifest, failedLook } = await readBuild(request, signal);
+                    attempt.sessionId = readSavedDesignBuildRetry(request, manifest, failedLook)?.sessionId ?? savedDesignBuildOrigin(manifest);
+                }
+                const sessionId = attempt.sessionId;
                 if (!sessionId) return { kind: 'origin_unavailable' };
-                attempt.sessionId = sessionId;
                 const { idempotencyKey, repairAt } = attempt;
                 let result: unknown;
                 try {
@@ -67,7 +75,8 @@ export function createSavedDesignBuildHandoff(host: SavedDesignBuildHost) {
                 } catch (error) {
                     if (isPluginError(error) && (error.code === 'session_target_unavailable' || error.code === 'design_build_origin_unavailable')) {
                         releaseAttempt();
-                        return { kind: 'origin_unavailable' };
+                        if (savedDesignBuildProjection(request) !== 'failedLook') return { kind: 'origin_unavailable' };
+                        throw error;
                     }
                     if (designBuildSendWasDefinitelyRefused(error)) releaseAttempt();
                     throw error;
@@ -89,7 +98,9 @@ export function createSavedDesignBuildHandoff(host: SavedDesignBuildHost) {
                 if (!attempt.sessionId) releaseAttempt();
             }
         }
-        const { source, message } = prepareSavedDesignBuildHandoff(request, await readBuild(request, signal));
+        if (savedDesignBuildProjection(request) === 'failedLook') throw new PluginError({ code: 'session_target_unavailable' });
+        const { manifest } = await readBuild(request, signal);
+        const { source, message } = prepareSavedDesignBuildHandoff(request, manifest);
         const folder = source?.workFolder?.trim();
         await host.openNewSession({
             prompt: folder ? message.text : `${message.text}\n\nChoose a folder for this build.`,

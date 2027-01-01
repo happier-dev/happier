@@ -21,7 +21,7 @@ import { conflict, defineDesignAccountAction, designActionJsonSchema, designArti
 import { proposeCanvasEdit } from './designProposalActions.js';
 import { designLivePageRoundAttachment, designLivePageRoundInstruction, designVisitorTestAttachment, designVisitorTestSelection, visitorTestImplementMessage } from './designVisitorTest.js';
 import { DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_EXPLORE_INTENT, DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
-import { designBuildFollowupInstruction, DESIGN_BUILD_INSTRUCTION, RESTRICTED_DESIGN_BUILD_INSTRUCTION } from './designBuildInstruction.js';
+import { designBuildFollowupInstruction, designBuildRetryInstruction, DESIGN_BUILD_INSTRUCTION, RESTRICTED_DESIGN_BUILD_INSTRUCTION } from './designBuildInstruction.js';
 import { sendSavedDesignBuildHandoff } from './sendSavedDesignBuildHandoff.js';
 import { prepareSavedDesignBuildHandoff, savedDesignBuildAttachmentSchema, savedDesignBuildRequestSchema } from './savedDesignBuildHandoff.js';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
@@ -145,11 +145,10 @@ function designAttachmentForDispatch(value: z.infer<typeof attachmentValue>, bui
     if ('intent' in value && value.intent === 'draw_another_page_round') return { context: value, instruction: designLivePageRoundInstruction };
     if ('savedBuild' in value) {
         const { savedBuild } = value;
-        const viewIds = savedBuild.intent === 'try_again' ? savedBuild.viewIds : undefined;
-        return {
-            context: value,
-            instruction: `${designBuildFollowupInstruction(viewIds)}\n\n${buildInstruction}`,
-        };
+        const followup = savedBuild.intent === 'try_again' && savedBuild.targets
+            ? designBuildRetryInstruction(savedBuild.targets)
+            : designBuildFollowupInstruction(savedBuild.intent === 'try_again' ? savedBuild.viewIds : undefined);
+        return { context: value, instruction: `${followup}\n\n${buildInstruction}` };
     }
     if ('destination' in value && value.intent === DESIGN_AUTOMATIC_BUILD_INTENT) return {
         context: automaticBuildDispatchContext(value), instruction: buildInstruction,

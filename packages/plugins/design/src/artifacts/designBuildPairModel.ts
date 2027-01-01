@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { buildObservationContinuityKey, observationsByPlaceAndCondition, viewIdentity } from './designBuildDecisionsV1.js';
+import { compareBuildObservations } from './designBuildDecisionsV1.js';
 import { DesignBuildAddressV1Schema, DesignBuildManifestV1Schema, DesignBuildNumberAddressV1Schema,
     DesignBuildSaveResultV1Schema, type DesignBuildManifestV1 } from './designBuildManifestV1.js';
 
@@ -28,7 +28,7 @@ export type DesignBuildPairModel =
     /** `build` is the saved build itself; a failed look has none. */
     | { kind: 'ready'; build?: Build['manifest']; cards: readonly (Comparison | { state: 'failed-look'; failedLook: FailedLook })[] };
 
-type Build = { number: number; manifest: Pick<DesignBuildManifestV1, 'views' | 'observations'> };
+type Build = { number: number; manifest: Pick<DesignBuildManifestV1, 'views' | 'observations' | 'pictureBy'> };
 type ReadBuild = z.output<typeof DesignBuildNumberAddressV1Schema> & { projection: 'manifest' };
 const buildResult = z.object({ number: z.int().positive(), manifest: DesignBuildManifestV1Schema });
 
@@ -40,39 +40,18 @@ function evidence(designArtifactRef: Ref, number: number, view: View): Evidence 
     };
 }
 
-function comparisonViewKey(view: View): string {
-    return JSON.stringify([...viewIdentity(view), view.state]);
-}
-
 export function projectDesignBuildPair(ref: Ref, current: Build, previous?: Build): Comparison[] {
     if (!previous) {
         const view = current.manifest.views.find(view => view.reference && view.built);
         return [{ state: 'first', ...(view ? { current: evidence(ref, current.number, view) } : {}) }];
     }
-    const previousViews = new Map(previous.manifest.views.map(view => [view.id, view]));
-    const currentViews = new Map<string, View | null>();
-    for (const view of current.manifest.views) {
-        const key = comparisonViewKey(view);
-        currentViews.set(key, currentViews.has(key) ? null : view);
-    }
-    const previousObservations = observationsByPlaceAndCondition(previous.manifest);
-    const currentObservations = observationsByPlaceAndCondition(current.manifest);
-    return (previous.manifest.observations ?? []).map(observation => {
-        const oldView = previousViews.get(observation.viewId);
-        if (!oldView) return { state: 'left', observation };
-        const newView = currentViews.get(comparisonViewKey(oldView));
-        const key = buildObservationContinuityKey(oldView, observation);
-        const continued = key === null ? undefined : currentObservations.get(key);
-        const comparable = oldView.reference && oldView.built && newView?.reference && newView.built;
-        const disappeared = comparable && key !== null && previousObservations.get(key) && !currentObservations.has(key);
-        return {
-            state: disappeared ? (observation.next === 'repair' ? 'repaired' : 'dropped') : 'left',
-            observation,
-            previous: evidence(ref, previous.number, oldView),
-            ...(newView ? { current: evidence(ref, current.number, newView) } : {}),
-            ...(continued?.view.id === newView?.id && continued ? { continuedObservation: continued.observation } : {}),
-        };
-    });
+    return compareBuildObservations(previous.manifest, current.manifest)
+        .map(({ state, observation, previousView, currentView, continuedObservation }) => ({
+            state, observation,
+            ...(previousView ? { previous: evidence(ref, previous.number, previousView) } : {}),
+            ...(currentView ? { current: evidence(ref, current.number, currentView) } : {}),
+            ...(continuedObservation ? { continuedObservation } : {}),
+        }));
 }
 
 /** Load only when the transcript card requests content. A failed look carries its own words. */

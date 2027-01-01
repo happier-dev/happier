@@ -1,16 +1,16 @@
 import { z } from 'zod';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { DesignBuildChangeV1Schema, DesignBuildDecisionsV1Schema, DesignBuildFailedLookV1Schema, DesignBuildRepairV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { DesignBuildChangeV1Schema, DesignBuildDecisionsV1Schema, DesignBuildRepairV1Schema, type DesignBuildFailedLookV1 } from '@happier-dev/plugin-sdk/actions';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/plugin-sdk/resources';
-import { decodeBase64, encodeBase64, pluginJsonValuesEqual, readPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk/protocol';
+import { decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport, readPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { defineDesignAccountAction } from './designActions.js';
 import { designSessionImageAccess } from './designSourceActions.js';
 import { isRasterImage } from '../artifacts/designMediaImport.js';
 import { designId } from '../artifacts/designMarkup.js';
-import { readBuildObservationDispositions, readBuildRepairs, readBuildRightSince, setBuildFollowup, setBuildObservationDecision,
+import { readBuildObservationDispositions, readBuildRepairs, readBuildRightSince, savedDesignBuildOrigin, setBuildFollowup, setBuildObservationDecision,
     type BuildDecisionBasis, type DesignBuildDisposition, type LaterBuildDecisionBasis } from '../artifacts/designBuildDecisionsV1.js';
 import { DesignBuildAddressV1Schema, DesignBuildManifestV1Schema, DesignBuildNumberAddressV1Schema,
     DesignBuildPickedSaveInputV1Schema, DesignBuildSaveInputV1Schema, DesignBuildSaveResultV1Schema, hasDesignBuildPicturePair, type DesignBuildManifestV1 } from '../artifacts/designBuildManifestV1.js';
@@ -23,7 +23,7 @@ export type DesignBuildChangeSource = z.output<typeof sourceInputSchema>;
 const listInput = DesignBuildAddressV1Schema.extend({ projection: z.literal('newest').optional() });
 
 const readInput = DesignBuildNumberAddressV1Schema.extend({
-    projection: z.literal('manifest').optional(),
+    projection: z.enum(['manifest', 'failedLook']).optional(),
     sourceInput: sourceInputSchema.optional(),
     picture: z.strictObject({ viewId: designId, kind: z.enum(['reference', 'built']),
         reference: z.object(ArtifactBlobReferenceV1Schema.shape).optional() }).optional(),
@@ -32,7 +32,7 @@ const readInput = DesignBuildNumberAddressV1Schema.extend({
 const acceptInput = z.union([
     DesignBuildNumberAddressV1Schema.extend({ observationId: designId, accepted: z.boolean().default(true) }),
     DesignBuildNumberAddressV1Schema.extend({ update: DesignBuildRepairV1Schema, remove: z.boolean().default(false) }),
-    DesignBuildNumberAddressV1Schema.extend({ update: z.union([DesignBuildChangeV1Schema, DesignBuildFailedLookV1Schema]) }),
+    DesignBuildNumberAddressV1Schema.extend({ update: DesignBuildChangeV1Schema }),
 ]);
 
 function fail(code: string): never { throw new PluginError({ code }); }
@@ -71,6 +71,7 @@ async function openPickedReference(host: BuildHost, input: PickedSave): Promise<
     selection: DesignBuildManifestV1['selection'];
     views: readonly PickedBuildView[];
     observations?: DesignBuildManifestV1['observations'];
+    sessionId?: string;
 }> {
     const { reference } = input;
     if (reference.kind === 'rendered') {
@@ -82,18 +83,11 @@ async function openPickedReference(host: BuildHost, input: PickedSave): Promise<
         };
     }
     const opened = await host.read(input.designArtifactRef, reference.number);
-    return readManifest(opened.manifest);
-}
-
-function keepSiblingObservations(observations: DesignBuildManifestV1['observations'], viewId: string) {
-    return observations?.flatMap(({ also, next: _next, ...item }) => {
-        const siblings = also?.filter(other => other.viewId !== viewId) ?? [];
-        if (item.viewId !== viewId) return [{ ...item, ...(siblings.length ? { also: siblings } : {}) }];
-        const [first, ...others] = siblings;
-        if (!first) return [];
-        const { at: _at, look: _look, designLook: _designLook, ...shared } = item;
-        return [{ ...shared, ...first, ...(others.length ? { also: others } : {}) }];
-    });
+    const manifest = readManifest(opened.manifest);
+    return {
+        selection: manifest.selection, views: manifest.views, observations: manifest.observations,
+        sessionId: savedDesignBuildOrigin(manifest),
+    };
 }
 
 async function savePickedBuild(input: PickedSave, context: PluginAccountActionContext) {
@@ -110,7 +104,7 @@ async function savePickedBuild(input: PickedSave, context: PluginAccountActionCo
     const measuredViewport = chosen.built?.measuredViewport ?? {
         width: chosen.reference.width, height: chosen.reference.height,
     };
-    const observations = keepSiblingObservations(exact.observations, viewId);
+    const { observations, sessionId } = exact;
     const images = exact.views.flatMap(({ id, reference, built }) => [
         ...(reference ? [reference] : []),
         ...(id === viewId ? [picture] : built ? [built] : []),
@@ -124,6 +118,7 @@ async function savePickedBuild(input: PickedSave, context: PluginAccountActionCo
             return DesignBuildManifestV1Schema.parse({
                 v: 1, design: input.designArtifactRef, author, pictureBy: 'person', selection: exact.selection,
                 ...(observations?.length ? { observations } : {}),
+                ...(sessionId === undefined ? {} : { sessionId }),
                 views: exact.views.map(({ id, missing, reference, built, ...view }) => {
                     const keptReference = reference ? pictures[at++] : undefined;
                     if (id !== viewId) return {
@@ -155,9 +150,17 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
         if (failedLook && failedLook.viewIds.every(id => viewIds.has(id))) {
             const number = await readNewestBuildNumber(buildHost(context), designArtifactRef);
             if (number !== undefined) {
+                const failedIds = new Set(failedLook.viewIds);
+                const targets = {
+                    selection: projectNativeJsonValueForTransport(selection),
+                    views: views.filter(({ id }) => !failedIds.size || failedIds.has(id))
+                        .map(({ id, frameId, viewportId, modeId, state }) => ({
+                            id, frameId, viewportId, modeId, ...(state === undefined ? {} : { state }),
+                        })),
+                };
                 await writeDesignBuildDecision({
                     designArtifactRef, number,
-                    update: { ...failedLook, kind: 'failedLook', sessionId, at: Date.now() },
+                    update: { ...failedLook, kind: 'failedLook', sessionId, at: Date.now(), ...(targets.views.length ? { targets } : {}) },
                 }, context);
             }
             return { ...(number === undefined ? {} : { number }), failedLook };
@@ -306,7 +309,8 @@ function projectBuildDecisions(current: BuildDecisionBasis, history: OpenedBuild
     };
 }
 
-function projectRightSince(current: BuildDecisionBasis, history: OpenedBuild['laterBuilds']) {
+function projectRightSince(current: BuildDecisionBasis, history: OpenedBuild['laterBuilds']):
+    Partial<ReturnType<typeof readBuildRightSince>> & { rightSinceIncomplete?: true } {
     if (!history) return {};
     if (history.incomplete) return { rightSinceIncomplete: true as const };
     const later: LaterBuildDecisionBasis[] = [];
@@ -328,7 +332,7 @@ type DesignBuildReadResult = {
     & Partial<ReturnType<typeof readBuildRightSince>>
     & { rightSinceIncomplete?: true; change?: NonNullable<ReturnType<typeof findDesignChange>> };
 
-export async function readDesignBuild({ designArtifactRef, number, picture, sourceInput }: z.infer<typeof readInput>,
+export async function readDesignBuild({ designArtifactRef, number, picture, sourceInput, projection }: z.infer<typeof readInput>,
     context: PluginAccountActionContext, includeDecisions = false): Promise<DesignBuildReadResult> {
     const host = buildHost(context);
     if (picture) {
@@ -342,12 +346,17 @@ export async function readDesignBuild({ designArtifactRef, number, picture, sour
         return { number, manifest: manifest ?? readManifest(opened.manifest),
             picture: { data: encodeBase64(opened.picture), mime: 'image/png' } };
     }
-    const opened = includeDecisions
-        ? await host.read(designArtifactRef, number, undefined, { includeDecisions: true, includeLaterBuilds: true })
+    const readsDecisions = includeDecisions || projection === 'failedLook';
+    const opened = readsDecisions
+        ? await host.read(designArtifactRef, number, undefined, { includeDecisions: true, includeLaterBuilds: includeDecisions })
         : await host.read(designArtifactRef, number);
     const manifest = readManifest(opened.manifest);
-    if (!includeDecisions) return { number, manifest };
+    if (!readsDecisions) return { number, manifest };
     const snapshot = openCurrentDecisionBasis(opened, manifest);
+    if (projection === 'failedLook') {
+        const failedLook = snapshot?.current.decisions?.failedLook;
+        return { number, manifest, ...(failedLook ? { failedLook } : {}) };
+    }
     return {
         number, manifest,
         ...(snapshot ? projectBuildDecisions(snapshot.current, opened.decisionHistory, sourceInput) : { decisions: {}, decisionsIncomplete: true as const }),
@@ -355,7 +364,10 @@ export async function readDesignBuild({ designArtifactRef, number, picture, sour
     };
 }
 
-export async function writeDesignBuildDecision(input: z.output<typeof acceptInput>, context: PluginAccountActionContext) {
+type WriteDesignBuildDecision = z.output<typeof acceptInput>
+    | (z.output<typeof DesignBuildNumberAddressV1Schema> & { update: DesignBuildFailedLookV1 });
+
+export async function writeDesignBuildDecision(input: WriteDesignBuildDecision, context: PluginAccountActionContext) {
     const { designArtifactRef, number } = input;
     const host = buildHost(context);
     const opened = await host.read(designArtifactRef, number, undefined, { includeDecisions: true });
@@ -397,7 +409,7 @@ export const designBuildActions = {
                 const bytes = await host.readPicture(designArtifactRef, picture.reference);
                 return { number, picture: { data: encodeBase64(bytes), mime: 'image/png' as const } };
             }
-            return readDesignBuild(input, context, input.projection !== 'manifest');
+            return readDesignBuild(input, context, input.projection === undefined);
         }, { returnsContent: 'files' }),
     [ids.builtAccept]: defineDesignAccountAction(ids.builtAccept, 'Save this answer about what was built', acceptInput, true, writeDesignBuildDecision,
         { changesAccount: true, editsRefArtifact: 'designArtifactRef' }),

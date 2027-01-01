@@ -1,11 +1,13 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { SESSION_INPUT_HANDOFF_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { SESSION_INPUT_HANDOFF_ACTION_ID_V1, type DesignBuildFailedLookV1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { createDesignMixFixture, pinned, revision, session, work } from '../../testkit/designMixFixture.js';
 import { DesignBuildManifestV1Schema, type DesignBuildSaveInputV1Schema } from '../artifacts/designBuildManifestV1.js';
+import { loadDesignBuildPairModel } from '../artifacts/designBuildPairModel.js';
 import { createDesignBuiltSource, designBuiltActions } from '../ui/built/designBuiltSource.js';
 import { createSavedDesignBuildHandoff } from '../ui/built/savedDesignBuildHandoff.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
@@ -34,24 +36,34 @@ const savedBuild = { designArtifactRef, number: 1, viewId: 'mobile', intent: 're
     feedback: { kind: 'observation' as const, observationId: mobileObservation.id } };
 
 async function fixture({ legacyPersonSave = false, includeSource = false, viewer = false,
-    beforeAction, sessionSendRefusal, reviewedHandoffInput, observationText = mobileObservation.text, firstObservations, saveSecond = true }: Pick<NonNullable<Parameters<typeof createDesignMixFixture>[0]>, 'beforeAction' | 'sessionSendRefusal' | 'reviewedHandoffInput'>
+    beforeAction, sessionSendRefusal, reviewedHandoffInput, observationText = mobileObservation.text, firstObservations, saveSecond = true, firstOrigin }: Pick<NonNullable<Parameters<typeof createDesignMixFixture>[0]>, 'beforeAction' | 'sessionSendRefusal' | 'reviewedHandoffInput'>
     & { legacyPersonSave?: boolean; includeSource?: boolean; viewer?: boolean; observationText?: string;
-        firstObservations?: Observations; saveSecond?: boolean } = {}) {
+        firstObservations?: Observations; saveSecond?: boolean; firstOrigin?: string } = {}) {
     // The test transport retains the exact manifest produced by built/save. Dispatch
     // passes through the real contributed action and the native Session handoff.
     const retained: SavedBuild[] = [];
+    let lastNumber = 0;
     const decisions = new Map<number, NonNullable<SavedBuild['decisionSnapshot']>>();
     const designBuilds: BuildService = {
         async save(input) {
-            const number = retained.length + 1;
+            const number = ++lastNumber;
             const manifest = input.manifest({ kind: 'person', accountId: 'requester' }, input.images.map((_, index) => ({
                 ...imageMetadata, blobId: `3a2eb97c-be3e-4547-bf38-86f6f006cd3${index}`,
             })));
-            retained.push({ number, createdAt: 1, bytes: 480, manifest });
+            retained.push({ number, createdAt: Date.now(), bytes: 480, manifest: number === 1 && firstOrigin
+                ? { ...DesignBuildManifestV1Schema.parse(manifest), sessionId: firstOrigin } : manifest });
             if (legacyPersonSave) {
                 const { sessionId: _sessionId, ...legacyManifest } = DesignBuildManifestV1Schema.parse(manifest);
-                retained[number - 1] = { ...retained[number - 1]!, manifest: legacyManifest };
+                retained[retained.length - 1] = { ...retained[retained.length - 1]!, manifest: legacyManifest };
             }
+            return { number };
+        },
+        async savePicked(input) {
+            const number = ++lastNumber;
+            const manifest = input.manifest({ kind: 'person', accountId: 'requester' }, input.images.map((image, index) =>
+                'blobId' in image ? image : { ...imageMetadata, width: image.width, height: image.height,
+                    blobId: `3a2eb97c-be3e-4547-bf38-86f6f006cd4${index}` }));
+            retained.push({ number, createdAt: Date.now(), bytes: 480, manifest });
             return { number };
         },
         async list() { return [...retained].reverse(); },
@@ -80,7 +92,13 @@ async function fixture({ legacyPersonSave = false, includeSource = false, viewer
                 } : {}),
             };
         },
-        async delete(_ref, number) { return { number }; },
+        async delete(_ref, number) {
+            const index = retained.findIndex(build => build.number === number);
+            if (index < 0) throw new PluginError({ code: 'artifact_design_build_not_found' });
+            retained.splice(index, 1);
+            decisions.delete(number);
+            return { number };
+        },
     };
     const f = await createDesignMixFixture({ team: true, designBuilds, beforeAction, sessionSendRefusal, reviewedHandoffInput });
     const first = {
@@ -97,47 +115,358 @@ async function fixture({ legacyPersonSave = false, includeSource = false, viewer
             ...(includeSource ? { source: { workFolder: '/home/person/later-checkout' } } : {}),
         });
     }
-    return Object.assign(f, { first });
+    return Object.assign(f, { first, seedFailedLook(number: number, failedLook: DesignBuildFailedLookV1) {
+        decisions.set(number, { version: 1, decisions: { v: 1, decisions: {}, failedLook } });
+    } });
 }
 
-it('retries every retained view from a failed look saved after the newest Built', async () => {
+function buildPage(f: Awaited<ReturnType<typeof fixture>>, sessionReader?: NonNullable<Parameters<typeof createDesignBuiltSource>[0]['session']>) {
+    const { signal } = new AbortController();
+    const executeAction = (id: string, value: Parameters<typeof f.invoke>[1]) => f.invoke(id, value);
+    const handoff = createSavedDesignBuildHandoff({
+        executeAction, openNewSession: async () => { throw new Error('Expected the original Session'); },
+    });
+    const page = createDesignBuiltSource({
+        actions: designBuiltActions(executeAction, designArtifactRef, {
+            mayDelete: false, mayAnswer: true,
+            async ask(request) {
+                const result = await handoff(request, { signal });
+                return result.kind === 'existing' ? result.handoff.session?.sessionId : undefined;
+            },
+        }),
+        signal, onChange() {}, work: () => f.rows.get(designArtifactRef.artifactId)!, session: sessionReader,
+    });
+    return { page, signal };
+}
+
+function readPair(f: Awaited<ReturnType<typeof fixture>>, number: number) {
+    return loadDesignBuildPairModel({ designArtifactRef, number }, {
+        readBuild: input => f.invoke(DESIGN_ACTION_IDS.builtRead, input),
+        canOpenDesign: async () => true,
+    });
+}
+
+const namedMark = { ...mobileObservation, number: 1, continuity: { placeId: 'header', conditionId: 'padding' } };
+const siblingMark = { ...namedMark, id: 'desktop-padding', number: 8, viewId: 'desktop' };
+const failedSave = (f: Awaited<ReturnType<typeof fixture>>, views = [mobile, desktop]) => ({
+    ...f.first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3d', observations: [],
+    views: views.map(({ built: _built, ...view }) => ({ ...view, missing: { built: 'No picture' } })),
+    failedLook: { title: 'No picture', reason: 'Connection refused', viewIds: views.map(view => view.id) },
+});
+
+it('keeps marks open after an ordinary failed look, and reports only the requested repair after the Session stops', async () => {
+    const f = await fixture({ saveSecond: false, firstObservations: [namedMark, siblingMark] });
+    let working = false;
+    let changed = () => {};
+    const { page, signal } = buildPage(f, {
+        read: async () => ({ working, agent: 'Agent' }),
+        watch: (_id, listener) => { changed = listener; },
+    });
+    try {
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, failedSave(f));
+        await page.refresh();
+        const marks = async () => (await page.controls()!.open(1, signal)).observations.map(({ id, state }) => [id, state]);
+        const open = [[namedMark.id, 'open'], [siblingMark.id, 'open']];
+        expect(await marks()).toEqual(open);
+        f.seedFailedLook(1, { ...failedSave(f).failedLook, kind: 'failedLook', sessionId: session.sessionId, at: 1 });
+
+        await f.invoke(DESIGN_ACTION_IDS.mixHandoff, {
+            savedBuild, sessionId: session.sessionId, idempotencyKey: 'repair-before-next-look',
+            repairAt: 2,
+        });
+        expect.soft(await marks()).toEqual(open);
+
+        working = true;
+        changed();
+        await vi.waitFor(() => expect(page.controls()!.working).toBeDefined());
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, {
+            ...failedSave(f), requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd40',
+        });
+        expect(await marks()).toEqual([[namedMark.id, 'repairing'], [siblingMark.id, 'open']]);
+
+        working = false;
+        changed();
+        await vi.waitFor(() => expect(page.controls()!.working).toBeUndefined());
+        expect(await marks()).toEqual([[namedMark.id, 'repaired'], [siblingMark.id, 'open']]);
+    } finally { await f.dispose(); }
+});
+
+it('keeps an announced repair open when a different Session could not look', async () => {
+    const f = await fixture({ saveSecond: false, firstObservations: [{ ...namedMark, next: 'repair' }, siblingMark] });
+    try {
+        f.seedFailedLook(1, { ...failedSave(f).failedLook, kind: 'failedLook', at: Date.now(), sessionId: 'other-session' });
+        const { page, signal } = buildPage(f, { read: async () => ({ working: false }), watch() {} });
+        await page.refresh();
+        expect((await page.controls()!.open(1, signal)).observations.map(({ state }) => state)).toEqual(['open', 'open']);
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, failedSave(f));
+        expect((await page.controls()!.open(1, signal)).observations.map(({ state }) => state)).toEqual(['repaired', 'open']);
+    } finally { await f.dispose(); }
+});
+
+it('keeps the original marks when a person adds a picture, then settles them after a comparison', async () => {
+    const firstMark = { ...namedMark, next: 'repair' as const };
+    const f = await fixture({ saveSecond: false, firstObservations: [firstMark, siblingMark] });
+    try {
+        const { page, signal } = buildPage(f);
+        await f.invoke(DESIGN_ACTION_IDS.builtAddPicture, {
+            designArtifactRef, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3e',
+            reference: { kind: 'saved', number: 1, viewId: mobile.id },
+            pickedPicture: { data: 'iVBORw0KGgo=', width: 390, height: 844, mime: 'image/png' },
+        });
+        await page.refresh();
+        const added = await page.controls()!.open(2, signal);
+        expect.soft(added.observations).toMatchObject([
+            { id: namedMark.id, text: namedMark.text, place: namedMark.place, state: 'open' },
+            { id: siblingMark.id, state: 'open' },
+        ]);
+        const reopened = z.object({ manifest: DesignBuildManifestV1Schema }).parse(await f.invoke(
+            DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: 2 }));
+        expect.soft(reopened.manifest).toMatchObject({
+            author: { kind: 'person', accountId: 'requester' }, pictureBy: 'person',
+            sessionId: session.sessionId, observations: [firstMark, siblingMark],
+        });
+        expect.soft(await readPair(f, 2)).toMatchObject({ kind: 'ready', cards: [{ state: 'left' }, { state: 'left' }] });
+        expect.soft((await page.controls()!.open(1, signal)).observations.map(({ rightSince }) => rightSince))
+            .toEqual([undefined, undefined]);
+
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, {
+            ...f.first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3f', observations: [],
+        });
+        await page.refresh();
+        expect((await page.controls()!.open(1, signal)).observations.map(({ rightSince }) => rightSince)).toEqual([3, 3]);
+        expect(await readPair(f, 3)).toMatchObject({ kind: 'ready', cards: [{ state: 'repaired' }, { state: 'dropped' }] });
+    } finally { await f.dispose(); }
+});
+
+it.each(['added', 'missing reference', 'recovered reference', 'missing built'] as const)(
+    'leaves earlier observations and drawings unsettled after a save with %s', async fault => {
+        const f = await fixture({ saveSecond: false, firstObservations: [namedMark, siblingMark] });
+        try {
+            await f.invoke(DESIGN_ACTION_IDS.mixHandoff, {
+                savedBuild: { designArtifactRef, number: 1, viewId: desktop.id, intent: 'tell_agent',
+                    feedback: { kind: 'drawing', side: 'built', drawing: [[[0.1, 0.1], [0.2, 0.2]]], text: 'Align the header' } },
+                sessionId: session.sessionId, idempotencyKey: 'draw-before-next-look', repairAt: Date.now() - 1,
+            });
+            const view = fault === 'missing reference' ? { ...desktop, reference: undefined, missing: { reference: 'Unavailable' } }
+                : fault === 'recovered reference' ? { ...desktop, missing: { reference: 'Unavailable' } }
+                : fault === 'missing built' ? { ...desktop, built: undefined, missing: { built: 'Unavailable' } }
+                : desktop;
+            await f.invoke(DESIGN_ACTION_IDS.builtSave, projectNativeJsonValueForTransport({
+                ...f.first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3e',
+                ...(fault === 'added' ? { pictureBy: 'person' } : {}), views: [mobile, view], observations: [],
+            }));
+            const { page, signal } = buildPage(f);
+            await page.refresh();
+            const check = async (rightSince?: number) => {
+                const opened = await page.controls()!.open(1, signal);
+                expect.soft(opened.observations.slice(1).map(mark => mark.rightSince)).toEqual([rightSince, rightSince]);
+            };
+            await check();
+            const card = await readPair(f, 2);
+            expect.soft(card.kind === 'ready' && card.cards[1]?.state).toBe('left');
+            if (fault === 'added') expect.soft(card.kind === 'ready' && card.cards[0]?.state).toBe('left');
+
+            await f.invoke(DESIGN_ACTION_IDS.builtSave, {
+                ...f.first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3f', observations: [],
+            });
+            await check(3);
+        } finally { await f.dispose(); }
+    },
+);
+
+it.each(['rewritten', 'placeless'] as const)('leaves a drawing and a location-only mark when a later same-view mark is %s', async kind => {
+    const f = await fixture({ saveSecond: false, firstObservations: [mobileObservation] });
+    try {
+        await f.invoke(DESIGN_ACTION_IDS.mixHandoff, {
+            savedBuild: { designArtifactRef, number: 1, viewId: mobile.id, intent: 'tell_agent',
+                feedback: { kind: 'drawing', side: 'built', drawing: [[[0.1, 0.2], [0.4, 0.3]]], text: 'Align the header' } },
+            sessionId: session.sessionId, idempotencyKey: 'draw-header', repairAt: Date.now() - 1,
+        });
+        const { place, ...address } = mobileObservation;
+        const rewritten = { ...address, id: 'later-header', text: 'Move the login heading' };
+        const matching = kind === 'rewritten' ? { ...rewritten, place: { ...place, x: 0.2 } } : rewritten;
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, {
+            ...f.first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3e', observations: [matching],
+        });
+        const { page, signal } = buildPage(f);
+        await page.refresh();
+        const marks = async () => (await page.controls()!.open(1, signal)).observations.map(mark => mark.rightSince);
+        expect.soft(await marks()).toEqual([undefined, undefined]);
+        expect.soft(await readPair(f, 2)).toMatchObject({ kind: 'ready', cards: [{ state: 'left' }] });
+
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, {
+            ...f.first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3f',
+            observations: [{ ...rewritten, viewId: desktop.id }, { ...rewritten, id: 'footer', number: 2, place: { ...place, y: 0.7 } }],
+        });
+        expect.soft(await marks()).toEqual([3, 3]);
+    } finally { await f.dispose(); }
+});
+
+const addFromFirst = {
+    designArtifactRef, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3e',
+    reference: { kind: 'saved' as const, number: 1, viewId: mobile.id },
+    pickedPicture: { data: 'iVBORw0KGgo=', width: 390, height: 844, mime: 'image/png' },
+};
+
+it('keeps the announced repair and routes Repair and Try again after deleting the source Built', async () => {
+    const f = await fixture({ saveSecond: false, firstObservations: [{ ...namedMark, next: 'repair' }, siblingMark] });
+    let working = true;
+    let changed = () => {};
+    try {
+        await f.invoke(DESIGN_ACTION_IDS.builtAddPicture, addFromFirst);
+        const { page, signal } = buildPage(f, {
+            read: async () => ({ working, agent: 'Agent' }),
+            watch: (_id, listener) => { changed = listener; },
+        });
+        await page.refresh();
+        const marks = async () => (await page.controls()!.open(2, signal)).observations.map(({ rightSince, state }) => [rightSince, state]);
+        const pending = [[undefined, 'repairing'], [undefined, 'open']];
+        await marks();
+        await vi.waitFor(() => expect(page.controls()!.working).toMatchObject({ agent: 'Agent' }));
+        expect.soft(await marks()).toEqual(pending);
+        await expect(f.invoke(DESIGN_ACTION_IDS.builtDelete, { designArtifactRef, number: 1 })).resolves.toEqual({ number: 1 });
+        await expect(f.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: 1 }))
+            .rejects.toMatchObject({ code: 'artifact_design_build_not_found' });
+        await page.refresh();
+        expect.soft(await marks()).toEqual(pending);
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, failedSave(f));
+        expect.soft(await marks()).toEqual(pending);
+        working = false;
+        changed();
+        await vi.waitFor(() => expect(page.controls()!.working).toBeUndefined());
+        expect.soft(await marks()).toEqual([[undefined, 'repaired'], [undefined, 'open']]);
+
+        await page.controls()!.onTryAgain!();
+        await page.controls()!.onRepair!(2, namedMark.id);
+        expect(f.sends.map(({ session: recipient }) => recipient)).toEqual([session, session]);
+    } finally { await f.dispose(); }
+});
+
+it('does not borrow an announcement from an equal comparison made by another Session', async () => {
+    const f = await fixture({ saveSecond: false, firstOrigin: 'other-session', firstObservations: [namedMark] });
+    try {
+        await expect(f.invoke(DESIGN_ACTION_IDS.builtSave, {
+            ...f.first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3c', observations: [{ ...namedMark, next: 'repair' }],
+        }, { surface: 'agent', sessionId: session.sessionId })).resolves.toEqual({ number: 2 });
+        await f.invoke(DESIGN_ACTION_IDS.builtAddPicture, addFromFirst);
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, failedSave(f));
+        let working = true;
+        let changed = () => {};
+        const { page, signal } = buildPage(f, {
+            read: async () => ({ working }), watch: (_id, listener) => { changed = listener; },
+        });
+        await page.refresh();
+        const marks = async () => (await page.controls()!.open(3, signal)).observations;
+        await marks();
+        await vi.waitFor(() => expect(page.controls()!.working).toBeDefined());
+        working = false;
+        changed();
+        await vi.waitFor(() => expect(page.controls()!.working).toBeUndefined());
+        expect(await marks()).toMatchObject([{ id: namedMark.id, state: 'open' }]);
+    } finally { await f.dispose(); }
+});
+
+it('leaves requested repairs and drawings on the Built where they were asked for', async () => {
+    const f = await fixture({ saveSecond: false, firstObservations: [namedMark] });
+    try {
+        const repairAt = Date.now() - 1;
+        await f.invoke(DESIGN_ACTION_IDS.mixHandoff, {
+            savedBuild, sessionId: session.sessionId, idempotencyKey: 'ask-before-added-picture', repairAt,
+        });
+        await f.invoke(DESIGN_ACTION_IDS.mixHandoff, {
+            savedBuild: { designArtifactRef, number: 1, viewId: mobile.id, intent: 'tell_agent',
+                feedback: { kind: 'drawing', side: 'built', drawing: [[[0.1, 0.2], [0.4, 0.3]]], text: 'Align the header' } },
+            sessionId: session.sessionId, idempotencyKey: 'draw-before-added-picture', repairAt,
+        });
+        await f.invoke(DESIGN_ACTION_IDS.builtAddPicture, addFromFirst);
+        await f.invoke(DESIGN_ACTION_IDS.builtSave, failedSave(f));
+        const { page, signal } = buildPage(f, { read: async () => ({ working: false }), watch() {} });
+        await page.refresh();
+        expect.soft((await page.controls()!.open(1, signal)).observations).toMatchObject([
+            { id: namedMark.id }, { text: 'Align the header', drawing: expect.any(Array) },
+        ]);
+        expect((await page.controls()!.open(2, signal)).observations).toMatchObject([{ id: namedMark.id, state: 'open' }]);
+        expect(page.controls()!.onRepair).toBeDefined();
+    } finally { await f.dispose(); }
+});
+
+it('refuses to record a failed look through the public answer Action', async () => {
     const f = await fixture({ saveSecond: false });
     try {
-        const failedLook = { title: 'The app did not start', reason: 'Connection refused', viewIds: [mobile.id, desktop.id, 'retired'] };
-        const failedViews = [mobile, desktop, { ...desktop, id: 'retired' }].map(({ built: _built, ...view }) =>
-            ({ ...view, missing: { built: failedLook.reason } }));
-        await expect(f.invoke(DESIGN_ACTION_IDS.builtSave, {
-            ...f.first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3d',
-            views: failedViews, observations: [], failedLook,
-        }, { surface: 'agent', sessionId: session.sessionId })).resolves.toEqual({ number: 1, failedLook });
+        const failed = failedSave(f);
+        await expect.soft(f.invoke(DESIGN_ACTION_IDS.builtAccept, { designArtifactRef, number: 1, update: {
+            ...failed.failedLook, kind: 'failedLook', at: 1, sessionId: 'other-session',
+        } })).rejects.toThrow();
+        expect(await f.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: 1, projection: 'failedLook' }))
+            .not.toHaveProperty('failedLook');
+    } finally { await f.dispose(); }
+});
 
-        const { signal } = new AbortController();
-        const executeAction = (id: string, value: Parameters<typeof f.invoke>[1]) => f.invoke(id, value);
-        const handoff = createSavedDesignBuildHandoff({
-            executeAction, openNewSession: async () => { throw new Error('Expected the original Session'); },
+it('offers no retry when a legacy failure names only retired views', async () => {
+    const f = await fixture({ saveSecond: false });
+    try {
+        f.seedFailedLook(1, {
+            kind: 'failedLook', at: 1, sessionId: session.sessionId, title: 'No picture',
+            reason: 'Connection refused', viewIds: ['retired'],
         });
-        const source = createDesignBuiltSource({
-            actions: designBuiltActions(executeAction, designArtifactRef, {
-                mayDelete: false, mayAnswer: true,
-                async ask(request) {
-                    const result = await handoff(request, { signal });
-                    return result.kind === 'existing' ? result.handoff.session?.sessionId : undefined;
-                },
-            }),
-            signal, onChange() {}, work: () => f.rows.get(designArtifactRef.artifactId)!,
+        const { page, signal } = buildPage(f);
+        await page.refresh();
+        await page.controls()!.open(1, signal);
+        expect(page.controls()!.onTryAgain).toBeUndefined();
+    } finally { await f.dispose(); }
+});
+
+it('retries retained views in the Session of a failed look recorded without targets', async () => {
+    const f = await fixture({ saveSecond: false, firstOrigin: 'other-session' });
+    try {
+        f.seedFailedLook(1, {
+            kind: 'failedLook', at: 1, sessionId: session.sessionId, title: 'No picture',
+            reason: 'Connection refused', viewIds: [mobile.id, desktop.id, 'retired'],
         });
-        await source.refresh();
-        await source.controls()!.open(1, signal);
-        await source.controls()!.onTryAgain!();
+        const { page, signal } = buildPage(f);
+        await page.refresh();
+        await page.controls()!.open(1, signal);
+        await page.controls()!.onTryAgain!();
+        expect(f.sends[0]?.session).toEqual(session);
+        const [attachment] = (await f.resolveAttachment(f.sends[0]!.input.attachments![0]!)).attachments;
+        expect(attachment?.status).toBe('ready');
+        const context = attachment?.status === 'ready' && JSON.parse(attachment.context!);
+        expect(context && context.savedBuild).toMatchObject({ intent: 'try_again', number: 1, viewIds: [desktop.id, mobile.id] });
+        expect(attachment?.status === 'ready' && attachment.instruction).not.toContain('retired');
+    } finally { await f.dispose(); }
+});
+
+it('retries the failed target from a different design revision even when it has no saved pair', async () => {
+    const f = await fixture({ saveSecond: false });
+    try {
+        const tablet = { ...desktop, id: 'tablet-night', frameId: 'settings', viewportId: 'tablet', modeId: 'night' };
+        const before = await f.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: 1, projection: 'manifest' });
+        f.advance('destination', work('Changed design'));
+        const selection = { kind: 'revision' as const, revision: f.revisions.get('destination')!, frameRevisions: { settings: 2 } };
+        const attempt = { ...failedSave(f, [tablet]), selection };
+        await expect(f.invoke(DESIGN_ACTION_IDS.builtSave, attempt, { surface: 'agent', sessionId: session.sessionId }))
+            .resolves.toMatchObject({ number: 1, failedLook: attempt.failedLook });
+        expect(await f.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number: 1, projection: 'manifest' })).toEqual(before);
+        expect(await f.invoke(DESIGN_ACTION_IDS.builtList, { designArtifactRef })).toMatchObject({ builds: [{ number: 1 }] });
+        const { page, signal } = buildPage(f);
+        await page.refresh();
+        expect((await page.controls()!.open(1, signal)).observations.map(mark => mark.id))
+            .toEqual(['desktop-padding', mobileObservation.id]);
+        await page.controls()!.onTryAgain!();
 
         const [send] = f.sends;
         expect(send?.session).toEqual(session);
         const [attachment] = (await f.resolveAttachment(send!.input.attachments![0]!)).attachments;
         expect(attachment?.status).toBe('ready');
-        const context = JSON.parse(attachment!.context!);
-        expect.soft(context.savedBuild).toMatchObject({ intent: 'try_again', number: 1, viewIds: [desktop.id, mobile.id] });
-        expect.soft(attachment?.instruction).toMatch(/desktop.*mobile/u);
-        expect(attachment?.instruction).not.toContain('retired');
+        const context = attachment?.status === 'ready' && JSON.parse(attachment.context!);
+        expect.soft(context && context.savedBuild).toMatchObject({ intent: 'try_again', number: 1, viewId: tablet.id });
+        expect.soft(context?.savedBuild).not.toHaveProperty('viewIds');
+        expect.soft(context).toMatchObject({ savedBuild: { targets: { selection, views: [{
+            id: tablet.id, frameId: tablet.frameId, viewportId: tablet.viewportId, modeId: tablet.modeId,
+        }] } } });
+        for (const name of [tablet.id, tablet.frameId, tablet.viewportId, tablet.modeId, String(selection.revision.bodyVersion)]) {
+            expect.soft(send?.input.text).toContain(name);
+        }
     } finally { await f.dispose(); }
 });
 

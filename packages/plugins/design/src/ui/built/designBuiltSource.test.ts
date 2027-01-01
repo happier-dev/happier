@@ -180,7 +180,7 @@ it('sends each answer to the Session that built it, and shows it at work at once
     expect(source.controls()!.audiences).toEqual(['agent']);
 
     await source.controls()!.onTryAgain!();
-    expect(asked.at(-1)).toEqual({ intent: 'try_again', number: 3, viewId: 'b' });
+    expect(asked.at(-1)).toEqual({ intent: 'try_again', number: 3, viewId: 'b', failedLookAt: 8 });
     expect(source.controls()).toMatchObject({ working: { agent: 'Claude' } });
     expect(source.controls()!.missed).toBeUndefined();
     await rest();

@@ -1,3 +1,4 @@
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StoredJsonContentEnvelopeSchema, type StoredJsonContentEnvelope } from '../storage/storedJsonContentEnvelope.js';
@@ -48,6 +49,12 @@ export const DesignBuildFailedLookV1Schema = lazyZodSchema(() => z.strictObject(
   title: z.string().check(z.minLength(1)),
   reason: z.string().check(z.minLength(1)),
   viewIds: z.array(decisionId()),
+  targets: z.optional(z.strictObject({
+    selection: StrictJsonValueSchema,
+    views: z.array(z.strictObject({
+      id: decisionId(), frameId: decisionId(), viewportId: decisionId(), modeId: decisionId(), state: z.optional(z.string()),
+    })).check(z.minLength(1)),
+  })),
 }));
 export type DesignBuildFailedLookV1 = z.output<typeof DesignBuildFailedLookV1Schema>;
 
