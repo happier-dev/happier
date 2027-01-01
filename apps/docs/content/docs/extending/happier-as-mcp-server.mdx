@@ -185,7 +185,7 @@ doesn't have to keep looking:
 | --- | --- | --- |
 | `session.needs_you` | A Session asks you a question or for an approval | The Session's state, the question or approval, and the Agent's last message |
 | `session.finished` | The Agent finished its work, failed or was stopped | The Session's state and the Agent's final message for that turn, if available |
-| `run.finished` | A Workflow Run ended | The Run and its result |
+| `run.finished` | A Workflow Run ended and had something to report | The Run and its result |
 
 Each event also has a link that opens the Session or Run in Happier. The assistant
 gets events for Sessions you own, or for one Session it names that it may read,
@@ -209,7 +209,13 @@ limit, the event carries `contentTruncated: true` and a link to open the full
 content. A signed-call subscription lasts up to 30 minutes.
 Renewing before it expires keeps pending retries active. Expiration stops
 retries, and subscribing again starts a fresh subscription. When a Home
-restarts, events until the next renewal are lost.
+restarts, events until the next renewal are lost. If a Home runs on several
+servers and the renewal reaches another one, retries still waiting are lost.
+The Session or Run itself stays readable.
+
+A Run that finds nothing new or nothing to do ends quietly and sends no
+`run.finished` event. An assistant that needs every ending waits for the Run
+itself with `workflow.run.wait`.
 
 Revoking a connection or its parent credential ends its subscriptions. Deleting
 a Session ends subscriptions addressed to that Session. If the connection loses

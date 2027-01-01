@@ -6224,7 +6224,7 @@ delivers events in notice order, independently of other subscriptions. Webhook d
 lives in that node's memory for at most 30 minutes between renewals. A timely
 renewal keeps pending retries. Expiration stops retries, and subscribing again
 starts a fresh subscription. A restart loses webhook subscriptions until the
-client renews. A renewal that reaches another node moves the subscription there.
+client renews. A renewal that reaches another node moves the subscription there; retries still waiting on the earlier node are dropped.
 `events/poll` validates the event name and arguments and returns the unsupported
 delivery mode error (`-32026`) for well-formed requests for these events.
 

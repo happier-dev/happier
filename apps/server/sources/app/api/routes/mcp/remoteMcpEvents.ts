@@ -112,7 +112,7 @@ const EVENTS = {
     },
     "run.finished": {
         title: "Run finished",
-        description: "A Workflow Run ended.",
+        description: "A Workflow Run ended and had something to report. A Run that found nothing new or nothing to do sends no event.",
         argumentsSchema: RunArgumentsSchema,
         payloadSchema: z.object({
             runId: text,
