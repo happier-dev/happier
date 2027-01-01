@@ -10,7 +10,22 @@ import {
 } from '@happier-dev/protocol/automations/event';
 import { projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/collections';
 import { compilePluginJsonSchema } from '@happier-dev/plugin-sdk/manifest';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { WORKFLOW_RUN_GET_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionSessionAddressV1Schema } from '@happier-dev/protocol/actions/sessionAddressV1';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { createWorkflowAccountRunActionOwner, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
+import { materializeWorkflowAcceptedSnapshotV1, readMorningDigestV1, sendMorningDigestV1 } from '@happier-dev/protocol/workflows';
+import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import type { HealthCheckAlertChannelV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
+import { TELEGRAM_CHANNEL_ACTION_IDS } from '../../../../../packages/plugins/channel-telegram/src/constants';
+import { morningDigest } from '../../../../../packages/protocol/src/workflows/builtins/morningDigest';
+import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { preparePluginAccountCollectionContractV1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
@@ -235,7 +250,70 @@ it('uses the selected provider credential for Telegram, Slack and Discord Digest
       const offered = await fixture.registry.pluginNotifications.availableHostChannels();
       expect(offered.map(channel => channel.value).sort()).toEqual(providers.map(channel => channel.channelId).sort());
       const notification = createCliNotificationActionDeps({ credentials, serverHttpBaseUrl,
-        resolvePluginNotifications: () => fixture?.registry.pluginNotifications }, null);
+        resolvePluginNotifications: () => fixture?.registry.pluginNotifications }, async request => runReader(request));
+      // Store a completed Morning brief at the Home boundary and reopen it through the real Run reader.
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: morningDigest,
+        context: { source: { kind: 'inline' }, inputs: { leads: [{ serverId: serverIdentityId, sessionId: 'private-lead' }] },
+          machineId, executionTarget: { kind: 'session' }, origin: { kind: 'direct', originSessionId: 'private-lead' },
+          workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+          authorization: { principal: { kind: 'host' } } },
+        admission: { kind: 'user' },
+        effects: { resolveTargetAvailability: async () => true,
+          resolveSessionTarget: async value => {
+            const address = ActionSessionAddressV1Schema.parse(typeof value === 'string' ? { serverId: serverIdentityId, sessionId: value } : value);
+            return address.serverId === serverIdentityId && address.sessionId === 'private-lead' ? { address, machineId } : null;
+          },
+          readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+      });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const runOwners = new Map<string, ReturnType<typeof createWorkflowAccountRunActionOwner>>();
+      const runReader: NonNullable<ActionExecutorDeps['workflowAction']> = request => {
+        const runOwner = runOwners.get(request.context.runtimeAccountId ?? '');
+        if (!runOwner) throw new Error('No Home storage for this requester');
+        return runOwner.execute(request);
+      };
+      const retainBrief = async (ownerAccountId: string, text: string) => {
+        const runId = randomUUID();
+        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: ownerAccountId, runId },
+          acceptedSnapshot: { ...accepted.snapshot, morningDigestSpan: { kind: 'first', periodMs: 86_400_000 } },
+        }));
+        const runStore = createWorkflowRunStorageTestkit({
+          runId, accountId: ownerAccountId, machineId, origin: { kind: 'direct' }, acceptedEnvelope,
+        });
+        const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: ownerAccountId, runId },
+          checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: randomUUID(), nextSequence: '1',
+            frontier: { nextBlockOrdinal: morningDigest.blocks.length, paused: false } },
+        }));
+        const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId: ownerAccountId, runId },
+          finalResult: { kind: 'happier.workflow-final-result.v1', producerInvocation: { recordId: randomUUID() },
+            result: { kind: 'json', value: [{ index: 0, results: {
+              recap: { view: 'recap', sessionId: 'private-lead', status: 'ready',
+                recap: { source: 'synopsis', text, atMs: Date.parse(runStore.run().createdAt) } },
+            } }] },
+          },
+        }));
+        await runStore.execute({ operation: 'transition', runId, expectedRevision: runStore.run().revision,
+          state: 'succeeded', custodyState: 'settled', checkpointEnvelope, resultEnvelope });
+        runOwners.set(ownerAccountId, createWorkflowAccountRunActionOwner({
+          storage: runStore, resolveAccountId: async () => ownerAccountId, randomBytes,
+          definitions: { get: async () => null }, normalizeAbsolutePath: path => path,
+          resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        }));
+        return runId;
+      };
+      const person: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        runtimeAccountId: accountId, serverId: serverIdentityId };
+      const openBrief = async (runId: string, context: ActionExecutorContext) =>
+        readMorningDigestV1(WorkflowRunGetResultV1Schema.parse(await runReader({
+          actionId: WORKFLOW_RUN_GET_ACTION_ID_V1, input: { runId, includeUsage: false }, context,
+        })), []);
+      const runId = await retainBrief(accountId, 'Review the morning handoff');
+      const brief = await openBrief(runId, person);
+      if (!brief) throw new Error('Stored Morning brief did not reopen');
+      expect(brief.changes).toMatchObject([{ recap: { text: 'Review the morning handoff' } }]);
       const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
         presentUserConfirmation: { actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID } };
       const destinations = providers.map(({ channelId, destination }) => ({ channelId, destination }));
@@ -289,6 +367,72 @@ it('uses the selected provider credential for Telegram, Slack and Discord Digest
       expect(effects.sort((a, b) => a.provider.localeCompare(b.provider))).toEqual(
         ['discord', 'slack', 'telegram'].map(provider => ({ provider, selectedCredential: true,
           payload: expect.stringContaining('Fixture selected provider credential') })));
+
+      telegramWithdrawn = false;
+      const telegram = providers[0]!;
+      const destination = { channelId: telegram.channelId, destination: {
+        connectionId: telegram.destination.connectionId, endpoint: { kind: 'shared', audience: 'shared', id: '-100456' },
+      } } satisfies HealthCheckAlertChannelV1;
+      const executor = createActionExecutor(notification as ActionExecutorDeps);
+      const change = brief.changes[0];
+      if (!change || !('recap' in change)) throw new Error('The saved brief has no recap');
+      const message = change.recap.text;
+      const send = (choice: HealthCheckAlertChannelV1, confirmed = true) => sendMorningDigestV1({
+        brief, destination: choice, message, context: { ...person, actionRequestId: randomUUID() },
+        async review(input) {
+          expect(input).toMatchObject({ open: { kind: 'workflow_run', runId }, channelDestinations: [choice] });
+          return confirmed;
+        },
+        execute: executor.execute,
+      });
+      await expect(send(destination, false)).resolves.toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+      expect(effects).toHaveLength(3);
+      await expect(send(destination)).resolves.toMatchObject({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+      expect(effects[3]).toMatchObject({ provider: 'telegram', selectedCredential: true, payload: expect.stringContaining(message) });
+      expect(effects[3]?.payload).toContain('-100456');
+
+      const rawDelivery = await executeContributedAction({ runtimeRegistry: fixture.registry,
+        actionId: buildQualifiedPluginContributionKey({ pluginId: telegram.pluginId, localId: TELEGRAM_CHANNEL_ACTION_IDS.messageDeliver }),
+        input: { v: 1, ...destination.destination, providerConnectionKey: telegram.key,
+          providerConfig: telegram.config, providerConfigVersion: 1, credentialRef: telegram.credentialRef,
+          content: { text: message }, deliveryKey: 'brief-raw-app', linkPreviewPolicy: 'suppress' },
+        context: { surface: 'ui', invocationSurface: 'ui' }, approvalContext: person,
+      });
+      expect(rawDelivery).toMatchObject({ matched: true, result: { ok: false, errorCode: 'plugin_action_unavailable' } });
+      await expect(send({ ...destination, destination: { ...destination.destination,
+        endpoint: { kind: 'direct', audience: 'direct', id: '-100456' },
+      } })).resolves.toMatchObject({ ok: false, errorCode: 'notification_delivery_unavailable',
+        details: { notReached: [{ channelId: destination.channelId, reason: 'notification_delivery_unavailable' }] } });
+      await expect(send({ ...destination, destination: { ...destination.destination, connectionId: 'missing-connection' } }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'notification_delivery_unavailable',
+          details: { notReached: [{ channelId: destination.channelId, reason: 'notification_connection_unavailable' }] } });
+      const requesterPerson: ActionExecutorContext = { ...person, runtimeAccountId: requesterId,
+        actionRequestId: 'credential-refusal', externalActionTarget: target };
+      const requesterRunId = await retainBrief(requesterId, 'Requester morning handoff');
+      const requesterBrief = await openBrief(requesterRunId, requesterPerson);
+      if (!requesterBrief) throw new Error('The requester brief did not reopen');
+      await expect(sendMorningDigestV1({
+        brief: requesterBrief, destination, message: 'Requester morning handoff',
+        context: requesterPerson, async review(input) {
+          expect(input).toMatchObject({ open: { kind: 'workflow_run', runId: requesterRunId }, channelDestinations: [destination] });
+          return true;
+        },
+        async execute(_actionId, input, context) {
+          // Model Home forwarding the signed requester to the receiving machine.
+          const delivery = await notification.notificationsNotifyMe!(input, {
+            ...context, serverIdentityId, externalActionExecutionAuthorization: requesterAuthorization,
+          });
+          return isActionExecuteFailure(delivery) ? delivery : { ok: true, result: delivery };
+        },
+      })).resolves.toMatchObject({ ok: false, errorCode: 'notification_delivery_unavailable',
+        details: { notReached: [{ channelId: destination.channelId, reason: 'plugin_action_form_connected_account_options_unavailable' }] } });
+      await expect(openBrief(requesterRunId, requesterPerson)).resolves.toEqual(requesterBrief);
+
+      telegramWithdrawn = true;
+      await expect(send(destination)).resolves.toMatchObject({ ok: false, errorCode: 'notification_delivery_unavailable',
+        details: { notReached: [{ channelId: destination.channelId, reason: expect.any(String) }] } });
+      expect(effects).toHaveLength(4);
+      await expect(openBrief(runId, person)).resolves.toEqual(brief);
     } finally {
       await fixture?.dispose();
       providerFetch.mockReset();
