@@ -205,7 +205,7 @@ export type VoiceConversationController = Readonly<{
     controlSessionId: string;
     request?: VoiceRealtimeJsonValue;
   }>): Promise<VoiceConversationControllerStartResult>;
-  stop(): Promise<void>;
+  stop(input?: Readonly<{ retainFailedCleanup?: boolean }>): Promise<void>;
   stopActiveResponse(options?: { replyOnly?: boolean }): void;
   isResponseStopped(responseId: string): boolean;
   fail(code: string, facts?: Pick<VoiceRealtimeDeclineFacts, 'failureCause'>): Promise<void>;
@@ -1542,7 +1542,7 @@ export function createVoiceConversationController(
     }
   };
 
-  const stop = async (): Promise<void> => {
+  const stop = async (input?: Readonly<{ retainFailedCleanup?: boolean }>): Promise<void> => {
     const attempt = current;
     if (!attempt) return;
     attempt.abortController.abort();
@@ -1551,10 +1551,12 @@ export function createVoiceConversationController(
     }
     try {
       await closeAttempt(attempt, { code: 'user_stop' });
+      if (current === attempt) current = null;
     } finally {
       // While the device's audio is still held, Stop stays and the next Stop releases it.
       const audioHeld = attempt.resourcesPrepared && !attempt.resourceReleasePromise;
-      if (current === attempt && !audioHeld) current = null;
+      // A refused switch keeps the aborted attempt for another Stop after local media has closed.
+      if (current === attempt && !audioHeld && !input?.retainFailedCleanup) current = null;
       if (!audioHeld && !attempt.terminalSettled && sequence === attempt.id) {
         attempt.terminalSettled = true;
         deps.machine.disconnected({ controlSessionId: attempt.controlSessionId, attemptId: attempt.id });

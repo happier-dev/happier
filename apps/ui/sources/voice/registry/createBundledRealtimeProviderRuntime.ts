@@ -2210,7 +2210,7 @@ export function createBundledRealtimeProviderRuntime(
     }
   };
 
-  const stop = (): Promise<void> => {
+  const stop = (input?: Parameters<VoiceAdapterController['stop']>[0]): Promise<void> => {
     const transcriptAttempt = activeTranscriptAttempt;
     if (transcriptAttempt?.stopPromise) return transcriptAttempt.stopPromise;
     const completeStop = async (): Promise<void> => {
@@ -2220,7 +2220,7 @@ export function createBundledRealtimeProviderRuntime(
       bargeInCoordinator?.reset();
       closeLevelWriters();
       try {
-        await runtime!.stop();
+        await runtime!.stop(input);
       } finally {
         // Native teardown failure does not retire accepted transcript custody.
         // Join this attempt's carrier drain before propagating the stop result.

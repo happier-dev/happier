@@ -825,40 +825,57 @@ describe('createVoiceSessionLifecycleController', () => {
         expect(targetAdapter.start).toHaveBeenCalledTimes(1);
     });
 
-    it('preserves the previous Stop refusal across a provider switch and waits for a new Start', async () => {
+    it('retries a refused provider switch for the original target after the previous Stop succeeds', async () => {
         const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
-        const { setVoiceSessionSnapshot } = await import('./voiceSessionStore');
         const { projectActionFailureCauseV1 } = await import('@happier-dev/protocol/actions/actionExecutionResult');
-        const connected = { adapterId: 'local_direct', sessionId: 'session-1', status: 'connected', mode: 'listening', canStop: true } as const;
-        const unavailable = { adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false } as const;
-        const refusal = Object.assign(new TypeError('Stop failed'), { status: 503 });
-        const failureCause = projectActionFailureCauseV1(refusal, 'voice.stop');
-        const finishing = createDeferred<void>();
-        const source = createAdapter({ id: 'local_direct', snapshot: connected, stop: async () => {
-            source.setSnapshot(unavailable);
-            await finishing.promise;
+        const address = { serverId: 'original-home', sessionId: 'session-1' };
+        const disconnected = { adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false } as const;
+        const connected = { adapterId: 'local_direct', sessionId: address.sessionId, status: 'connected', mode: 'listening',
+            canStop: true, micMuted: true } as const;
+        const failureCause = projectActionFailureCauseV1(Object.assign(new TypeError('Stop failed'), { status: 503 }), 'voice.stop');
+        const refusal = Object.assign(new TypeError('Stop failed'), { failureCause });
+        const cleanup = createDeferred<void>();
+        const source = createAdapter({ id: 'local_direct', snapshot: disconnected, start: async () => {
+            source.setSnapshot(connected);
+        }, stop: async () => {
+            source.setSnapshot(disconnected);
+            await cleanup.promise;
         } });
-        const target = createAdapter({ id: 'local_conversation', snapshot: unavailable, start: async () => {
+        source.stop.mockImplementationOnce(async () => { source.setSnapshot(disconnected); throw refusal; })
+            .mockImplementationOnce(async () => { throw refusal; });
+        const target = createAdapter({ id: 'local_conversation', snapshot: disconnected, start: async () => {
             target.setSnapshot({ ...connected, adapterId: 'local_conversation' });
         } });
         const registry: VoiceAdapterRegistry = { list: () => [source.controller, target.controller],
             get: id => id === source.controller.id ? source.controller : id === target.controller.id ? target.controller : null };
-        setVoiceSessionSnapshot(connected);
         const controller = createVoiceSessionLifecycleController({ getRegistry: () => registry });
+        const refused = () => controller.getSnapshot().errorMessage === 'voice_previous_session_stop_failed';
         try {
+            controller.setConfiguredProviderId('local_direct');
+            await controller.toggle(address, undefined, true);
+            const firstRefusal = waitForTestEvent(controller.subscribe, refused, Boolean);
             controller.setConfiguredProviderId('local_conversation');
-            expect(source.stop).toHaveBeenCalledOnce();
-            finishing.reject(Object.assign(refusal, { failureCause }));
-            // The Stop promise runs through the adapter owner before publishing the replacement.
-            await new Promise<void>(resolve => setImmediate(resolve));
+            await firstRefusal;
+            expect(controller.getSnapshot()).toMatchObject({ status: 'error', errorRecoveryAction: 'retry', errorFailureCause: failureCause });
             expect(target.start).not.toHaveBeenCalled();
-            expect(controller.getSnapshot()).toMatchObject({
-                status: 'error', errorMessage: 'voice_previous_session_stop_failed', errorFailureCause: failureCause,
-            });
-            await controller.toggle(null);
-            expect(target.start).toHaveBeenCalledOnce();
+
+            await controller.retry(address.sessionId);
+            expect(source.stop).toHaveBeenCalledTimes(2);
+            expect(controller.getSnapshot()).toMatchObject({ status: 'error', errorRecoveryAction: 'retry', errorFailureCause: failureCause });
+            expect(target.start).not.toHaveBeenCalled();
+
+            const retrying = controller.retry(address.sessionId);
+            expect(source.stop).toHaveBeenCalledTimes(3);
+            expect(controller.getSnapshot().errorRecoveryAction).not.toBe('retry');
+            expect(target.start).not.toHaveBeenCalled();
+            cleanup.resolve();
+            await retrying;
+            expect(target.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                sessionId: address.sessionId, requestedTargetSessionAddress: address, startMuted: true,
+            }));
+            expect(controller.getSnapshot()).toMatchObject({ adapterId: 'local_conversation', status: 'connected' });
         } finally {
-            finishing.resolve();
+            cleanup.resolve();
             await controller.dispose();
         }
     });
@@ -1181,7 +1198,7 @@ describe('createVoiceSessionLifecycleController', () => {
         const fixture = await createActualLifecycle();
         const respond = fixture.environment.providerFetch.getMockImplementation();
         if (!respond) throw new Error('Actual OpenAI HTTP boundary unavailable');
-        fixture.environment.providerFetch.mockImplementation((input: URL | RequestInfo, init?: RequestInit) => (
+        fixture.environment.providerFetch.mockImplementation((input, init) => (
             String(input).endsWith('/v1/realtime/calls')
                 ? Promise.resolve(Response.json({ error: 'unauthorized' }, { status: 401 }))
                 : respond(input, init)
@@ -1706,10 +1723,11 @@ describe('createVoiceSessionLifecycleController', () => {
         });
 
         it.each([
-            { status: 429, endQueuedStart: false },
-            { status: 503, endQueuedStart: false },
-            { status: 503, endQueuedStart: true },
-        ])('retains the cause when the previous Stop refuses with $status (End queued Start: $endQueuedStart)', async ({ status, endQueuedStart }) => {
+            { status: 429, endQueuedStart: false, changeGlobalBinding: false },
+            { status: 503, endQueuedStart: false, changeGlobalBinding: false },
+            { status: 503, endQueuedStart: true, changeGlobalBinding: false },
+            { status: 503, endQueuedStart: false, changeGlobalBinding: true },
+        ])('retains the cause when the previous Stop refuses with $status (End queued Start: $endQueuedStart, change Global binding: $changeGlobalBinding)', async ({ status, endQueuedStart, changeGlobalBinding }) => {
             const state = await getStorage();
             const settings = state.getState().settings;
             state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct' } } });
@@ -1741,13 +1759,18 @@ describe('createVoiceSessionLifecycleController', () => {
                 expect(controller.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
                 const stopping = controller.stop('s1').catch(error => error);
                 await cleanupStarted.promise;
-                const starting = controller.toggle(target);
+                const starting = controller.toggle(changeGlobalBinding ? null : target);
                 if (endQueuedStart) await controller.stop('s1');
                 const refusal = Object.assign(new Error('recording_cleanup_failed'), { failureCause });
                 cleanup.reject(refusal);
                 expect(await stopping).toBe(refusal);
                 await starting;
-                expect(controller.getSnapshot()).toMatchObject({ status: 'error', errorFailureCause: failureCause });
+                expect(controller.getSnapshot()).toMatchObject({ status: 'error', errorRecoveryAction: 'retry', errorFailureCause: failureCause });
+                if (changeGlobalBinding) {
+                    expect(controller.getSnapshot().sessionId).toBe(VOICE_AGENT_GLOBAL_SESSION_ID);
+                    controller.rearmAfterCredentialAuthorityChange({ globalBindingAuthorityChanged: true });
+                    expect(controller.getSnapshot().errorRecoveryAction).not.toBe('retry');
+                }
                 const record = log.getLogs().find(line => line.includes('[voiceRuntimeFailure]') && line.includes('voice_previous_session_stop_failed'));
                 expect(JSON.parse(record!.slice(record!.indexOf('{')))).toMatchObject({ failureCause });
             } finally { cleanup.reject(new Error('test_stop_cleanup')); deleteArtifact.mockRestore(); await controller.dispose(); }

@@ -172,7 +172,13 @@ export type VoiceAdapterController = Readonly<{
     /** Opens capture muted for push-to-talk, typing, or a call replacement. Read at capture preparation. */
     startMuted?: boolean;
   }>): Promise<void>;
-  stop(input: Readonly<{ sessionId: string; reason?: 'continued_elsewhere'; signal?: AbortSignal }>): Promise<void>;
+  stop(input: Readonly<{
+    sessionId: string;
+    reason?: 'continued_elsewhere';
+    signal?: AbortSignal;
+    /** A provider switch must be able to retry refused teardown of its source. */
+    retainFailedCleanup?: boolean;
+  }>): Promise<void>;
   toggle(input: Readonly<{ sessionId: string }>): Promise<void>;
   /** Routes a recovery through the exact active attempt without replacing it. */
   retry?(input: Readonly<{

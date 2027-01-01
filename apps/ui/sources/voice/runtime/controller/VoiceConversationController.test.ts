@@ -272,15 +272,18 @@ function createMachineFixture() {
 }
 
 describe('VoiceConversationController', () => {
-  it('disconnects Hosted Voice and releases media when Home refuses Complete', async () => {
-    const complete = vi.fn(() => Response.json({ error: 'unknown_lease' }, { status: 404 }));
-    const environment = await createOpenAiVoiceRuntimeEnvironment({ voiceRequest(path) {
+  it('retries Complete for the same Hosted call after Home refuses it and media is released', async () => {
+    const refusal = () => Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
+    const complete = vi.fn((_body: unknown) => Response.json({ ok: true }))
+      .mockImplementationOnce(refusal)
+      .mockImplementationOnce(refusal);
+    const environment = await createOpenAiVoiceRuntimeEnvironment({ voiceRequest(path, init) {
       if (path === '/v1/voice/token') {
         return Response.json({ allowed: true, token: 'test-token', leaseId: 'test-lease', bindingNonce: 'test-binding',
           expiresAtMs: Date.now() + 55_000, endpointUrl: 'wss://hosted.example.test/v1/realtime',
           reservedSeconds: 55, purpose: 'conversation' });
       }
-      if (path === '/v1/voice/session/complete') return complete();
+      if (path === '/v1/voice/session/complete') return complete(JSON.parse(String(init?.body)));
       if (path === '/v1/voice/session/release') return Response.json({ ok: true });
     } });
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
@@ -310,13 +313,22 @@ describe('VoiceConversationController', () => {
       expect(composed.adapter.getSnapshot()).toMatchObject({ adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID, status: 'connected' });
       expect(browser.captures).toHaveLength(1);
 
-      await expect(composed.adapter.stop({ sessionId: composed.controlSessionId })).rejects.toThrow('Voice session complete failed (404)');
+      const switchStop = { sessionId: composed.controlSessionId, retainFailedCleanup: true };
+      await expect(composed.adapter.stop(switchStop)).rejects.toThrow('Voice session complete failed (503)');
       expect(complete).toHaveBeenCalledOnce();
       expect(browser.captures[0]?.track.readyState).toBe('ended');
       await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => socket.readyState,
         state => state === XaiVoiceWebSocket.CLOSED);
       expect(composed.adapter.getSnapshot()).toMatchObject({ status: 'disconnected' });
       expect(composed.controller?.getOwnedAttemptId()).toBeNull();
+
+      await expect(composed.adapter.stop(switchStop)).rejects.toThrow('Voice session complete failed (503)');
+      await composed.adapter.stop(switchStop);
+      expect(complete.mock.calls).toEqual(Array.from({ length: 3 }, () => [{
+        leaseId: 'test-lease', providerConversationId: 'sess_hosted',
+      }]));
+      expect(browser.captures).toHaveLength(1);
+      expect(composed.adapter.getSnapshot()).toMatchObject({ status: 'disconnected' });
     } finally {
       complete.mockImplementation(() => Response.json({ ok: true }));
       await composed?.runtime.dispose();
