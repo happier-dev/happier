@@ -6,7 +6,9 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { useOpenedWorkflowRunDetail } from './useOpenedWorkflowRunDetail';
 
 /** The Run an unsaved Preset or Crew is made from, read on its Home; a reload reads it again. */
-export function useRunDraftSource(runId: string | null, scope: ServerAccountScope | null) {
+export function useRunDraftSource(runId: string | null, scope: ServerAccountScope | null): Readonly<{
+    detail: ReturnType<typeof useOpenedWorkflowRunDetail>; failed: boolean; retry: () => void;
+}> {
     const { binding } = useServerCredentialAccountScopeBinding(runId ? scope?.serverId : null);
     const [attempt, setAttempt] = React.useState<Readonly<{ count: number; failed: boolean }>>({ count: 0, failed: false });
     const reportFailure = React.useCallback(() => setAttempt(current => ({ ...current, failed: true })), []);

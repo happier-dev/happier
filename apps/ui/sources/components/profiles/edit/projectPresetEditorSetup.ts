@@ -86,7 +86,7 @@ export function projectStartPresetEditorSetup(start: Readonly<{
     modelSelection: SessionSetupBodyV1['preferredModelSelection'];
     configuration: SessionSetupBodyV1['configuration'];
     placement: SessionSetupBodyV1['placement'];
-    permissionMode?: LaunchProfileEditorSetupV1['defaultPermissionModeByTargetKey'][string];
+    permissionMode?: NonNullable<LaunchProfileEditorSetupV1['defaultPermissionModeByTargetKey']>[string];
     approvalProfileId?: LaunchProfileEditorSetupV1['approvalProfileId'];
     newWorktree: boolean;
 }>): Readonly<{ setup: LaunchProfileEditorSetupV1; removed: readonly PortableStartOmissionV1[] }> {

@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { newCrewFromRunHref } from '@/components/settings/crews/crewCollectionRoutes';
 import { newProfileFromRunRoute } from '@/components/settings/profiles/profileCollectionRoutes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -14,7 +14,7 @@ export function useRunUseAgain(content: Parameters<typeof projectRunCrewDraft>[0
         if (!content || !scope) return undefined;
         const runId = content.run.id;
         return {
-            onPreset: projectRunPresetSetup(content, scope) ? () => router.push(newProfileFromRunRoute(runId, scope)) : undefined,
+            onPreset: projectRunPresetSetup(content, scope) ? () => router.push(newProfileFromRunRoute(runId, scope) as Href) : undefined,
             onCrew: projectRunCrewDraft(content, scope.accountId) ? () => router.push(newCrewFromRunHref(runId, scope.serverId)) : undefined,
         };
     }, [content, router, scope]);

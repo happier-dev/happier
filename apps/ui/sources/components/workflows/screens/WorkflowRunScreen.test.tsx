@@ -846,7 +846,7 @@ it('starts again from a finished Run: its setup as a Preset and its agents as a 
             agentTargetKey: startedKey, providerConnectionId: 'pc_01J00000000000000000000000', modelId: 'private-model' } } },
         blocks: [step('read', 'Read /work/private/notes.md'), step('write', 'Write the notes'),
             step('review', 'Review /work/private/notes.md', { name: 'Reviewer', execution: { agentTarget: reviewer, permissionMode: 'read-only' } })],
-    } as Parameters<typeof createWorkflowDefinitionFixture>[0]);
+    } as unknown as Parameters<typeof createWorkflowDefinitionFixture>[0]);
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' }, ingressContext: {},
         effects: { resolveTargetAvailability: async () => true }, context: { ...ACCEPTED_CONTEXT, metadata: { title: 'Release notes' },
             authorization: { principal: { kind: 'host' } } } });
