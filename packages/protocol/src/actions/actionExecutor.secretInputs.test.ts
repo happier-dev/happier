@@ -15,6 +15,11 @@ const context = { surface: 'agent', authority: 'account_automation', serverId: '
 describe('declared built-in confidential Action inputs', () => {
   it.each([
     { actionId: 'secrets.create', input: { name: 'Deployment token', kind: 'token' }, path: 'value' },
+    { actionId: 'identity.providers.create', input: { owner: { kind: 'home' }, displayName: 'Company', config: {
+      v: 1, kind: 'oidc', issuer: 'https://login.example.test', clientId: 'happier', clientAuthenticationMethod: 'client_secret_post',
+      scopes: 'openid', httpTimeoutSeconds: 10, claims: { login: 'preferred_username', email: 'email', groups: 'groups' },
+      allow: { usersAllowlist: [], emailDomains: [], groupsAny: [], groupsAll: [] }, fetchUserInfo: false, storeRefreshToken: false,
+      ui: { buttonColor: null, iconHint: null } } }, path: 'clientSecret' },
     { actionId: 'identity.providers.secret.replace', input: { owner: { kind: 'home' }, id: 'company', expectedRevision: 1 }, path: 'clientSecret' },
     { actionId: 'home.settings.set', input: { expectedRevision: 1, values: {}, secrets: { WORKOS_API_KEY: {} } }, path: 'secrets.WORKOS_API_KEY.replace' },
     { actionId: 'home.compute.providers.connect', input: { expectedRevision: 1, provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' } }, path: 'key' },

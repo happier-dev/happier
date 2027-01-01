@@ -160,12 +160,15 @@ export const ManagedIdentityProviderCreateReviewInputV1Schema = lazyZodSchema(()
   id: z.optional(z.uuid()),
   brokerCredential: z.optional(OidcBrokerCredentialV1Schema),
 }));
-export const ManagedIdentityProviderCreateInputV1Schema = lazyZodSchema(() => z.extend(
-  ManagedIdentityProviderCreateReviewInputV1Schema,
-  { clientSecret: z.optional(z.string().check(z.minLength(1))) },
-).check(z.refine(value => value.brokerCredential === undefined
-  ? value.clientSecret !== undefined && value.id === undefined
-  : value.clientSecret === undefined && value.id !== undefined)));
+/** Exactly one credential. Each form names its missing field, so a missing secret can still be asked for privately. */
+export const ManagedIdentityProviderCreateInputV1Schema = lazyZodSchema(() => z.union([
+  z.extend(ManagedIdentityProviderCreateReviewInputV1Schema, {
+    clientSecret: z.string().check(z.minLength(1)), id: z.optional(z.never()), brokerCredential: z.optional(z.never()),
+  }),
+  z.extend(ManagedIdentityProviderCreateReviewInputV1Schema, {
+    clientSecret: z.optional(z.never()), id: z.uuid(), brokerCredential: OidcBrokerCredentialV1Schema,
+  }),
+]));
 
 export const ManagedIdentityProviderUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
   owner: ManagedIdentityProviderOwnerInputV1Schema,
@@ -190,10 +193,14 @@ export const ManagedIdentityProviderSecretReplaceReviewInputV1Schema = lazyZodSc
   expectedRevision: z.number().check(z.int(), z.positive()),
   brokerCredential: z.optional(OidcBrokerCredentialV1Schema),
 }));
-export const ManagedIdentityProviderSecretReplaceInputV1Schema = lazyZodSchema(() => z.extend(
-  ManagedIdentityProviderSecretReplaceReviewInputV1Schema,
-  { clientSecret: z.optional(z.string().check(z.minLength(1))) },
-).check(z.refine(value => (value.clientSecret === undefined) !== (value.brokerCredential === undefined))));
+export const ManagedIdentityProviderSecretReplaceInputV1Schema = lazyZodSchema(() => z.union([
+  z.extend(ManagedIdentityProviderSecretReplaceReviewInputV1Schema, {
+    clientSecret: z.string().check(z.minLength(1)), brokerCredential: z.optional(z.never()),
+  }),
+  z.extend(ManagedIdentityProviderSecretReplaceReviewInputV1Schema, {
+    clientSecret: z.optional(z.never()), brokerCredential: OidcBrokerCredentialV1Schema,
+  }),
+]));
 
 export const ManagedIdentityProviderLifecycleInputV1Schema = lazyZodSchema(() => z.strictObject({
   owner: ManagedIdentityProviderOwnerInputV1Schema,
