@@ -202,8 +202,7 @@ export async function answerDesignBuildChange(actions: DesignBuiltActions, sourc
     const change = await findChange(number, source, signal).catch(() => undefined);
     if (!change) return false;
     // Unsaved, the observation stays open and can be answered again.
-    await accept(change.number, change.observationId, true).catch(() => {});
-    return true;
+    return accept(change.number, change.observationId, true).then(() => true, () => false);
 }
 
 const linePoints = (line: Strokes[number]): DesignBuiltDrawing[number] => line.map(({ x, y }) => [x, y] as const);

@@ -234,6 +234,7 @@ it.each([
     { scenario: 'an approved send after reopening', matched: true, approve: true },
     { scenario: 'approval after closing the editor', matched: true, approve: true, closeBeforeApproval: true },
     { scenario: 'a rejected send', matched: false, reject: true },
+    { scenario: 'an accepted proposal whose Built answer failed to save', matched: true, failAnswer: true },
     { scenario: 'an approval lookup that rejects', matched: false, lookup: 'reject' },
     { scenario: 'an approval lookup that ends unsettled', matched: false, lookup: 'unsettled' },
     { scenario: 'an approved send whose decision write failed', matched: false, approve: true, failWrite: true },
@@ -242,6 +243,7 @@ it.each([
     type StoredBuild = Awaited<ReturnType<BuildStore['read']>>;
     const builds = new Map<number, StoredBuild>();
     const reads: { number: number; sourceInput: boolean }[] = [];
+    let refuseAnswer = false;
     let source: { sourceSessionId: string; sourceInputId: string } | undefined;
     const picture = { mime: 'image/png' as const, sizeBytes: 120, sha256: 'a'.repeat(64), width: 1440, height: 900 };
     const designBuilds: BuildStore = {
@@ -266,7 +268,7 @@ it.each([
             return { ...stored, decisionHistory: { incomplete: false, earlier } };
         },
         async putDecisions(input) {
-            if ('failWrite' in scenario) throw new Error('Decision store unavailable');
+            if ('failWrite' in scenario || refuseAnswer) throw new Error('Decision store unavailable');
             const stored = builds.get(input.number)!;
             builds.set(input.number, { ...stored, decisionSnapshot: { version: input.expectedVersion + 1, decisions: input.decisions } });
         },
@@ -412,10 +414,18 @@ it.each([
     reads.length = 0;
     await act(async () => view.chip()!.click());
     expect(view.review()).toContain('Why With a gap');
+    refuseAnswer = 'failAnswer' in scenario;
+    onStatus.mockClear();
     await view.press('Accept');
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'With a gap' });
     const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
-    if (matched) {
+    if ('failAnswer' in scenario) {
+        expect(read).not.toHaveProperty(['decisions', observation.id]);
+        expect(onStatus).not.toHaveBeenCalledWith('The design is changed');
+        await view.close();
+        const reopened = await open(sendingDevice);
+        expect(reopened.chip()).toBeNull();
+    } else if (matched) {
         expect(read).toMatchObject({ decisions: { [observation.id]: { state: 'accepted' } } });
         expect(read).not.toHaveProperty(['decisions', sibling.id]);
     }
