@@ -3182,6 +3182,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/creation/sessionSpawnSourceContextV1',
     '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1',
     '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1',
+    '@happier-dev/protocol/sessions/creation/sessionStartSignInLabelsV1',
     '@happier-dev/protocol/sessions/creation/sessionWorkDepthV1',
     '@happier-dev/protocol/sessions/creation/setupNeedsV1',
     '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode',

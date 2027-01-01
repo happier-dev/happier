@@ -255,6 +255,7 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "settingsCoordination.defaultLevelsTitle": "Default levels",
   "settingsCoordination.newCoordinatorDefaults": "New lead defaults",
   "settingsDesktop.loginStart.subtitle": "Keeps this machine reachable from your phone and browser: its background services start when you sign in and keep running after you quit Happier. When this is off, quitting Happier stops them.",
+  "settingsDesktop.mainWindow.title": "Happier window",
   "settingsDesktop.overlay.displaySubtitle": "Automatic: the built-in display while it’s open, otherwise your primary display.",
   "settingsDesktop.overlay.title": "Notch",
   "settingsDesktop.startupTitle": "Startup",
