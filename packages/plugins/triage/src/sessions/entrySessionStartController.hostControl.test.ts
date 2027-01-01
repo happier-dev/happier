@@ -214,7 +214,11 @@ describe('Session start host-control preparation', () => {
             inputs.push(TriageStartEntrySessionInputV1Schema.parse(input));
             return { v: 1, type: 'opened', disposition: 'created', sessionId: 'new-session', delivery: 'accepted' };
         };
-        const owner = createTriageEntrySessionStartController({ executeAction, openNewSession } as TriageStartHostV1);
+        const owner = createTriageEntrySessionStartController({
+            executeAction, openNewSession,
+            selectActionInput: async () => { throw new Error('Already selected the Session'); },
+            version: () => ({ methods: [] }),
+        });
         try {
             const action = applyTriageActionLaunchModeV1({ ...scenario.entry.action, profileId: profile.id }, 'start')!;
             if (action.target.kind !== 'agent') throw new Error('Expected a configured Agent action');
@@ -235,6 +239,23 @@ describe('Session start host-control preparation', () => {
                 delivery: { text: scenario.text },
             }]);
             expect(openNewSession).not.toHaveBeenCalled();
+
+            if ('taskVersion' in scenario.entry) {
+                const recipient = { serverId: 'session-home', sessionId: 'existing-session' };
+                const sendAction = {
+                    ...scenario.entry.action,
+                    target: {
+                        ...action.target,
+                        delivery: 'send' as const,
+                        ...('edited' in scenario ? { seededFallbackInstruction: scenario.text } : {}),
+                    },
+                };
+                const prepared = await owner.getSnapshot().prepareAction({
+                    ...scenario.entry, action: sendAction, taskDefaultInstruction,
+                }, { signal: new AbortController().signal }, recipient);
+                const send = TriageRunConfiguredActionInputV1Schema.parse(prepared?.input);
+                expect(send.taskTake?.delivery.text).toBe(inputs[0]?.delivery?.text);
+            }
         } finally { owner.dispose(); }
     });
 

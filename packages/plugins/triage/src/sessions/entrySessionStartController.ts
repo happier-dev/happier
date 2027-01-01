@@ -616,6 +616,23 @@ function outsideTakeLaunch(request: TriageEntrySessionStartRequestV1, profileAge
     ]);
 }
 
+function resolveEntrySessionInstruction(
+    request: Pick<TriageEntrySessionStartRequestV1, 'entryRef' | 'comparisonDestination' | 'taskDefaultInstruction'>,
+    action: TriageActionV1,
+    authoredPrompt: string | null,
+    task: TriageEntrySessionStartRequestV1['requestedTask'],
+) {
+    const taskIntent = request.comparisonDestination === undefined && isInternalTaskReferenceV1(request.entryRef)
+        ? readTriageActionIntentV1(action) : undefined;
+    const usesStockFixInstruction = usesTriageDefaultFixInstructionV1(action)
+        && authoredPrompt === null && (task === undefined || task === 'fix');
+    const useTaskDefault = taskIntent === 'fix' && usesStockFixInstruction;
+    const text = useTaskDefault && request.taskDefaultInstruction !== undefined
+        ? request.taskDefaultInstruction
+        : resolveTriageActionInstructionV1(action, authoredPrompt, task === undefined ? undefined : { task, context: 'entry' });
+    return { text, taskIntent, usesStockFixInstruction, useTaskDefault };
+}
+
 /**
  * The delivery verdict the start reported, for the two arms that can carry one.
  *
@@ -1155,17 +1172,8 @@ export function createTriageEntrySessionStartController(
                 const permissionMode = request.requestedTask === 'investigate'
                     ? request.investigationDefaults?.permissionMode : undefined;
                 const authoredPrompt = request.orchestrationPrompt ?? request.openingText ?? references.prompt?.text ?? null;
-                const promptText = resolveTriageActionInstructionV1(
-                    action,
-                    authoredPrompt,
-                    request.requestedTask === undefined ? undefined : { task: request.requestedTask, context: 'entry' },
-                );
-                const taskIntent = request.comparisonDestination === undefined && isInternalTaskReferenceV1(request.entryRef)
-                    ? readTriageActionIntentV1(action) : undefined;
-                const usesStockFixInstruction = usesTriageDefaultFixInstructionV1(action)
-                    && authoredPrompt === null && (request.requestedTask === undefined || request.requestedTask === 'fix');
-                const useTaskDefault = taskIntent === 'fix' && usesStockFixInstruction;
-                const firstMessage = useTaskDefault ? request.taskDefaultInstruction ?? promptText : promptText;
+                const { text: firstMessage, taskIntent, usesStockFixInstruction, useTaskDefault } =
+                    resolveEntrySessionInstruction(request, action, authoredPrompt, request.requestedTask);
                 const deliveryText = firstMessage === null || firstMessage.trim() === '' ? undefined : firstMessage;
                 if (action.target.kind === 'reviewStart') {
                     if (action.workspaceMode !== 'pull_request' || request.reviewWorkspace === undefined) {
@@ -1294,7 +1302,7 @@ export function createTriageEntrySessionStartController(
                         ? { ...request.pageOwned, placeOpen: true as const } : request.pageOwned;
                     const omitShippedInstruction = useTaskDefault || (asksInPlace && usesStockFixInstruction);
                     const seeded = await requestTriageNewSessionAuthoringV1(host, {
-                        entries: [request], linkEntry: request, promptText: omitShippedInstruction ? null : promptText,
+                        entries: [request], linkEntry: request, promptText: omitShippedInstruction ? null : firstMessage,
                         taskComposer: taskComposer ?? (asksInPlace ? 'question' : undefined), pageOwned, profileId: action.profileId,
                         ...(takeForDraft === undefined ? {} : { take: takeForDraft }),
                         actionDefault: triageActionDefaultSeedV1(request.savedAction ?? action),
@@ -1417,7 +1425,7 @@ export function createTriageEntrySessionStartController(
                     }
                     prepareReviewWorkspaceSelection = authorization.selection;
                     startOptions = authorization.options;
-                    if (action.target.kind === 'reviewStart') reviewInstructions = promptText!;
+                    if (action.target.kind === 'reviewStart') reviewInstructions = firstMessage!;
                 }
                 setPhase(startingPhase);
                 // 3. A send travels with the start so it settles between link
@@ -1673,8 +1681,9 @@ export function createTriageEntrySessionStartController(
                         setPhase(unavailable(referenceRefusal(references), references.status === 'referenceUnavailable' ? references.failure : undefined));
                         return null;
                     }
-                    const text = request.openingText ?? resolveTriageActionInstructionV1(request.action, references.prompt?.text ?? null,
-                        { task: handoff.task, context: 'entry' });
+                    const text = request.openingText ?? resolveEntrySessionInstruction(
+                        request, request.action, references.prompt?.text ?? null, handoff.task,
+                    ).text;
                     taskTake = { take: existingTaskTake, delivery: { kind: 'send', returnResult: true,
                         ...(text === null || text.trim() === '' ? {} : { text }),
                         idempotencyKey: mintCreationKey(), attachments: [{ entryRef: request.entryRef, display: request.display,
