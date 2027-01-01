@@ -18,6 +18,7 @@ import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { sealFixtureDiscussionParticipantLaunch } from './participantLaunch.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createReadyMachineContentRootSlot, createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { artifactKeyFields, sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { db } from '@/storage/db';
@@ -105,10 +106,11 @@ describe('Doc thread executable invitations through authenticated HTTP', () => {
             expect(added.statusCode, added.body).toBe(200);
             expect((await invite(writer.id, { kind: 'session', sessionId: foreign.id })).statusCode).toBe(403);
             expect((await invite(writer.id, { kind: 'account', accountId: owner.id })).statusCode).toBe(403);
-            const installation = tweetnacl.sign.keyPair(), machineIds = { machineId: randomUUID(), installationId: randomUUID() };
+            const installation = installationKeyPairFixture(), machineIds = { machineId: randomUUID(), installationId: randomUUID() };
             // An encrypted Session starts only on an own computer that holds the Account's current key.
             const machine = await db.machine.create({ data: { id: machineIds.machineId, accountId: writer.id, metadata: '{}',
-                installationId: machineIds.installationId, installationPublicKey: Buffer.from(installation.publicKey),
+                installationId: machineIds.installationId, installationPublicKey: Buffer.from(installation.ed25519PublicKey),
+                installationMlDsa65PublicKey: Buffer.from(installation.publicKey),
                 ...(enrolled ? { contentRootUpgradeV1: await createReadyMachineContentRootSlot({ ...machineIds, accountId: writer.id, installation,
                     currentRecipient: enrolled.writer.currentRecipient }) } : {}) } });
             const launch = DiscussionModelParticipantLaunchV1Schema.parse({ executionTarget: { serverId: 'home', machineId: machine.id },

@@ -141,14 +141,18 @@ it('triages one Review with one comment list and falls back for selections acros
     const commentReads: string[] = [];
 
     await withAuthenticatedTestApp(app => {
+        app.addHook('onSend', async request => {
+            if (request.method !== 'GET') return;
+            if (request.routeOptions.url === listPath) commentReads.push(listPath);
+            else if (request.routeOptions.url === listPath + '/:commentId') {
+                const { commentId } = request.params as { commentId: string };
+                commentReads.push(listPath + '/' + commentId);
+            }
+        });
         registerReviewCommentRoutes(app);
         registerReviewReadRoutes(app);
         artifactsRoutes(app);
         registerAccountEncryptionRoutes(app);
-        app.addHook('onRequest', async request => {
-            const path = request.url.split('?')[0]!;
-            if (request.method === 'GET' && (path === listPath || path.startsWith(listPath + '/'))) commentReads.push(path);
-        });
     }, async app => {
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
         await runWithServerHttpBaseUrl(origin, async () => {

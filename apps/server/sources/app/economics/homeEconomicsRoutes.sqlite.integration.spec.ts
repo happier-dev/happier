@@ -87,7 +87,7 @@ describe('owner Economics period read on SQLite', () => {
         const account = await db.account.create({ data: {
             publicKey: randomUUID(), plan: 'pro', createdAt: new Date('2027-01-03T00:00:00Z'),
         } });
-        const foreign = await db.account.create({ data: { publicKey: randomUUID() } });
+        const foreign = await db.account.create({ data: { publicKey: randomUUID(), createdAt: new Date('2027-02-04T00:00:00Z') } });
         const day = '2027-07-14';
         const period = { fromDay: day, toDay: '2027-07-15' };
         const env = { HAPPIER_PLANS__CONFIG: 'cloud' };
