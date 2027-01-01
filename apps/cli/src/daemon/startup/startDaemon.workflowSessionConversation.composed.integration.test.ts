@@ -371,7 +371,10 @@ it.each(['session', 'detached_run'] as const)('completes an owner Workflow %s th
   if (target === 'session') {
     expect(sessions[0]).toMatchObject({ pendingCount: 0, pendingBlockedCount: 0 });
     expect(user).toHaveLength(1);
-    expect(user[0]?.content).toMatchObject({ t: 'plain', v: { content: { text: 'WORKFLOW_FIRST_INPUT' } } });
+    expect(user[0]?.content).toMatchObject({
+      t: 'plain',
+      v: { content: { text: expect.stringMatching(/^WORKFLOW_FIRST_INPUT/) }, meta: { displayText: 'WORKFLOW_FIRST_INPUT' } },
+    });
     expect(JSON.stringify(assistant)).toContain('git version ');
     expect(JSON.stringify(assistant)).not.toContain('WORKFLOW_FIRST_INPUT');
     const turns = effects.turns.filter(turn => turn.sessionId === sessions[0]?.id);
