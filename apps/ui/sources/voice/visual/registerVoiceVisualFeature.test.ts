@@ -434,7 +434,7 @@ it.runIf(packagePresent)('shows Voice the live window again after a finished dra
 
         // Covered pixels never give way to the live window.
         const live = binding.marks.read()!.picture;
-        binding.marks.update(live, 'person', [{ id: 'cover', kind: 'blur', rect: { x: 0, y: 0, width: 10, height: 10 } }]);
+        binding.marks.update(live, 'person', [{ id: 'cover', kind: 'blur', rect: { x: 0, y: 0, width: 10, height: 10 }, size: 's' }]);
         dispatch.mockClear();
         for (const _question of ['first', 'second']) {
             const covered = feature.readHeldComputerObservation('Window', async () => { throw new Error('Took live pixels'); },
