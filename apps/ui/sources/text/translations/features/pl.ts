@@ -27976,7 +27976,6 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         attentionStepNoAnswer: 'Ten krok nie zwrócił odpowiedzi na prośbę z sesji.',
         stepTimedOut: 'Ten krok przekroczył limit czasu.',
         stoppedByPerson: 'Ktoś zatrzymał ten krok, zanim się zakończył.',
-        codeTimedOutBeforeAnswer: 'Czas tego kroku minął, zanim zdążył na cokolwiek odpowiedzieć. Spróbuj ponownie albo ustaw dłuższy limit czasu i uruchom przepływ pracy jeszcze raz.',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `Adres ${address} odrzucił połączenie. Czy aplikacja działa?` : 'Adres strony odrzucił połączenie. Czy aplikacja działa?',
             unknownAddress: ({ address }: { address: string | null }) => address ? `Przeglądarka nie znalazła adresu ${address}. Sprawdź, czy jest poprawny.` : 'Przeglądarka nie znalazła adresu strony. Sprawdź, czy jest poprawny.',

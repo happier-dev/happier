@@ -27824,7 +27824,6 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         attentionStepNoAnswer: '此步骤未返回会话请求的答复。',
         stepTimedOut: '此步骤已超时。',
         stoppedByPerson: '有人在此步骤完成前将其停止。',
-        codeTimedOutBeforeAnswer: '此步骤在能够回答任何内容之前就已超时。请重试，或设置更长的时间限制后重新运行工作流。',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} 拒绝了连接。应用是否正在运行？` : '该页面的地址拒绝了连接。应用是否正在运行？',
             unknownAddress: ({ address }: { address: string | null }) => address ? `浏览器找不到 ${address}。请检查地址是否正确。` : '浏览器找不到该页面的地址。请检查地址是否正确。',

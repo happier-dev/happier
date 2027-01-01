@@ -27987,7 +27987,6 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         attentionStepNoAnswer: 'Этот шаг не вернул ответ на запрос сеанса.',
         stepTimedOut: 'Время выполнения этого шага истекло.',
         stoppedByPerson: 'Кто-то остановил этот шаг до его завершения.',
-        codeTimedOutBeforeAnswer: 'Время этого шага истекло, прежде чем он успел на что-либо ответить. Повторите попытку или задайте больший лимит времени и запустите рабочий процесс снова.',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `Адрес ${address} отклонил подключение. Приложение запущено?` : 'Адрес страницы отклонил подключение. Приложение запущено?',
             unknownAddress: ({ address }: { address: string | null }) => address ? `Браузер не нашёл адрес ${address}. Проверьте, верно ли он указан.` : 'Браузер не нашёл адрес страницы. Проверьте, верно ли он указан.',

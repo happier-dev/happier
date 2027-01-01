@@ -27965,7 +27965,6 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         attentionStepNoAnswer: 'Aquest pas no ha retornat cap resposta a la sol·licitud de la sessió.',
         stepTimedOut: 'Aquest pas ha superat el temps límit.',
         stoppedByPerson: 'Algú ha aturat aquest pas abans que acabés.',
-        codeTimedOutBeforeAnswer: 'Aquest pas s’ha quedat sense temps abans de poder respondre res. Torna-ho a provar o defineix un límit de temps més llarg i torna a executar el flux de treball.',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} ha rebutjat la connexió. Està en marxa l’aplicació?` : 'L’adreça de la pàgina ha rebutjat la connexió. Està en marxa l’aplicació?',
             unknownAddress: ({ address }: { address: string | null }) => address ? `El navegador no ha trobat ${address}. Comprova que l’adreça sigui correcta.` : 'El navegador no ha trobat l’adreça de la pàgina. Comprova que sigui correcta.',

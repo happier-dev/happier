@@ -27456,7 +27456,6 @@ const de = translated(workflowValueReferenceTranslations.de, {
         attentionStepNoAnswer: 'Dieser Schritt hat keine Antwort auf die Session-Anfrage geliefert.',
         stepTimedOut: 'Dieser Schritt hat das Zeitlimit überschritten.',
         stoppedByPerson: 'Jemand hat diesen Schritt gestoppt, bevor er fertig war.',
-        codeTimedOutBeforeAnswer: 'Die Zeit für diesen Schritt lief ab, bevor er etwas beantworten konnte. Versuche es erneut oder stelle ein längeres Zeitlimit ein und führe den Workflow noch einmal aus.',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} hat die Verbindung abgelehnt. Läuft die App?` : 'Die Adresse der Seite hat die Verbindung abgelehnt. Läuft die App?',
             unknownAddress: ({ address }: { address: string | null }) => address ? `Der Browser konnte ${address} nicht finden. Prüfe, ob die Adresse stimmt.` : 'Der Browser konnte die Adresse der Seite nicht finden. Prüfe, ob sie stimmt.',

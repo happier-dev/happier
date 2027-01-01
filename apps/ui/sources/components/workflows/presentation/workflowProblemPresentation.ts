@@ -16,7 +16,6 @@ import { AutomationReplyHandoffBlockedCodeV1Schema } from '@happier-dev/protocol
 import { WORKFLOW_STEP_STOPPED_BY_PERSON,
     readWorkflowOperationProblemCopyV1,
     SESSION_TRIGGER_PROJECT_MISMATCH,
-    WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1,
     WORKFLOW_CODE_TIMEOUT_PHASE_V1,
     WORKFLOW_RUN_MACHINE_ENDED_V1,
     WORKFLOW_RUN_REQUESTER_MACHINE_ACCESS_REDUCED_V1,
@@ -1162,7 +1161,7 @@ function readWorkflowPageAddress(execution: WorkflowProgressEnvelopeV1['executio
 }
 
 /**
- * What a step's own record says beyond its code: a Code step that ran out of time before it could answer anything, a page
+ * What a step's own record says beyond its code: a Code step that ran out of time and may have changed something, a page
  * the browser couldn't open, and an answer whose question was closed or replaced, or a delegation whose Session could not resume.
  */
 export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelopeV1, 'reason' | 'execution' | 'result'>): string | null {
@@ -1171,12 +1170,9 @@ export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelo
         return t('session.inactiveNotResumableNoticeTitle');
     }
     if (reason?.code === 'code_step_timeout') {
-        const cause = reason.failureCause;
-        return cause?.phase === WORKFLOW_CODE_TIMEOUT_PHASE_V1 && 'nativeErrorReason' in cause
-            && cause.nativeErrorReason === WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1
-            ? t('workflows.recovery.codeTimedOutBeforeAnswer')
-            : cause?.phase === WORKFLOW_CODE_TIMEOUT_PHASE_V1 ? t('workflows.invocationState.outcome_uncertain')
-                : t('workflows.recovery.stepTimedOut');
+        // Code that ran out of time may already have changed something, so a retry is never called harmless.
+        return reason.failureCause?.phase === WORKFLOW_CODE_TIMEOUT_PHASE_V1
+            ? t('workflows.invocationState.outcome_uncertain') : t('workflows.recovery.stepTimedOut');
     }
     const pageNotOpened = describeWorkflowPageNotOpened(reason?.failureCause, execution);
     if (pageNotOpened !== null) return pageNotOpened;

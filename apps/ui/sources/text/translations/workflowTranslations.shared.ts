@@ -1318,7 +1318,6 @@ export const en = {
         attentionStepNoAnswer: 'This step didn’t return an answer to the Session request.',
         stepTimedOut: 'This step exceeded its time limit.',
         stoppedByPerson: 'Someone stopped this step before it finished.',
-        codeTimedOutBeforeAnswer: 'This step ran out of time before it could answer anything. Try again, or set a longer time limit and run the workflow again.',
         /** Why a Workflow step couldn’t open its page; `address` when the step kept it. */
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} refused the connection. Is the app running?` : 'The page’s address refused the connection. Is the app running?',

@@ -27948,7 +27948,6 @@ const it = translated(workflowValueReferenceTranslations.it, {
         attentionStepNoAnswer: 'Questo passaggio non ha restituito una risposta alla richiesta della sessione.',
         stepTimedOut: 'Questo passaggio ha superato il tempo limite.',
         stoppedByPerson: 'Qualcuno ha fermato questo passaggio prima che finisse.',
-        codeTimedOutBeforeAnswer: 'Il tempo di questo passaggio è scaduto prima che potesse rispondere a qualcosa. Riprova, oppure imposta un limite di tempo più lungo ed esegui di nuovo il flusso di lavoro.',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} ha rifiutato la connessione. L’app è in esecuzione?` : 'L’indirizzo della pagina ha rifiutato la connessione. L’app è in esecuzione?',
             unknownAddress: ({ address }: { address: string | null }) => address ? `Il browser non ha trovato ${address}. Controlla che l’indirizzo sia corretto.` : 'Il browser non ha trovato l’indirizzo della pagina. Controlla che sia corretto.',
