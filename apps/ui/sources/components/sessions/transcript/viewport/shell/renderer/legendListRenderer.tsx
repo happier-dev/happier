@@ -2082,7 +2082,7 @@ function LegendListTranscriptRendererInner<TItem>(
     const handleLayoutCommit = React.useCallback(() => {
         invalidateNativePhysicalViewportCapture();
         emitSynthesizedContentSize();
-        onCommitLayoutEffectRef.current?.();
+        onCommitLayoutEffectRef.current?.(lastEmittedContentHeightRef.current, lastViewportHeightRef.current);
     }, [emitSynthesizedContentSize, invalidateNativePhysicalViewportCapture]);
     return (
         <TranscriptRendererContentDemandProvider demand={contentDemand}>

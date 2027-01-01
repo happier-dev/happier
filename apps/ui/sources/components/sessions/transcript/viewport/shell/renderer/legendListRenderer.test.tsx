@@ -1372,9 +1372,16 @@ describe('Legend transcript renderer adapter', () => {
         // after child layout effects. Size synthesis and held-intent settlement happen before the
         // shell is told the commit completed.
         expect(observationOrder).toEqual(['content-size', 'shell-commit']);
+        expect(onCommitLayoutEffect).toHaveBeenLastCalledWith(4200, null);
+        await act(async () => {
+            const identityHost = screen.tree.root.findByProps({ nativeID: 'legend-main-native-id' });
+            identityHost.props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: 800, height: 600 }));
+        });
         const initialCommitCount = onCommitLayoutEffect.mock.calls.length;
         await screen.update(render('row-2', 2));
         expect(onCommitLayoutEffect.mock.calls.length).toBeGreaterThan(initialCommitCount);
+        expect(onCommitLayoutEffect).toHaveBeenLastCalledWith(4200, 600);
+        expect(onContentSizeChange).toHaveBeenCalledTimes(1);
         const viewport = screen.findAllByType(View).find((node) => node.props.nativeID === 'legend-main-native-id');
         expect(viewport?.findAllByType('LegendList' as never)).toHaveLength(1);
     });

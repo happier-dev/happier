@@ -1481,13 +1481,13 @@ export function createDiscussionRepository(options: Readonly<{
         return { linkedHistory };
     };
 
-    const loadOlderMessages = async (discussionId: string, signal?: AbortSignal, messageId?: string): Promise<void> => {
+    const loadOlderMessages = async (discussionId: string, signal?: AbortSignal, messageId?: string): Promise<boolean> => {
         const retained = snapshot.threads[discussionId] ?? emptyThread();
         const linked = findLinkedHistory(retained, messageId);
         const beforeSeq = linked?.oldestSeq ?? retained.oldestHistorySeq;
-        if (beforeSeq === undefined || !(linked?.hasMoreOlder ?? retained.hasMoreOlder)) return;
+        if (beforeSeq === undefined || !(linked?.hasMoreOlder ?? retained.hasMoreOlder)) return false;
         updateThread(discussionId, { ...retained, status: 'loading', errorCode: null });
-        await readMessagePage(discussionId, { beforeSeq }, signal, (current, page) => {
+        const page = await readMessagePage(discussionId, { beforeSeq }, signal, (current, page) => {
             const oldestSeq = page.messages[0]?.seq ?? beforeSeq;
             const currentLinked = linked && findLinkedHistory(current, messageId);
             if (messageId && currentLinked) {
@@ -1497,21 +1497,23 @@ export function createDiscussionRepository(options: Readonly<{
             if (current.oldestHistorySeq !== undefined && oldestSeq > current.oldestHistorySeq) return {};
             return { oldestHistorySeq: oldestSeq, hasMoreOlder: page.hasMoreOlder };
         });
+        return page !== null;
     };
 
-    const loadNewerMessages = async (discussionId: string, messageId: string, signal?: AbortSignal): Promise<void> => {
+    const loadNewerMessages = async (discussionId: string, messageId: string, signal?: AbortSignal): Promise<boolean> => {
         const retained = snapshot.threads[discussionId];
-        if (!retained || retained.oldestHistorySeq === undefined) return;
+        if (!retained || retained.oldestHistorySeq === undefined) return false;
         const throughSeq = retained.oldestHistorySeq;
         const linked = findLinkedHistory(retained, messageId);
-        if (!linked || linked.newestSeq + 1 >= throughSeq) return;
-        await readMessagePage(discussionId, { afterSeq: linked.newestSeq, throughSeq }, signal, (current, page) => {
+        if (!linked || linked.newestSeq + 1 >= throughSeq) return false;
+        const page = await readMessagePage(discussionId, { afterSeq: linked.newestSeq, throughSeq }, signal, (current, page) => {
             const currentLinked = findLinkedHistory(current, messageId);
             if (!currentLinked) return {};
             // Home walks past withheld rows, so an empty bounded page exhausts this interval too.
             const newestSeq = Math.max(currentLinked.newestSeq, page.messages.at(-1)?.seq ?? throughSeq);
             return settleLinkedHistory(current, messageId, { ...currentLinked, newestSeq });
         });
+        return page !== null;
     };
 
     const recordMutation = (intent: MutationIntent, status: DiscussionMutationStatus, detail?: Pick<DiscussionRepositoryMutation, 'artifactId' | 'errorCode' | 'failureCause' | 'recovery' | 'missingAccountIds'>) => {

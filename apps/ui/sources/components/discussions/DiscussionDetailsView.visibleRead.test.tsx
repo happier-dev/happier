@@ -593,35 +593,99 @@ describe('DiscussionDetailsView visible read', () => {
         expect(scrollToIndex).toHaveBeenCalledTimes(reveals.length);
     });
 
-    it('reads down from an old comment one page at a time until it joins the newest page', async () => {
+    const displayedHistorySeqs = () => viewableHumanMessages().map(({ item }) => (item as { message: { seq: number } }).message.seq);
+    const reportHistoryGeometry = async (contentHeight: number) => {
+        await act(async () => {
+            (transcriptProps.current?.onLayout as ((event: unknown) => void) | undefined)
+                ?.({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 300 } } });
+            (transcriptProps.current?.onContentSizeChange as ((width: number, height: number) => void) | undefined)
+                ?.(400, contentHeight);
+        });
+    };
+    const reachHistoryEdge = async (edge: 'onStartReached' | 'onEndReached') => {
+        await act(async () => { (transcriptProps.current?.[edge] as (() => void) | undefined)?.(); });
+    };
+
+    it('fills an exactly fitting linked comment window before scrolling for newer pages', async () => {
         const rows = Array.from({ length: 16 }, (_, index) => message(index + 1, true));
-        const pageSize = 3;
+        const firstNewerPage = createDeferred<void>();
         installNetwork(() => rows, rows.length);
         const read = vi.fn(async (_discussionId: string, input: { afterSeq?: number; beforeSeq?: number; throughSeq?: number; messageId?: string } = {}) => {
+            if (input.afterSeq === 3) await firstNewerPage.promise;
             const readable = rows.filter(row => row.seq <= (input.throughSeq ?? rows.length));
             const messages = input.messageId ? readable.filter(row => row.id === input.messageId)
-                : input.afterSeq !== undefined ? readable.filter(row => row.seq > input.afterSeq!).slice(0, pageSize)
-                : readable.filter(row => row.seq < (input.beforeSeq ?? Infinity)).slice(-pageSize);
+                : input.afterSeq !== undefined ? readable.filter(row => row.seq > input.afterSeq!).slice(0, 3)
+                : readable.filter(row => row.seq < (input.beforeSeq ?? Infinity)).slice(-3);
             return { kind: 'succeeded' as const, value: {
                 v: 1, serverId: address.serverId, discussionId: 'discussion-a', messages,
                 hasMoreOlder: !input.messageId && (messages[0]?.seq ?? 1) > 1, messageSeq: readable.length, incomplete: false,
             } };
         });
         network.client!.read = read;
-        const shownSeqs = () => viewableHumanMessages().map(({ item }) => (item as { message: { seq: number } }).message.seq);
         await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-3' }} active standaloneSurface />);
-        await vi.waitFor(() => expect(shownSeqs()).toContain(3));
-        expect(shownSeqs()).toEqual([3]);
+        await vi.waitFor(() => expect(displayedHistorySeqs()).toEqual([3]));
         expect(read).toHaveBeenCalledTimes(2);
+        expect(transcriptProps.current?.frame).toMatchObject({ rendererOptions: { shortContentAt: 'start' } });
 
-        for (const end of [6, 9, 12, 16]) {
-            await act(async () => { (transcriptProps.current?.onEndReached as (() => void) | undefined)?.(); });
-            expect(shownSeqs()).toEqual(rows.slice(2, end).map(row => row.seq));
+        await reportHistoryGeometry(300);
+        expect(read.mock.calls.map(([, query]) => query?.afterSeq).filter(seq => seq !== undefined)).toEqual([3]);
+        await reportHistoryGeometry(294);
+        await reachHistoryEdge('onEndReached');
+        await reachHistoryEdge('onStartReached');
+        expect(read).toHaveBeenCalledTimes(3);
+        await act(async () => { firstNewerPage.resolve(); });
+        expect(displayedHistorySeqs()).toEqual([3, 4, 5, 6]);
+        expect(read).toHaveBeenCalledTimes(3);
+
+        await act(async () => { (transcriptProps.current?.onCommitLayoutEffect as (() => void) | undefined)?.(); });
+        expect(displayedHistorySeqs()).toEqual([3, 4, 5, 6, 7, 8, 9]);
+        await reportHistoryGeometry(600);
+        expect(read).toHaveBeenCalledTimes(4);
+        for (const end of [12, 16]) {
+            await reachHistoryEdge('onEndReached');
+            expect(displayedHistorySeqs()).toEqual(rows.slice(2, end).map(row => row.seq));
         }
-        expect(read).toHaveBeenCalledTimes(6);
         expect(transcriptProps.current?.onEndReached).toBeUndefined();
-        await act(async () => { (transcriptProps.current!.onStartReached as () => void)(); });
-        expect(shownSeqs()).toEqual(rows.map(row => row.seq));
+        await reachHistoryEdge('onStartReached');
+        expect(displayedHistorySeqs()).toEqual(rows.map(row => row.seq));
+        expect(scrollToIndex).not.toHaveBeenCalled();
+        expect(scrollToEnd).not.toHaveBeenCalled();
+    });
+
+    it.each(['Try again', 'the next scroll'])('waits for %s after an older fill fails', async (recovery) => {
+        const rows = [1, 2, 3, 4, 5].map(seq => message(seq, true));
+        installNetwork(() => rows, rows.length);
+        let olderAttempts = 0;
+        const read = vi.fn(async (_discussionId: string, input: { beforeSeq?: number } = {}) => {
+            if (input.beforeSeq !== undefined && ++olderAttempts === 1) {
+                return { kind: 'failed' as const, errorCode: 'discussion_read_failed' };
+            }
+            return { kind: 'succeeded' as const, value: {
+                v: 1, serverId: address.serverId, discussionId: 'discussion-a',
+                messages: input.beforeSeq === undefined ? rows.slice(3) : rows.slice(0, 3),
+                hasMoreOlder: input.beforeSeq === undefined, messageSeq: rows.length, incomplete: false,
+            } };
+        });
+        network.client!.read = read;
+        const screen = await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-4' }} active standaloneSurface />);
+        await vi.waitFor(() => expect(displayedHistorySeqs()).toEqual([4, 5]));
+        expect(scrollToIndex).toHaveBeenCalledTimes(1);
+
+        await reportHistoryGeometry(250);
+        expect(olderAttempts).toBe(1);
+        expect(displayedHistorySeqs()).toEqual([4, 5]);
+        await reportHistoryGeometry(270);
+        expect(olderAttempts).toBe(1);
+
+        if (recovery === 'Try again') {
+            await screen.pressByTestIdAsync('session-discussion-freshness-action');
+        } else {
+            await reachHistoryEdge('onStartReached');
+        }
+        expect(displayedHistorySeqs()).toEqual([1, 2, 3, 4, 5]);
+        expect(olderAttempts).toBe(2);
+        expect(scrollToIndex).toHaveBeenCalledTimes(1);
+        expect(scrollToEnd).not.toHaveBeenCalled();
     });
 
     it('jumps to the newest comments across a linked gap and opens the old comment again on a fresh visit', async () => {

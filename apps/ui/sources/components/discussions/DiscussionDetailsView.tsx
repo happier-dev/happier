@@ -66,6 +66,7 @@ import type { TranscriptListShellFrame } from '@/components/sessions/transcript/
 import { resolveConversationTranscriptListShellFrame } from '@/components/sessions/transcript/viewport/shell/transcriptListShellCapabilities';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { DiscussionMessageContent, DiscussionReturnedEditions } from './DiscussionMessageContent';
+import { useDiscussionHistoryPagination } from './useDiscussionHistoryPagination';
 import { AskedRequestForm } from '@/components/questions/askSomebody/AskedRequestForm';
 import type { AskedRequest } from '@/components/questions/askSomebody/askedRequest';
 import { discussionAskedReplies, readOpenedAskedRequest } from '@/sync/domains/discussions/discussionAskedRequests';
@@ -1067,6 +1068,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const history = React.useMemo(() => selectDiscussionHistory(thread, embeddedItemThread ? undefined : messageId),
         [embeddedItemThread, messageId, messages, thread]);
     const { hasMoreOlder, hasMoreNewer } = history;
+    const measureHistory = !embeddedItemThread && (hasMoreOlder || hasMoreNewer);
     const historyMessages = embeddedItemThread && messageId ? messages : history.messages;
     const returnToNewest = React.useCallback(() => setExitedLinkedTarget(linkedTarget), [linkedTarget]);
     // A guest's words go from their review into another Discussion, which opens with them waiting for this person's yes.
@@ -1888,7 +1890,12 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }, [performSelectionHandoff, selectionHandoffRetry, selectionHandoffRetrying]);
     const observation = React.useMemo(() => createWebDomScrollObservation(), []);
     // A conversation the reader writes into: the transcript's frame with its jump to the newest message.
-    const frame = React.useMemo(() => resolveConversationTranscriptListShellFrame({ platformOS: Platform.OS }), []);
+    const openedAtComment = !embeddedItemThread && messageId !== undefined;
+    // Keep an underfilled linked comment at the top as replies are appended below it.
+    const frame = React.useMemo(() => resolveConversationTranscriptListShellFrame({
+        platformOS: Platform.OS,
+        shortContentAt: openedAtComment ? 'start' : undefined,
+    }), [openedAtComment]);
     const read = React.useMemo(() => createDiscussionVisibleReadController({
         writeCursor: (seq) => repository.setReadState(discussionId!, seq),
     }), [discussionId, repository]);
@@ -2045,11 +2052,40 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         }
         pane.closeDetails();
     }, [pane, props.onClose, props.target]);
+    // Until older history is requested, an embedded page stays at its first rows.
+    const [olderAskedOf, setOlderAskedOf] = React.useState<string | null>(null);
+    const loadOlderMessages = React.useCallback(async () => {
+        if (!discussionId) return false;
+        if (embeddedItemThread) setOlderAskedOf(discussionId);
+        return !embeddedItemThread && messageId
+            ? repository.loadOlderMessages(discussionId, undefined, messageId)
+            : repository.loadOlderMessages(discussionId);
+    }, [discussionId, embeddedItemThread, messageId, repository]);
+    const loadNewerMessages = React.useCallback(async () => {
+        if (!threadViewed || !discussionId || !messageId) return false;
+        return repository.loadNewerMessages(discussionId, messageId);
+    }, [discussionId, messageId, repository, threadViewed]);
+    const {
+        onLayout: onHistoryLayout, onContentSizeChange: onHistoryContentSizeChange,
+        onCommitLayoutEffect: onHistoryLayoutCommit, onStartReached: requestOlder, onEndReached: requestNewer, retryFailedPage,
+    } = useDiscussionHistoryPagination({
+        scope: JSON.stringify([dataKey, messageId]),
+        active: threadViewed && !embeddedItemThread && (thread?.status === 'ready' || thread?.status === 'locked'),
+        olderCursor: !embeddedItemThread && hasMoreOlder ? history.messages[0]?.seq : undefined,
+        newerCursor: hasMoreNewer ? history.messages.at(-1)?.seq : undefined,
+        loadOlder: loadOlderMessages,
+        loadNewer: loadNewerMessages,
+    });
     const retryDiscussion = React.useCallback(async () => {
         if (!discussionId) return;
+        const retry = retryFailedPage();
+        if (retry) {
+            await retry;
+            return;
+        }
         await repository.refreshDiscussion(discussionId);
-        if (hasMoreNewer && messageId) await repository.loadNewerMessages(discussionId, messageId);
-    }, [discussionId, hasMoreNewer, messageId, repository]);
+        if (hasMoreNewer) requestNewer();
+    }, [discussionId, hasMoreNewer, repository, requestNewer, retryFailedPage]);
     const presentAccountIds = React.useMemo(() => new Set(presentViewers.map((viewer) => viewer.account.accountId)), [presentViewers]);
     const leaveDiscussion = React.useCallback(() => {
         void participantManagement.requestLeave().then((outcome) => { if (outcome?.kind === 'succeeded') closeSurface(); });
@@ -2113,17 +2149,6 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         () => selectableMessages.map(message => message.id),
         [selectableMessages],
     );
-    // Until then the page stays at its top, also when a thread's first rows arrive one after another.
-    const [olderAskedOf, setOlderAskedOf] = React.useState<string | null>(null);
-    const loadOlderMessages = React.useCallback(() => {
-        if (!discussionId) return;
-        setOlderAskedOf(discussionId);
-        if (!embeddedItemThread && messageId) void repository.loadOlderMessages(discussionId, undefined, messageId);
-        else void repository.loadOlderMessages(discussionId);
-    }, [discussionId, embeddedItemThread, messageId, repository]);
-    const loadNewerMessages = React.useCallback(() => {
-        if (threadViewed && discussionId && messageId) void repository.loadNewerMessages(discussionId, messageId);
-    }, [discussionId, messageId, repository, threadViewed]);
     const selectionRoleLabels = React.useMemo(() => ({
         user: t('session.collaboration.discussion.collaborator'),
         assistant: t('voiceActivity.format.assistant'),
@@ -2488,9 +2513,12 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     keyExtractor={extractDiscussionTimelineItemKey}
                     onViewableItemsChanged={embeddedItemThread ? undefined : onVisible}
                     viewabilityConfig={VIEWABILITY}
-                    onStartReached={!embeddedItemThread && hasMoreOlder ? loadOlderMessages : undefined}
+                    onLayout={measureHistory ? onHistoryLayout : undefined}
+                    onContentSizeChange={measureHistory ? onHistoryContentSizeChange : undefined}
+                    onCommitLayoutEffect={measureHistory ? onHistoryLayoutCommit : undefined}
+                    onStartReached={threadViewed && !embeddedItemThread && hasMoreOlder ? requestOlder : undefined}
                     onStartReachedThreshold={0.2}
-                    onEndReached={threadViewed && hasMoreNewer ? loadNewerMessages : undefined}
+                    onEndReached={threadViewed && hasMoreNewer ? requestNewer : undefined}
                     onEndReachedThreshold={0.2}
                     targetWindowHasMoreNewer={hasMoreNewer}
                     jumpToBottom={hasMoreNewer ? { count: 0, onPress: returnToNewest } : undefined}
@@ -2498,7 +2526,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     {...transcriptEdgeSlotProps(frame, embeddedItemThread,
                         hasMoreOlder || managedRuns.phase === 'failed' ? <View style={styles.threadEdge}>{hasMoreOlder ? <View style={[styles.stateLine, threadColumn, styles.threadFirst]}>
                             {/* The thread's first item, on its column: the transcript's one Load older continuation. */}
-                            <OlderLoadContinuationBanner onContinue={loadOlderMessages} />
+                            <OlderLoadContinuationBanner onContinue={embeddedItemThread ? loadOlderMessages : requestOlder} />
                         </View> : null}
                         {managedRuns.phase === 'failed' ? <View style={threadColumn}><SurfaceStateCard
                             testID="session-discussion-workflow-runs-state" size="line" kind="unavailable"

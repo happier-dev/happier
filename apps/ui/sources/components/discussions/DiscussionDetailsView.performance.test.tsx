@@ -5340,6 +5340,14 @@ it('keeps the Discussion page idle on a saved Doc body version while People is c
             await act(async () => { await new Promise(resolve => setTimeout(resolve, 250)); });
             expect(counter.read()).toEqual(idle);
         }, { timeout: 10_000 });
+        const list = screen.root.findByType(TranscriptListShell).props;
+        expect(list.onStartReached).toBeUndefined();
+        expect(list.onEndReached).toBeUndefined();
+        await act(async () => { list.onContentSizeChange?.(400, 180); });
+        counter.reset();
+        await act(async () => { list.onContentSizeChange?.(400, 220); });
+        await act(async () => { list.onContentSizeChange?.(400, 280); });
+        expect(counter.read()).toEqual(idle);
         save('Updated totals', 2);
         await act(async () => { await sync.refreshArtifactsByIds([artifactId]); });
         expect(storage.getState().artifacts[artifactId]?.bodyVersion).toBe(2);

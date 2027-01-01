@@ -288,7 +288,8 @@ export type TranscriptListRendererProps<TItem> = Readonly<{
     webDomObservation: WebDomScrollObservation;
     platformInteractionProps?: TranscriptListShellPlatformInteractionProps;
     onLoad?: (info: { elapsedTimeInMs: number }) => void;
-    onCommitLayoutEffect?: () => void;
+    /** The renderer’s last committed content and viewport heights, when measured. */
+    onCommitLayoutEffect?: (contentHeight?: number | null, viewportHeight?: number | null) => void;
     onLayout?: FlatListProps<TItem>['onLayout'];
     onContentSizeChange?: FlatListProps<TItem>['onContentSizeChange'];
     onScroll?: (
