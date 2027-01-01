@@ -115,9 +115,10 @@ function buildFfmpegOutputArgs(format: RecordingOutputFormat): readonly string[]
     ...(format.encoder === 'copy' ? [] : ['-vf', RECORDING_FRAME_FILTER, '-pix_fmt', 'yuv420p']),
     '-c:v',
     format.encoder,
-    // Fragmented MP4 writes initialization metadata before media, rather than
-    // depending on a final moov. Nonzero/signaled exits still fail and unlink.
-    '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+    // Write initialization metadata before the first fragment, once the muxer
+    // knows the initial decode offset. This keeps reordered frames on the
+    // capture clock used by recording chapters.
+    '-movflags', 'frag_keyframe+empty_moov+default_base_moof+delay_moov',
     '-f',
     format.container,
   ];

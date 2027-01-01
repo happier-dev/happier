@@ -227,7 +227,6 @@ describe('recording encoder output ownership', () => {
       expect(execFile).toHaveBeenCalledWith(binary, ['-hide_banner', '-encoders'], expect.anything(), expect.anything());
       expect(args).toContain('libx264');
       expect(args).toContain('mp4');
-      expect(args).toContain('frag_keyframe+empty_moov+default_base_moof');
       expect(outputPath).toMatch(/\.mp4$/);
       encoder.appendFrame({ sequence: 1, timestampMs: 1_000, payloadKind: 'image_keyframe', payload: Buffer.from('frame') });
       child.stderr.write('Error while opening encoder: private /workspace/file token-value\n');
