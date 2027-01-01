@@ -376,11 +376,9 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
             ...(params.run.errorCode === WORKFLOW_RUN_MACHINE_ENDED_V1 ? { ended: true as const } : {}), ...(params.machine.gone ? { gone: params.machine.gone } : {}) } : null;
     // A step runs in its Workflow's own Session: the person retries the step or the Run, never restarts that Session.
     const agentTarget = execution?.kind === 'detached_run' ? execution.runtimeSelection?.agentTarget : undefined;
-    const issue = presentSessionRuntimeIssue(runtimeIssue, {
-        sessionRestart: 'unavailable',
-        configuredAgentTitle: runtimeIssue && agentTarget && params.readConfiguredAgentTitle
-            ? params.readConfiguredAgentTitle(buildBackendTargetKeyV2(agentTarget)) : undefined,
-    });
+    const configuredAgentTitle = runtimeIssue && agentTarget && params.readConfiguredAgentTitle
+        ? params.readConfiguredAgentTitle(buildBackendTargetKeyV2(agentTarget)) : undefined;
+    const issue = presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: 'unavailable', configuredAgentTitle });
     const deploymentRefusal = reason?.code === 'deployment_unavailable'
         ? describeKnownWorkflowRunFailure(reason.code, undefined, params.machineName)?.message ?? null : describeWorkflowEnvironmentOwnerChange(reason?.code ?? null, reason?.message);
     const startupCause = runtimeIssue?.failureCause;
@@ -388,7 +386,7 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
         && reason?.message !== reason?.code && reason?.message !== runtimeIssue?.sanitizedPreview ? reason?.message : undefined;
     const startupReason = startupMessage && startupCause && runtimeIssue
         ? issue.unexplained ? startupMessage : presentSessionStartupFailureCause(runtimeIssue.code, runtimeIssue,
-            { ...startupCause, providerErrorMessage: startupMessage })
+            { ...startupCause, providerErrorMessage: startupMessage }, undefined, undefined, configuredAgentTitle)
         : null;
     const reportedMessage = deploymentRefusal === null ? startupReason ?? issue.message ?? reason?.message ?? null : null;
     const preparationFailure = params.progress?.reason?.code === WORKFLOW_STEP_PREPARATION_FAILED
