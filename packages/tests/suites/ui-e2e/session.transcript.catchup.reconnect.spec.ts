@@ -315,6 +315,11 @@ test.describe('ui e2e: transcript reconnect catch-up', () => {
     }
 
     const reconnectStart = Date.now();
+    const snapshotResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === `/v1/sessions/${sessionPinnedId}/messages`
+        && !url.searchParams.has('afterSeq') && !url.searchParams.has('role');
+    }, { timeout: 60_000 });
     await page.context().setOffline(false);
 
     await expect
@@ -330,7 +335,11 @@ test.describe('ui e2e: transcript reconnect catch-up', () => {
       .toMatchObject({ hasChanges: true, hasSnapshot: true });
 
     const afterPinnedReconnect = requests.filter((r) => r.ts >= reconnectStart).map((r) => r.url);
-    const pinnedAfterSeqFetches = afterPinnedReconnect.filter((u) => u.includes(`/v1/sessions/${sessionPinnedId}/messages?`) && u.includes('afterSeq='));
+    // The agent may still write while the page reconnects: reading on from the snapshot's end is right, replaying the gap is not.
+    const snapshot = await (await snapshotResponse).json() as { messages: Array<{ seq: number }> };
+    const snapshotEnd = Math.max(...snapshot.messages.map((message) => message.seq));
+    const pinnedAfterSeqFetches = afterPinnedReconnect.filter((u) => u.includes(`/v1/sessions/${sessionPinnedId}/messages?`)
+      && u.includes('afterSeq=') && Number(new URL(u).searchParams.get('afterSeq')) < snapshotEnd);
     expect(pinnedAfterSeqFetches).toEqual([]);
 
     // --- Scenario B: mid-history + large gap => defer, then forward-load on scroll near bottom ---
