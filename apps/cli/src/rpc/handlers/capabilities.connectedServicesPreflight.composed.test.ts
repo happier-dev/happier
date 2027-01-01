@@ -455,7 +455,7 @@ describe('capabilities.invoke connected-service preflight', () => {
         ? QualifiedConnectedAccountListResponseV4Schema.parse({ ...accounts, accounts: accounts.accounts.map(profile =>
           profile.ref.accountId === account.accountId ? { ...profile, status: 'needs_reauth' } : profile) }) : accounts };
       if (path === '/v4/connect/qualified/group') return poolRefusal === 'missing'
-        ? { status: 404, data: {} } : { status: 200, data: { group: poolRefusal === 'switch-required'
+        ? { status: 404, data: { error: 'connect_group_not_found' } } : { status: 200, data: { group: poolRefusal === 'switch-required'
           ? { ...selectedPool, policy: { ...selectedPool.policy, autoSwitch: true },
             members: [...selectedPool.members, { ...selectedPool.members[0], connectedAccountId: 'unselected', priority: 1 }] }
           : selectedPool } };
