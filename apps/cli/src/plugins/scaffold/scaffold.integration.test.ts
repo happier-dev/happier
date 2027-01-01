@@ -78,8 +78,9 @@ async function copyPublicSdk(targetDir: string): Promise<void> {
     filter: (entry) => !entry.split('/').includes('node_modules'),
   });
   await symlink(join(source, 'node_modules'), join(destination, 'node_modules'), 'dir');
-  // The workspace installs zod above the SDK, out of reach of the copy.
+  // The workspace installs these dependencies above the SDK, out of reach of the copy.
   await linkInstalledDependency(targetDir, 'zod');
+  await linkInstalledDependency(targetDir, '@noble/hashes');
 }
 
 async function linkPublicPluginUi(targetDir: string): Promise<void> {
