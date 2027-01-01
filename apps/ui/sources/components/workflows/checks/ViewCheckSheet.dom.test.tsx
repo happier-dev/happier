@@ -1320,7 +1320,7 @@ it('lets a round of a Review from this Session answer a Goal condition, and anot
         body: JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: [round(1), round(2)] })),
         storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, scope.accountId));
     // The list sends the content only, without the store's own columns.
-    const { approvalState: _state, approvalSessionId: _session, ...content } = stored.read(reviewId)!;
+    const { approvalState: _state, approvalSessionId: _session, ...content }: ReturnType<typeof stored.read> & { approvalState?: unknown; approvalSessionId?: unknown } = stored.read(reviewId)!;
     const asked: unknown[] = [];
     account.home.answer(scope.serverId, 'POST /v1/reviews/list', { select: body => {
         asked.push(body);

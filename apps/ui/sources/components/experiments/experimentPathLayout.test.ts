@@ -125,7 +125,7 @@ describe('layoutExperimentPath', () => {
     });
 
     it('stands the words of good enough beside the picture of a step on that line, never behind it', () => {
-        const asked = view([attempt('a', 75, 'too_few'), attempt('b', 60, 'too_few')], null, { measure: measure({ lowerIsBetter: false, target: 10, targetIncluded: true }), before: { value: 25, readings: [] } });
+        const asked = view([attempt('a', 75, 'unresolved'), attempt('b', 60, 'unresolved')], null, { measure: measure({ lowerIsBetter: false, target: 10, targetIncluded: true }), before: { value: 25, readings: [] } });
         const layout = layoutExperimentPath(asked, { ...size, pictureIds: ['before'] })!;
         const [picture] = layout.pictures;
         expect(picture!.y + picture!.height).toBeGreaterThan(layout.targetY! - 26);
@@ -134,7 +134,7 @@ describe('layoutExperimentPath', () => {
         const edge = layout.steps[0]!.x + layout.steps[0]!.width;
         expect(layout.targetWords.every(([from, to]) => to <= edge || from > edge)).toBe(true);
         // Far below the line a picture is in nobody's way.
-        const early = { ...asked, before: { value: 3, readings: [] }, tries: [attempt('a', 5, 'too_few')] };
+        const early = { ...asked, before: { value: 3, readings: [] }, tries: [attempt('a', 5, 'unresolved')] };
         expect(layoutExperimentPath(early, { ...size, pictureIds: ['before'] })!.targetWords).toEqual(layoutExperimentPath(early, size)!.targetWords);
     });
 
