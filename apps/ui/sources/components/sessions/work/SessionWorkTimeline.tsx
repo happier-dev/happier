@@ -30,6 +30,10 @@ import { isWorkStatusFailure, isWorkStatusNeedsYou } from '@/components/work/sta
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
+import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+import { formatWorkflowRunRowTitle } from '@/components/workflows/presentation/workflowRunDisplayName';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { exactWorkflowRunWindowId } from '@/sync/domains/workflows/workflowRunListActions';
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { readSessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { useSessionDisplayNameProjections, useStorage } from '@/sync/domains/state/storage';
@@ -166,18 +170,19 @@ function readMarks({ branches, events }: TimelineInput): readonly HappierWorkTim
  * The Session's work as lines through time: who began whom, and how each ended. Read after the end it is what
  * happened of the job. Mounted only while it is the shown view, so a closed one reads nothing.
  */
-export const SessionWorkTimeline = React.memo(function SessionWorkTimeline({ sessionId, lifetime, ...view }: Omit<React.ComponentProps<typeof SessionWorkTimelineContent>, 'history' | 'onRetry'> & Readonly<{
+export const SessionWorkTimeline = React.memo(function SessionWorkTimeline({ sessionId, lifetime, ...view }: Omit<React.ComponentProps<typeof SessionWorkTimelineContent>, 'history' | 'onRetry' | 'lifetime'> & Readonly<{
     sessionId: string;
     lifetime: ServerAccountScopeLifetime | null;
 }>) {
     const { history, retry } = useSessionWorkTimelineHistory({ sessionId, lifetime, projection: view.projection });
-    return <SessionWorkTimelineContent {...view} history={history} onRetry={retry} />;
+    return <SessionWorkTimelineContent {...view} history={history} onRetry={retry} lifetime={lifetime} />;
 });
 
 export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelineContent(props: Readonly<{
     lead: HappierWorkTimelineActor;
     history: SessionWorkTimelineHistory | null;
     onRetry: () => void;
+    lifetime?: ServerAccountScopeLifetime | null;
     serverId: string | null;
     /** The lead still has work under it, so its line runs to now. */
     live: boolean;
@@ -242,7 +247,19 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
             key, sessionId: key.slice('session:'.length), serverId, isReturn: returns.has(key) && !itemByKey.has(key),
         }]);
     }, [history, itemByKey, lead.key, serverId, told]);
+    useSessionContentDemand(outsideWork, { tag: 'sessionWork.timeline', hydrate: 'unsettled', contentDemand: 'list-display', active: props.lifetime != null });
     const outsideTitles = useSessionDisplayNameProjections(outsideWork, projectSessionDisplayTitle);
+    const missingReturnRunIds = React.useMemo(() => [...(told?.workflowReturns ?? [])].flatMap(([key, { runId }]) =>
+        itemByKey.get(key)?.title ? [] : [runId]), [itemByKey, told]);
+    const returnRuns = useWorkflowRunWindow(exactWorkflowRunWindowId(missingReturnRunIds), {
+        accountLifetime: props.lifetime,
+        enabled: props.lifetime != null && missingReturnRunIds.length > 0,
+        readMode: 'complete',
+        includeFailureDetails: false,
+    });
+    const returnRunNames = React.useMemo(() => new Map(returnRuns.rows.map(row => [
+        `run:${row.id}`, formatWorkflowRunRowTitle(row),
+    ])), [returnRuns.rows]);
     const { outsideNames, returnActors } = React.useMemo(() => {
         const outsideNames = new Map<string, string>();
         const returnActors = new Map<string, HappierWorkTimelineActor>();
@@ -254,8 +271,8 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
         return { outsideNames, returnActors };
     }, [outsideTitles, outsideWork]);
     const nameOf = React.useCallback((key: string) => key === '' ? ''
-        : (key === lead.key ? lead.title : itemByKey.get(key)?.title || outsideNames.get(key)) || t('session.untitled'),
-    [itemByKey, lead, outsideNames]);
+        : (key === lead.key ? lead.title : itemByKey.get(key)?.title || returnRunNames.get(key) || outsideNames.get(key)) || (told?.workflowReturns?.has(key) ? formatWorkflowRunRowTitle(null) : t('session.untitled')),
+    [itemByKey, lead, outsideNames, returnRunNames, told]);
     // The Home tells that a person wrote, not who. Where nobody else takes part it was the reader.
     const written = React.useMemo(() => [...new Set(input?.events.flatMap(event => event.kind === 'person_step' ? [event.branchKey] : []))], [input]);
     const mine = useStorage(useShallow(state => written.filter(key => {

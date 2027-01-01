@@ -8,7 +8,8 @@ import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { deriveAgentActivityEntries, toLocalAgentActivityEntry } from '@/sync/domains/session/agentActivity';
 import { deriveExecutionRunSubagents } from '@/sync/domains/session/subagents/executionRuns/deriveExecutionRunSubagents';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -27,6 +28,7 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 }));
 
 await initializeArtifactInventoryDemandHarness();
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { storage } = await import('@/sync/domains/state/storage');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
@@ -229,4 +231,48 @@ it('names the Session that actually received a Run after handover', async () => 
     await act(async () => screen.findHostByTestId('session-work-timeline-scope')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1000, height: 600 } } }));
     const row = screen.findByTestId(`session-work-timeline-row:end:agent:execution_run:${returned!.runId}`);
     expect(row?.props.accessibilityLabel).toContain('Check gift voucher prices came back to Postcard stock handoff');
+});
+
+it('names the handed-over Workflow Run from its own metadata and the recipient from its Session', async () => {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the signed-in Timeline Account');
+    const leadId = '22ccd81d-d313-4334-9181-dac2bc45c03e';
+    const recipientId = 'ff20f30a-5ea8-4988-9b24-9ef19af49f8c';
+    const runId = '72ba3009-50f1-4a67-9e17-18f4a24af52a';
+    const title = 'Return the green postcard proof';
+    const recipientTitle = 'Postcard stock handoff';
+    storage.setState({ sessions: {
+        [recipientId]: createSessionFixture({ id: recipientId, serverId, metadata: {
+            path: '/shop', host: 'runner', summary: { text: recipientTitle, updatedAt: 1 },
+        } }),
+    } });
+    const answer = { ok: true, result: {
+        runs: [createWorkflowRunSummaryFixture({
+            id: runId, ownerAccountId: lifetime.scope.accountId, origin: { kind: 'direct', originSessionId: leadId },
+            state: 'succeeded', resultRecipientSessionId: recipientId, resultOutstanding: false,
+        })],
+        metadataByRunId: { [runId]: { kind: 'available', value: { title } } },
+    } };
+    const exactRead = createDeferred<typeof answer>();
+    boundary.execute.mockImplementation((action, input) => action === 'workflow.run.list' && input.runIds?.includes(runId)
+        ? exactRead.promise : Promise.resolve({ ok: false, errorCode: 'unavailable', error: 'unavailable' }));
+    const history: SessionWorkTimelineHistory = { kind: 'ready', pages: [{
+        nextCursor: null, exchanges: [], personInputs: [], members: [],
+        workflowReturns: [{ runId, starterSessionId: leadId, recipientSessionId: recipientId, startedAt: 2, observedAt: 3 }],
+    }] };
+    const screen = await renderScreen(<SessionWorkTimelineContent lifetime={lifetime} serverId={serverId} onRetry={() => {}} live={false}
+        size="page" projection={work([]).projection} lead={{ key: `session:${leadId}`, title: 'Postcard delivery desk', agentId: null, startedAtMs: 1 }}
+        onOpenItem={() => {}} history={history} />);
+    try {
+        await act(async () => screen.findHostByTestId('session-work-timeline-scope')!.props.onLayout({
+            nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 600 } },
+        }));
+        const readLabel = () => screen.findByTestId(`session-work-timeline-row:end:run:${runId}`)?.props.accessibilityLabel;
+        expect(readLabel()).toContain(`Untitled run came back to ${recipientTitle}`);
+        await act(async () => exactRead.resolve(answer));
+        await vi.waitFor(() => expect(readLabel()).toContain(`${title} came back to ${recipientTitle}`));
+    } finally {
+        exactRead.resolve(answer);
+        await screen.unmount();
+    }
 });
