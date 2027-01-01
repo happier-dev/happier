@@ -12,6 +12,7 @@ import { projectProtectedSessionRunSettings, type ProtectedSessionRunSettings } 
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import type { ExecutionRunHostBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import type { BrowserAutomationRoutes } from '@/daemon/browser/automation/routes';
 import type { BrowserUiAutomationRouteOwner } from '@/daemon/runtimeActionExecutor';
 import { createBrowserDaemonControlBroker } from '@/daemon/browser/control/broker';
@@ -75,9 +76,7 @@ function createUnusedExecutionRunBridge(
     deleteForRequest: async () => unusedBridgeMethod(),
     hasAttachedRun(runId) { return this.get(runId)?.sessionId != null; },
     projectPublicState(run) {
-      const projected = this.getPublic(run.runId);
-      if (!projected) return unusedBridgeMethod();
-      return projected;
+      return this.getPublic(run.runId) ?? projectExecutionRunPublicState(run);
     },
     getRunningCount: () => 0,
     getStructuredMeta: () => null,
@@ -1010,7 +1009,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     }, { permissionRequestStore, workflowObservationSink,
       causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
       effectiveCallerPermissionMode: 'read-only',
-    })).resolves.toEqual({ ok: true });
+    })).resolves.toEqual({ ok: true, runActivity: 'already_working' });
 
     expect(send).toHaveBeenCalledWith(run.runId, expect.objectContaining({
       message: 'Continue',
@@ -1796,29 +1795,51 @@ describe('createExecutionRunRpcActionExecutor', () => {
   it('says why a Run takes no message this way, so the Agent knows what to do next', async () => {
     const send = vi.fn(async () => ({ ok: true }));
     const answer = async (status: ExecutionRunState['status'], state: 'current' | 'recoverable' | 'recoverable_with_input' | 'unavailable', input: object, turnInFlight?: boolean) => {
+      const sessionId = 'sessionId' in input ? null : 'sess_1';
       const run = { runId: 'run_1', callId: 'call_1', sidechainId: 'sidechain_1', intent: 'delegate',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral',
-        runClass: state === 'recoverable' ? 'long_lived' : 'bounded', ioMode: 'request_response', status, startedAtMs: 1, sessionId: 'sess_1', depth: 0, backendId: 'codex',
+        runClass: state === 'recoverable' ? 'long_lived' : 'bounded', ioMode: 'request_response', status, startedAtMs: 1, sessionId, depth: 0, backendId: 'codex',
         instructions: 'Work.' } satisfies ExecutionRunState;
       const executor = createExecutionRunRpcActionExecutor({
         manager: createUnusedExecutionRunBridge({ get: () => run, send,
           projectPublicState: () => ({ status, runClass: run.runClass, turnInFlight, lifecycle: { v: 1, state } }) as never }),
-        context: { sessionId: 'sess_1', cwd: '/workspace' }, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true });
+        context: { sessionId, cwd: '/workspace' }, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true });
       const result = await executor.execute('execution.run.send', { sessionId: 'sess_1', runId: 'run_1', message: 'Continue', resume: true, ...input }, { surface: 'rpc' });
       expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'session_input_target_update_required' });
-      return result.ok ? '' : result.error;
+      const error = result.ok ? '' : result.error;
+      expect(error).toMatch(/nothing was sent/iu);
+      return error;
     };
     const working = await answer('running', 'current', { localInputId: 'input_1' });
     const resting = await answer('running', 'recoverable', { localInputId: 'input_1' }, false);
     const ended = await answer('succeeded', 'unavailable', { localInputId: 'input_1' });
-    const incomplete = await answer('succeeded', 'recoverable_with_input', {});
+    const incomplete = await answer('succeeded', 'recoverable_with_input', { resume: undefined });
+    const incompleteWithoutSession = await answer('succeeded', 'recoverable_with_input', { sessionId: null, resume: undefined });
     const waiting = await answer('succeeded', 'recoverable', { localInputId: 'input_1' });
     expect(working).toMatch(/still working.*session\.message\.send/u);
     expect(resting).toMatch(/next message.*session\.message\.send/u);
     expect(ended).toMatch(/new Run/u);
-    expect(incomplete).toMatch(/localInputId/u);
+    for (const missing of [incomplete, incompleteWithoutSession]) {
+      expect(missing).toMatch(/resume: true/u);
+      expect(missing).not.toMatch(/localInputId/u);
+    }
     expect(waiting).toMatch(/next message.*session\.message\.send/u);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('does not ask for resume when a side question was never promoted', async () => {
+    const run = { runId: 'run_1', callId: 'call_1', sidechainId: 'sidechain_1', intent: 'side_question',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, sessionId: 'sess_1', depth: 0, backendId: 'codex',
+      instructions: 'Why?' } satisfies ExecutionRunState;
+    const deps = createExecutionRunRpcActionDeps({
+      manager: createUnusedExecutionRunBridge({ get: () => run,
+        projectPublicState: () => ({ status: run.status, runClass: run.runClass, lifecycle: { v: 1, state: 'recoverable_with_input' } }) as never }),
+      context: { sessionId: 'sess_1', cwd: '/workspace' }, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true });
+    for (const resume of [undefined, true]) {
+      expect(await deps.detachedExecutionRunSend!('sess_1', { runId: 'run_1', message: 'And then?', resume }))
+        .toMatchObject({ ok: false, error: expect.stringMatching(/new Run/u) });
+    }
   });
 
   it.each([

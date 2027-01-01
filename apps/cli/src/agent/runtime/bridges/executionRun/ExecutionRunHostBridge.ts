@@ -6154,13 +6154,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
     let result: Awaited<ReturnType<typeof sendBackendLongLivedRun>>;
 
-    if (params.resume === true && run.runClass === 'bounded') {
-      const localInputId = params.localInputId;
+    const localInputId = params.localInputId;
+    if (params.resume === true && localInputId) {
       const inputTurns = this.projectInputTurns(run, this.controllers.get(runId));
-      if (localInputId && [inputTurns?.current, inputTurns?.last].some(turn => turn?.inputIds.includes(localInputId))) {
+      if ([inputTurns?.current, inputTurns?.last].some(turn => turn?.inputIds.includes(localInputId))) {
         return { ok: false, errorCode: 'execution_run_invalid_action_input',
-          error: 'This input is already retained; bounded recovery requires a fresh localInputId' };
+          error: 'This Run already has this input; new work requires a fresh localInputId' };
       }
+    }
+    if (params.resume === true && run.runClass === 'bounded') {
       const lifecycle = resolveExecutionRunLifecycle(run, this.controllers.get(runId) ?? null);
       if (lifecycle.projection.state === 'recoverable_with_input' || continuationAfterRestart) {
         let prompt = params.message;

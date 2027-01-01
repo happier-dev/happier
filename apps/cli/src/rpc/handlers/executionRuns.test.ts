@@ -2214,21 +2214,63 @@ describe('executionRuns session RPC handlers', () => {
     expect(started, JSON.stringify(started)).toMatchObject({ runId: expect.any(String) });
     await expect.poll(() => events.sendPrompts.length).toBe(1);
 
+    const shown = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { sessionId: null, runId: started.runId });
+    expect(shown.run?.requestedSpeed).toBe('not_set');
     // This Agent cannot steer, so both ways of sending wait for the turn instead of ending it.
-    const send = (message: string, delivery: 'prompt' | 'steer_if_supported') => client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, {
-      sessionId: null, runId: started.runId, message, delivery,
+    const send = (message: string, delivery: 'prompt' | 'steer_if_supported', resume?: true) => client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, {
+      sessionId: null, runId: started.runId, message, delivery, ...(resume ? { resume } : {}),
     });
-    const waiting = [send('second', 'steer_if_supported'), send('third', 'prompt')];
+    // "Resume if needed": the sender need not know that it is still working.
+    const waiting = [send('second', 'steer_if_supported'), send('third', 'prompt', true)];
     await expect(Promise.race([...waiting, new Promise(resolve => setTimeout(resolve, 50, 'waiting'))])).resolves.toBe('waiting');
     expect(events.sendPrompts).toHaveLength(1);
 
     finishTurn();
-    await expect(Promise.all(waiting)).resolves.toMatchObject([{ ok: true }, { ok: true }]);
+    await expect(Promise.all(waiting)).resolves.toMatchObject([
+      { ok: true, runActivity: 'already_working' }, { ok: true, runActivity: 'already_working' }]);
     const got = await waitForExecutionRunTerminalState(client, started.runId);
     expect(got.run?.status).toBe('succeeded');
     expect(got.latestToolResult).toBe('last');
     expect(events.sendPrompts).toEqual([expect.stringContaining('Start.'), 'second', 'third']);
     expect(events.cancelCount).toBe(0);
+  });
+
+  it('gives a long-lived detached Run its message once when the same request arrives again while it works', async () => {
+    const { backend, events, finishTurn } = createSequencedBackend({
+      responses: [{ text: 'first', delayMs: 0 }, { text: 'second', delayMs: null }], supportsSteer: true,
+    });
+    const client = createDetachedRunRpcTestClient({
+      scopePrefix: 'sess_1',
+      registerHandlers: (rpc) => {
+        registerExecutionRunHandlers(rpc, { sessionId: null, cwd: process.cwd(), parentProvider: 'claude',
+          createBackend: () => backend, sendAcp: async () => {} });
+      },
+    });
+    const started = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+      sessionId: null, intent: 'agent', modelSelection: null, backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      instructions: 'Start.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+    });
+    expect(started, JSON.stringify(started)).toMatchObject({ runId: expect.any(String) });
+    await expect.poll(async () => (await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+      { sessionId: null, runId: started.runId })).run).toMatchObject({ status: 'running', turnInFlight: false });
+    const arrived: unknown[] = [];
+    const deliver = (request: unknown) => client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, request);
+    const lead = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      detachedExecutionRunSend: async (sessionId, request) => {
+        arrived.push({ ...request, sessionId });
+        return await deliver(arrived[0]);
+      },
+    } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
+
+    const first = lead.execute('execution.run.send', { sessionId: null, runId: started.runId, message: 'One more thing.', resume: true },
+      { surface: 'cli', authority: 'present_user' });
+    await expect.poll(() => events.sendPrompts.length).toBe(2);
+    expect(await deliver(arrived[0])).toMatchObject({ ok: false, errorCode: 'execution_run_invalid_action_input' });
+    finishTurn();
+    expect(await first).toMatchObject({ ok: true });
+    expect([...events.sendPrompts, ...events.steerPrompts].filter(text => text.includes('One more thing.'))).toHaveLength(1);
+    await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { sessionId: null, runId: started.runId });
   });
 
   it('keeps long-lived runs running when a turn is cancelled by the backend', async () => {

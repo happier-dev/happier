@@ -634,7 +634,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     // Resuming or driving a Run demands its Session's Machine (else the detached Run's Machine).
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Send to execution run',
-    description: 'Send to a detached Run or continue a promoted Side Question with its Session ID and resume=true. Recover an attached Run in recoverable_with_input with its exact Session and Run IDs, resume=true, and a fresh localInputId. Use session.message.send with a Run recipient for ordinary attached input.',
+    description: 'Send to a detached Run or continue a promoted Side Question with its Session ID and resume=true. To give a finished helper Run more work, send its Session and Run IDs, the message and resume=true: it goes on with what it already knows. Use session.message.send with a Run recipient for ordinary attached input.',
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_SEND, mcpToolName: 'execution_run_send' },
@@ -654,7 +654,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         EXECUTION_RUN_SESSION_SCOPE_HINT,
         { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'message', title: 'Message', widget: 'textarea', required: true },
-        { path: 'resume', title: 'Resume if needed', widget: 'boolean' },
+        { path: 'resume', title: 'Resume if needed', description: 'true is required for a finished Run.', widget: 'boolean' },
       ],
     },
     outputSchema: ExecutionRunSendResponseSchema,

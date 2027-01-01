@@ -1431,6 +1431,12 @@ describe('createActionExecutor (inventory/discovery)', () => {
     await expect(executor.execute('execution.run.send', releasedBody, {
       surface: 'rpc',
     })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    // With resume: true only the Session is missing, so that is what the refusal is about.
+    await expect(executor.execute('execution.run.send', { ...releasedBody, resume: true }, {
+      defaultSessionId: 'session_1',
+      surface: 'rpc',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+      details: { issues: [expect.objectContaining({ path: ['sessionId'] })] } });
     expect(deps.detachedExecutionRunSend).not.toHaveBeenCalled();
   });
 

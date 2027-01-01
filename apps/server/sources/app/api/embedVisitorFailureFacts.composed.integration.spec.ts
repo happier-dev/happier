@@ -309,7 +309,7 @@ describe("what an Embed's visitor reads about a failed answer", () => {
             eventRouter.emitEphemeral({ userId: owner.id, recipientFilter: { type: "all-interested-in-session", sessionId }, payload: {
                 type: "execution-run-updated", sessionId, run: { runId: "run-1", status: "failed", profileId: "MARK-RUNPROFILE",
                     resolvedSelection: { source: "explicit", modelId: "MARK-RUNMODEL" },
-                    requestedConfiguration: { modelId: "MARK-RUNMODEL" }, sideQuestionEffectiveModelId: "MARK-RUNMODEL", usageLimitRecovery: { planType: "pro" }, error: { code: issue.code, runtimeIssueV1: issue } } as never } });
+                    requestedConfiguration: { modelId: "MARK-RUNMODEL" }, requestedSpeed: "MARK-RUNMODEL", sideQuestionEffectiveModelId: "MARK-RUNMODEL", usageLimitRecovery: { planType: "pro" }, error: { code: issue.code, runtimeIssueV1: issue } } as never } });
             await vi.waitFor(() => { for (const seen of [ownerUpdates, visitorUpdates]) expect(JSON.stringify(seen)).toContain('"run-1"'); });
             await vi.waitFor(() => { for (const seen of [ownerUpdates, visitorUpdates]) expect(JSON.stringify(seen)).toContain('"latestTurnStatus":"failed"'); });
             const shared = await db.teamCredentialResource.create({ data: { id: "MARK-SHAREDMODEL", teamId: "MARK-TEAMPRIMARY", custodianAccountId: owner.id,

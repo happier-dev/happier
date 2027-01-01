@@ -1550,22 +1550,18 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const parsed = ExecutionRunSendRequestSchema.parse(request);
       const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true, scopedWorkProof: undefined });
       if (!run) return executionRunNotFound();
-      if (sessionId !== null) {
-        // Ordinary attached input uses Session Pending. Exact recovery takes
-        // the same checkpoint lifecycle decision the host publishes to callers.
-        const projected = run.intent === 'side_question' ? undefined : params.manager.projectPublicState(run);
-        const lifecycle = projected?.lifecycle?.state;
-        const recoverable = lifecycle === 'recoverable_with_input';
-        const canSend = run.intent === 'side_question'
-          ? run.promoted === true
-          : parsed.resume === true && parsed.localInputId !== undefined && recoverable;
-        if (!canSend) {
-          if (recoverable) return refuseExecutionRunSendV1('not_continuing');
-          if (projected?.status === 'running') {
-            return refuseExecutionRunSendV1(isExecutionRunActive(projected) ? 'working' : 'waiting');
-          }
-          return refuseExecutionRunSendV1(lifecycle === 'recoverable' && isExecutionRunWaitingForReopen(run) ? 'waiting' : 'closed');
-        }
+      const projected = params.manager.projectPublicState(run);
+      const lifecycle = projected.lifecycle?.state;
+      const recoverable = lifecycle === 'recoverable_with_input';
+      const alreadyWorking = isExecutionRunActive(projected);
+      const sideQuestion = run.intent === 'side_question';
+      if (sessionId !== null && sideQuestion && run.promoted !== true) return refuseExecutionRunSendV1('closed');
+      if (recoverable && parsed.resume !== true) return refuseExecutionRunSendV1('finished');
+      // Ordinary attached input uses Session Pending. Exact recovery takes
+      // the same checkpoint lifecycle decision the host publishes to callers.
+      if (sessionId !== null && !sideQuestion && !recoverable) {
+        if (projected.status === 'running') return refuseExecutionRunSendV1(alreadyWorking ? 'working' : 'waiting');
+        return refuseExecutionRunSendV1(lifecycle === 'recoverable' && isExecutionRunWaitingForReopen(run) ? 'waiting' : 'closed');
       }
       const refusal = admitExecutionRunCallerTurn(run, actionOptions?.authority, actionOptions?.runtimeAccountContext);
       if (refusal) return refusal;
@@ -1620,7 +1616,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ...(sent.failureCause ? { failureCause: sent.failureCause } : {}),
         };
       }
-      return { ok: true };
+      return { ok: true, runActivity: alreadyWorking ? 'already_working' : 'woken' };
     },
     executionRunEnsure: async (sessionId, request, actionOptions) => {
       const disabled = ensureEnabled();

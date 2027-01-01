@@ -1733,6 +1733,7 @@ describe('ExecutionRunManager (review intent)', () => {
         updatedAt: 1,
         overrides: {
           reasoning_effort: { updatedAt: 1, value: 'high' },
+          service_tier: { updatedAt: 1, value: 'fast' },
           api_token: { updatedAt: 1, value: 'must-not-survive' },
         },
       },
@@ -1758,6 +1759,7 @@ describe('ExecutionRunManager (review intent)', () => {
         modelId: 'claude-opus-5',
         reasoningEffort: 'high',
       },
+      requestedSpeed: 'fast',
     });
     // Prompt contract: review runs must include a strict JSON output schema.
     expect(lastPrompt).toContain('"findings"');

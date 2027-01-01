@@ -1,6 +1,6 @@
 import { resolveWorkspaceWritesV1 } from '../../../prompts/roles/roleWorkspaceWritesV1.js';
 import { readExecutionRunMissingMethodRefusal } from '../../../execution/runs/protocolSupport.js';
-import { DEFAULT_EXECUTION_RUN_SEND_DELIVERY } from '../../../execution/runs/runPrimitives.js';
+import { createExecutionRunMessageInputId, DEFAULT_EXECUTION_RUN_SEND_DELIVERY } from '../../../execution/runs/runPrimitives.js';
 import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, withoutExecutionRunScope, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
 import { resolveWaitingExecutionRunLaunchOrigin, separateHostLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerGrantV1 } from '../executionRuns.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
@@ -315,12 +315,17 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             secretReferenceOverlay: false,
           });
           if (!capability.ok) return capability;
+          // Made before the request travels, so a repeat of it cannot start the work twice. A held or
+          // observed turn belongs to its caller, who must name the input.
+          const localInputId = detachedInput.localInputId ?? (detachedInput.resume === true
+            && opts?.permissionRequestStore === undefined && opts?.workflowObservationSink === undefined
+            ? createExecutionRunMessageInputId() : undefined);
           const res = await deps.detachedExecutionRunSend(sessionId, {
             runId: detachedInput.runId,
             message: detachedInput.message,
             delivery: detachedInput.delivery ?? DEFAULT_EXECUTION_RUN_SEND_DELIVERY,
             ...(detachedInput.resume === true ? { resume: true } : {}),
-            ...(detachedInput.localInputId ? { localInputId: detachedInput.localInputId } : {}),
+            ...(localInputId ? { localInputId } : {}),
             ...(detachedInput.resultContract ? { resultContract: detachedInput.resultContract } : {}),
             ...(detachedInput.structuredInput ? { structuredInput: detachedInput.structuredInput } : {}),
           }, capability.opts);

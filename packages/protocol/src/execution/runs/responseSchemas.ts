@@ -425,6 +425,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     profileId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     profileSourceCustody: z.ZodMiniOptional<typeof PluginSourceCustodyV1Schema>;
     requestedConfiguration: z.ZodMiniOptional<typeof ExecutionRunRequestedConfigurationSchema>;
+    requestedSpeed: z.ZodMiniOptional<z.ZodMiniString<string>>;
     resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
     permissionMode: z.ZodMiniString<string>;
     approvalProfileId: z.ZodMiniOptional<z.ZodMiniNullable<typeof ApprovalProfileIdV1Schema>>;
@@ -476,6 +477,9 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   profileId: z.optional(z.string().check(z.minLength(1))),
   profileSourceCustody: z.optional(PluginSourceCustodyV1Schema),
   requestedConfiguration: z.optional(ExecutionRunRequestedConfigurationSchema),
+  /** The speed the start asked for, such as standard or fast; not_set when it named none. Beside
+   *  requestedConfiguration, because released readers refuse that one without a model or effort. */
+  requestedSpeed: z.optional(z.string().check(z.minLength(1))),
   resolvedSelection: z.optional(ExecutionRunResolvedSelectionSchema),
   // Policy/class fields are required for client surfaces (e.g. to decide if send/resume controls apply).
   permissionMode: z.string().check(z.minLength(1)),
@@ -790,7 +794,11 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
 }));
 export type ExecutionRunStartResponse = z.infer<typeof ExecutionRunStartResponseSchema>;
 
-export const ExecutionRunSendResponseSchema = lazyZodSchema(() => z.looseObject({ ok: z.literal(true) }));
+export const ExecutionRunSendResponseSchema = lazyZodSchema(() => z.looseObject({
+  ok: z.literal(true),
+  /** What the message met: a Run it woke, or one that was working already. */
+  runActivity: z.optional(z.enum(['woken', 'already_working'])),
+}));
 export type ExecutionRunSendResponse = z.infer<typeof ExecutionRunSendResponseSchema>;
 
 export const ExecutionRunStopResponseSchema = lazyZodSchema(() => z.looseObject({

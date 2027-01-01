@@ -750,7 +750,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                     await expect(resume(() => replacement)).resolves.toMatchObject({ ok: true });
                     await expect(rpc.detachedExecutionRunSend!(null, { runId, message: 'New work', localInputId: 'next-input' }, {
                         requesterWorkAttributionV1: requester,
-                    })).resolves.toEqual({ ok: true });
+                    })).resolves.toEqual({ ok: true, runActivity: 'woken' });
                     expect(ExecutionRunGetResponseSchema.parse(await read()).run.inputTurns?.current)
                         .toMatchObject({ state: 'active', inputIds: ['next-input'] });
                     expect(provider.submissions).toHaveLength(1);
@@ -1236,7 +1236,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
             await expect(rpc.detachedExecutionRunSend!(null, { runId, message: 'Keep working', localInputId: 'accepted-input' }, {
                 requesterWorkAttributionV1: requester,
-            })).resolves.toEqual({ ok: true });
+            })).resolves.toEqual({ ok: true, runActivity: 'woken' });
             expect(ExecutionRunGetResponseSchema.parse(await read()).run).toMatchObject({ status: 'running' });
             await provider.exitProcess();
             await vi.waitFor(async () => expect(ExecutionRunGetResponseSchema.parse(await read()).run).toMatchObject({
@@ -1441,7 +1441,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
                 await expect(rpc.detachedExecutionRunSend!(null, { runId, message: 'Continue once' }, {
                     requesterWorkAttributionV1: requester,
-                })).resolves.toEqual({ ok: true });
+                })).resolves.toEqual({ ok: true, runActivity: 'woken' });
                 expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
                 const admissions = events.filter(event => event.kind === 'input-accepted');
                 expect(admissions).toEqual([expect.objectContaining({ inputIds: [expect.any(String)] })]);
