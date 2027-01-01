@@ -1,10 +1,11 @@
+import type { ReadRuntimeAuthModelSourceSelection } from './types';
 import { resolveSessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import type { TrackedSession } from '@/daemon/types';
 import { logger } from '@/ui/logger';
 import { readUsageLimitIssueFailureAtMs } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFailureAtMs';
 import { isDeepStrictEqual } from 'node:util';
 import { BrokerConnectedAccountCredentialDeliveryError } from '@happier-dev/cli-common/connectedAccounts';
-import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { ConnectedServiceBindingsV2Schema, readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedAccountServiceKey, ConnectedServiceBindingsV2, QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
 import type { MultiProviderPoolRecoveryV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS, CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -166,7 +167,6 @@ export type RuntimeAuthFailureSourceAuthorization =
       scopedQuotaWait?: true;
       tracked: TrackedSession | null;
       inactive: InactiveRuntimeAuthSession | null;
-      spawnOptionsAtAuthorization?: TrackedSession['spawnOptions'] | null;
       /** Exact live binding, when source authorization had to re-read the runtime. */
       sourceBinding?: RuntimeAuthFailureSourceBinding;
       /** Current binding authorizes pool routing, not attribution of the failed turn. */
@@ -321,7 +321,6 @@ export async function authorizeConnectedServiceRuntimeAuthFailureSource(input: R
     if (!input.requestedSwitch) await input.onScopedFailure?.(tracked, input.classification);
     return settleScopedRuntimeAuthFailure(tracked, input.classification, input.nowMs ?? Date.now, input.requestedSwitch);
   }
-  const spawnOptionsAtAuthorization = tracked?.spawnOptions ?? null;
   const authorize = (resolvers: OrdinaryRuntimeAuthSourceResolvers) =>
     authorizeOrdinaryRuntimeAuthFailureSource({ ...input, ...resolvers }, tracked);
   const result = await (input.withOrdinarySourceResolvers ? input.withOrdinarySourceResolvers(authorize) : authorize(input));
@@ -331,7 +330,7 @@ export async function authorizeConnectedServiceRuntimeAuthFailureSource(input: R
       reason: result.reason,
     });
   }
-  return result.status === 'authorized' ? { ...result, spawnOptionsAtAuthorization } : result;
+  return result;
 }
 
 /** No process is left to compare the failure with, so the wait holds while the ended Session belongs here and still chooses the same pool. */
@@ -1056,6 +1055,7 @@ function isRuntimeFailureForInactiveProfile(input: Readonly<{
 
 export async function handleConnectedServiceRuntimeAuthFailureForSession(input: OrdinaryRuntimeAuthSourceResolvers & Readonly<{
   getChildren: () => ReadonlyArray<TrackedSession>;
+  readModelSourceSelection?: ReadRuntimeAuthModelSourceSelection;
   readPinnedTeamPoolGroup?: (input: Readonly<{
     sessionId: string; serviceId: ConnectedAccountServiceKey; groupId: string;
   }>) => Promise<QualifiedConnectedAccountGroupV4 | null>;
@@ -1407,23 +1407,25 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
     reason: 'automatic_runtime_failure',
     execute: async () => {
       if (!input.requestedSwitch) {
-        // The source can be authorized before a provider read or credential refresh
-        // settles. A committed Session choice can replace the pool during that wait.
         const current = findTrackedSession(input.getChildren(), input.sessionId);
-        const binding = ConnectedServicesBindingsIngressSchema.safeParse(current?.spawnOptions?.connectedServices);
-        const choice = binding.success ? binding.data?.bindingsByServiceId[selection.serviceId] : undefined;
-        if (choice && (choice.source !== 'connected' || choice.selection !== 'group' || choice.groupId !== activeGroupId)) {
-          const earlier = ConnectedServicesBindingsIngressSchema.safeParse(sourceAuthorization.spawnOptionsAtAuthorization?.connectedServices);
-          const earlierChoice = earlier.success ? earlier.data?.bindingsByServiceId[selection.serviceId] : undefined;
-          if (!isDeepStrictEqual(earlierChoice, choice)) {
-            return {
-              kind: 'superseded' as const,
-              result: {
-                status: 'recovery_superseded' as const, reason: 'source_tuple_mismatch' as const,
-                serviceId: selection.serviceId, groupId: activeGroupId, profileId: observedProfileId,
-              },
-            };
-          }
+        // A committed switch writes a V2 selection. A legacy launch profile
+        // can be the materialized member of the pool saved in Session metadata.
+        const liveChoices = ConnectedServiceBindingsV2Schema.safeParse(current?.spawnOptions?.connectedServices).data;
+        const savedChoices = liveChoices ? undefined : ConnectedServicesBindingsIngressSchema
+          .safeParse(current?.happySessionMetadataFromLocalWebhook?.connectedServices).data;
+        const choice = input.readModelSourceSelection
+          ? await input.readModelSourceSelection(selection.serviceId)
+          : (liveChoices ?? savedChoices)?.bindingsByServiceId[selection.serviceId];
+        // The coordinator owns the current member of a matching pool. A saved
+        // group profile is a fallback and does not establish that member.
+        if (choice !== undefined && (choice?.source !== 'connected' || choice.selection !== 'group' || choice.groupId !== activeGroupId)) {
+          return {
+            kind: 'superseded' as const,
+            result: {
+              status: 'recovery_superseded' as const, reason: 'source_tuple_mismatch' as const,
+              serviceId: selection.serviceId, groupId: activeGroupId, profileId: observedProfileId,
+            },
+          };
         }
       }
       const localResult = await handleConnectedServiceRuntimeAuthFailure({

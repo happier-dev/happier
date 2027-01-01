@@ -1,3 +1,6 @@
+import type { ReadRuntimeAuthModelSourceSelection } from '../connectedServices/runtimeAuth/types';
+import { readProviderConnectedAccountSessionBindings } from '@/providers/modelManagement/connectedAccountCatalog';
+import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { isInterruptedSessionStartupHomeRead } from '@/api/client/retryHomeOperation';
 import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
@@ -3040,7 +3043,8 @@ export async function startDaemonSessionControlRuntime(
     const readsOnRequest = await readsPoolForEveryRequest(reportingSession, refusal.serviceId);
     const readByAgent = refusal.groupId !== null && !readsOnRequest
       && (accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
-      .getBySessionId(sessionId)?.connectedServiceSelections.some(selection => selection.serviceId === refusal.serviceId);
+      .getBySessionId(sessionId)?.connectedServiceSelections.some(selection =>
+        selection.kind === 'group' && selection.serviceId === refusal.serviceId && selection.groupId === refusal.groupId);
     if (readByAgent) return { noticeSessionId: null, refusedSession: null };
     if (!reportingSession
       || (readsOnRequest && reportingSession.spawnOptions?.runtimeDescriptorV1?.agent.source === 'cloud')
@@ -9590,6 +9594,53 @@ export async function startDaemonSessionControlRuntime(
       const sessionCredentials =
         accountContext?.bootstrap.credentials ?? params.credentials;
       return await withSessionAccountHome(accountContext, async () => {
+        const readModelSourceSelection: ReadRuntimeAuthModelSourceSelection | undefined = modelSourceRefusal
+          ? async (serviceId, metadata) => {
+            const saved = metadata === undefined
+              ? (await resolvePersistedConnectedServiceSwitchSessionState({
+                token: sessionCredentials.token, credentials: sessionCredentials, sessionId: input.sessionId, signal: input.signal,
+              })).metadata : metadata;
+            const launch = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId)?.spawnOptions;
+            const savedModel = readSessionModelSelectionV2FromMetadata(saved)?.ref;
+            const bindings = ConnectedServicesBindingsIngressSchema.safeParse(saved?.connectedServices).data;
+            // An explicit choice of a Connected Account model writes both the
+            // model's purpose and its target together in Home.
+            if (savedModel?.source === 'connected_account') {
+              const lease = await acquireDaemonPluginRuntimeRegistryLease();
+              try {
+                const registry = resolveProviderContributionRegistryView(lease.registry.contributes, undefined);
+                const binding = readProviderConnectedAccountSessionBindings({
+                  registry, connectedServices: bindings ?? null, purpose: savedModel.purpose,
+                }).find(({ binding }) => buildQualifiedPluginContributionKey(
+                  binding.target.kind === 'account' ? binding.target.account.service : binding.target.service,
+                ) === serviceId)?.binding;
+                const target = binding?.target;
+                if (!target) return null;
+                return target.kind === 'group'
+                  ? { source: 'connected', selection: 'group', groupId: target.groupId }
+                  : { source: 'connected', selection: 'profile', profileId: target.account.accountId };
+              } finally {
+                await lease.release();
+              }
+            }
+            // A launch may have a model account independent of its saved Agent
+            // sign-in. A later explicit model choice replaces that launch.
+            const admitted = launch?.connectedAccountProviderAdmissionV1?.binding.target;
+            if (admitted) {
+              if (savedModel) return null;
+              if (admitted.kind === 'group' && buildQualifiedPluginContributionKey(admitted.service) === serviceId) {
+                return { source: 'connected', selection: 'group', groupId: admitted.groupId };
+              }
+              if (admitted.kind === 'account' && buildQualifiedPluginContributionKey(admitted.account.service) === serviceId) {
+                return { source: 'connected', selection: 'profile', profileId: admitted.account.accountId };
+              }
+              return null;
+            }
+            // A gateway or shared model is paid by neither the Agent's sign-in nor a pool named here.
+            if (savedModel && savedModel.source !== 'native') return undefined;
+            return bindings?.bindingsByServiceId[serviceId];
+          }
+          : undefined;
         const runtimeFailureAtMs = Date.now();
         const interruptedOriginId = resolveConnectedServiceContinuationOriginId({
           source:
@@ -9827,6 +9878,7 @@ export async function startDaemonSessionControlRuntime(
         const sendContinuation =
           createConnectedServiceContinuationHandler({
             credentials: sessionCredentials,
+            readModelSourceSelection,
             isCurrent: async () => {
               await assertSessionAccountCurrent(input.sessionId, accountContext);
               return true;
@@ -9916,6 +9968,7 @@ export async function startDaemonSessionControlRuntime(
         };
         const outcome = await handleConnectedServiceRuntimeAuthFailureForSession({
           getChildren: () => Array.from(params.trackedSessionsByKey.values()),
+          readModelSourceSelection,
           resolveInactiveSession: async ({ sessionId }) => {
             if (sessionId === input.sessionId && inactiveRecoverySession) {
               return inactiveRecoverySession;

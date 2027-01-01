@@ -8719,13 +8719,13 @@ describe('startDaemonSessionControlRuntime', () => {
         reportCloudRefusal: (kind: 'usage_limit' | 'auth_expired', used?: Readonly<{ accountId: string; generation: number }>) => Promise<unknown>;
     }>) => Promise<void>;
     /** A person's pool pays for a Session through the managed gateway; a pool the Agent asks for itself behaves the same. */
-    const withSessionOnPool = async (ownSignIn: boolean, run: RunOnPool) => {
+    const withSessionOnPool = async (ownSignIn: boolean | 'profile-e', run: RunOnPool) => {
         for (const road of ['gateway', 'direct', 'terminal'] as const) {
             await withSessionsOnPool(road, ownSignIn, run).catch(cause => { throw new Error(`On the ${road} road`, { cause }); });
         }
     };
     /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
-    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity, piSignIn: boolean | 'switch_during_open' | 'restart_before_manual_switch' | 'defer_answer' | 'lent_active' = false) => {
+    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean | 'profile-e', run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity, piSignIn: boolean | 'switch_during_open' | 'restart_before_manual_switch' | 'defer_answer' | 'lent_active' = false) => {
         const readWallClock = Date.now.bind(Date);
         let offsetMs = 0;
         const clock = gatewayAgent || piSignIn ? vi.spyOn(Date, 'now').mockImplementation(() => readWallClock() + offsetMs) : undefined;
@@ -9030,11 +9030,17 @@ describe('startDaemonSessionControlRuntime', () => {
         };
         let runtime = await startPoolRuntime(registry, trackedSessionsByKey);
         try {
+            const agentSignIn = ownSignIn === 'profile-e'
+                ? { kind: 'profile' as const, serviceId, profileId: 'e', credentialRevision }
+                : ownSignIn ? { kind: 'group' as const, serviceId, groupId: 'two-keys',
+                    activeProfileId: 'first', fallbackProfileId: 'first', generation: 1, credentialRevision } : null;
             registry.registerTarget({ pid: 7791, sessionId: 'pool-session', agentId: piSignIn ? 'pi' : gatewayAgent ?? 'opencode',
                 connectedServicesBindingsRaw: lentActive ? poolBinding : { v: 2, bindingsByServiceId: {
-                    [serviceId]: { source: 'connected', selection: 'group', groupId: 'two-keys', profileId: 'first' } } },
-                ...(ownSignIn ? { connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ kind: 'group',
-                    serviceId, groupId: 'two-keys', activeProfileId: 'first', fallbackProfileId: 'first', generation: 1, credentialRevision }]) } } : {}) });
+                    [serviceId]: ownSignIn === 'profile-e' ? { source: 'connected', selection: 'profile', profileId: 'e' }
+                        : { source: 'connected', selection: 'group', groupId: 'two-keys', profileId: 'first' } } },
+                ...(agentSignIn ? { connectedServiceSelectionsEnv: {
+                    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([agentSignIn]),
+                } } : {}) });
             if ((road === 'fixed-cloud' || piSignIn === 'switch_during_open' || restartBeforeManualSwitch) && tracked.spawnOptions) {
                 const sessionTarget = registry.getBySessionId('pool-session');
                 if (!sessionTarget) throw new Error('Expected the Session to have a pool binding');
@@ -10531,6 +10537,10 @@ describe('startDaemonSessionControlRuntime', () => {
         { name: 'only the model source', ownSignIn: false, notices: [{ sessionId: 'pool-session', data: {
             type: 'connected-service-account-switch', serviceId: 'acme.accounts/keys', groupId: 'two-keys',
             fromProfileId: 'first', toProfileId: 'second', reason: 'usage_limit', mode: 'hot_apply' } }] },
+        { name: 'the model pool with a separate Agent sign-in on the same service', ownSignIn: 'profile-e' as const,
+            notices: [{ sessionId: 'pool-session', data: {
+                type: 'connected-service-account-switch', serviceId: 'acme.accounts/keys', groupId: 'two-keys',
+                fromProfileId: 'first', toProfileId: 'second', reason: 'usage_limit', mode: 'hot_apply' } }] },
         // Its runner reports the failed turn, and that recovery writes the notice.
         { name: "the Agent's own sign-in", ownSignIn: true, notices: [] },
     ])('tells the Session when a refused request moves its pool to another account ($name)', async ({ ownSignIn, notices }) => {

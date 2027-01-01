@@ -21,7 +21,7 @@ import { resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId 
 import type { TrackedSession } from "@/daemon/types";
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { sendSessionContinuationMessage } from '@/daemon/connectedServices/continuation/sendSessionContinuationMessage';
-import type { ConnectedServiceRuntimeFailureClassification } from "@/daemon/connectedServices/runtimeAuth/types";
+import type { ConnectedServiceRuntimeFailureClassification, ReadRuntimeAuthModelSourceSelection } from "@/daemon/connectedServices/runtimeAuth/types";
 import { runSelectionPostSwitchRecovery } from "@/daemon/connectedServices/sessionAuthSwitch/runSelectionPostSwitchRecovery";
 import { createConnectedServiceContinuationMessageDispatcher, type ConnectedServiceContinuationInterruption, type RuntimeAuthRecoveryContinuationAdmission } from "@/daemon/connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher";
 import type { ConnectedServiceSessionAuthSwitchReason } from "@/daemon/connectedServices/runtimeAuth/connectedServiceSessionAuthSwitchCore";
@@ -119,6 +119,7 @@ export function createConnectedServiceContinuationHandler(
       typeof updateSessionMetadataWithRetry
     >[0]['credentials'];
     isCurrent?: () => Promise<boolean>;
+    readModelSourceSelection?: ReadRuntimeAuthModelSourceSelection;
     interruptedOriginId?: string | null;
     resumePromptMode: SessionContinuationResumePromptModeV1;
     explicitResumePromptMode?: SessionContinuationResumePromptModeV1;
@@ -213,17 +214,23 @@ export function createConnectedServiceContinuationHandler(
       ? input.normalizedBindings?.bindingsByServiceId : undefined;
     // The person can commit a different selection after the automatic switch,
     // while its continuation is still preparing to enter Pending.
-    const isAutomaticSelectionCurrent = (metadata: Readonly<Record<string, unknown>> | null | undefined) => {
+    const isAutomaticSelectionCurrent = async (metadata: Readonly<Record<string, unknown>> | null | undefined) => {
       if (!automaticBindings) return true;
-      const current = ConnectedServicesBindingsIngressSchema.safeParse(metadata?.connectedServices).data?.bindingsByServiceId;
-      return Object.entries(automaticBindings).every(([serviceId, target]) => {
-        const selected = current?.[serviceId];
-        if (!selected || target.source !== 'connected') return true;
-        if (selected.source !== 'connected') return false;
-        return target.selection === 'group'
+      const current = params.readModelSourceSelection ? undefined
+        : ConnectedServicesBindingsIngressSchema.safeParse(metadata?.connectedServices).data?.bindingsByServiceId;
+      for (const [serviceId, target] of Object.entries(automaticBindings)) {
+        if (target.source !== 'connected') continue;
+        const selected = params.readModelSourceSelection
+          ? await params.readModelSourceSelection(serviceId, metadata)
+          : current?.[serviceId];
+        if (selected === undefined) continue;
+        if (selected?.source !== 'connected') return false;
+        const matches = target.selection === 'group'
           ? selected.selection === 'group' && selected.groupId === target.groupId
           : selected.selection === 'profile' && selected.profileId === target.profileId;
-      });
+        if (!matches) return false;
+      }
+      return true;
     };
     const continuationMessageDispatcher = createConnectedServiceContinuationMessageDispatcher({
       credentials: params.credentials,
@@ -261,8 +268,8 @@ export function createConnectedServiceContinuationHandler(
       ...(params.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: params.pendingQueueDeliveryTiming } : {}),
       recoveryKind: endedWait ? 'usage_limit' : params.recoveryKind,
       runtimeAuthRecovery: params.runtimeAuthRecovery,
-      ...(endedWait ? { isCurrent: ({ rawSession, metadata }) => {
-        if (!isAutomaticSelectionCurrent(metadata)) return false;
+      ...(endedWait ? { isCurrent: async ({ rawSession, metadata }) => {
+        if (!(await isAutomaticSelectionCurrent(metadata))) return false;
         if (rawSession.archivedAt != null || (rawSession.latestTurnStatus ?? 'failed') !== 'failed'
           || rawSession.latestTurnId !== interruptedSession?.latestTurnId) return false;
         if (!metadata) return false;

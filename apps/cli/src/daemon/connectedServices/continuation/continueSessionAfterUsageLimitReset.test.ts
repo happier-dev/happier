@@ -997,6 +997,32 @@ describe('continueSessionAfterUsageLimitReset', () => {
     };
     const pool = selection({ source: 'connected', selection: 'group', groupId: 'pool-1' });
 
+    it.each(['unchanged', 'changed'] as const)('admits a model pool continuation only while the model source is %s', async model => {
+      const afterMove = selection({ source: 'connected', selection: 'group', groupId: 'pool-1', profileId: 'B' });
+      const direct = selection({ source: 'connected', selection: 'profile', profileId: 'E' });
+      const { rawSession, metadata } = fixture({ active, lastRuntimeIssue: signedOut('pool-1', 'A') });
+      rawSession.metadata = JSON.stringify({ ...metadata, connectedServices: model === 'unchanged' ? direct : afterMove });
+      let selectedModel = afterMove;
+      const readingPolicy = Promise.withResolvers<void>();
+      const policy = Promise.withResolvers<'standard'>();
+      const modelSource = {
+        readModelSourceSelection: async () => selectedModel.bindingsByServiceId[serviceId] ?? null,
+      };
+      const pending = createConnectedServiceContinuationHandler({
+        credentials, interruptedOriginId: 'model-pool-refusal', resumePromptMode: 'standard', recoveryKind: 'auth_expired',
+        resolveResumePromptMode: () => { readingPolicy.resolve(); return policy.promise; },
+        resolveInterruption: () => 'provider_failed_turn',
+        ...modelSource,
+      })(buildRuntimeGroupSwitchContinuation({
+        tracked: null, sessionId, serviceId, groupId: 'pool-1', activeProfileId: 'B', generation: 2, action: 'hot_applied',
+      }));
+      await readingPolicy.promise;
+      if (model === 'changed') selectedModel = direct;
+      policy.resolve('standard');
+      await pending;
+      expect(http.post).toHaveBeenCalledTimes(model === 'unchanged' ? 1 : 0);
+    });
+
     it('sends one continuation when the person commits a choice before the automatic continuation goes out', async () => {
       const afterAutomaticCommit = selection({ source: 'connected', selection: 'group', groupId: 'pool-1', profileId: 'B' });
       const chosen = selection({ source: 'connected', selection: 'profile', profileId: 'E' });

@@ -1,3 +1,4 @@
+import type { ConnectedServiceBindingSelectionV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
@@ -85,3 +86,11 @@ export type ConnectedServiceProviderRuntimeAuthAdapter = Readonly<{
   probeQuota?(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceRuntimeAuthAdapterResult>;
   refreshActiveProfile(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceRuntimeAuthAdapterResult>;
 }>;
+
+// A supplied reader selects the model's binding independently of the Agent's
+// sign-in. Null means the model no longer uses this service; undefined means
+// its current binding could not be established.
+export type ReadRuntimeAuthModelSourceSelection = (
+  serviceId: string,
+  metadata?: Readonly<Record<string, unknown>> | null,
+) => Promise<ConnectedServiceBindingSelectionV2 | null | undefined>;
