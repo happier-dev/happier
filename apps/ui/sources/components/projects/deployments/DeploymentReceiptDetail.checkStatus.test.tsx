@@ -102,7 +102,7 @@ async function openUnknownReceipt(target: 'platform' | 'ownServer', answers: rea
   const screen = await renderAccountScreen(<DeploymentReceiptDetail controller={controller} environmentId={header.id}
     deploymentId={receipt.deployment.id} environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
     accountId={ACCOUNT} serverId={serverId} readLogs={null} onBack={() => {}} rollback={null} cancel={null} deploy={actions.deploy}
-    observeReceipt={actions.observeReceipt} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+    observeReceipt={actions.observeReceipt} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {}, openRecovery() {} }} onOpenReceipt={() => {}} />);
   const settled = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
   await settled(() => expect(screen.findByTestId(NOTICE)).not.toBeNull());
   return { screen, settled, controller,
