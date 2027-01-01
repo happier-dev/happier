@@ -1067,10 +1067,41 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     const named = prepareActionCompletionV1(completion, await nativeAction(leadId, actionId, {
       ...codexInput, crewRowId: reviewer.rowId,
     }, requester));
-    expect(ordinary).toMatchObject({ kind: 'failed', errorCode: 'execution_run_child_choice_required',
-      error: "Choose a model and an account for this Run. Its Agent can't use the ones of its starter.", noRunsLaunched: true,
-      value: { childChoice: { agentTargetKey: codexKey, parentRouteCompatibility: 'incompatible' } } });
-    expect(named).toEqual(ordinary);
+    expect(ordinary).toMatchObject({
+      kind: 'failed',
+      errorCode: 'connected_account_not_lent',
+      error: "Your default AI account for Codex isn't known on this computer. Choose an AI account for the Run, or the Agent's own sign-in there.",
+      noRunsLaunched: true,
+      value: {
+        delegates: [],
+        perEngineOutcome: [{
+          key: codexKey,
+          outcome: 'launch_failed',
+          errorCode: 'connected_account_not_lent',
+          effectAttempted: false,
+          details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
+        }],
+      },
+    });
+    // A named retained Crew row still needs an explicit choice for a different Agent.
+    expect(named).toMatchObject({
+      kind: 'failed',
+      errorCode: 'execution_run_child_choice_required',
+      error: "Choose a model and an account for this Run. Its Agent can't use the ones of its starter.",
+      noRunsLaunched: true,
+      value: {
+        delegates: [],
+        perEngineOutcome: [{
+          key: codexKey,
+          outcome: 'launch_failed',
+          errorCode: 'execution_run_child_choice_required',
+          details: {
+            childChoice: { agentTargetKey: codexKey, parentRouteCompatibility: 'incompatible' },
+            executionRunStart: { v: 1, runCreation: 'noRunCreated' },
+          },
+        }],
+      },
+    });
     expect(await readFakeCodexAppServerRequestLog(codexLog)).toHaveLength(requestsBefore.length);
 
     const delegate = await nativeAction(leadId, actionId, { sessionId: leadId, crewRowId: builder.rowId,
