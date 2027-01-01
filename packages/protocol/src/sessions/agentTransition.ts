@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -489,7 +490,7 @@ export const SessionAgentTransitionBriefPreviewUnavailableReasonV1Schema = lazyZ
 export type SessionAgentTransitionBriefPreviewUnavailableReasonV1 =
   z.infer<typeof SessionAgentTransitionBriefPreviewUnavailableReasonV1Schema>;
 
-export const SessionAgentTransitionBriefPreviewV1Schema = lazyZodSchema(() => z.discriminatedUnion('type', [
+export const SessionAgentTransitionBriefPreviewV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('type', [
   z.strictObject({
       type: z.literal('rebuilt'),
       protocolVersion: z.literal(1),
@@ -509,7 +510,7 @@ export const SessionAgentTransitionBriefPreviewV1Schema = lazyZodSchema(() => z.
       type: z.literal('unavailable'),
       reason: SessionAgentTransitionBriefPreviewUnavailableReasonV1Schema,
     }),
-]));
+])));
 export type SessionAgentTransitionBriefPreviewV1 =
   z.infer<typeof SessionAgentTransitionBriefPreviewV1Schema>;
 

@@ -1,5 +1,5 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
-import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensReapplyProfileHttpInputV1Schema, AccountApiTokensReapplyProfileHttpOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, AccountApiTokensUpdateHttpInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, type AccountApiTokenSummaryV1, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensCreateActionOutputV1, type AccountApiTokensListActionInputV1, type AccountApiTokensListActionOutputV1, type AccountApiTokensReapplyProfileHttpInputV1, type AccountApiTokensReapplyProfileHttpOutputV1, type AccountApiTokensRevokeActionInputV1, type AccountApiTokensRevokeActionOutputV1, type AccountApiTokensRevokeAllActionInputV1, type AccountApiTokensRevokeAllActionOutputV1, type AccountApiTokensUpdateHttpInputV1, type AccountApiTokensUpdateActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensCreateActionOutputV1AnswerSchema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1AnswerSchema, AccountApiTokensReapplyProfileHttpInputV1Schema, AccountApiTokensReapplyProfileHttpOutputV1AnswerSchema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1AnswerSchema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1AnswerSchema, AccountApiTokensServerErrorV1AnswerSchema, AccountApiTokensUpdateHttpInputV1Schema, AccountApiTokensUpdateActionOutputV1AnswerSchema, type AccountApiTokenSummaryV1, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensCreateActionOutputV1, type AccountApiTokensListActionInputV1, type AccountApiTokensListActionOutputV1, type AccountApiTokensReapplyProfileHttpInputV1, type AccountApiTokensReapplyProfileHttpOutputV1, type AccountApiTokensRevokeActionInputV1, type AccountApiTokensRevokeActionOutputV1, type AccountApiTokensRevokeAllActionInputV1, type AccountApiTokensRevokeAllActionOutputV1, type AccountApiTokensUpdateHttpInputV1, type AccountApiTokensUpdateActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { isApiTokenStatementCurrentV2, readChosenApiTokenGrantV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { resolveApiTokenDeploymentGrantV1, resolveOwnApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createRemoteAssistantConsentProofV2, verifyRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
@@ -145,7 +145,7 @@ async function requestCurrentAccountApiTokens<
         }
         if (!response.ok) {
             if (isDemoUnavailable(body)) return demoUnavailableResult();
-            const parsedError = AccountApiTokensServerErrorV1Schema.safeParse(body);
+            const parsedError = AccountApiTokensServerErrorV1AnswerSchema.safeParse(body);
             if (!parsedError.success) return invalidResponse();
             return {
                 ok: false,
@@ -190,7 +190,7 @@ export async function createCurrentAccountApiToken(
         ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
         input,
         AccountApiTokensCreateHttpInputV1Schema,
-        AccountApiTokensCreateActionOutputV1Schema,
+        AccountApiTokensCreateActionOutputV1AnswerSchema,
         options,
         'write',
         deliverToProvenEmbed,
@@ -205,7 +205,7 @@ export async function listCurrentAccountApiTokens(
         ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
         input,
         AccountApiTokensListActionInputV1Schema,
-        AccountApiTokensListActionOutputV1Schema,
+        AccountApiTokensListActionOutputV1AnswerSchema,
         options,
     );
 }
@@ -218,7 +218,7 @@ export async function revokeCurrentAccountApiToken(
         ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
         input,
         AccountApiTokensRevokeActionInputV1Schema,
-        AccountApiTokensRevokeActionOutputV1Schema,
+        AccountApiTokensRevokeActionOutputV1AnswerSchema,
         options,
         'write',
     );
@@ -232,7 +232,7 @@ export async function revokeAllCurrentAccountApiTokens(
         ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1,
         input,
         AccountApiTokensRevokeAllActionInputV1Schema,
-        AccountApiTokensRevokeAllActionOutputV1Schema,
+        AccountApiTokensRevokeAllActionOutputV1AnswerSchema,
         options,
         'write',
     );
@@ -401,8 +401,9 @@ async function prepareAccountApiTokenProfileProofs(
         const proofs: NonNullable<AccountApiTokensReapplyProfileHttpInputV1['proofs']> = [];
         let computers: Promise<Awaited<ReturnType<typeof readOwnApiTokenComputers>> | null> | undefined;
         let connectionProofUnavailable = false;
-        const waiting = tokenId ? listed.tokens : listed.tokens.filter(token =>
-            token.grant.approvalProfileUpdating && token.grant.approvalProfile?.profileId === profileUpdate.binding.profileId);
+        const waiting = listed.tokens.filter(token => tokenId
+            ? token.tokenId === tokenId
+            : token.grant.approvalProfileUpdating && token.grant.approvalProfile?.profileId === profileUpdate.binding.profileId);
         for (const token of waiting) {
             const subject = { accountContentRoot: contentRoot, serverIdentityId: homeId, accountId, tokenId: token.tokenId, grant: token.grant };
             const oauthEncryptedContentProof = await renewRemoteAssistantProfileProofV2(subject, profileUpdate);
@@ -459,7 +460,7 @@ export async function updateCurrentAccountApiToken(
         ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
         request,
         AccountApiTokensUpdateHttpInputV1Schema,
-        AccountApiTokensUpdateActionOutputV1Schema,
+        AccountApiTokensUpdateActionOutputV1AnswerSchema,
         options,
         'write',
         request.grant === undefined ? undefined : deliverToProvenEmbed,
@@ -514,7 +515,7 @@ export async function reapplyCurrentAccountApiTokensProfile(
         ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1,
         proofs.length ? { ...input, proofs } : input,
         AccountApiTokensReapplyProfileHttpInputV1Schema,
-        AccountApiTokensReapplyProfileHttpOutputV1Schema,
+        AccountApiTokensReapplyProfileHttpOutputV1AnswerSchema,
         options,
         'write',
     );

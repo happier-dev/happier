@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionMessageRefV1Schema } from '../sessions/messages/sessionMessageRefV1.js';
@@ -130,4 +131,6 @@ export const DiscussionSecondOpinionPreviewResponseV1Schema = lazyZodSchema(() =
   z.strictObject({ ok: z.literal(true), value: DiscussionSecondOpinionPreviewV1Schema }),
   z.strictObject({ ok: z.literal(false), ...DiscussionErrorResponseV1Schema.shape }),
 ]));
+export const DiscussionSecondOpinionPreviewResponseV1AnswerSchema: typeof DiscussionSecondOpinionPreviewResponseV1Schema =
+  createAnswerReadSchema(DiscussionSecondOpinionPreviewResponseV1Schema);
 export type DiscussionSecondOpinionPreviewResponseV1 = z.infer<typeof DiscussionSecondOpinionPreviewResponseV1Schema>;

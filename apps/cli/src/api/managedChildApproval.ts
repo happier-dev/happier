@@ -1,4 +1,4 @@
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import type { RecordedApprovalExecutionObservationArgs } from '@/session/actions/createCliActionExecutorHarness';
 
@@ -12,7 +12,7 @@ export async function observeManagedChildApprovalExecution(input: Readonly<{
   observeRecordedApprovalExecution?: (args: RecordedApprovalExecutionObservationArgs) => Promise<ActionExecuteResult>;
 }>): Promise<ActionExecuteResult> {
   if (!input.execution.ok) return input.execution;
-  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(input.execution.result);
+  const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(input.execution.result);
   const signal = input.signal ?? input.context?.signal;
   if (!approval.success) return input.execution;
   if (!signal || !input.observeRecordedApprovalExecution) return {

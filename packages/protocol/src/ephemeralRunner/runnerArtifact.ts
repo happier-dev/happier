@@ -1,3 +1,4 @@
+import { exactAnswerPart, createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -75,7 +76,8 @@ export const VerifiedRunnerArtifactV1Schema = lazyZodSchema(() => z.readonly(z.s
   url: z.string().check(z.url()),
   checksumsUrl: z.string().check(z.url()),
   checksumsSignatureUrl: z.string().check(z.url()),
-  ...RunnerArtifactArchiveMetadataV1ObjectSchema.shape,
+  sizeBytes: RunnerArtifactArchiveSizeBytesV1Schema,
+  entries: exactAnswerPart(RunnerArtifactArchiveEntriesV1Schema),
 }).check(z.superRefine(validateRunnerArtifactArchiveMetadataV1))));
 export type VerifiedRunnerArtifactV1 = z.infer<typeof VerifiedRunnerArtifactV1Schema>;
 
@@ -83,6 +85,8 @@ export const RunnerArtifactAvailabilityProjectionV1Schema = lazyZodSchema(() => 
   status: z.literal('available'),
   artifacts: z.readonly(z.array(VerifiedRunnerArtifactV1Schema)),
 })));
+export const RunnerArtifactAvailabilityProjectionV1AnswerSchema: typeof RunnerArtifactAvailabilityProjectionV1Schema =
+  createAnswerReadSchema(RunnerArtifactAvailabilityProjectionV1Schema);
 export type RunnerArtifactAvailabilityProjectionV1 = z.infer<typeof RunnerArtifactAvailabilityProjectionV1Schema>;
 
 /**

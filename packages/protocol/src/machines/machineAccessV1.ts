@@ -6,7 +6,7 @@ export { MachinePresenceTransitionsV1Schema, MachinePresenceReadInputV1Schema,
   type MachinePresenceTransitionsV1 } from './machinePresenceTransitionsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { MachinePresenceAutomationOccurrenceV1Schema } from './machinePresenceTransitionsV1.js';
-import { createAnswerReadSchema, answerReader, createStoredReadSchema } from '../json/storedReadSchema.js';
+import { exactAnswerPart, createAnswerReadSchema, answerReader, createStoredReadSchema } from '../json/storedReadSchema.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { TeamGroupNameProjectionV1Schema } from '../teams/groupLabel.js';
 import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFingerprint.js';
@@ -253,17 +253,17 @@ export const MachineRecipientKeyEnvelopeCommitInputV1Schema = lazyZodSchema(() =
   recipientKeyEnvelopes: z.array(MachineRecipientKeyEnvelopeInputV1Schema).check(z.maxLength(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1), z.refine(items => new Set(items.map(item => item.recipientAccountId)).size === items.length, 'Duplicate recipientAccountId')),
 }));
 export type MachineRecipientKeyEnvelopeCommitInputV1 = z.infer<typeof MachineRecipientKeyEnvelopeCommitInputV1Schema>;
-export const MachineRecipientKeyEnvelopeCommitResponseV1Schema = lazyZodSchema(() => z.strictObject({ appliedRecipientAccountIds: z.array(z.string().check(z.minLength(1))), skippedRecipientAccountIds: z.array(z.string().check(z.minLength(1))) }));
+export const MachineRecipientKeyEnvelopeCommitResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ appliedRecipientAccountIds: z.array(z.string().check(z.minLength(1))), skippedRecipientAccountIds: z.array(z.string().check(z.minLength(1))) })));
 export type MachineRecipientKeyEnvelopeCommitResponseV1 = z.infer<typeof MachineRecipientKeyEnvelopeCommitResponseV1Schema>;
-export const MachineAccessRecipientCensusResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineAccessRecipientCensusResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)), custodianAccountId: z.string().check(z.minLength(1)), encryptionMode: z.enum(['plain', 'e2ee']),
   installationId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   machineOwnerEnvelopeFingerprint: z.nullable(MachineOwnerEnvelopeFingerprintV1Schema),
   callerDataEncryptionKey: z.nullable(SessionDataKeyEnvelopeBytesV1Schema),
   nextCursor: z.nullable(DataKeyEnvelopePageQueryV1Schema.shape.cursor._zod.def.innerType),
   content: z.strictObject({ metadata: z.string(), metadataVersion: z.number().check(z.int(), z.nonnegative()), daemonState: z.nullable(z.string()), daemonStateVersion: z.number().check(z.int(), z.nonnegative()) }),
-  recipients: z.array(z.extend(ResourceRecipientCensusRowV1Schema, { teamIds: z.optional(z.array(z.string().check(z.minLength(1)))) })),
-}));
+  recipients: exactAnswerPart(z.array(z.extend(ResourceRecipientCensusRowV1Schema, { teamIds: z.optional(z.array(z.string().check(z.minLength(1)))) }))),
+})));
 export type MachineAccessRecipientCensusResponseV1 = z.infer<typeof MachineAccessRecipientCensusResponseV1Schema>;
 
 /** Content-free selectors authorized once by Home, then bound to opened input by the receiver. */

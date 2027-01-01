@@ -5,8 +5,8 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { isSocketIoAckTimeoutError } from '@happier-dev/sync-client';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunActionResponseSchema, ExecutionRunEnsureResponseSchema } from '@happier-dev/protocol/execution/runs/index';
-import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, VOICE_RUNTIME_START_REFUSAL_PHASE } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema, ExecutionRunUserTranscriptCommitResponseSchema, type ExecutionRunTurnStreamReadResponse } from '@happier-dev/protocol/execution/runs/streaming';
+import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseAnswerSchema, ExecutionRunStopResponseSchema, VOICE_RUNTIME_START_REFUSAL_PHASE } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseAnswerSchema, ExecutionRunTurnStreamStartResponseSchema, ExecutionRunUserTranscriptCommitResponseSchema, type ExecutionRunTurnStreamReadResponse } from '@happier-dev/protocol/execution/runs/streaming';
 import { ExecutionRunPreparedInstructionsForSchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { ExecutionRunUserTranscriptDirective} from '@happier-dev/protocol/execution/runs/streaming';
 import type { VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
@@ -171,7 +171,7 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
         throw error;
       }
       const parsed = existingRunId ? ensureOk(res.result, ExecutionRunEnsureResponseSchema)
-        : ensureOk(res.result, ExecutionRunStartResponseSchema);
+        : ensureOk(res.result, ExecutionRunStartResponseAnswerSchema);
       throwIfRpcError(parsed);
       const prepared = ExecutionRunPreparedInstructionsForSchema.safeParse('preparedInstructionsFor' in parsed
         ? parsed.preparedInstructionsFor : undefined);
@@ -181,7 +181,7 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
         ...(invocation.success ? { actionInvocation: invocation.data } : {}),
         ...(prepared.success ? { preparedInstructionsFor: prepared.data } : {}) };
       if (existingRunId) return { voiceAgentId: existingRunId, ...common };
-      const fresh = ExecutionRunStartResponseSchema.parse(parsed);
+      const fresh = ExecutionRunStartResponseAnswerSchema.parse(parsed);
       return { voiceAgentId: fresh.runId, ...common, ...(fresh.voiceReady ? { voiceReady: fresh.voiceReady } : {}),
         ...(fresh.voiceImageDestination ? { voiceImageDestination: fresh.voiceImageDestination } : {}) };
     };
@@ -345,7 +345,7 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
       },
     });
     throwIfRpcError(res);
-    return ensureOk(res, ExecutionRunTurnStreamReadResponseSchema);
+    return ensureOk(res, ExecutionRunTurnStreamReadResponseAnswerSchema);
   }
 
   async cancelTurnStream(params: Readonly<{ sessionId: string; voiceAgentId: string; streamId: string }>): Promise<{ ok: true }> {

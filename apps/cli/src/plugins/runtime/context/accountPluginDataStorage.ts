@@ -14,7 +14,7 @@ import { randomBytes as nodeRandomBytes, randomUUID, timingSafeEqual } from 'nod
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { logger } from '@/ui/logger';
 
-import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import { PluginAvailabilityActionHttpPathsV1, pluginAvailabilityCollectionWritersClaimActionOutputV1Answer } from '@happier-dev/protocol/plugins/availability/actions';
 import {
     COLLECTION_WRITER_CLAIM_FORMAT_HEADER, COLLECTION_WRITER_SHARED_ACTION_SCHEMAS_V1,
     packCollectionWriterManifestClaimV1,
@@ -465,7 +465,7 @@ function writerClaimQuotaRefusalMessage(dimension: string, effectiveMaximum: num
 }
 
 function parseCandidatePreparationError(value: unknown): PluginError | null {
-    const parsed = PluginCollectionCandidatePreparationErrorV1Schema.safeParse(value);
+    const parsed = answerReader(PluginCollectionCandidatePreparationErrorV1Schema).safeParse(value);
     if (!parsed.success) return null;
     const details = parsed.data.error === 'collection_quota_incompatible'
         ? normalizeStrictJsonValue({
@@ -1349,7 +1349,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
         ): Promise<(() => Promise<void>) | undefined> => {
             let preparation;
             try {
-                preparation = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(
+                preparation = pluginAvailabilityCollectionWritersClaimActionOutputV1Answer.parse(
                     await claimCollectionWriters(manifest, credentials, operationSignal, true, diagnosticClaimAttemptId),
                 );
             } catch (error) {
@@ -2576,7 +2576,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         ? dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account KV is unavailable on this server')
                         : dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account KV read is unavailable', response.status >= 500);
                 }
-                const parsed = PluginAccountStorageReadResponseV1Schema.safeParse(response.data);
+                const parsed = answerReader(PluginAccountStorageReadResponseV1Schema).safeParse(response.data);
                 if (!parsed.success) {
                     throw dataError(COLLECTION_PROTOCOL_INVALID_CODE, 'Account KV read response is invalid');
                 }
@@ -2758,7 +2758,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         ? dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account KV is unavailable on this server')
                         : accountKvOutcomeUnknown('Account KV write outcome is unknown');
                 }
-                const parsed = PluginAccountStorageMutationResponseV1Schema.safeParse(response.data);
+                const parsed = answerReader(PluginAccountStorageMutationResponseV1Schema).safeParse(response.data);
                 if (!parsed.success) {
                     throw accountKvOutcomeUnknown('Account KV mutation acknowledgement is invalid');
                 }

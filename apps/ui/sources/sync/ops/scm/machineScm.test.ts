@@ -479,7 +479,7 @@ describe('machineScm', () => {
         },
     );
 
-    it('parses scm.log.list through the canonical closed response schema', async () => {
+    it('projects additive fields out of scm.log.list answers', async () => {
         setScmSettings({ settings: {} });
         machineRpcWithServerScopeMock.mockResolvedValue({
             success: true,
@@ -492,8 +492,10 @@ describe('machineScm', () => {
         await expect(machineScmLogList(
             'machine-1',
             { cwd: '/repo', query: 'fix login' },
-        )).rejects.toMatchObject({
-            issues: [expect.objectContaining({ code: 'unrecognized_keys', keys: ['authoritativeScope'] })],
+        )).resolves.toEqual({
+            success: true,
+            entries: [],
+            queryApplied: true,
         });
     });
 

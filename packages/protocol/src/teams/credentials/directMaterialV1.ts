@@ -2,7 +2,7 @@ import { SignedBrokerPermissionV1Schema } from '../../broker/brokerPermissionV1.
 import { BrokerPermissionRefV1Schema } from '../../broker/brokerPermissionReferenceV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { createAnswerReadSchema, createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { exactAnswerPart, createAnswerReadSchema, createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { PlannedSessionTeamCredentialContextV1Schema } from './resourceV1.js';
 
 import {
@@ -80,16 +80,16 @@ export function computeTeamCredentialNativeBindingReadDigestV1(input: z.infer<ty
     body.machineId, body.installationId,
   ]);
 }
-export const TeamCredentialNativeBindingReadResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('prepared'), binding: SessionTeamCredentialNativeDeliveryV1Schema }),
-  z.strictObject({ status: z.literal('ready'), binding: SessionTeamCredentialNativeDeliveryV1Schema,
+export const TeamCredentialNativeBindingReadResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('prepared'), binding: exactAnswerPart(SessionTeamCredentialNativeDeliveryV1Schema) }),
+  z.strictObject({ status: z.literal('ready'), binding: exactAnswerPart(SessionTeamCredentialNativeDeliveryV1Schema),
     model: TeamCredentialProviderModelCatalogEntryV1Schema,
     endpoint: DaemonProviderNativeSourceV1Schema.shape.endpoint,
-    credentialTransport: DaemonProviderNativeSourceV1Schema.shape.credentialTransport,
+    credentialTransport: exactAnswerPart(DaemonProviderNativeSourceV1Schema.shape.credentialTransport),
     placeholder: z.string().check(z.minLength(1)),
   }),
   z.strictObject({ status: z.literal('unavailable'), reason: z.enum(['binding_unavailable', 'binding_removed', 'installation_unknown']) }),
-]));
+])));
 export type TeamCredentialNativeBindingReadResponseV1 = z.infer<typeof TeamCredentialNativeBindingReadResponseV1Schema>;
 const MAX_DIRECT_MATERIAL_PLAINTEXT_BYTES = 4_000_000;
 export const DirectMaterialUnavailableReasonSchema = lazyZodSchema(() => z.enum([

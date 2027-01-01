@@ -1105,7 +1105,7 @@ export const WorkspaceSyncEndpointStatusV1Schema = lazyZodSchema(() => z.strictO
 }));
 export type WorkspaceSyncEndpointStatusV1 = z.infer<typeof WorkspaceSyncEndpointStatusV1Schema>;
 
-export const WorkspaceSyncStatusV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkspaceSyncStatusV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   relationshipId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH)),
   controllerMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
   state: z.enum([
@@ -1131,7 +1131,7 @@ export const WorkspaceSyncStatusV1Schema = lazyZodSchema(() => z.strictObject({
   /** Known clean flush completion; absent/null on older producers or after runtime history is lost. */
   lastCleanSyncAtMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)))),
   errorCode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_ERROR_CODE_LENGTH))),
-}));
+})));
 export type WorkspaceSyncStatusV1 = z.infer<typeof WorkspaceSyncStatusV1Schema>;
 
 /** Private current-development Machine watch; the daemon owns its park window. */

@@ -3,7 +3,7 @@ import { buildHealthCheckMonitorPlacementInputV1, readHomeMonitorHealthCheckV1,
     type HealthCheckMonitorPlacementInputV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { HealthCheckDefinitionV1, HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { PluginWebhookEndpointReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { pluginWebhookEndpointReadResultV1Answer } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { AUTOMATION_EVENT_WATCHER_NOT_CURRENT, AUTOMATION_EVENT_WATCHER_NOT_OWNED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -110,7 +110,7 @@ type AutomationSourceConfig = MachineSeed['source']['trigger']['sourceConfig'];
 /** A computer reads only the pings of an address made on it; one the Home made for its own check stays with that check. */
 async function hasMachineAddress(webhookEndpointId: string, { scope }: ServerAccountScopeLifetime): Promise<boolean> {
     const execute = createFrontDoorUiActionExecutor(undefined, { serverId: scope.serverId, expectedAccountId: scope.accountId });
-    return PluginWebhookEndpointReadResultV1Schema.parse(
+    return pluginWebhookEndpointReadResultV1Answer.parse(
         await execute('plugin.webhook.endpoint.read', { webhookEndpointId })).targetMaterialization !== undefined;
 }
 

@@ -4,7 +4,7 @@ import { readReviewReplayOperand, reviewCaptureScenarioKey, type ReviewCapturedR
 import { maybeParseJson } from '../../../activity/parseJson.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { sameStrictJsonValue } from '../../../json/sameStrictJsonValue.js';
-import { ActionApprovalRequestCreatedResultSchema } from '../../actionApprovalRequestCreatedResultV1.js';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../../actionApprovalRequestCreatedResultV1.js';
 import { readHappierActionToolPayload, readHappierActionToolResultCandidates } from '../../happierActionToolResult.js';
 import { reviewTryItViewIdV1 } from '../../../reviews/reviewTryItViewIdV1.js';
 import type { ReviewArtifactV1 } from '../../../reviews/reviewArtifactV1.js';
@@ -86,7 +86,7 @@ async function readTurnOperands(request: Request, report: ReviewTryItReportV1,
         if (result.isError || readHappierActionToolResultCandidates(result.output).some(candidate => {
           const outcome = readRecord(candidate);
           return readActionFailureEnvelope(candidate) !== null
-            || ActionApprovalRequestCreatedResultSchema.safeParse(outcome.ok === true ? outcome.result : candidate).success;
+            || ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.ok === true ? outcome.result : candidate).success;
         })) refused.add(result.callId);
       }
       for (const call of message?.toolCalls ?? []) {

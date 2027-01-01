@@ -37,6 +37,8 @@ export const BugReportMachineDiagnosticsSnapshotSchema = createAnswerReadSchema(
 export const MachineDoctorDiagnosticsSnapshotSchema = lazyZodSchema(() =>
   z.pick(BugReportMachineDiagnosticsSnapshotSchema, { doctorSnapshot: true }),
 );
+export const MachineDoctorDiagnosticsSnapshotAnswerSchema: typeof MachineDoctorDiagnosticsSnapshotSchema =
+  createAnswerReadSchema(MachineDoctorDiagnosticsSnapshotSchema);
 
 export type BugReportMachineDiagnosticsSnapshot = Readonly<{
   sessionDiagnostics?: BugReportSessionDiagnostics;

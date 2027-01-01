@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -128,7 +129,7 @@ export const SessionServerStartIngressResponseV1Schema = lazyZodSchema(() => z.d
   z.strictObject({
     v: z.literal(1),
     kind: z.literal('local'),
-    dispatch: SessionServerStartDispatchRequestV1Schema,
+    dispatch: exactAnswerPart(SessionServerStartDispatchRequestV1Schema),
   }),
   z.strictObject({
     v: z.literal(1),

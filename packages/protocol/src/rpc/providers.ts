@@ -1,4 +1,4 @@
-import { createAnswerReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { TeamCredentialRequestPolicyV1Schema } from '../teams/credentials/resourceV1.js';
 import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
@@ -242,23 +242,25 @@ export const DaemonProviderModelRowV1Schema = lazyZodSchema(() => z.strictObject
 }).check(z.refine(row => row.descriptor === undefined || row.descriptor.id === row.id, 'Model descriptor must match the exact row id')));
 export type DaemonProviderModelRowV1 = z.infer<typeof DaemonProviderModelRowV1Schema>;
 
+const DaemonProviderModelsSuccessV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('success'),
+  connectionId: ProviderConnectionIdSchema,
+  connectionRevision: z.number().check(z.int(), z.nonnegative()),
+  manualModelPolicy: z.enum(['allowed', 'catalog-only']),
+  modelLoadAction: z.enum(['available', 'descriptor_absent', 'feature_disabled', 'machine_required']),
+  /** Probed catalogs distinguish no current observation from an observed empty result. Static-only catalogs omit this fact. */
+  catalogObserved: z.optional(z.boolean()),
+  /** Managed sources retain presence independently, including sources with no usable model rows. */
+  sourceCatalogs: z.optional(z.array(z.strictObject({
+    purpose: ConnectedAccountPurposeIdSchema,
+    catalogObserved: z.boolean(),
+    models: z.array(DaemonProviderModelRowV1Schema),
+  }))),
+  models: z.array(DaemonProviderModelRowV1Schema).check(z.maxLength(50_000)),
+}));
+
 export const DaemonProviderModelsResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({
-    status: z.literal('success'),
-    connectionId: ProviderConnectionIdSchema,
-    connectionRevision: z.number().check(z.int(), z.nonnegative()),
-    manualModelPolicy: z.enum(['allowed', 'catalog-only']),
-    modelLoadAction: z.enum(['available', 'descriptor_absent', 'feature_disabled', 'machine_required']),
-    /** Probed catalogs distinguish no current observation from an observed empty result. Static-only catalogs omit this fact. */
-    catalogObserved: z.optional(z.boolean()),
-    /** Managed sources retain presence independently, including sources with no usable model rows. */
-    sourceCatalogs: z.optional(z.array(z.strictObject({
-      purpose: ConnectedAccountPurposeIdSchema,
-      catalogObserved: z.boolean(),
-      models: z.array(DaemonProviderModelRowV1Schema),
-    }))),
-    models: z.array(DaemonProviderModelRowV1Schema).check(z.maxLength(50_000)),
-  }),
+  DaemonProviderModelsSuccessV1Schema,
   z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),
 ]));
 export type DaemonProviderModelsResponseV1 = z.infer<typeof DaemonProviderModelsResponseV1Schema>;
@@ -792,7 +794,7 @@ export const DaemonProviderConnectionMutationResponseV1Schema = lazyZodSchema(()
     connection: DaemonProviderConnectionViewV1Schema,
     created: z.optional(z.boolean()),
     /** Another person's Machine resolved this grant for its requester, whose own device saves it. */
-    machineGrant: z.optional(ProviderMachineGrantV1Schema),
+    machineGrant: z.optional(exactAnswerPart(ProviderMachineGrantV1Schema)),
   }),
   z.strictObject({ status: z.literal('success'), action: z.literal('delete'), deletedConnectionId: ProviderConnectionIdSchema }),
   z.strictObject({
@@ -1306,7 +1308,7 @@ export const DaemonProviderModelProjectionResponseV1Schema = createAnswerReadSch
 ])));
 export type DaemonProviderModelProjectionResponseV1 = z.infer<typeof DaemonProviderModelProjectionResponseV1Schema>;
 export const DaemonProviderModelRefreshResponseV1Schema = lazyZodSchema(() => z.union([
-  DaemonProviderModelProjectionResponseV1Schema, DaemonProviderModelsResponseV1Schema,
+  DaemonProviderModelProjectionResponseV1Schema, DaemonProviderModelsSuccessV1Schema,
 ]));
 
 export { admitTeamCredentialSourceModelRowsV1, isTeamCredentialShareProjectionRefusalV1, type TeamCredentialSourceModelProjectionFailureV1 } from './teamCredentialSourceModels.js';

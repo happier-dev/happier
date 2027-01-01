@@ -1,3 +1,4 @@
+import { exactAnswerPart, createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
@@ -383,7 +384,7 @@ export const CloudDesignPreviewDestinationV1ProtocolSchema = projectZodProtocolS
 const cloudDesignCiphertext = z.base64().check(z.minLength(1));
 const cloudDesignBlob = z.strictObject({
   blobId: z.string().check(z.uuid()),
-  content: z.strictObject({ t: z.literal('encrypted'), c: cloudDesignCiphertext }),
+  content: exactAnswerPart(z.strictObject({ t: z.literal('encrypted'), c: cloudDesignCiphertext })),
 });
 const cloudDesignVersion = z.number().check(z.int(), z.positive());
 const cloudDesignRevisionWrite = z.strictObject({
@@ -427,7 +428,7 @@ export const CloudDesignPreviewPublicationReadQueryV1Schema = lazyZodSchema(() =
     || value.includeBody === undefined && value.previewBodyVersion === undefined));
 });
 
-export const CloudDesignPreviewPublicationV1Schema = lazyZodSchema(() => z.strictObject({
+export const CloudDesignPreviewPublicationV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   ...StoredContentPublicShareCreateResponseV1Schema.shape,
   header: z.optional(cloudDesignCiphertext),
   body: z.optional(cloudDesignCiphertext),
@@ -437,7 +438,7 @@ export const CloudDesignPreviewPublicationV1Schema = lazyZodSchema(() => z.stric
   dataEncryptionKey: cloudDesignCiphertext,
   sealedDiscussionKey: z.nullable(cloudDesignCiphertext),
   discussionDataEncryptionKey: z.nullable(cloudDesignCiphertext),
-}));
+})));
 export type CloudDesignPreviewPublicationV1 = z.infer<typeof CloudDesignPreviewPublicationV1Schema>;
 
 export const CloudDesignPreviewPublicationsV1Schema = lazyZodSchema(() => z.strictObject({

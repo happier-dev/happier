@@ -7,7 +7,7 @@ import { BROWSER_BRIDGE_CAPTURE_TO_TARGET_ACTION_ID } from '../actionIdsBrowser.
 import type { ActionExecutorContext, RuntimeActionDispatchArgs } from './types.js';
 import { resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { BrowserCommandDispatchResultV1Schema } from '../../browser/control/v1.js';
+import { BrowserCommandDispatchResultV1AnswerSchema } from '../../browser/control/v1.js';
 import { BrowserAutomationActionRequestV1Schema, BrowserAutomationActionResultV1Schema, BrowserReviewedClickPayloadV1Schema,
   type BrowserAutomationActionInputV1, type BrowserAutomationActionResultV1 } from '../../browser/automation/v1.js';
 import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '../specs/browser.js';
@@ -160,7 +160,7 @@ export async function executeBrowserRuntimeAction(args: RuntimeActionDispatchArg
   });
   // Control transports return the Browser protocol outcome. Project its failure
   // once here so every Action caller and durable approval records the same result.
-  const command = BrowserCommandDispatchResultV1Schema.safeParse(result);
+  const command = BrowserCommandDispatchResultV1AnswerSchema.safeParse(result);
   if (command.success && command.data.status === 'failed') {
     const cause = command.data.error.navigationFailure;
     return { ok: false, errorCode: command.data.error.code, error: command.data.error.message, details: command.data,

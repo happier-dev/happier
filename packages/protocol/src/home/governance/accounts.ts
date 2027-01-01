@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { ReviewedTeamArtifactIdsV1Schema } from '../../auth/accountErasureReviewBindingV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -491,6 +492,8 @@ export const HomeAccountDeleteResultV1Schema = lazyZodSchema(() => z.discriminat
   AccountErasureDeletedV1Schema,
   AccountErasureDisabledPendingV1Schema,
 ]));
+export const HomeAccountDeleteResultV1AnswerSchema: typeof HomeAccountDeleteResultV1Schema =
+  createAnswerReadSchema(HomeAccountDeleteResultV1Schema);
 
 export type HomeAccountDeleteResultV1 = z.infer<typeof HomeAccountDeleteResultV1Schema>;
 
@@ -537,5 +540,7 @@ export const HomeAccountDetailV1Schema = lazyZodSchema(() => (<T extends z.ZodMi
   /** Newest first, at most `HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1`. */
   recentEvents: z.array(HomeAdministrationEventV1Schema),
 })));
+export const HomeAccountDetailV1AnswerSchema: typeof HomeAccountDetailV1Schema =
+  createAnswerReadSchema(HomeAccountDetailV1Schema);
 
 export type HomeAccountDetailV1 = z.infer<typeof HomeAccountDetailV1Schema>;

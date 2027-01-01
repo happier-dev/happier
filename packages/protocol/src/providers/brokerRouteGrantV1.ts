@@ -300,7 +300,7 @@ const ProviderBrokerAdmissionFailureV1Schema = lazyZodSchema(() => z.strictObjec
   ok: z.literal(false),
   reasonCode: ProviderBrokerAdmissionFailureCodeV1Schema,
   sourceOpenFailureReason: z.optional(ProviderBrokerSourceOpenFailureReasonV1Schema),
-  failureCause: z.optional(exactAnswerPart(ActionFailureCauseV1Schema)),
+  failureCause: z.optional(ActionFailureCauseV1Schema),
   /** Present only for an exhausted Team-resource ceiling. It intentionally
    * excludes limit, audience and member identities. */
   usageLimit: z.optional(TeamCredentialUsageLimitDenialV1Schema),
@@ -346,7 +346,7 @@ export const ProviderBrokerOpenTargetV1Schema = lazyZodSchema(() => z.strictObje
 export const ProviderBrokerOpenResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
-    authority: SignedProviderBrokerModelRouteGrantV1Schema,
+    authority: exactAnswerPart(SignedProviderBrokerModelRouteGrantV1Schema),
     target: ProviderBrokerOpenTargetV1Schema,
   }),
   ProviderBrokerAdmissionFailureV1Schema,
@@ -355,7 +355,7 @@ export const ProviderBrokerOpenResponseV1Schema = lazyZodSchema(() => z.discrimi
 export const ProviderBrokerWatcherOpenResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
-    authority: SignedProviderBrokerWatcherRouteGrantV1Schema,
+    authority: exactAnswerPart(SignedProviderBrokerWatcherRouteGrantV1Schema),
     target: ProviderBrokerOpenTargetV1Schema,
   }),
   ProviderBrokerAdmissionFailureV1Schema,
@@ -364,7 +364,7 @@ export const ProviderBrokerWatcherOpenResponseV1Schema = lazyZodSchema(() => z.d
 export const ProviderBrokerWatcherRefreshResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
-    authority: SignedProviderBrokerWatcherRouteGrantV1Schema,
+    authority: exactAnswerPart(SignedProviderBrokerWatcherRouteGrantV1Schema),
   }),
   ProviderBrokerAdmissionFailureV1Schema,
 ]));
@@ -393,7 +393,7 @@ export type ProviderBrokerRequestPolicyProjectionV1 = z.infer<typeof ProviderBro
 export const ProviderBrokerModelCatalogAuthorizationResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
-    requestPolicySnapshot: z.optional(ProviderBrokerRequestPolicyProjectionV1Schema),
+    requestPolicySnapshot: z.optional(exactAnswerPart(ProviderBrokerRequestPolicyProjectionV1Schema)),
   }),
   ProviderBrokerAdmissionFailureV1Schema,
 ]));
@@ -509,7 +509,7 @@ export const ProviderBrokerAccountOpenRequestV2Schema = lazyZodSchema(() => z.st
 })));
 export const ProviderBrokerAccountOpenResponseV2Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
-    ok: z.literal(true), authority: SignedProviderBrokerRouteGrantV2Schema,
+    ok: z.literal(true), authority: exactAnswerPart(SignedProviderBrokerRouteGrantV2Schema),
     target: z.strictObject({
       custodianAccountId: IdentitySchema, brokerMachineId: IdentitySchema,
       endpointId: IrohEndpointIdV1Schema, endpointRevision: z.number().check(z.int(), z.nonnegative()), endpoint: IrohEndpointDescriptorV1Schema,
@@ -590,7 +590,7 @@ export const ProviderBrokerActionDeclarationRefusalV3Schema = lazyZodSchema(() =
 export type ProviderBrokerActionDeclarationRefusalV3 = z.infer<typeof ProviderBrokerActionDeclarationRefusalV3Schema>;
 export const ProviderBrokerActionOpenResponseV3Schema = lazyZodSchema(() => z.union([
   z.discriminatedUnion('ok', [
-    z.strictObject({ ok: z.literal(true), authority: SignedProviderBrokerActionRouteGrantV3Schema,
+    z.strictObject({ ok: z.literal(true), authority: exactAnswerPart(SignedProviderBrokerActionRouteGrantV3Schema),
       target: ProviderBrokerOpenTargetV1Schema }),
     ProviderBrokerAdmissionFailureV1Schema,
   ]),
@@ -687,7 +687,7 @@ export const ProviderBrokerQuotaAdmissionResponseV4Schema = lazyZodSchema(() => 
   ProviderBrokerQuotaFailureV4Schema,
 ]));
 export const ProviderBrokerQuotaRouteV4Schema = lazyZodSchema(() => z.strictObject({
-  authority: SignedProviderBrokerQuotaRouteGrantV4Schema, target: ProviderBrokerOpenTargetV1Schema,
+  authority: exactAnswerPart(SignedProviderBrokerQuotaRouteGrantV4Schema), target: ProviderBrokerOpenTargetV1Schema,
 }));
 export const ProviderBrokerQuotaOpenResponseV4Schema = lazyZodSchema(() => z.union([
   z.strictObject({

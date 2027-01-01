@@ -1064,14 +1064,14 @@ describe('Account API token HTTP adapter', () => {
     expect(requests).toEqual([{ query: {}, body: {} }]);
   });
 
-  it('does not retry listing after an authority denial and does not admit error-body extras', async () => {
+  it('keeps the typed authority denial, drops error-body extras and does not retry listing', async () => {
     let requests = 0;
     app.post('/v1/auth/api-tokens/list', async (_request, reply) => {
       requests++; return reply.code(403).send({ error: 'present_user_required', secret: 'DO_NOT_DISCLOSE' });
     });
     const deps = createAccountServerActionDeps({ token: 'interactive', serverId: 'home', serverHttpBaseUrl: 'http://account.test' });
     const result = await deps.accountApiTokensListAction!({ input: {}, context: { surface: 'cli' } });
-    expect(result).toEqual({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' });
+    expect(result).toEqual({ ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false });
     expect(JSON.stringify(result)).not.toContain('DO_NOT_DISCLOSE');
     expect(requests).toBe(1);
   });

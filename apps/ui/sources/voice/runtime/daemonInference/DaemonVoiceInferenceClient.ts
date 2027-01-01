@@ -2,26 +2,26 @@ import {
     DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK_BASE64_MAX_LENGTH,
     DaemonInferenceModelInventoryUpdateSchema,
     type DaemonInferenceModelInventoryUpdate,
-    DaemonVoiceInferenceModelsInstallResponseSchema,
-    DaemonVoiceInferenceModelLicenseAcceptResponseSchema,
-    DaemonVoiceInferenceModelsListResponseSchema,
-    DaemonVoiceInferenceModelsRemoveResponseSchema,
-    DaemonVoiceInferenceModelsStatusResponseSchema,
+    DaemonVoiceInferenceModelsInstallResponseAnswerSchema,
+    DaemonVoiceInferenceModelLicenseAcceptResponseAnswerSchema,
+    DaemonVoiceInferenceModelsListResponseAnswerSchema,
+    DaemonVoiceInferenceModelsRemoveResponseAnswerSchema,
+    DaemonVoiceInferenceModelsStatusResponseAnswerSchema,
     type DaemonVoiceInferenceInstallObservation,
-    DaemonVoiceInferenceStatusResponseSchema,
-    DaemonVoiceInferenceTtsStreamAckResponseSchema,
+    DaemonVoiceInferenceStatusResponseAnswerSchema,
+    DaemonVoiceInferenceTtsStreamAckResponseAnswerSchema,
     DaemonVoiceInferenceTtsStreamCancelResponseSchema,
-    DaemonVoiceInferenceTtsStreamNextResponseSchema,
-    DaemonVoiceInferenceTtsStreamStartResponseSchema,
+    DaemonVoiceInferenceTtsStreamNextResponseAnswerSchema,
+    DaemonVoiceInferenceTtsStreamStartResponseAnswerSchema,
     DaemonVoiceInferenceSttUploadAbortResponseSchema,
     DaemonVoiceInferenceSttUploadChunkResponseSchema,
     DaemonVoiceInferenceSttUploadFinalizeResponseSchema,
     DaemonVoiceInferenceSttUploadInitResponseSchema,
     DaemonVoiceInferenceSttStreamCancelResponseSchema,
     DaemonVoiceInferenceSttStreamChunkResponseSchema,
-    DaemonVoiceInferenceSttStreamFinishResponseSchema,
-    DaemonVoiceInferenceSttStreamStartResponseSchema,
-    DaemonVoiceInferenceSttTranscribeResponseSchema,
+    DaemonVoiceInferenceSttStreamFinishResponseAnswerSchema,
+    DaemonVoiceInferenceSttStreamStartResponseAnswerSchema,
+    DaemonVoiceInferenceSttTranscribeResponseAnswerSchema,
     type DaemonVoiceInferenceAudioOutput,
     type DaemonVoiceInferenceModelStatus,
     type DaemonVoiceInferenceModelLicenseAcceptRequest,
@@ -262,7 +262,7 @@ export class DaemonVoiceInferenceClient {
         await this.assertFeatureEnabled();
         const machineId = this.resolveModelMachineId();
         const response = parseSchema(
-            DaemonVoiceInferenceStatusResponseSchema,
+            DaemonVoiceInferenceStatusResponseAnswerSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
                 method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS,
@@ -276,7 +276,7 @@ export class DaemonVoiceInferenceClient {
     async listModels(scope?: DaemonVoiceInferenceModelMachineScope, signal?: AbortSignal): Promise<readonly DaemonVoiceInferenceModelStatus[]> {
         const machineId = this.resolveModelMachineId(scope);
         const response = parseSchema(
-            DaemonVoiceInferenceModelsListResponseSchema,
+            DaemonVoiceInferenceModelsListResponseAnswerSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
                 method: RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST,
@@ -296,7 +296,7 @@ export class DaemonVoiceInferenceClient {
     ): Promise<readonly DaemonVoiceInferenceModelStatus[]> {
         const machineId = this.resolveModelMachineId(scope);
         const response = parseSchema(
-            DaemonVoiceInferenceModelsStatusResponseSchema,
+            DaemonVoiceInferenceModelsStatusResponseAnswerSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
                 method: RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS,
@@ -315,7 +315,7 @@ export class DaemonVoiceInferenceClient {
         receive: (update: DaemonInferenceModelInventoryUpdate) => void,
     ): Promise<readonly DaemonVoiceInferenceModelStatus[]> {
         const machineId = this.resolveModelMachineId(scope);
-        const response = parseSchema(DaemonVoiceInferenceModelsStatusResponseSchema,
+        const response = parseSchema(DaemonVoiceInferenceModelsStatusResponseAnswerSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId, method: RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS, signal,
                 payload: {}, preferScoped: true,
@@ -335,7 +335,7 @@ export class DaemonVoiceInferenceClient {
     }>, scope?: DaemonVoiceInferenceModelMachineScope): Promise<DaemonVoiceInferenceModelStatus> {
         const machineId = this.resolveModelMachineId(scope);
         const response = parseSchema(
-            DaemonVoiceInferenceModelsInstallResponseSchema,
+            DaemonVoiceInferenceModelsInstallResponseAnswerSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
                 method: RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL,
@@ -358,7 +358,7 @@ export class DaemonVoiceInferenceClient {
     ): Promise<DaemonVoiceInferenceModelStatus> {
         const machineId = this.resolveModelMachineId(scope);
         const response = parseSchema(
-            DaemonVoiceInferenceModelLicenseAcceptResponseSchema,
+            DaemonVoiceInferenceModelLicenseAcceptResponseAnswerSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
                 method: RPC_METHODS.DAEMON_INFERENCE_MODELS_LICENSE_ACCEPT,
@@ -373,7 +373,7 @@ export class DaemonVoiceInferenceClient {
     async removeModel(packId: string, scope?: DaemonVoiceInferenceModelMachineScope, signal?: AbortSignal): Promise<void> {
         const machineId = this.resolveModelMachineId(scope);
         const response = parseSchema(
-            DaemonVoiceInferenceModelsRemoveResponseSchema,
+            DaemonVoiceInferenceModelsRemoveResponseAnswerSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
                 method: RPC_METHODS.DAEMON_INFERENCE_MODELS_REMOVE,
@@ -440,7 +440,7 @@ export class DaemonVoiceInferenceClient {
             daemonSpeechStreamDiagnostics.recordLatency({ phase: 'tts_request_sent', requestId, sessionId: params.sessionId ?? null });
         }
         const started = await callTts(
-            DaemonVoiceInferenceTtsStreamStartResponseSchema,
+            DaemonVoiceInferenceTtsStreamStartResponseAnswerSchema,
             {
                 method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START,
                 payload: {
@@ -503,7 +503,7 @@ export class DaemonVoiceInferenceClient {
             segmentCount: started.segmentCount,
             next: async () => {
                 const response = await callTts(
-                    DaemonVoiceInferenceTtsStreamNextResponseSchema,
+                    DaemonVoiceInferenceTtsStreamNextResponseAnswerSchema,
                     {
                         method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT,
                         payload: {
@@ -539,7 +539,7 @@ export class DaemonVoiceInferenceClient {
             },
             ackSegment: async (segment) => {
                 const response = await callTts(
-                    DaemonVoiceInferenceTtsStreamAckResponseSchema,
+                    DaemonVoiceInferenceTtsStreamAckResponseAnswerSchema,
                     {
                         method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_ACK,
                         ...(rpcSignal ? { signal: rpcSignal } : {}),
@@ -670,7 +670,7 @@ export class DaemonVoiceInferenceClient {
             }
 
             const transcribeResponse = parseSchema<DaemonVoiceInferenceSttTranscribeResponse>(
-                DaemonVoiceInferenceSttTranscribeResponseSchema,
+                DaemonVoiceInferenceSttTranscribeResponseAnswerSchema,
                 await this.deps.machineRpcWithServerScope({
                     machineId: machineTarget.machineId,
                     method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE,
@@ -766,7 +766,7 @@ export class DaemonVoiceInferenceClient {
         const startWithContentMode = async (payload: DaemonVoiceInferenceSttStreamStartRequest) => {
             let contentMode: 'plain' | 'e2ee' | null = null;
             const response = parseSchema(
-                DaemonVoiceInferenceSttStreamStartResponseSchema,
+                DaemonVoiceInferenceSttStreamStartResponseAnswerSchema,
                 await this.deps.machineRpcWithServerScope({
                     machineId: machineTarget.machineId,
                     method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START,
@@ -789,7 +789,7 @@ export class DaemonVoiceInferenceClient {
                 this.sendCompatibilityStreamingSttChunk(machineTarget.machineId, payload, rpcSignal, callChunk),
             finish: async (payload) =>
                 parseSchema(
-                    DaemonVoiceInferenceSttStreamFinishResponseSchema,
+                    DaemonVoiceInferenceSttStreamFinishResponseAnswerSchema,
                     await this.deps.machineRpcWithServerScope({
                         machineId: machineTarget.machineId,
                         method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_FINISH,

@@ -1,5 +1,5 @@
 import {
-    DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1, DeploymentVersionOnlyUsOpenResultV1Schema,
+    DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1, DeploymentVersionOnlyUsOpenResultV1AnswerSchema,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -15,7 +15,7 @@ export async function openDeploymentOnlyUsPage(
     try {
         const opened = await requestHomeDomain({
             scope: lifetime.scope, path: DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1.replace(':environmentId', encodeURIComponent(environmentId)),
-            input: { url }, schema: DeploymentVersionOnlyUsOpenResultV1Schema, effect: 'write', signal: controller.signal,
+            input: { url }, schema: DeploymentVersionOnlyUsOpenResultV1AnswerSchema, effect: 'write', signal: controller.signal,
         });
         return opened.ok && lifetime.isCurrent() && await openExternalUrl(opened.value.url);
     } finally {

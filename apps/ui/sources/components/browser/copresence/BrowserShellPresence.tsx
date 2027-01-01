@@ -1,7 +1,7 @@
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import type { HappierPresenceEnded, HappierPresenceTakeControlResult } from '@happier-dev/plugin-ui/presentation';
 import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
-import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserCommandDispatchResultV1AnswerSchema } from '@happier-dev/protocol/browser/control/v1';
 import { type ActionExecuteResult} from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
 import * as React from 'react';
@@ -184,7 +184,7 @@ export function BrowserShellPresence(props: Readonly<{
                 },
             };
         }
-        const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
+        const dispatched = BrowserCommandDispatchResultV1AnswerSchema.safeParse(result.result);
         return { status: dispatched.success && dispatched.data.status === 'dispatched' ? 'accepted' : 'failed' };
     }, [nowMs, props.onCommand, view.viewId, viewKey]);
     // A refused hand back leaves the person in control, so its reason stands until they try again or control moves.
@@ -198,7 +198,7 @@ export function BrowserShellPresence(props: Readonly<{
         void (async () => {
             const result = await props.onCommand?.({ kind: 'handBack', commandId: `hand-back:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey });
             if (result?.ok) {
-                const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
+                const dispatched = BrowserCommandDispatchResultV1AnswerSchema.safeParse(result.result);
                 if (dispatched.success && dispatched.data.status === 'dispatched') return;
             }
             const title = t('browserPresence.handBackFailed');

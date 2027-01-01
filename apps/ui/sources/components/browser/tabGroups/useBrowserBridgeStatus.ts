@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { BrowserBridgeStatusResultV1AnswerSchema, BrowserBridgeInstallHostResultV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
+import { BrowserBridgeStatusResultV1AnswerSchema, BrowserBridgeInstallHostResultV1AnswerSchema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { watchBrowserBridgeStatusViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
@@ -199,7 +199,7 @@ export function useBrowserBridgeStatus(input: Readonly<{
                 alertActionExecutionFailure(result);
                 return;
             }
-            const installed = BrowserBridgeInstallHostResultV1Schema.safeParse(unwrapBridgeActionResult(result));
+            const installed = BrowserBridgeInstallHostResultV1AnswerSchema.safeParse(unwrapBridgeActionResult(result));
             if (installed.success && installed.data.status === 'unavailable') {
                 alertActionExecutionFailure({ ok: false, errorCode: installed.data.code, error: installed.data.message ?? installed.data.code });
             }

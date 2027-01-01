@@ -1,6 +1,6 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema,
+import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV1AnswerSchema,
     AccountApiTokensServerErrorV1Schema, type AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
@@ -21,7 +21,7 @@ export async function readProjectSourceTeamApiTokens(input: Readonly<{
         account.assertCurrent();
         const response = await requestHomeDomain({
             scope: account.accountLifetime.scope, path: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
-            input: { includeChildren: true }, schema: AccountApiTokensListActionOutputV1Schema, effect: 'read', signal: context.signal,
+            input: { includeChildren: true }, schema: AccountApiTokensListActionOutputV1AnswerSchema, effect: 'read', signal: context.signal,
             requestAuthority: { request: account.request, assertCurrent: account.assertCurrent },
             errorSchema: { safeParse: value => {
                 const error = AccountApiTokensServerErrorV1Schema.safeParse({ error: value });

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, isProjectSourceRowOnlyWakeV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import {
     TeamsPageV1Schema,
@@ -263,7 +264,7 @@ const teamLoader = createScopedSnapshotLoader<TeamTarget>({
             scope,
             actionId: 'teams.get',
             input: { v: 1, teamId: address.teamId },
-            parse: value => TeamSummaryV1Schema.parse(value),
+            parse: value => answerReader(TeamSummaryV1Schema).parse(value),
             signal: loadContext.signal,
         });
         if (loadContext.signal.aborted) return;

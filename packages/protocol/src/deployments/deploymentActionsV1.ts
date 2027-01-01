@@ -734,6 +734,8 @@ export const DeploymentBrokerOptionsInputV1Schema = lazyZodSchema(() => z.strict
 export const DeploymentBrokerCredentialResultV1Schema = lazyZodSchema(() => z.strictObject({
     ok: z.literal(true), resourceRevision: DeploymentRevisionV1Schema,
 }));
+export const DeploymentBrokerCredentialResultV1AnswerSchema: typeof DeploymentBrokerCredentialResultV1Schema =
+  createAnswerReadSchema(DeploymentBrokerCredentialResultV1Schema);
 const DeploymentBrokerCredentialActionInputV1Schema = lazyZodSchema(() => z.strictObject({
     serverId: DeploymentIdentifierV1Schema,
     projectSourceId: DeploymentIdentifierV1Schema,
@@ -823,6 +825,8 @@ export const DeploymentTargetHostedOptionsResultV1Schema = lazyZodSchema(() => z
   options: z.readonly(z.array(InputOptionSchema)),
   nextCursor: z.optional(z.string()),
 }));
+export const DeploymentTargetHostedOptionsResultV1AnswerSchema: typeof DeploymentTargetHostedOptionsResultV1Schema =
+  createAnswerReadSchema(DeploymentTargetHostedOptionsResultV1Schema);
 export const DeploymentTargetCheckInputV1Schema = lazyZodSchema(() => z.union([
   machineDeploymentTargetCheck, appHostedTargetCheck,
   z.extend(deploymentTargetCheckFields, { brokerInspection: SignedPrivateBrokerOperationV1Schema, controllerMachineId: z.null() }),

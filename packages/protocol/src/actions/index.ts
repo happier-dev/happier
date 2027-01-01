@@ -178,6 +178,7 @@ export {
 } from './homeDomainActionFamily.js';
 export {
   ActionApprovalRequestCreatedResultSchema,
+  ActionApprovalRequestCreatedResultAnswerSchema,
   ActionExecuteFailureSchema,
   projectActionExecuteFailure,
   type ActionApprovalRequestCreatedResult,

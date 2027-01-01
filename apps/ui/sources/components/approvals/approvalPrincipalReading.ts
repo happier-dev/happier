@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { ApprovalActionReference } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { HomeAccountDetailV1Schema } from '@happier-dev/protocol/home/governance';
+import { HomeAccountDetailV1AnswerSchema } from '@happier-dev/protocol/home/governance';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
@@ -26,7 +26,7 @@ export async function readApprovalPrincipalName(reference: ApprovalActionReferen
         // An approval label uses the directory read, without starting another Action approval.
         const { method, path, body } = bindHomeDomainActionHttpRequestV1('home.accounts.get', { accountId: reference.id });
         const account = await requestHomeDomain({
-            scope, method, path, input: body, schema: HomeAccountDetailV1Schema, effect: 'read',
+            scope, method, path, input: body, schema: HomeAccountDetailV1AnswerSchema, effect: 'read',
             ...(signal ? { signal } : {}),
         });
         if (!account.ok || signal?.aborted || isCurrent?.() === false) return null;

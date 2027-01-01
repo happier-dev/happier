@@ -4,7 +4,7 @@ import { useHappierPrecisePrimaryPointer, useHappierTouchPrimaryPointer } from '
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type {
     BrowserCommandV1} from '@happier-dev/protocol/browser/control/v1';
-import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserCommandDispatchResultV1AnswerSchema } from '@happier-dev/protocol/browser/control/v1';
 import type {
     BrowserPlatformV1} from '@happier-dev/protocol/browser/view/v1';
 import type {
@@ -734,7 +734,7 @@ export function BrowserShell(props: Readonly<{
     const closeView = React.useCallback(async () => {
         const result = await dispatchViewCommand('closeView');
         if (!result?.ok) return result ? isBrowserCloseUnanswered(result) : false;
-        const dispatch = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
+        const dispatch = BrowserCommandDispatchResultV1AnswerSchema.safeParse(result.result);
         return dispatch.success && dispatch.data.status === 'dispatched';
     }, [dispatchViewCommand]);
     // Discovery can confirm that only the tab's presentation remains. Details can close it directly.

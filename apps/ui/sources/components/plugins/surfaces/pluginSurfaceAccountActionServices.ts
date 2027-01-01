@@ -32,7 +32,7 @@ import { observeHostedAnalyticsChanges } from '@/sync/api/deployments/observeHos
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HostedAnalyticsSourceAddressV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
-    growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema, growthSpeedRefusalSchema, growthSpeedResultSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
+    growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema, growthSpeedRefusalAnswerSchema, growthSpeedResultAnswerSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 const declarationRowsByKeyCache = new WeakMap<
     readonly TargetedContributionManifestDeclaration[],
@@ -408,9 +408,9 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         },
         async measureSpeed(siteId, input, options) {
             const body = await postGrowthSite(siteId, '/speed', input, options?.signal ?? invocation.signal);
-            const refused = growthSpeedRefusalSchema.safeParse(body);
+            const refused = growthSpeedRefusalAnswerSchema.safeParse(body);
             if (refused.success) throw new PluginError({ code: refused.data.error });
-            const parsed = growthSpeedResultSchema.safeParse(body);
+            const parsed = growthSpeedResultAnswerSchema.safeParse(body);
             if (!parsed.success) throw new PluginError({ code: 'growth_placement_unavailable' });
             return parsed.data;
         },

@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import { relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { fromJSONSchema } from 'zod/v4';
 
-import { discoverHomeAnswers, type Use } from '../../testkit/homeAnswers/discover.js';
+import { discoverHomeAnswers, type SchemaPart, type Use } from '../../testkit/homeAnswers/discover.js';
 import { answerMembers, fixtureExample, objectSites, validExample } from '../../testkit/homeAnswers/example.js';
 import { exactAnswers } from '../../testkit/homeAnswers/exactAnswers.js';
 import { sourceFixtureReader } from '../../testkit/homeAnswers/sourceFixtures.js';
@@ -70,18 +70,53 @@ function hasReader(value: unknown): value is { safeParse: Read } {
     return value !== null && typeof value === 'object' && 'safeParse' in value && typeof value.safeParse === 'function';
 }
 
+function schemaPart(schema: core.$ZodType, part: SchemaPart): core.$ZodType | undefined {
+    const def = (schema as core.$ZodTypes)._zod.def;
+    if (part === 'element') return def.type === 'array' ? def.element : undefined;
+    if (part === 'innerType') return 'innerType' in def && isZod(def.innerType) ? def.innerType : undefined;
+    if ('option' in part) return def.type === 'union' ? def.options[part.option] : undefined;
+    return def.type === 'object' ? def.shape[part.field] : undefined;
+}
+
 function readerKey(use: Use): string {
-    return JSON.stringify([use.member, use.wrapped, use.reader?.module, use.reader?.name]);
+    return JSON.stringify([use.member, use.parts, use.wrapped, use.reader?.module, use.reader?.name]);
 }
 
 it('reads the same Home answer when a newer Home adds fields', async () => {
     const started = performance.now();
     const answers = await discoverHomeAnswers(repository, exactAnswers);
     const discoveryMs = Math.round(performance.now() - started);
+    const discovered = answers.flatMap(answer => answer.uses.map(use => [answer.name, use.file.split(':')[0]]));
+    const requiredReaders = [
+        ['SessionDraftListResponseV2StoredContentSchema', 'apps/ui/sources/sync/api/account/apiSessionDrafts.ts'],
+        ['SessionDraftReadResponseV2Schema', 'apps/ui/sources/sync/api/account/apiSessionDrafts.ts'],
+        ['SessionDraftMutateResponseV2Schema', 'apps/ui/sources/sync/api/account/apiSessionDrafts.ts'],
+        ['ArtifactReadBatchResponseV1Schema', 'apps/ui/sources/sync/api/artifacts/apiArtifacts.ts'],
+        ['ExternalActionResponseEnvelopeV1Schema', 'apps/ui/sources/sync/api/externalActionAccountTransport.ts'],
+        ['SessionRunnerRuntimeStateV1AnswerSchema', 'apps/ui/sources/sync/ops/sessionRunnerRestart.ts'],
+        ['SessionRunnerRuntimeStatusV2Schema', 'apps/ui/sources/sync/ops/sessionRunnerRestart.ts'],
+        ['MachineGuardWatchResultV1Schema', 'apps/ui/sources/sync/domains/machines/guard/machineGuardRpc.ts'],
+        ['ArtifactAccessGrantsListResponseV1Schema', 'apps/ui/sources/sync/api/artifacts/apiArtifacts.ts'],
+        ['SavedSecretResourceMaterialsResponseV1Schema', 'apps/ui/sources/sync/api/account/apiSavedSecretCatalog.ts'],
+        ['AutomationSchedulePreviewResultV2Schema', 'apps/ui/sources/sync/api/automations/apiAutomations.ts'],
+        ['MachineVitalsSnapshotV1AnswerSchema', 'apps/ui/sources/sync/domains/machines/resources/machineRpc.ts'],
+        ['MachineLiveStreamRelayEnvelopeV1Schema', 'apps/ui/sources/sync/domains/machines/peer/mediation/stream/socketTransport.ts'],
+        ['PluginAccountAvailabilityMaterializationsReadResponseV1Schema', 'apps/ui/sources/sync/api/plugins/availability/pluginAvailabilityProjection.ts'],
+        ['DaemonProviderModelProjectionResponseV1Schema', 'packages/protocol/src/providers/executeProviderActionV1.ts'],
+        ['ManagedMachinePresetListResultV1Schema', 'packages/protocol/src/actions/executor/machine/managed.ts'],
+        ['session.turn.cancel.outputSchema', 'packages/protocol/src/actions/specs/session/control.ts'],
+        ['TaskResourcesListResponseV1Schema', 'packages/protocol/src/todos/taskResourceClientV1.ts'],
+        ['AgentModelsProbeObservationSchema', 'apps/ui/sources/sync/domains/models/parsePreflightModelListFromProbeModelsResult.ts'],
+    ];
     console.info(`Home answer discovery: ${answers.length} schemas in ${discoveryMs} ms`);
     // Observe registrations during imports and lazy resolution. Every call uses the real policy.
     const registrations = vi.spyOn(policy, 'exactAnswerPart');
     try {
+        for (const reader of requiredReaders) expect.soft(discovered).toContainEqual(reader);
+        expect.soft(discovered).not.toContainEqual([
+            'ManagedIdentityProviderCreateInputV1Schema',
+            'apps/ui/sources/components/settings/home/identity/managedIdentityProviderClient.ts',
+        ]);
         await checkAnswers(answers, started, discoveryMs, registrations);
     } finally {
         registrations.mockRestore();
@@ -109,6 +144,8 @@ async function checkAnswers(
     const readSourceFixtures = sourceFixtureReader();
     const failures: string[] = [];
     const memberNotes: string[] = [];
+    const refusals = new Map<string, string>();
+    const audit = process.env.HAPPIER_HOME_ANSWER_AUDIT === '1';
     const handwritten = new Set<string>();
     const uncheckedExact = new Map(Object.entries(exactAnswers).map(([name, entry]) =>
         [name, new Set(entry.parts ?? ['$'])]));
@@ -136,9 +173,9 @@ async function checkAnswers(
         return result.exports[name];
     }
 
-    for (const { module, name, uses } of answers) {
+    for (const { module, name, uses, actionOutput } of answers) {
         const file = relative(repository, module);
-        const namedExact = exactAnswers[name]?.file === file ? exactAnswers[name] : undefined;
+        const registeredExact = exactAnswers[name]?.file === file ? exactAnswers[name] : undefined;
         const readers = new Map<string, Use[]>();
         for (const use of uses) {
             const key = readerKey(use);
@@ -151,23 +188,42 @@ async function checkAnswers(
         let hasProbe = false;
         for (const group of readers.values()) {
             const use = group[0];
+            const namedExact = use.parts?.length ? undefined : registeredExact;
             const problems = new Set<string>();
             try {
-                const candidate = await exported(module, name);
+                const candidate = actionOutput
+                    ? (await exported(module, actionOutput.specs) as readonly { id: string; outputSchema: unknown }[])
+                        .find(spec => spec.id === actionOutput.id)?.outputSchema
+                    : await exported(module, name);
                 const native = isZod(candidate);
                 const neutral = !native && hasReader(candidate) && 'jsonSchema' in candidate ? candidate : undefined;
                 if (!native && !neutral) throw new Error('export has no recognized schema definition');
                 const shape = native ? candidate : fromJSONSchema(neutral!.jsonSchema as Parameters<typeof fromJSONSchema>[0]);
                 if (neutral) externalParsers++;
                 const def = (shape as core.$ZodTypes)._zod.def;
-                const schema = use.member === undefined ? shape : def.type === 'union' ? def.options[use.member] : undefined;
-                if (!schema) throw new Error('could not find the extracted union member');
-                let read: Read = value => neutral ? neutral.safeParse(value) : core.safeParse(schema, value);
+                let schema = use.member === undefined ? shape : def.type === 'union' ? def.options[use.member] : undefined;
+                for (const part of use.parts ?? []) schema = schema && schemaPart(schema, part);
+                if (!schema) throw new Error('could not find the extracted answer schema');
+                const readerSchema = schema;
+                let read: Read = value => neutral ? neutral.safeParse(value) : core.safeParse(readerSchema, value);
                 if (use.reader) {
                     const shared = await exported(use.reader.module, use.reader.name);
                     if (isZod(shared)) read = value => core.safeParse(shared, value);
                     else if (hasReader(shared)) read = value => shared.safeParse(value);
-                    else throw new Error(`reader ${use.reader.name} is not callable`);
+                    else if (typeof shared === 'function') read = value => {
+                        const data: unknown = shared(value);
+                        return data == null ? { success: false } : { success: true, data };
+                    };
+                    else if (shared && typeof shared === 'object' && 'parse' in shared && typeof shared.parse === 'function') {
+                        const parse = shared.parse;
+                        read = value => {
+                            try { return { success: true, data: parse.call(shared, value) }; }
+                            catch (error) {
+                                if (error instanceof core.$ZodError) return { success: false };
+                                throw error;
+                            }
+                        };
+                    } else throw new Error(`reader ${use.reader.name} is not callable`);
                 } else if (use.wrapped) {
                     read = policy.answerReader(schema as ZodMiniType).safeParse;
                 }
@@ -247,6 +303,19 @@ async function checkAnswers(
                                 else unionNestedProbes++;
                             }
                             const probe = read(addField(value, site.path));
+                            if (audit && !probe.success) {
+                                for (const site of group) {
+                                    if (site.transport === 'definition') continue;
+                                    const part = (site.parts ?? []).map(item => typeof item === 'string' ? item
+                                        : 'field' in item ? item.field : `option[${item.option}]`).join('.');
+                                    const label = part ? `${name}.${part}` : name;
+                                    const key = [site.file, label, site.transport].join('\t');
+                                    const previous = refusals.get(key);
+                                    const reason = !expectsRefusal ? 'unlisted' : listedExact && namedExact
+                                        ? namedExact.reason : 'declared exact at the answer boundary';
+                                    refusals.set(key, previous === 'unlisted' || reason === 'unlisted' ? 'unlisted' : previous ?? reason);
+                                }
+                            }
                             if (expectsRefusal) {
                                 if (probe.success) {
                                     problems.add(`${memberName} ${location} accepted an extra field at an exact boundary`);
@@ -294,6 +363,10 @@ async function checkAnswers(
     }
     for (const location of unvisitedDirectorySites) failures.push(`No AccountDirectoryHomesResponseV1Schema probe at ${location}`);
     const summary = `Home answers: ${answers.length} discovered, ${checked} probed, ${probes} added-field probes, ${incompatible} incompatible, ${withoutExamples} need examples, ${unionMembersProbed}/${unionMembers} union members probed (${unionRootProbes} root, ${unionNestedProbes} nested, ${unionRowProbes} row probes), ${exact} exact refusals, ${externalParsers} neutral readers, ${handwritten.size} schemas with handwritten examples (${Math.round(performance.now() - started)} ms, ${discoveryMs} ms discovery)`;
+    if (audit) {
+        const rows = [...refusals].sort(([left], [right]) => left.localeCompare(right));
+        console.info(rows.map(([row, reason]) => `HOME_ANSWER_REFUSAL\t${row}\t${reason}`).join('\n'));
+    }
     console.info(summary);
     if (memberNotes.length) console.info(memberNotes.join('\n'));
     if (checked === 0 || failures.length > 0) throw new Error(`${summary}\n${failures.join('\n')}`);

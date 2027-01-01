@@ -1,3 +1,4 @@
+import { answerReader } from '../json/storedReadSchema.js';
 import { AccountScopedWritePolicyChangedResponseSchema } from '../account/encryptionMode.js';
 import { encodeBase64 } from '../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeV1.js';
@@ -133,7 +134,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     options.requireCurrent();
     if (isUnknownRoute(response.status, response.body, method, path)) fail('task_resource_unsupported');
     if (response.status < 200 || response.status >= 300) {
-      const refusal = (path === '/v1/tasks/batch' ? TaskPlanBatchFailureV1Schema : TaskResourceErrorResponseV1Schema).safeParse(response.body);
+      const refusal = answerReader(path === '/v1/tasks/batch' ? TaskPlanBatchFailureV1Schema : TaskResourceErrorResponseV1Schema).safeParse(response.body);
       if (refusal.success) throw new TaskResourceClientErrorV1(refusal.data.error, 'refused',
         'key' in refusal.data && typeof refusal.data.key === 'string' ? refusal.data.key : undefined);
       const policy = AccountScopedWritePolicyChangedResponseSchema.safeParse(response.body);
@@ -144,7 +145,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
   };
   const open = (resource: TaskResourceV1) => openTaskResourceContentV1(resource, options);
   const readResource = async (address: TaskResourceAddressV1) => {
-    const resource = TaskResourceV1Schema.parse(await request('GET', bindTaskResourcePathV1(address)));
+    const resource = answerReader(TaskResourceV1Schema).parse(await request('GET', bindTaskResourcePathV1(address)));
     if (resource.ownerAccountId !== address.ownerAccountId || resource.taskId !== address.taskId) fail('task_content_invalid');
     return resource;
   };
@@ -192,7 +193,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     const storedTodo = retainStoredFields(current.storedTodo, current.todo, todo);
     const content = await sealTaskResourceContentV1(current, storedTodo, options.crypto);
     const write = () => request('PUT', bindTaskResourcePathV1(resource), { expectedVersion, content, ...(ask ? { ask } : {}) });
-    const result = TaskResourceV1Schema.parse(await write().catch(async error => {
+    const result = answerReader(TaskResourceV1Schema).parse(await write().catch(async error => {
       // The Home refuses, before writing, an owner whose stored key wrap predates their recovery key. Refresh it, then write once.
       if (!dataKey || resource.access !== 'owner' || !(error instanceof TaskResourceClientErrorV1) || error.code !== 'task_content_unavailable') throw error;
       // Another device or this App's own repair may refresh it first. The Task key stays the same, so the write goes on.
@@ -204,9 +205,9 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     if (result.ownerAccountId !== resource.ownerAccountId || result.taskId !== resource.taskId) fail('task_content_invalid');
     return { resource: result, todo, storedTodo, dataKey };
   };
-  const grants = async (address: TaskResourceAddressV1) => TaskAccessGrantsListResponseV1Schema.parse(await request('GET', `${bindTaskResourcePathV1(address)}/grants`));
+  const grants = async (address: TaskResourceAddressV1) => answerReader(TaskAccessGrantsListResponseV1Schema).parse(await request('GET', `${bindTaskResourcePathV1(address)}/grants`));
   const census = async (address: TaskResourceAddressV1, principal?: PrincipalRefV1) => {
-    const result = TaskAccessRecipientCensusResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(address)}/recipients/census`, principal ? { principal } : {}));
+    const result = answerReader(TaskAccessRecipientCensusResponseV1Schema).parse(await request('POST', `${bindTaskResourcePathV1(address)}/recipients/census`, principal ? { principal } : {}));
     if (result.ownerAccountId !== address.ownerAccountId || result.taskId !== address.taskId) fail('task_content_invalid');
     return result;
   };
@@ -230,7 +231,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     randomBytes: options.crypto.randomBytes, readCensus,
     validateIdentity: () => {}, signal: options.signal, prepare: input => prepareRecipientKeys({ ...input, admits, verifyRecipient }),
     dataKeyChangedError: () => new TaskResourceClientErrorV1('task_data_key_changed'),
-    commit: async body => TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(current.resource)}/recipients/commit`, body)),
+    commit: async body => answerReader(TaskRecipientKeyEnvelopeCommitResponseV1Schema).parse(await request('POST', `${bindTaskResourcePathV1(current.resource)}/recipients/commit`, body)),
   });
   /** Reseal the owner's own copy of a Task key to their current recovery key, pinned to the key this device holds. */
   const refreshOwnKeyCopy = async (resource: TaskResourceV1, dataKey: Uint8Array,
@@ -247,7 +248,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
         return opened.success && opened.data.id === taskId;
       },
       randomBytes: options.crypto.randomBytes, signal: options.signal,
-      commit: async body => TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(resource)}/recipients/commit`, body)) });
+      commit: async body => answerReader(TaskRecipientKeyEnvelopeCommitResponseV1Schema).parse(await request('POST', `${bindTaskResourcePathV1(resource)}/recipients/commit`, body)) });
   };
   // The caller can pair promotion with another write in the same server transaction.
   const preparePromotion = async (current: OpenedTaskResourceV1,
@@ -285,7 +286,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       prepared.dataKey.fill(0);
       body.promotion = prepared.promotion;
     }
-    TaskAccessGrantMutationResponseV1Schema.parse(await request('PUT', `${bindTaskResourcePathV1(address)}/grants`, body));
+    answerReader(TaskAccessGrantMutationResponseV1Schema).parse(await request('PUT', `${bindTaskResourcePathV1(address)}/grants`, body));
     try {
       // Open the Task after the grant write so delivery uses the owner copy stored at that point.
       const shared = await read(address);
@@ -296,7 +297,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     }
   };
   const unshare = async (address: TaskResourceAddressV1, principal: PrincipalRefV1) => {
-    TaskAccessGrantMutationResponseV1Schema.parse(await request('DELETE', `${bindTaskResourcePathV1(address)}/grants`, { principal }));
+    answerReader(TaskAccessGrantMutationResponseV1Schema).parse(await request('DELETE', `${bindTaskResourcePathV1(address)}/grants`, { principal }));
   };
   /**
    * The owner's later-member repair, run on the membership-change wake: the server's owed census pages only
@@ -307,7 +308,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
   const prepareOwed = (readAdmissions: () => Promise<TaskRecipientAdmissionsV1>, onOwnerRefreshDeferred: () => void) => {
     let admissions: Promise<TaskRecipientAdmissionsV1> | undefined;
     return prepareOwedResourceRecipientKeysV1({ signal: options.signal,
-      readOwedPage: async cursor => TaskOwedRecipientCensusPageV1Schema.parse(await request('GET',
+      readOwedPage: async cursor => answerReader(TaskOwedRecipientCensusPageV1Schema).parse(await request('GET',
         cursor === null ? '/v1/tasks/recipients/owed' : `/v1/tasks/recipients/owed?cursor=${encodeURIComponent(cursor)}`)),
       prepare: async (owed, verifyRecipient) => {
         if (owed.ownerAccountId !== options.accountId) return;
@@ -348,7 +349,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
         content: await sealTaskResourceContentV1(child, storedTodo, options.crypto),
       };
     }));
-    const result = TaskResourceDeleteResponseV1Schema.safeParse(await request(
+    const result = answerReader(TaskResourceDeleteResponseV1Schema).safeParse(await request(
       'DELETE', bindTaskResourcePathV1(current.resource) + TASK_RESOURCE_DELETE_SUFFIX_V1,
       { expectedVersion: current.resource.version, changes: sealed },
     ));
@@ -374,7 +375,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
         value: encodeBase64(new TextEncoder().encode(JSON.stringify(await sealOwn(index.value)))) },
       checks, removals,
     };
-    const response = TaskPlanBatchSuccessV1Schema.safeParse(await request('POST', '/v1/tasks/batch', body));
+    const response = answerReader(TaskPlanBatchSuccessV1Schema).safeParse(await request('POST', '/v1/tasks/batch', body));
     if (!response.success) throw new TaskResourceClientErrorV1('task_receipt_incomplete', 'uncertain');
     return response.data;
   };

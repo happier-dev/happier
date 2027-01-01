@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { answerReader } from '../json/storedReadSchema.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -541,6 +542,9 @@ export type ConnectedAccountDaemonControlResponse =
   ReadonlyControlResponse<
     z.infer<typeof ConnectedAccountDaemonControlResponseSchema>
   >;
+
+export const connectedAccountDaemonControlAnswer: ReturnType<typeof answerReader<z.ZodMiniType<ConnectedAccountDaemonControlResponse>>> =
+  answerReader(ConnectedAccountDaemonControlResponseSchema);
 
 export type ConnectedAccountExpectedOperationTransport =
   | Readonly<{ kind: 'v4' }>

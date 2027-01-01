@@ -83,6 +83,11 @@ function materializationsResponse<T extends Readonly<{
     }));
 }
 
+function countFullManifestParses() {
+    // Every full manifest shape validates this required field, including the Home answer projection.
+    return vi.spyOn(PluginManifestV2Schema.shape.version._zod, 'run');
+}
+
 function availabilityChange() {
     return { cursor: 2, kind: 'pluginDomain', entityId: `pluginDomain/${pluginId}/availability`,
         changedAt: 2, hint: { pluginDomain: 'availability', pluginId } };
@@ -194,7 +199,7 @@ describe('stored manifest Account Availability read', () => {
         const store = createPluginAccountAvailabilityReaderStore({
             loadDeclarationBodies: async (_scope, id, digests) => hydrator.readDeclarationBodies(id, digests),
         });
-        const fullParses = vi.spyOn(PluginManifestV2Schema, 'safeParse');
+        const fullParses = countFullManifestParses();
         try {
             const first = await hydrator.refresh();
             if (!first) throw new Error('Availability did not publish');
@@ -232,7 +237,10 @@ describe('stored manifest Account Availability read', () => {
         } finally { fullParses.mockRestore(); }
     });
 
-    it('admits no declaration body on a 91-intent first load and refuses a malformed requested body without dropping the census', async () => {
+    it.each([
+        { reason: 'malformed semver', invalidBodyFields: { version: 'invalid-semver' } },
+        { reason: 'unknown schema version', invalidBodyFields: { schemaVersion: 3 } },
+    ])('admits no body on a 91-intent first load and refuses $reason without dropping the census', async ({ invalidBodyFields }) => {
         const base = intentRead().release!.normalizedManifest;
         // #97 census: 91 intents, 32 current declarations, 28 rows with two
         // Machine declarations each. The guided Automation editor is their
@@ -266,10 +274,10 @@ describe('stored manifest Account Availability read', () => {
                 const body = JSON.parse(String(init?.body)) as { pluginId: string; declarationDigests: string[] };
                 const entry = intentReads.find(row => row.pluginId === body.pluginId)!;
                 return jsonResponse({ ...entry.response, declarationBodies: [{ declarationDigestSha256: body.declarationDigests[0],
-                    manifest: { ...base, id: body.pluginId, version: 'invalid-semver' } }] });
+                    manifest: { ...base, id: body.pluginId, ...invalidBodyFields } }] });
             } }),
         });
-        const fullParses = vi.spyOn(PluginManifestV2Schema, 'safeParse');
+        const fullParses = countFullManifestParses();
         try {
             const first = await hydrator.refresh();
             if (!first) throw new Error('Availability did not publish');
@@ -285,7 +293,7 @@ describe('stored manifest Account Availability read', () => {
             const selected = { pluginId: intentReads[0]!.pluginId, version: base.version,
                 machineId: 'machine-a', machineInstallationId: 'machine-a-installation',
                 eventLocalId: 'absent', sourceContractVersion: 1 };
-            // Selecting a malformed body fails at its full manifest admission only.
+            // Selecting an invalid body fails at full manifest admission.
             await expect(reader.ensureAutomationEventDeclarations({ pluginId: selected.pluginId, machineId: 'machine-a' }))
                 .rejects.toMatchObject({ code: 'plugin_availability_invalid_response' });
             expect(reader.readCurrentAutomationEventContribution(selected)).toBeNull();
@@ -355,7 +363,7 @@ describe('stored manifest Account Availability read', () => {
                 : jsonResponse({ availabilityCursor: revision, pluginIds: [], failedPluginIds: [], intentReads: [] }) }),
         });
         const store = createPluginAccountAvailabilityReaderStore();
-        const fullParses = vi.spyOn(PluginManifestV2Schema, 'safeParse');
+        const fullParses = countFullManifestParses();
         try {
             const first = await hydrator.refresh();
             if (!first) throw new Error('Availability did not publish');
@@ -381,7 +389,8 @@ describe('stored manifest Account Availability read', () => {
             }
             // A real new declaration reaches the same ingress and the consumer;
             // avoiding admission must never swallow changed plugin facts.
-            manifest = { ...manifest, displayName: 'Updated plugin' };
+            const updated = { ...manifest, displayName: 'Updated plugin', presentationHint: 'New field' };
+            manifest = updated;
             revision += 1;
             const changed = await hydrator.refresh();
             if (!changed) throw new Error('Changed availability did not publish');
@@ -420,8 +429,7 @@ describe('stored manifest Account Availability read', () => {
                     intentReads: [{ pluginId, response: { ...response, currentDeclaration: declaration,
                         machineDeclarations: [{ machineId: 'machine-a', machineInstallationId: 'installed-a', declaration }] } }] }) }),
         });
-        // Observe the real schema, including nested load admission, without replacing its logic.
-        const fullParses = vi.spyOn(PluginManifestV2Schema, 'safeParse');
+        const fullParses = countFullManifestParses();
         try {
             const refreshed = await hydrator.refresh();
             if (!refreshed) throw new Error('Availability did not publish');

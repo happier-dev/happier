@@ -1,4 +1,4 @@
-import { exactAnswerPart } from '../../json/storedReadSchema.js';
+import { answerReader, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -80,17 +80,18 @@ export const PendingActivationFailureQueryV1Schema = lazyZodSchema(() => z.stric
 const PendingActivationAuthorizationBaseV1Schema = lazyZodSchema(() => z.object({
   requestId: z.string().check(z.trim(), z.minLength(1)),
   requestedAt: z.number().check(z.int(), z.nonnegative()),
-  managedWakeTargetV1: z.optional(ManagedWakeTargetV1Schema),
+  managedWakeTargetV1: z.optional(exactAnswerPart(ManagedWakeTargetV1Schema)),
   admittedTarget: z.optional(SessionInputMachineTargetV1Schema),
 }));
 
-export const PendingActivationAuthorizationV1Schema = exactAnswerPart(lazyZodSchema(() => z.discriminatedUnion('status', [
+export const PendingActivationAuthorizationV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PendingActivationAuthorizationBaseV1Schema, { status: z.literal('waiting') })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PendingActivationAuthorizationBaseV1Schema, {
     status: z.literal('failed'),
     failureCode: PendingActivationFailureCodeV1Schema,
   })),
-])));
+]));
+export const pendingActivationAuthorizationAnswer = answerReader(PendingActivationAuthorizationV1Schema);
 export type PendingActivationAuthorizationV1 = z.infer<typeof PendingActivationAuthorizationV1Schema>;
 
 export const PendingActivationFailureRequestV1Schema = lazyZodSchema(() => z.strictObject({

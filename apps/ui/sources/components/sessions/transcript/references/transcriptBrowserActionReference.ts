@@ -1,5 +1,5 @@
 import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
-import { BrowserCommandDispatchResultV1Schema, type BrowserCommandDispatchResultV1 } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserCommandDispatchResultV1AnswerSchema, type BrowserCommandDispatchResultV1 } from '@happier-dev/protocol/browser/control/v1';
 import { BrowserViewTargetV1Schema, type BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import { ACTION_IDS, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, listActionSpecMcpToolBindings } from '@happier-dev/protocol/actions/actionSpecs';
@@ -219,7 +219,7 @@ function readView(input: Readonly<Record<string, unknown>> | null): TranscriptBr
 
 function readDispatchedCommand(value: unknown): DispatchedBrowserCommand | null {
     const result = isRecord(value) && value.ok === true ? value.result : value;
-    const parsed = BrowserCommandDispatchResultV1Schema.safeParse(result);
+    const parsed = BrowserCommandDispatchResultV1AnswerSchema.safeParse(result);
     return parsed.success && parsed.data.status === 'dispatched' ? parsed.data : null;
 }
 

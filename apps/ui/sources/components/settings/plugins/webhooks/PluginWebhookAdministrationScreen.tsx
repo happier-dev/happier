@@ -3,7 +3,7 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappyError } from '@/utils/errors/errors';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { PluginWebhookDeliveryMovePendingResultV1Schema, PluginWebhookEndpointCredentialConfigureResultV1Schema, PluginWebhookEndpointCredentialFinishRotationResultV1Schema, PluginWebhookEndpointCredentialRotateResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PluginWebhookEndpointReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { PluginWebhookDeliveryMovePendingResultV1Schema, pluginWebhookEndpointCredentialConfigureResultV1Answer, PluginWebhookEndpointCredentialFinishRotationResultV1Schema, pluginWebhookEndpointCredentialRotateResultV1Answer, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema, pluginWebhookEndpointReadResultV1Answer } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 
@@ -230,7 +230,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         if (installed.kind !== 'bound') {
             throw createPluginWebhookActionRefusal('broker_operation_unavailable', 'webhook_verifier_account');
         }
-        const read = PluginWebhookEndpointReadResultV1Schema.parse(await props.client.executeAction(
+        const read = pluginWebhookEndpointReadResultV1Answer.parse(await props.client.executeAction(
             'plugin.webhook.endpoint.read', { webhookEndpointId: endpoint.webhookEndpointId, includeBrokerVerifier: true }, { signal },
         ));
         if (!read.brokerVerifier) throw createPluginWebhookActionRefusal('broker_operation_unavailable', 'webhook_verifier_read');
@@ -456,7 +456,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         try {
             const providerSigningSecret = endpoint.providerSigningSecretRequired ? await promptForProviderSigningSecret() : undefined;
             if (providerSigningSecret === null) return;
-            const result = PluginWebhookEndpointCredentialConfigureResultV1Schema.parse(
+            const result = pluginWebhookEndpointCredentialConfigureResultV1Answer.parse(
                 await props.client.executeAction('plugin.webhook.endpoint.credential.configure', {
                     webhookEndpointId: endpoint.webhookEndpointId,
                     expectedRevision: endpoint.revision,
@@ -486,7 +486,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         try {
             const providerSigningSecret = endpoint.providerSigningSecretRequired ? await promptForProviderSigningSecret() : undefined;
             if (providerSigningSecret === null) return;
-            const result = PluginWebhookEndpointCredentialRotateResultV1Schema.parse(await props.client.executeAction(
+            const result = pluginWebhookEndpointCredentialRotateResultV1Answer.parse(await props.client.executeAction(
                 'plugin.webhook.endpoint.credential.rotate',
                 { webhookEndpointId: endpoint.webhookEndpointId, expectedRevision: endpoint.revision,
                     ...(providerSigningSecret === undefined ? {} : { providerSigningSecret }) },

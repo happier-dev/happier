@@ -73,7 +73,7 @@ describe('deleteCurrentAccount', () => {
     expect(resolveActionExecutionFailureTitle(failure, 'Deletion failed')).toBe(t('approvals.transientFailureTitle'));
     expect(resolveActionExecutionFailureMessage(failure, 'Deletion failed')).toBe(t('toolView.pending.unknownDescription'));
   });
-  it('retains the strict safe resource review on refusal, then sends only explicitly reviewed manual expectations', async () => {
+  it('retains the safe resource review on refusal, then sends only explicitly reviewed manual expectations', async () => {
     const resource = createManagedResourceDependencyFixture();
     serverFetch.mockResolvedValueOnce(Response.json({ error: 'account_erasure_managed_resources_review_required', resources: [resource] }, { status: 409 }));
     await expect(deleteCurrentAccount({ token: 'signed' })).rejects.toMatchObject({
@@ -86,12 +86,12 @@ describe('deleteCurrentAccount', () => {
     await expect(deleteCurrentAccount({ token: 'signed' }, { managedResourceDispositions: [disposition] })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
     expect(serverFetch.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ confirmation: 'DELETE', managedResourceDispositions: [disposition] }));
   });
-  it('does not expose malformed resource review bytes as an actionable dependency', async () => {
+  it('discards an unknown credential field from a resource review', async () => {
     const resource = createManagedResourceDependencyFixture();
     serverFetch.mockResolvedValueOnce(Response.json({ error: 'account_erasure_managed_resources_review_required',
       resources: [{ ...resource, credential: 'must-not-be-disclosed' }] }, { status: 409 }));
     const rejected = deleteCurrentAccount({ token: 'signed' });
-    await expect(rejected).rejects.toMatchObject({ code: 'account_delete_failed' });
-    await expect(rejected).rejects.not.toHaveProperty('resources');
+    await expect(rejected).rejects.toMatchObject({ code: 'account_erasure_managed_resources_review_required', status: 409 });
+    await expect(rejected).rejects.toHaveProperty('resources', [resource]);
   });
 });

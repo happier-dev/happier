@@ -3,7 +3,7 @@ import { CODE_INTELLIGENCE_PREVIEW_KINDS_BY_ACTION_ID, CODE_INTELLIGENCE_QUERY_K
 import { DaemonLspQueryResponseSchema, DaemonLspRestartResponseSchema, DaemonLspApplyResponseSchema, type DaemonLspApplyRequest, type DaemonLspQueryRequest } from '../../machines/languageIntelligence.js';
 import { completeActionResult } from './resultProjection.js';
 import { getActionSpec, type AdmittedActionInputById } from '../actionSpecs.js';
-import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionExecutionResult.js';
 import { queryCodeIntelligenceFallback } from '../../machines/codeIntelligenceFallback.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from './coreInvocation.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from './types.js';
@@ -32,7 +32,7 @@ export async function dispatchCode(inv: Pick<CoreInvocation, 'actionId' | 'parse
           if (!deps.languageIntelligenceApply) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
           const response = await deps.languageIntelligenceApply({ machineId, actionId,
             request: { ...target, operation: { kind: actionId === 'code.format.apply' ? 'format' : 'organizeImports', files: operation.files } } }, ctx);
-          const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response);
+          const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response);
           if (approval.success) return completeActionResult(approval.data);
           if ('ok' in response && response.ok === false && 'errorCode' in response) return completeActionResult(response);
           return completeActionResult(DaemonLspApplyResponseSchema.parse(response));
@@ -49,7 +49,7 @@ export async function dispatchCode(inv: Pick<CoreInvocation, 'actionId' | 'parse
             request = { ...target, operation: { kind: actionId === 'code.rename.apply' ? 'rename' : 'fileRename', files } };
           }
           const response = await deps.languageIntelligenceApply({ machineId, request, actionId }, ctx);
-          const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response);
+          const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response);
           if (approval.success) return completeActionResult(approval.data);
           if ('ok' in response && response.ok === false && 'errorCode' in response) return completeActionResult(response);
           return completeActionResult(DaemonLspApplyResponseSchema.parse(response));

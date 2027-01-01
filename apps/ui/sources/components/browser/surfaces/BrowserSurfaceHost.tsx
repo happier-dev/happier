@@ -1,6 +1,6 @@
 import type {
     BrowserCommandV1} from '@happier-dev/protocol/browser/control/v1';
-import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserCommandDispatchResultV1AnswerSchema } from '@happier-dev/protocol/browser/control/v1';
 import { rememberOpenedBrowserTarget } from '@/sync/domains/state/browserRecentsUiState';
 import { CheckoutReachabilityScope, useAnnouncedCheckoutMachine } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 import type {
@@ -45,7 +45,7 @@ import { browserControlActionId } from '@/sync/domains/browser/actions/controlAc
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { SessionViewerSourceAccountScopeProvider, useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { SessionViewerControllerScope, useOptionalSessionViewerController } from '@/components/sessions/viewer/SessionViewerController';
-import { BrowserDiagnosticsElementPickerResultV1Schema, type BrowserDiagnosticsElementPickerResultV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
+import { BrowserDiagnosticsElementPickerResultV1AnswerSchema, type BrowserDiagnosticsElementPickerResultV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 import type { ImagePointV1 } from '@happier-dev/protocol';
 import { evaluateBrowserTargetPolicy } from '@/sync/domains/browser/policy/evaluate';
 import { resolveLocalBrowserProfile, resolveManagedBrowserProfile } from '@/sync/domains/browser/profiles/localBrowserProfile';
@@ -691,7 +691,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
             action: 'start', point, ...(preview ? { preview } : {}), diagnosticsInteractionEnabled: true,
         }, { defaultSessionId: props.pluginBrowserActionContext?.sessionId, externalActionTarget: browserActionTarget });
         if (!response.ok) return null;
-        const result = BrowserDiagnosticsElementPickerResultV1Schema.safeParse(response.result);
+        const result = BrowserDiagnosticsElementPickerResultV1AnswerSchema.safeParse(response.result);
         return result.success ? result.data : null;
     }, [focusedView, executeDiagnosticsAction, props.pluginBrowserActionContext?.sessionId, browserActionTarget]);
     const browserContextForShell = React.useMemo(() => {
@@ -879,7 +879,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         defaultSessionId: props.pluginBrowserActionContext?.sessionId ?? undefined,
         externalActionTarget: browserActionTarget,
         });
-        const dispatched = result.ok ? BrowserCommandDispatchResultV1Schema.safeParse(result.result) : null;
+        const dispatched = result.ok ? BrowserCommandDispatchResultV1AnswerSchema.safeParse(result.result) : null;
         if (browserActionAccountLifetime
             && (command.kind === 'openView' || command.kind === 'setTarget' || command.kind === 'navigate')) {
             const openedTarget = surfaceStateRef.current.browserState.viewsById[command.viewId]?.target;
@@ -1034,7 +1034,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 focus: true,
                 ...(engineOverride ? { engineOverride } : {}),
             });
-            const dispatch = result.ok ? BrowserCommandDispatchResultV1Schema.safeParse(result.result) : null;
+            const dispatch = result.ok ? BrowserCommandDispatchResultV1AnswerSchema.safeParse(result.result) : null;
             const failure = !result.ok ? result : dispatch?.success && dispatch.data.status === 'failed'
                 ? { ok: false as const, errorCode: dispatch.data.error.code, error: dispatch.data.error.message } : null;
             const switchingShownPage = options?.engineOverride && identity.viewId === focusedView?.viewId;
@@ -1071,7 +1071,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
             const page = focusedView.target.kind === 'localServicePreview' ? null : resolveBrowserViewPageTarget(focusedView);
             if (!page) return;
             const result = await navigateCurrentTabInPlace(page, { engineOverride: choice });
-            const dispatch = result.ok ? BrowserCommandDispatchResultV1Schema.safeParse(result.result) : null;
+            const dispatch = result.ok ? BrowserCommandDispatchResultV1AnswerSchema.safeParse(result.result) : null;
             if (!dispatch?.success || dispatch.data.status !== 'dispatched') return;
         }
         setTargetChoice(choice);

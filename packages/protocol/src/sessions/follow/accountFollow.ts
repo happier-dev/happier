@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import { defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 
 import { isSessionPersonallyTrackedForViewerV1 } from '../personal/tracking.js';
 import { TurnIdSchema } from '../idsV1.js';
@@ -34,7 +34,7 @@ export type PersonalFollowOnceV1 = z.infer<typeof PersonalFollowOnceV1Schema>;
 export const PersonalRunFollowOnceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('run_settled') }),
   z.strictObject({ kind: z.literal('first_needs_you') }),
-  z.strictObject({ kind: z.literal('output_ready'), outputRef: ExecutionRunOutputRefV1Schema,
+  z.strictObject({ kind: z.literal('output_ready'), outputRef: exactAnswerPart(ExecutionRunOutputRefV1Schema),
     afterRevision: z.optional(z.number().check(z.int(), z.nonnegative())) }),
 ]));
 export type PersonalRunFollowOnceV1 = z.infer<typeof PersonalRunFollowOnceV1Schema>;
@@ -62,7 +62,7 @@ export const PersistedPersonalRunFollowOnceV1Schema = lazyZodSchema(() => z.stri
     z.refine(intents => intents.every(entry => entry.state !== 'fulfilled' || matchesPersonalRunFollowOnceOccurrenceV1(entry)))),
 }));
 export type PersistedPersonalRunFollowOnceV1 = z.infer<typeof PersistedPersonalRunFollowOnceV1Schema>;
-defineStoredReadProjection(PersonalRunFollowOnceV1Schema, () => PersonalRunFollowOnceV1Schema);
+defineStoredReadProjection(PersonalRunFollowOnceV1Schema, () => PersonalRunFollowOnceV1Schema, { storedOnly: true });
 defineStoredReadProjection(PersistedPersonalRunFollowOnceV1Schema, () => PersistedPersonalRunFollowOnceV1Schema);
 
 export function parsePersistedPersonalRunFollowOnceV1(value: string | null | undefined): PersistedPersonalRunFollowOnceV1 | null {
@@ -110,7 +110,7 @@ export type PersistedPersonalFollowOnceV1 = z.infer<typeof PersistedPersonalFoll
 
 // These are exact intent/source identities, not presentation fields that a
 // retained document reader may discard while recovering a supported shape.
-defineStoredReadProjection(PersonalFollowOnceV1Schema, () => PersonalFollowOnceV1Schema);
+defineStoredReadProjection(PersonalFollowOnceV1Schema, () => PersonalFollowOnceV1Schema, { storedOnly: true });
 defineStoredReadProjection(PersistedPersonalFollowOnceV1Schema, () => PersistedPersonalFollowOnceV1Schema);
 
 export function parsePersistedPersonalFollowOnceV1(value: string | null | undefined): PersistedPersonalFollowOnceV1 | null {
@@ -244,7 +244,7 @@ export type AccountSessionFollowV1 = z.infer<typeof AccountSessionFollowV1Schema
 
 /** Private policy for an admitted source whose original is not a Session. */
 export const OtherAccountFollowV1Schema = lazyZodSchema(() => z.strictObject({
-  source: FollowSourceRefV1Schema,
+  source: exactAnswerPart(FollowSourceRefV1Schema),
   following: z.boolean(),
   persistent: z.boolean(),
   policy: FollowPolicyV1Schema,

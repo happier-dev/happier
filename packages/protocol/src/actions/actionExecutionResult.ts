@@ -9,7 +9,7 @@ import { isRpcError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '../
 import { ActionErrorClassV1Schema, readActionErrorCodeV1, type ActionErrorClassV1 } from './actionErrorClassV1.js';
 import { isPluginError } from '../plugins/errorPredicate.js';
 import { ActionApprovalRequestCreatedResultSchema } from './actionApprovalRequestCreatedResultV1.js';
-export { ActionApprovalRequestCreatedResultSchema, ActionApprovalRequestCreatedResultProtocolSchema,
+export { ActionApprovalRequestCreatedResultSchema, ActionApprovalRequestCreatedResultAnswerSchema, ActionApprovalRequestCreatedResultProtocolSchema,
   type ActionApprovalRequestCreatedResult } from './actionApprovalRequestCreatedResultV1.js';
 import { ActionOperationIdentifierV1Schema } from './operations/identifierV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';

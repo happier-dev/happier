@@ -1,7 +1,7 @@
 import * as z from '../../zodRuntimePolicy.js';
 
 import { isAccountScopedBlobCiphertextForKind } from '../../crypto/accountScopedCipherEnvelope.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { lazyDefinition } from '../../lazyZodSchema.js';
 import { WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema } from '../../workflows/workflowDefinitionRefV1.js';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
@@ -191,11 +191,11 @@ export function createRepositoryWorkflowTrustApprovalHttpProofV1(input: Readonly
 }
 export const ProjectTrustRowMutationRequestV1Schema = lazyDefinition(() => z.union([ProjectTrustMutationRequestV1Schema, ProjectWorkflowTrustMutationRequestV1Schema]));
 export type ProjectTrustRowMutationRequestV1 = z.infer<typeof ProjectTrustRowMutationRequestV1Schema>;
-export const ProjectTrustMutationResponseV1Schema = lazyDefinition(() => z.discriminatedUnion('status', [
+export const ProjectTrustMutationResponseV1Schema = createAnswerReadSchema(lazyDefinition(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('updated'), revision: RevisionSchema, cursor: RevisionSchema }),
   z.strictObject({ status: z.literal('notFound') }),
   z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int(), z.gte(-1), z.lte(Number.MAX_SAFE_INTEGER)) }),
-]));
+])));
 export type ProjectTrustMutationResponseV1 = z.infer<typeof ProjectTrustMutationResponseV1Schema>;
 export const ProjectTrustStorageUnavailableV1Schema = lazyDefinition(() => z.strictObject({
   error: z.literal('project_trust_storage_unavailable'),

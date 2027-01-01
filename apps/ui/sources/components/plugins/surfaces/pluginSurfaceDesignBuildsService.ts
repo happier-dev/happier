@@ -1,8 +1,8 @@
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1Schema, ArtifactDesignBuildNumberResultV1Schema,
-    ArtifactDesignBuildStoredV1Schema, ArtifactDesignBuildSummariesV1Schema, openArtifactDesignBuildDecisionData } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
-import { ArtifactDesignBuildAdmissionResultV1Schema, ArtifactDesignBuildAudienceWidenedV1Schema,
+import { ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1AnswerSchema, ArtifactDesignBuildNumberResultV1Schema,
+    ArtifactDesignBuildStoredV1AnswerSchema, ArtifactDesignBuildSummariesV1Schema, openArtifactDesignBuildDecisionData } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+import { ArtifactDesignBuildAdmissionResultV1AnswerSchema, ArtifactDesignBuildAudienceWidenedV1Schema,
     ArtifactDesignBuildUploadV1Schema, type ReviewedArtifactDesignBuildAudienceV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { buildSessionMediaCategoryDirectory, buildSessionMediaSessionDirectory } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
@@ -57,7 +57,7 @@ async function readAdmission(account: LazyActionAccountContext, artifactId: stri
         const widened = ArtifactDesignBuildAudienceWidenedV1Schema.safeParse(await response.clone().json().catch(() => undefined));
         if (widened.success) return widened.data;
     }
-    return ArtifactDesignBuildAdmissionResultV1Schema.parse(await readBuildResponse(response));
+    return ArtifactDesignBuildAdmissionResultV1AnswerSchema.parse(await readBuildResponse(response));
 }
 
 export async function readDesignBuildSaveAdmission(
@@ -255,7 +255,7 @@ export function createPluginSurfaceDesignBuildsService(
             return newestBuildNumber ?? builds[0]?.number;
         }),
         list: design => withAccount(design, async account => {
-            const { builds } = ArtifactDesignBuildListV1Schema.parse(await readData(account, design));
+            const { builds } = ArtifactDesignBuildListV1AnswerSchema.parse(await readData(account, design));
             if (!builds.length) return [];
             const { open } = await openParent(account, design);
             return Promise.all(builds.map(async build => ({ ...build, manifest: await open(build.manifest) })));
@@ -265,7 +265,7 @@ export function createPluginSurfaceDesignBuildsService(
             return account.readArtifactBinary(design.artifactId, reference, signal, artifact);
         }),
         read: (design, number, selectPicture, options) => withAccount(design, async account => {
-            const stored = ArtifactDesignBuildStoredV1Schema.parse(
+            const stored = ArtifactDesignBuildStoredV1AnswerSchema.parse(
                 await readData(account, design, number, options));
             const { artifact, open } = await openParent(account, design);
             const manifest = await open(stored.manifest);

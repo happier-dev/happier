@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { ApiTokenUuidV4Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { SavedSecretResourceIdV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
@@ -103,9 +104,9 @@ export const BrokerEntryV1Schema = lazyZodSchema(() => z.strictObject({
     completion: z.optional(z.strictObject({ stateDigest: digest, callbackUrl: z.url() })),
 }).check(z.refine(hasValidSavedSecretEntry)));
 export type BrokerEntryV1 = z.output<typeof BrokerEntryV1Schema>;
-export const SignedBrokerEntryV1Schema = lazyZodSchema(() => z.strictObject({
+export const SignedBrokerEntryV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
     entry: BrokerEntryV1Schema, signature: z.string().check(base64url),
-}));
+})));
 export type SignedBrokerEntryV1 = z.output<typeof SignedBrokerEntryV1Schema>;
 
 export const BrokerConnectedAccountCredentialV1Schema = lazyZodSchema(() => z.strictObject({

@@ -1,5 +1,5 @@
 import {
-    BrowserCommandDispatchResultV1Schema,
+    BrowserCommandDispatchResultV1AnswerSchema,
     BrowserOpenViewCommandV1Schema,
     BrowserOpenViewInProgressV1Schema,
 } from '@happier-dev/protocol/browser/control/v1';
@@ -65,7 +65,7 @@ export function projectBrowserOpenOperation(snapshot: ActionOperationSnapshotV1)
         };
     }
     if (snapshot.state !== 'succeeded') return null;
-    const result = BrowserCommandDispatchResultV1Schema.safeParse(snapshot.result);
+    const result = BrowserCommandDispatchResultV1AnswerSchema.safeParse(snapshot.result);
     if (!result.success) return null;
     if (result.data.status === 'dispatched') return { kind: 'opened' };
     const code = result.data.error.code;

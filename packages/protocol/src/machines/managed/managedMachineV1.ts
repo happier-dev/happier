@@ -1,4 +1,4 @@
-import { exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createStoredReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 export { classifyManagedMachineAllocationV1, type ManagedMachineAllocationPresentationV1 } from './managedAllocationPresentationV1.js';
 import { ManagedMachineBirthSourceV1Schema } from './birthSourceV1.js';
@@ -58,7 +58,7 @@ export const ManagedMachineInputRuntimeV1Schema = lazyDefinition(() => z.strictO
 }));
 export type ManagedMachineInputRuntimeV1 = z.infer<typeof ManagedMachineInputRuntimeV1Schema>;
 /** Released 0.2 Home rows omit this projection; explicit invalid references still fail. */
-export const ManagedMachineRefReadV1Schema = lazyDefinition(() => z._default(z.nullable(ManagedMachineRefV1Schema), null));
+export const ManagedMachineRefReadV1Schema = lazyDefinition(() => z._default(z.nullable(createStoredReadSchema(ManagedMachineRefV1Schema)), null));
 /** Setup belongs to the immutable admitted preset snapshot, independently of Join. */
 export const ManagedMachineSetupV1Schema = lazyDefinition(() => z.strictObject({
   setup: MachineSetupV1Schema,

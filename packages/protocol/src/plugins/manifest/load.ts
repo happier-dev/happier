@@ -14,18 +14,30 @@ export interface PluginManifestLoadSchemaV2 extends ManifestSchema {}
  * All admission decisions belong to the ingester. Call it directly when the
  * consumer also projects its successful-load contribution diagnostics.
  */
-export const PluginManifestV2LoadSchema: PluginManifestLoadSchemaV2 = defineStoredReadProjection(lazyZodSchema(() => {
-  // Keep the canonical output definition for declarations and JSON Schema.
-  // Only parsing changes: the same admission owner withdraws unsupported leaves.
-  const schema = z.core.clone(PluginManifestV2Schema);
-  schema._zod.parse = payload => {
-    const result = admitDecodedPluginManifestV2(payload.value, { mode: 'load' });
-    if (result.ok) payload.value = result.manifest;
-    else for (const diagnostic of result.diagnostics) {
-      payload.issues.push({ code: 'custom', path: [...(diagnostic.path ?? [])],
-        message: diagnostic.message, input: payload.value });
-    }
-    return payload;
-  };
-  return schema;
-}), () => PluginManifestV2LoadSchema);
+function manifestLoadSchema(mode: 'load' | 'answer'): PluginManifestLoadSchemaV2 {
+  return lazyZodSchema(() => {
+    // Keep the canonical output definition for declarations and JSON Schema.
+    // Only parsing changes: the same admission owner withdraws unsupported leaves.
+    const schema = z.core.clone(PluginManifestV2Schema);
+    schema._zod.parse = payload => {
+      const result = admitDecodedPluginManifestV2(payload.value, { mode });
+      if (result.ok) payload.value = result.manifest;
+      else for (const diagnostic of result.diagnostics) {
+        payload.issues.push({ code: 'custom', path: [...(diagnostic.path ?? [])],
+          message: diagnostic.message, input: payload.value });
+      }
+      return payload;
+    };
+    return schema;
+  });
+}
+
+export const PluginManifestV2AnswerSchema: PluginManifestLoadSchemaV2 = defineStoredReadProjection(
+  manifestLoadSchema('answer'),
+  () => PluginManifestV2AnswerSchema,
+);
+export const PluginManifestV2LoadSchema: PluginManifestLoadSchemaV2 = defineStoredReadProjection(
+  manifestLoadSchema('load'),
+  () => PluginManifestV2LoadSchema,
+  { storedOnly: true, answer: () => PluginManifestV2AnswerSchema },
+);

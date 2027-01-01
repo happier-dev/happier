@@ -18,7 +18,7 @@ import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { ScopedRequesterSessionCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { requesterTelemetryArtifact, type RequesterAccountActionContext, type TelemetryArtifactAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import axios from '@/api/client/credentialAxios';
-import { AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokensServerErrorV1Schema,
+import { AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokensServerErrorV1AnswerSchema,
   ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { hasApiTokenEncryptedContentConsentV1, isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
@@ -524,7 +524,7 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     if (response.status !== 200) {
       // Home's typed refusal (rate limit, stale or unavailable access) reaches the caller unchanged.
       const typed = response.status === 429 ? 'rate_limited'
-        : AccountApiTokensServerErrorV1Schema.safeParse(response.data).data?.error;
+        : AccountApiTokensServerErrorV1AnswerSchema.safeParse(response.data).data?.error;
       throw typed ? createActionExecuteFailureError({ ok: false, errorCode: typed, error: typed }) : new Error('action_forbidden');
     }
     return response.data;

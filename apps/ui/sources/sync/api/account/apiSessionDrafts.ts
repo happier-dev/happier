@@ -1,4 +1,4 @@
-import { SESSION_DRAFT_ROUTE_LIST, SessionDraftListRequestV1Schema, SESSION_DRAFT_ROUTE_MUTATE, SESSION_DRAFT_ROUTE_READ, SessionDraftMutateRequestV1Schema, SessionDraftReadRequestV1Schema, SessionDraftRouteErrorResponseV1Schema } from '@happier-dev/protocol/drafts/sessionDrafts';
+import { SESSION_DRAFT_ROUTE_LIST, SessionDraftListRequestV1Schema, SESSION_DRAFT_ROUTE_MUTATE, SESSION_DRAFT_ROUTE_READ, SessionDraftMutateRequestV1Schema, SessionDraftReadRequestV1Schema, SessionDraftRouteErrorResponseV1AnswerSchema } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { ACCOUNT_OWNED_DRAFT_ADDRESS_KINDS_V2, SESSION_DRAFT_LIST_MAX_COUNT_V2, SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ, SessionDraftEpochUnavailableResponseV2Schema, SessionDraftListRequestV2Schema, SessionDraftListResponseV2Schema, SessionDraftListResponseV2StoredContentSchema, SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, SessionDraftReadRequestV2Schema, SessionDraftReadResponseV2Schema, isSessionDraftAddressV1, isSessionDraftContentV1, type SessionDraftAddressV2, type SessionDraftListRequestV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
 import type { SessionDraftRepositoryTransport } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -52,7 +52,7 @@ async function postJson(params: Readonly<{
         const transient = readTransientAvailabilityFailure(raw && typeof raw === 'object' ? Reflect.get(raw, 'error') : undefined);
         if (transient) throw new HappyError(`Session draft request failed (${response.status})`, true,
             { status: response.status, kind: 'server', code: transient.code, requestId });
-        const refusal = SessionDraftRouteErrorResponseV1Schema.safeParse(raw);
+        const refusal = SessionDraftRouteErrorResponseV1AnswerSchema.safeParse(raw);
         if (refusal.success) {
             throw new HappyError(`Session draft request failed (${response.status})`, false,
                 { status: response.status, kind: 'server', code: refusal.data.error, requestId });

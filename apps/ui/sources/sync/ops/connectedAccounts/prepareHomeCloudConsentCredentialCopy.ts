@@ -1,5 +1,5 @@
 import {
-    SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListOutputV1Schema,
+    SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListOutputV1AnswerSchema,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
 import type { HomeCloudSessionCredentialCopyV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -102,7 +102,7 @@ export async function refreshRetainedHomeCloudConsentCredentialCopy(
         const listed = await requestHomeDomain({
             scope, requestAuthority: context, signal, method: 'POST', effect: 'read',
             path: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list'],
-            input: { ref, purpose: 'cloud_session' }, schema: SharedHostedCredentialListOutputV1Schema,
+            input: { ref, purpose: 'cloud_session' }, schema: SharedHostedCredentialListOutputV1AnswerSchema,
         });
         if (!listed.ok) {
             log.log('Could not read the existing Cloud Sessions permission after replacing its key');

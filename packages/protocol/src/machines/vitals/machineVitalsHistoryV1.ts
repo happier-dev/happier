@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 
 /** Native service accounting may exceed one core (100%). Unknown is never zero. */
@@ -62,13 +62,13 @@ export const MachineVitalsHistoryPointV1Schema = lazyZodSchema(() => z.extend(z.
 export type MachineVitalsHistoryPointV1 = z.infer<typeof MachineVitalsHistoryPointV1Schema>;
 
 /** Chart buckets use t at the bucket start; network bytes cover only the observed duration. */
-export const MachineVitalsHistoryV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineVitalsHistoryV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   range: z.enum(['1h', '24h', '7d']),
   service: z.optional(z.strictObject({ serviceId: MachineServiceUsageV1Schema.shape.serviceId, points: z.array(z.nullable(servicePoint)) })),
   bucketMs: z.number().check(z.int(), z.positive()),
   points: z.array(z.nullable(MachineVitalsHistoryPointV1Schema)),
   today: z.strictObject({ rxBytes: z.number().check(z.nonnegative()), txBytes: z.number().check(z.nonnegative()) }),
-}));
+})));
 export type MachineVitalsHistoryV1 = z.infer<typeof MachineVitalsHistoryV1Schema>;
 
 /** A shared service read conveys no Machine-wide counters or history. */
@@ -77,7 +77,7 @@ export const MachineServiceHistoryV1Schema = lazyZodSchema(() => z.required(
   { service: true },
 ));
 export type MachineServiceHistoryV1 = z.infer<typeof MachineServiceHistoryV1Schema>;
-export const MachineVitalsHistoryResultV1Schema = lazyZodSchema(() => z.union([
+export const MachineVitalsHistoryResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   MachineVitalsHistoryV1Schema, MachineServiceHistoryV1Schema,
-]));
+])));
 export type MachineVitalsHistoryResultV1 = z.infer<typeof MachineVitalsHistoryResultV1Schema>;

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { loadManagedSessionDefaultsContextV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
@@ -36,7 +37,7 @@ export function createUiManagedSessionDefaultsContextLoader(account: LazyActionA
             const raw = await homeDomainAction({ actionId: 'teams.get', input: { v: 1, teamId }, context,
                 ...(context.signal ? { signal: context.signal } : {}) });
             const failure = ActionExecuteFailureSchema.safeParse(raw);
-            return failure.success ? failure.data : TeamSummaryV1Schema.parse(raw);
+            return failure.success ? failure.data : answerReader(TeamSummaryV1Schema).parse(raw);
         },
         readHome: async () => HomeSessionDefaultsProjectionV1Schema.parse(readGovernance(await homeDomainAction({
             actionId: 'home.governance.get', input: { projection: 'session_defaults' }, context,

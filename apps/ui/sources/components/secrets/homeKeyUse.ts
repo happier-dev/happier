@@ -1,7 +1,7 @@
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
-import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SharedHostedCredentialListOutputV1AnswerSchema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -26,7 +26,7 @@ export function readHomeUsableKeyId(entry: SavedSecretCatalogEntryV1 | null | un
 /** Whether the Home may read this key for scheduled and cloud starts. `null`: it couldn't say. */
 export async function readHomeKeyUse(scope: ServerAccountScope, resourceId: string, signal?: AbortSignal): Promise<boolean | null> {
     const read = await runTeamAction({ scope, actionId: SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, input: { purpose: HOME_USE.purpose, resourceId }, signal,
-        parse: value => SharedHostedCredentialListOutputV1Schema.parse(value) });
+        parse: value => SharedHostedCredentialListOutputV1AnswerSchema.parse(value) });
     return read.kind === 'succeeded' ? read.value.resources.length > 0 : read.failure.code === 'hosted_worker_use_not_allowed' ? false : null;
 }
 

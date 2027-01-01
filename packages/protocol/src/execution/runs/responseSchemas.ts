@@ -794,6 +794,8 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
   /** Resolved Session scope of a Workflow start-and-wait receipt. Null means detached. */
   sessionId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
 }));
+export const ExecutionRunStartResponseAnswerSchema: typeof ExecutionRunStartResponseSchema =
+  createAnswerReadSchema(ExecutionRunStartResponseSchema);
 export type ExecutionRunStartResponse = z.infer<typeof ExecutionRunStartResponseSchema>;
 
 export const ExecutionRunSendResponseSchema = lazyZodSchema(() => z.looseObject({

@@ -73,7 +73,7 @@ describe('active Account Availability intent setter', () => {
                 const { expectedRevision: _expectedRevision, ...input } = PluginAvailabilityIntentSetActionInputV1Schema.parse(JSON.parse(String(init?.body)));
                 const result = PluginAvailabilityIntentSetActionOutputV1Schema.parse({ intent: { ...input, revision: 'selected-1' } });
                 intent = result.intent;
-                return Response.json(result);
+                return Response.json({ ...result, committedAt: 123, intent: { ...result.intent, title: 'Plugin' } });
             }
             if (pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                 if (projectionRead === 'unavailable') return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });

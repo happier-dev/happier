@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import { MachineGuardActivityListV1Schema, type MachineGuardActivityListV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import type { MachineGuardActionId } from '@happier-dev/protocol/machines/guard/actionIdsV1';
-import { MachineGuardKeepRunningResultV1Schema } from '@happier-dev/protocol/actions/specs/machineGuard';
+import { MachineGuardKeepRunningResultV1AnswerSchema } from '@happier-dev/protocol/actions/specs/machineGuard';
 import { createRpcCallError, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -144,5 +144,5 @@ export async function undoMachineGuardActivityViaAction(input: MachineGuardReadI
 
 export function keepMachineGuardWorkRunningViaAction(input: MachineGuardReadInput & (Readonly<{ sessionId: string }> | Readonly<{ terminalId: string }>)) {
     const target = 'sessionId' in input ? { sessionId: input.sessionId } : { terminalId: input.terminalId };
-    return result(input, () => execute(input, 'machines.guard.idleStop.keepRunning', target), raw => MachineGuardKeepRunningResultV1Schema.safeParse(raw), true);
+    return result(input, () => execute(input, 'machines.guard.idleStop.keepRunning', target), raw => MachineGuardKeepRunningResultV1AnswerSchema.safeParse(raw), true);
 }

@@ -1,4 +1,4 @@
-import { createAnswerReadSchema } from '../../../../json/storedReadSchema.js';
+import { exactAnswerPart, createAnswerReadSchema } from '../../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../../lazyZodSchema.js';
 import { z } from '../../../../zodRuntimePolicy.js';
 
@@ -14,14 +14,14 @@ export const DaemonMachineLiveStreamSourceAdmitRequestV1Schema = lazyZodSchema((
 }));
 export type DaemonMachineLiveStreamSourceAdmitRequestV1 = z.infer<typeof DaemonMachineLiveStreamSourceAdmitRequestV1Schema>;
 
-export const DaemonMachineLiveStreamSourceAdmitResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonMachineLiveStreamSourceAdmitResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     result: z.discriminatedUnion('ok', [
-        z.strictObject({ ok: z.literal(true), sourceAdmission: MachineLiveStreamSourceAdmissionV1Schema }),
+        z.strictObject({ ok: z.literal(true), sourceAdmission: exactAnswerPart(MachineLiveStreamSourceAdmissionV1Schema) }),
         z.strictObject({ ok: z.literal(false), reasonCode: z.string().check(z.minLength(1)),
             failureCause: z.optional(ActionFailureCauseV1Schema), effectAttempted: z.optional(z.boolean()) }),
     ]),
-}));
+})));
 export type DaemonMachineLiveStreamSourceAdmitResponseV1 = z.infer<typeof DaemonMachineLiveStreamSourceAdmitResponseV1Schema>;
 
 /**

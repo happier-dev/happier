@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage, homeAccountCredentialScope } from '@/auth/storage/tokenStorage';
@@ -445,7 +446,7 @@ export async function machineScmLogList(
         request,
         options,
     );
-    return parseScmReadResponse(response, ScmLogListResponseSchema);
+    return parseScmReadResponse(response, answerReader(ScmLogListResponseSchema));
 }
 
 export async function machineScmHistoryEntries(

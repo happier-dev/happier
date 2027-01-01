@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { projectTeamCredentialQuotaReadResult } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import { isMachineOnlineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import {
@@ -27,7 +28,7 @@ export async function readTeamCredentialQuotaForUi(
     const response = await account.request(PROVIDER_BROKER_OPEN_HTTP_PATH_V1, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
     });
-    const parsed = ProviderBrokerQuotaOpenResponseV4Schema.safeParse(await response.json().catch(() => null));
+    const parsed = answerReader(ProviderBrokerQuotaOpenResponseV4Schema).safeParse(await response.json().catch(() => null));
     account.assertCurrent();
     if (!parsed.success) return { ok: false, reasonCode: response.status === 400 || response.status === 404 ? 'update_required' : 'broker_unavailable' };
     const opened = parsed.data;

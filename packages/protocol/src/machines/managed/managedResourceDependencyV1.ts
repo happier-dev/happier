@@ -147,9 +147,10 @@ export type ProviderObservationV1 = z.infer<typeof ProviderObservationV1Schema>;
 export type ManagedResourceV1 = z.infer<typeof ManagedResourceV1Schema>;
 export type ManagedNativeOperationReferenceV1 = z.infer<typeof ManagedNativeOperationReferenceV1Schema>;
 
-export const ManagedControllerV1Schema = exactAnswerPart(lazyDefinition(() => z.strictObject({
+const ManagedControllerShapeV1Schema = lazyDefinition(() => z.strictObject({
   machineId: id(), installationId: id(),
-})));
+}));
+export const ManagedControllerV1Schema = exactAnswerPart(ManagedControllerShapeV1Schema);
 
 /** Lifecycle and custody fields shared by Machine records and removal reviews. */
 export function managedResourceLifecycleFieldsV1() {
@@ -164,17 +165,17 @@ export function managedResourceLifecycleFieldsV1() {
   };
 }
 
-/** Recovery facts only. Launch choices and captured credentials stay off the wire. */
-export const ManagedResourceDependencyV1Schema = lazyZodSchema(() => {
-  const { id: managedId, ...lifecycle } = managedResourceLifecycleFieldsV1();
+function managedResourceDependencySchema(reviewAnswer: boolean) {
+  const { id: managedId, ...fields } = managedResourceLifecycleFieldsV1();
+  const lifecycle = reviewAnswer ? { ...fields, controller: z.optional(ManagedControllerShapeV1Schema) } : fields;
   return z.union([
     z.strictObject({
       managedId,
       ...lifecycle,
       provider: asProtocolZod(PluginContributionIdentityV1Schema),
-      resource: z.optional(ManagedResourceV1Schema),
-      nativeOperationRef: z.optional(ManagedNativeOperationReferenceV1Schema),
-      recovery: z.optional(ManagedRecoveryHintV1Schema),
+      resource: z.optional(reviewAnswer ? exactAnswerPart(ManagedResourceV1Schema) : ManagedResourceV1Schema),
+      nativeOperationRef: z.optional(reviewAnswer ? exactAnswerPart(ManagedNativeOperationReferenceV1Schema) : ManagedNativeOperationReferenceV1Schema),
+      recovery: z.optional(reviewAnswer ? exactAnswerPart(ManagedRecoveryHintV1Schema) : ManagedRecoveryHintV1Schema),
       observation: z.optional(ProviderObservationV1Schema),
     }),
     z.strictObject({
@@ -184,4 +185,10 @@ export const ManagedResourceDependencyV1Schema = lazyZodSchema(() => {
       observation: z.optional(ManagedOpaquePresetObservationV1Schema),
     }),
   ]);
-});
+}
+
+/** Recovery facts only. Launch choices and captured credentials stay off the wire. */
+export const ManagedResourceDependencyV1Schema = lazyZodSchema(() => managedResourceDependencySchema(false));
+
+/** The CLI sends back the full provider resource, native operation reference and recovery hint during review. */
+export const ManagedResourceDependencyReviewV1Schema = lazyZodSchema(() => managedResourceDependencySchema(true));

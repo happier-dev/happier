@@ -1,4 +1,4 @@
-import { SavedSecretDisclosureRecordResultV1Schema, SavedSecretDisclosureHistoryV1Schema, SavedSecretResourceActionErrorCodeV1Schema, type SharedSavedSecretRevealInputV1,
+import { SavedSecretDisclosureRecordResultV1AnswerSchema, SavedSecretDisclosureHistoryV1AnswerSchema, SavedSecretResourceActionErrorCodeV1Schema, type SharedSavedSecretRevealInputV1,
     type SavedSecretDisclosureRecordV1Schema, type SavedSecretCopyRecordV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
@@ -15,7 +15,7 @@ export async function readSavedSecretDisclosureHistoryInContext(context: LazyAct
     context.assertCurrent();
     signal?.throwIfAborted();
     const result = await requestHomeDomain({ scope: context, path: '/v1/account/saved-secrets/resources/activity/read',
-        method: 'POST', effect: 'read', input, schema: SavedSecretDisclosureHistoryV1Schema,
+        method: 'POST', effect: 'read', input, schema: SavedSecretDisclosureHistoryV1AnswerSchema,
         errorSchema: SavedSecretResourceActionErrorCodeV1Schema, requestAuthority: context, signal });
     context.assertCurrent();
     signal?.throwIfAborted();
@@ -40,7 +40,7 @@ export async function recordSavedSecretDisclosureInContext(context: LazyActionAc
     context.assertCurrent();
     signal?.throwIfAborted();
     const result = await requestHomeDomain({ scope: context, path: `/v1/account/saved-secrets/resources/activity${kind === 'copy' ? '/copy' : ''}`,
-        method: 'POST', effect: 'write', input, schema: SavedSecretDisclosureRecordResultV1Schema,
+        method: 'POST', effect: 'write', input, schema: SavedSecretDisclosureRecordResultV1AnswerSchema,
         requestAuthority: context, signal });
     context.assertCurrent();
     signal?.throwIfAborted();

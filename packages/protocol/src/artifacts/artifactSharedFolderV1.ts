@@ -36,6 +36,8 @@ const folderSummary = lazyZodSchema(() => z.strictObject({
 export const ArtifactSharedFolderListResponseV1Schema = lazyZodSchema(() => z.strictObject({
   folders: z.array(z.extend(ArtifactSharedFolderV1Schema, { summary: z.optional(folderSummary) })),
 }));
+export const ArtifactSharedFolderListResponseV1AnswerSchema: typeof ArtifactSharedFolderListResponseV1Schema =
+  createAnswerReadSchema(ArtifactSharedFolderListResponseV1Schema);
 export type ArtifactSharedFolderListResponseV1 = z.infer<typeof ArtifactSharedFolderListResponseV1Schema>;
 export const ArtifactSharedFolderParentInputV1Schema = lazyZodSchema(() => z.strictObject({ parentId: z.nullable(id) }));
 
@@ -54,6 +56,8 @@ const grant = lazyZodSchema(() => z.extend(ResourceAccessGrantRowV1Schema, { acc
 export const ArtifactSharedFolderGrantsV1Schema = lazyZodSchema(() => z.strictObject({
   folder: z.nullable(ArtifactSharedFolderV1Schema), grants: z.array(grant),
 }));
+export const ArtifactSharedFolderGrantsV1AnswerSchema: typeof ArtifactSharedFolderGrantsV1Schema =
+  createAnswerReadSchema(ArtifactSharedFolderGrantsV1Schema);
 export type ArtifactSharedFolderGrantsV1 = z.infer<typeof ArtifactSharedFolderGrantsV1Schema>;
 
 const preparation = lazyZodSchema(() => z.array(z.strictObject({
@@ -88,6 +92,8 @@ export const ArtifactSharedFolderPlacementV1Schema = lazyZodSchema(() => z.stric
     grants: z.array(z.pick(grant, { principal: true, display: true, groupName: true, accessLevel: true })),
   }))),
 }));
+export const ArtifactSharedFolderPlacementV1AnswerSchema: typeof ArtifactSharedFolderPlacementV1Schema =
+  createAnswerReadSchema(ArtifactSharedFolderPlacementV1Schema);
 export type ArtifactSharedFolderPlacementV1 = z.infer<typeof ArtifactSharedFolderPlacementV1Schema>;
 export const ArtifactSharedFolderPlaceArtifactResponseV1Schema = lazyZodSchema(() => z.extend(ArtifactSharedFolderPlacementV1Schema, {
   prepare: preparation, accessGained, insideOthersFolder,
@@ -115,6 +121,8 @@ export const ArtifactSharedFolderPlacementPreviewV1Schema = lazyZodSchema(() => 
 export const ArtifactSharedFolderReparentPreviewV1Schema = lazyZodSchema(() => z.extend(ArtifactSharedFolderPlacementPreviewV1Schema, {
   losesAccess: z.boolean(),
 }));
+export const ArtifactSharedFolderReparentPreviewV1AnswerSchema: typeof ArtifactSharedFolderReparentPreviewV1Schema =
+  createAnswerReadSchema(ArtifactSharedFolderReparentPreviewV1Schema);
 
 export const ArtifactSharedFolderFailureV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ error: z.enum([
   'artifact_folder_not_found', 'artifact_folder_access_forbidden', 'artifact_folder_item_sharing_restricted', 'artifact_folder_cycle',

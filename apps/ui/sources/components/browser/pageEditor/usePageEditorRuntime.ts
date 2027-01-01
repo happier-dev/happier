@@ -1,6 +1,6 @@
 import { useMemo, type ComponentProps } from 'react';
 import { parseLocator } from '@happier-dev/protocol/browser/automation/locators';
-import { BrowserDiagnosticsElementPickerResultV1Schema, type BrowserDiagnosticsElementPickerResultV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
+import { BrowserDiagnosticsElementPickerResultV1AnswerSchema, type BrowserDiagnosticsElementPickerResultV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 
 import type { BrowserContextCapabilities } from '@happier-dev/protocol/features/payload/capabilities/browserCapabilities';
 
@@ -142,7 +142,7 @@ export function usePageEditorRuntime({ view, lifetime, browserDiagnostics, brows
                         point: browserPickerPointInCss(point, scale), diagnosticsInteractionEnabled: true, includeSiblings: true,
                     });
                     if (!response.ok) return unavailable;
-                    const parsed = BrowserDiagnosticsElementPickerResultV1Schema.safeParse(response.result);
+                    const parsed = BrowserDiagnosticsElementPickerResultV1AnswerSchema.safeParse(response.result);
                     if (!parsed.success) return unavailable;
                     const result = parsed.data;
                     if (result.pickerRequestId !== pickerRequestId || result.viewId !== viewId

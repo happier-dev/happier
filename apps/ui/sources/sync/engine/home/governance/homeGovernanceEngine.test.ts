@@ -4,7 +4,6 @@ import {
     NO_HOME_CAPABILITIES_V1,
     type HomeGovernanceProjectionV1,
 } from '@happier-dev/protocol/home/governance';
-import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -75,10 +74,10 @@ afterEach(() => {
 
 describe('homeGovernanceEngine', () => {
     it('loads the projection for a newly observed Home and publishes it under that exact scope', async () => {
-        const parse = vi.spyOn(HomeGovernanceProjectionV1Schema, 'safeParse');
         const homeA = await addHome('Home A', 'https://home-a.example');
         await setActiveServerId(homeA, { scope: 'device' });
-        runtimeFetchMock.mockImplementation(async () => jsonResponse(projection()));
+        const expected = projection();
+        runtimeFetchMock.mockImplementation(async () => jsonResponse(expected));
         const scope = createServerAccountScope(homeA, 'account')!;
 
         const release = observeHomeGovernance(scope);
@@ -86,9 +85,8 @@ describe('homeGovernanceEngine', () => {
             expect(getHomeGovernanceSnapshot(scope)?.status).toBe('ready');
         });
 
-        expect(getHomeGovernanceSnapshot(scope)?.data).toEqual(projection());
+        expect(getHomeGovernanceSnapshot(scope)?.data).toEqual(expected);
         expect(getHomeGovernanceSnapshot(scope)?.stale).toBe(false);
-        expect(parse).toHaveBeenCalled();
         release();
     });
 

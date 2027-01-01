@@ -3,11 +3,11 @@ import type { ActionExecuteFailure, ActionExecutorDeps } from '@happier-dev/prot
 import { ACCOUNT_DELETE_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema,
-  ConnectedAccountDaemonControlResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+  connectedAccountDaemonControlAnswer } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import {
   ACCOUNT_ERASURE_CONFIRMATION_V1,
   ACCOUNT_ERASURE_HTTP_PATH_V1,
-  AccountErasureErrorV1Schema,
+  AccountErasureErrorV1AnswerSchema,
   AccountErasureRequestV1Schema,
   AccountErasureResponseV1Schema,
 } from '@happier-dev/protocol/auth/accountErasure';
@@ -44,7 +44,7 @@ async function revokeOauthBeforeErasure(params: Readonly<{ credentials: StoredCr
             remoteOnlyForErasure: true } });
         const result = await callMachineRpc({ credentials: params.credentials, serverUrl: params.serverUrl,
           machineId: command.machineId, method: CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
-          request: command, signal: params.signal }).then(value => ConnectedAccountDaemonControlResponseSchema.safeParse(value))
+          request: command, signal: params.signal }).then(value => connectedAccountDaemonControlAnswer.safeParse(value))
           .catch(() => null);
         if (result?.success && result.data.status === 'remoteOnly' && result.data.remoteStatus === 'remoteRevoked') {
           return true;
@@ -136,7 +136,7 @@ export function createCliAccountLifecycleAction(params: Readonly<{
     if ('errorCode' in response) return response;
     if (response.status < 200 || response.status >= 300) {
       // The Home refuses before retirement; review refusals need the app's dispositions.
-      const failure = AccountErasureErrorV1Schema.safeParse(response.data);
+      const failure = AccountErasureErrorV1AnswerSchema.safeParse(response.data);
       if (!failure.success) return refused('account_delete_failed', { status: response.status });
       return refused(failure.data.error, response.status === 409 || failure.data.error === 'present_user_required'
         ? { home: failure.data, remedy: APP_REVIEW_REMEDY } : { home: failure.data });

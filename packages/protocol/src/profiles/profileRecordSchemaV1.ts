@@ -107,7 +107,7 @@ export function hasChangedReadonlyProfileDefinitionV1(previous: ProfileRecordV1,
 /** Account-private transport, with no Resource key or grant semantics. */
 export const ProfileRecordContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('plain'), v: ProfileRecordV1Schema }),
-  z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
+  exactAnswerPart(z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) })),
 ]));
 export type ProfileRecordContentV1 = z.infer<typeof ProfileRecordContentV1Schema>;
 export const StoredProfileRecordContentV1Schema: typeof ProfileRecordContentV1Schema = createStoredReadSchema(ProfileRecordContentV1Schema);
@@ -240,10 +240,10 @@ export const ProfileRowReadResponseV1Schema = lazyZodSchema(() => z.union([
   ProfileRowStorageFailureV1Schema,
 ]));
 export const ProfileRowReadWithTransferV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
-  row: ProfileRowReadResponseV1Schema, transferControl: exactAnswerPart(ProfileTransferRowReadResponseV1Schema),
+  row: ProfileRowReadResponseV1Schema, transferControl: ProfileTransferRowReadResponseV1Schema,
 })));
 export type ProfileRowReadWithTransferV1 = z.infer<typeof ProfileRowReadWithTransferV1Schema>;
-export const ProfileRowsListResponseV1Schema = lazyZodSchema(() => z.union([
+export const ProfileRowsListResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({
     status: z.literal('listed'), rows: z.array(ProfileRowV1Schema), nextCursor: z.nullable(z.string().check(z.minLength(1))),
     complete: z.boolean(), referenceGuardRevision: ProfileReferenceGuardRevisionV1Schema,
@@ -252,7 +252,7 @@ export const ProfileRowsListResponseV1Schema = lazyZodSchema(() => z.union([
       reason: z.literal('invalid-stored-content') })),
   }),
   ProfileRowStorageFailureV1Schema,
-]));
+])));
 export type ProfileRowsListResponseV1 = z.infer<typeof ProfileRowsListResponseV1Schema>;
 export const ProfileLegacyCloneSourceV1Schema = lazyZodSchema(() => z.strictObject({
   id: ProfileRecordIdV1Schema, revision: ProfileRowRevisionV1Schema,
@@ -302,13 +302,13 @@ export const ProfileRowMutationV1Schema = lazyZodSchema(() => z.pipe(z.strictObj
   ? { ...value, content: { t: 'plain' as const, v: parseProfileRecordForMutationV1({ operation: value.operation, record: value.content.v }) } }
   : value)));
 export type ProfileRowMutationV1 = z.infer<typeof ProfileRowMutationV1Schema>;
-export const ProfileRowMutationResponseV1Schema = lazyZodSchema(() => z.union([
+export const ProfileRowMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('updated'), revision: ProfileRowRevisionV1Schema,
     cursor: ProfileRowRevisionV1Schema, referenceGuardRevision: ProfileRowRevisionV1Schema }),
   z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int(), z.minimum(-1)) }),
   z.strictObject({ status: z.literal('settings-conflict'), revision: ProfileRowRevisionV1Schema }),
   ProfileRowStorageFailureV1Schema,
-]));
+])));
 export type ProfileRowMutationResponseV1 = z.infer<typeof ProfileRowMutationResponseV1Schema>;
 export const PROFILE_PROVIDER_CONVERSION_ROUTE_V1 = `${PROFILE_ROWS_ROUTE_V1}/provider-conversion` as const;
 export const ProfileProviderConversionMutationV1Schema = lazyZodSchema(() => z.strictObject({
@@ -341,7 +341,7 @@ export const ProfileProviderConversionMutationV1Schema = lazyZodSchema(() => z.s
   }
 })));
 export type ProfileProviderConversionMutationV1 = z.infer<typeof ProfileProviderConversionMutationV1Schema>;
-export const ProfileProviderConversionResponseV1Schema = lazyZodSchema(() => z.union([
+export const ProfileProviderConversionResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('updated'), settingsVersion: ProfileRowRevisionV1Schema, providerRevision: ProfileRowRevisionV1Schema,
     rows: z.array(ProfileRowV1Schema), referenceGuardRevision: ProfileReferenceGuardRevisionV1Schema }),
   z.strictObject({ status: z.literal('reference-conflict') }),
@@ -349,12 +349,12 @@ export const ProfileProviderConversionResponseV1Schema = lazyZodSchema(() => z.u
   z.strictObject({ status: z.literal('settings-conflict'), revision: ProfileRowRevisionV1Schema }),
   z.strictObject({ status: z.literal('provider-conflict'), revision: z.number().check(z.int(), z.minimum(-1)) }),
   ProfileRowStorageFailureV1Schema,
-]));
+])));
 export type ProfileProviderConversionResponseV1 = z.infer<typeof ProfileProviderConversionResponseV1Schema>;
-export const ProfileReferenceGuardReadResponseV1Schema = lazyZodSchema(() => z.union([
+export const ProfileReferenceGuardReadResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('ready'), revision: ProfileReferenceGuardRevisionV1Schema }),
   ProfileRowStorageFailureV1Schema,
-]));
+])));
 
 /** All introduced Profile rows participate in the incumbent atomic Account conversion. */
 export const AccountEncryptionMigrateProfileRowsDirectiveSchema = lazyZodSchema(() => z.strictObject({

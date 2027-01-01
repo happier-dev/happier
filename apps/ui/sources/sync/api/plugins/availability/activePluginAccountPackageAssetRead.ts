@@ -35,7 +35,8 @@ import {
     openPackageAssetArchiveV1,
     PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityPackageAssetReadActionInputV1Schema,
-    PluginAvailabilityPackageAssetReadActionOutputV1Schema,
+    pluginAvailabilityPackageAssetReadActionOutputV1Answer,
+    type PluginAvailabilityPackageAssetReadActionOutputV1,
     type PackageAssetArchiveOpenedV1,
 } from '@happier-dev/protocol/plugins/availability';
 
@@ -126,12 +127,10 @@ function defaultDependencies(): ActivePluginAccountPackageAssetReaderDependencie
 }
 
 function responseMatchesIdentity(input: Readonly<{
-    response: unknown;
+    response: PluginAvailabilityPackageAssetReadActionOutputV1;
     identity: PluginSelectedPackageAssetIdentity;
 }>): boolean {
-    const parsed = PluginAvailabilityPackageAssetReadActionOutputV1Schema.safeParse(input.response);
-    if (!parsed.success) return false;
-    const { link } = parsed.data;
+    const { link } = input.response;
     return link.release.pluginId === input.identity.pluginId
         && link.release.version === input.identity.releaseVersion
         && link.descriptor.archiveDigestSha256 === input.identity.descriptor.archiveDigestSha256
@@ -204,8 +203,9 @@ export function createActivePluginAccountPackageAssetSource(
             if (!response.ok) return null;
             const raw = await response.json().catch(() => null);
             if (!isCurrent({ requestedLifetime, capturedLifetime, serverSnapshot, getServerSnapshot: dependencies.getServerSnapshot }) || controller.signal.aborted) return null;
-            if (!responseMatchesIdentity({ response: raw, identity })) return null;
-            const parsed = PluginAvailabilityPackageAssetReadActionOutputV1Schema.parse(raw);
+            const result = pluginAvailabilityPackageAssetReadActionOutputV1Answer.safeParse(raw);
+            if (!result.success || !responseMatchesIdentity({ response: result.data, identity })) return null;
+            const parsed = result.data;
             const envelope = await openAccountArtifactStoredEnvelope({
                 mode: currentness.mode,
                 envelope: {

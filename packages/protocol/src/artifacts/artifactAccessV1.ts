@@ -159,10 +159,10 @@ export const ArtifactRecipientKeyEnvelopesV1Schema = lazyZodSchema(() => z.array
 export const ArtifactAccessGrantSetStorageInputV1Schema = ArtifactAccessGrantSetInputV1Schema;
 export type ArtifactAccessGrantSetStorageInputV1 = z.infer<typeof ArtifactAccessGrantSetStorageInputV1Schema>;
 
-const ArtifactRecipientCensusRowsV1Schema = lazyZodSchema(() => z.array(z.extend(ResourceRecipientCensusWithProvenanceRowV1Schema, {
+const ArtifactRecipientCensusRowsV1Schema = exactAnswerPart(lazyZodSchema(() => z.array(z.extend(ResourceRecipientCensusWithProvenanceRowV1Schema, {
   /** Content readers can receive the document key without private provenance custody. */
   canReadProvenance: z.optional(z.boolean()),
-})));
+}))));
 
 export const TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1 = '/v1/artifacts/access/create-recipients';
 export const TeamArtifactCreateRecipientsQueryV1Schema = z.strictObject({ teamId: z.string().check(z.minLength(1)) });
@@ -171,7 +171,7 @@ export const TeamArtifactCreateRecipientsResponseV1Schema = lazyZodSchema(() => 
 }));
 export type TeamArtifactCreateRecipientsResponseV1 = z.infer<typeof TeamArtifactCreateRecipientsResponseV1Schema>;
 
-export const ArtifactAccessRecipientCensusResponseV1Schema = exactAnswerPart(lazyZodSchema(() => z.extend(ResourceAccessRecipientCensusWithProvenanceV1Schema, {
+export const ArtifactAccessRecipientCensusResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.extend(ResourceAccessRecipientCensusWithProvenanceV1Schema, {
   artifactId: z.string().check(z.minLength(1)),
   /** Team-owned rows have no Account lifetime owner. */
   ownerAccountId: z.nullable(z.string().check(z.minLength(1))),
@@ -183,9 +183,9 @@ export const ArtifactAccessRecipientCensusResponseV1Schema = exactAnswerPart(laz
 })));
 export type ArtifactAccessRecipientCensusResponseV1 = z.infer<typeof ArtifactAccessRecipientCensusResponseV1Schema>;
 /** The owner's owed census page (`GET /v1/artifacts/access/recipients/owed`): only owned Artifacts whose census owes an envelope. */
-export const ArtifactOwedRecipientCensusPageV1Schema = lazyZodSchema(() => z.strictObject({
+export const ArtifactOwedRecipientCensusPageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   items: z.array(ArtifactAccessRecipientCensusResponseV1Schema), nextCursor: z.nullable(z.string().check(z.minLength(1))),
-}));
+})));
 export type ArtifactOwedRecipientCensusPageV1 = z.infer<typeof ArtifactOwedRecipientCensusPageV1Schema>;
 
 export const ArtifactRecipientKeyEnvelopeCommitInputV1Schema = lazyZodSchema(() => z.extend(ResourceRecipientKeyEnvelopeCommitInputV1Schema, {
@@ -284,11 +284,20 @@ export const ArtifactStoredSizeBytesV1Schema = lazyZodSchema(() => z.optional(z.
 export const ArtifactBinaryBodyPresenceV1Schema = lazyZodSchema(() => z.optional(z.literal(true)));
 
 /** No private header, body, provenance or encryption envelope is valid in this branch. */
-export const ArtifactHttpLockedListItemV1Schema = lazyZodSchema(() => z.extend(z.omit(ArtifactHttpReadV1Schema, {
+export const ArtifactHttpLockedListItemV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.extend(z.omit(ArtifactHttpReadV1Schema, {
   header: true, body: true, provenance: true, provenanceDataEncryptionKey: true, dataEncryptionKey: true, encryptionMode: true,
   bodyWrittenBy: true,
-}), { availability: ArtifactLockedAvailabilityV1Schema, encryptionMode: z.optional(AccountEncryptionModeSchema),
-  storedSizeBytes: ArtifactStoredSizeBytesV1Schema }));
+}), {
+  availability: ArtifactLockedAvailabilityV1Schema,
+  encryptionMode: z.optional(AccountEncryptionModeSchema),
+  storedSizeBytes: ArtifactStoredSizeBytesV1Schema,
+  header: z.optional(z.never()),
+  body: z.optional(z.never()),
+  provenance: z.optional(z.never()),
+  provenanceDataEncryptionKey: z.optional(z.never()),
+  dataEncryptionKey: z.optional(z.never()),
+  bodyWrittenBy: z.optional(z.never()),
+})));
 export type ArtifactHttpLockedListItemV1 = z.infer<typeof ArtifactHttpLockedListItemV1Schema>;
 
 /** Create returns the authoritative inserted-row fact; reads keep their existing shape. */

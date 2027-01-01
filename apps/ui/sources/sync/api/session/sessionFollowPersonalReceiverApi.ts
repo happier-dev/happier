@@ -4,7 +4,7 @@ import { readOpenedSessionFollowOriginalV1, captureSemanticSessionFollowRuleSour
 import { SESSION_FOLLOW_PERSONAL_PROGRESS_ROUTE_V1, SessionFollowPersonalProgressRequestV1Schema, sessionFollowPersonalProgressAnswer,
     type SessionFollowPersonalProgressRequestV1, type SessionFollowPersonalProgressResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1, SessionFollowObserveAccountSourceRoutesRequestV1Schema,
-    SessionFollowObserveAccountSourceRoutesResponseV1Schema, SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema,
+    sessionFollowObserveAccountSourceRoutesResponseV1Answer, sessionFollowObserveAccountSourceRoutesBatchResponseV1Answer,
     type SessionFollowObserveAccountSourceRoutesResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import type { SessionMessagePageRowV1, SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -189,7 +189,7 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                 check();
                 if (response.status !== 404) {
                     if (!response.ok) return pending.map(() => false);
-                    const parsed = SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema.safeParse(await response.json());
+                    const parsed = sessionFollowObserveAccountSourceRoutesBatchResponseV1Answer.safeParse(await response.json());
                     check();
                     if (!parsed.success) return pending.map(() => false);
                     const requested = new Set(pending.map(source => source.sourceSessionId));
@@ -206,7 +206,7 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                     body: JSON.stringify(source.observation), signal });
                 check();
                 if (!response.ok) return false;
-                const parsed = SessionFollowObserveAccountSourceRoutesResponseV1Schema.safeParse(await response.json());
+                const parsed = sessionFollowObserveAccountSourceRoutesResponseV1Answer.safeParse(await response.json());
                 check();
                 return source.apply(parsed.success ? parsed.data : undefined);
             }));

@@ -9,7 +9,7 @@ import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/execu
 import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { loadConnectedMetadataCatalogV1, connectedMetadataDiagnosticsForRootsV1, type ConnectedMetadataCatalogV1, type ConnectedMetadataSourceTransferV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
 import {
-  ConnectedPresentationRowReadResponseV1Schema, ConnectedAcknowledgementsRowReadResponseV1Schema,
+  ConnectedPresentationRowReadResponseV1AnswerSchema, ConnectedAcknowledgementsRowReadResponseV1AnswerSchema,
   ConnectedPresentationRowMutationV1Schema, ConnectedAcknowledgementsRowMutationV1Schema,
   ConnectedMetadataRowMutationResponseV1Schema, sealConnectedPresentationContentV1, sealConnectedAcknowledgementsContentV1,
   applyConnectedPresentationMutationV1, applyConnectedSubscriptionPriceMutationV1, applyConnectedAcknowledgementMutationV1, removeConnectedMetadataSubjectV1,
@@ -183,8 +183,8 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
         // Headless CLI has no device-local disclosure receipt. The canonical loader retains that source.
     };
     const catalog = await loadConnectedMetadataCatalogV1({ ...context, signal: input.signal,
-      readPresentationRow: async () => ConnectedPresentationRowReadResponseV1Schema.parse(await request(presentationPath)),
-      readAcknowledgementsRow: async () => ConnectedAcknowledgementsRowReadResponseV1Schema.parse(await request(acknowledgementsPath)),
+      readPresentationRow: async () => ConnectedPresentationRowReadResponseV1AnswerSchema.parse(await request(presentationPath)),
+      readAcknowledgementsRow: async () => ConnectedAcknowledgementsRowReadResponseV1AnswerSchema.parse(await request(acknowledgementsPath)),
       ...(onReady ? { onReadyBeforeCleanup: async (ready: ConnectedMetadataCatalogV1) => { await assertMode(); onReady(ready); } } : {}),
       ...(transferSource ? { transfer } : {}) });
     await assertMode(onReady ? 'identity' : 'fresh-authority');

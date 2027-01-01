@@ -4,7 +4,7 @@ import {
 } from '@happier-dev/protocol/auth/accountSignIns';
 import { readOtherComputerSignIn } from '@happier-dev/protocol/auth/authToken';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import axios from '@/api/client/credentialAxios';
@@ -41,7 +41,7 @@ export async function requestOtherComputerSignIn(token: string, target: TargetMa
   const made = response.status === 200 ? AccountSignInForOtherComputerOutputSchema.safeParse(response.data) : null;
   if (made?.success) return made.data.token;
   const errorCode = readServerRefusalCode(response.data) ?? 'requester_account_material_unavailable';
-  const failureCause = ActionFailureCauseV1Schema.safeParse(isRecord(response.data) ? response.data.failureCause : undefined).data
+  const failureCause = ActionFailureCauseV1AnswerSchema.safeParse(isRecord(response.data) ? response.data.failureCause : undefined).data
     ?? { phase: 'dispatch.other_computer_sign_in', errorClass: 'HttpStatusError', errorCode, httpStatus: response.status } as const;
   throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, effectAttempted: false, failureCause });
 }

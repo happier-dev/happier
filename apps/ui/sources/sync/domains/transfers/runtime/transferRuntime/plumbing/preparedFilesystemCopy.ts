@@ -1,4 +1,4 @@
-import { FilesystemCopyOutputSchema, FilesystemDownloadOutputSchema, type FilesystemPreparedCopyInput, type FilesystemTargetCopyInput, type FilesystemUploadOutput, type FilesystemCopyOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { FilesystemCopyOutputAnswerSchema, FilesystemDownloadOutputSchema, type FilesystemPreparedCopyInput, type FilesystemTargetCopyInput, type FilesystemUploadOutput, type FilesystemCopyOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -199,7 +199,7 @@ async function copyPreparedFilesystemEntry(params: OwnedCopyParams): Promise<Fil
         const preparedSource = { ...input.source, kind: 'entry_tree' as const, sourceId: input.kind === 'prepared_transfer' ? input.source.sourceId : receipt.prepared.transferId,
             sizeBytes: receipt.prepared.sizeBytes, sha256: receipt.prepared.manifestHash.slice('sha256:'.length), entryTree: receipt.entryTree };
         params.destinationAccount?.assertCurrent();
-        const admission = FilesystemCopyOutputSchema.parse(await (params.callAdmittedAction ?? callFilesystemTransferAction)({ actionId: 'daemon.filesystem.copy',
+        const admission = FilesystemCopyOutputAnswerSchema.parse(await (params.callAdmittedAction ?? callFilesystemTransferAction)({ actionId: 'daemon.filesystem.copy',
             machineId: input.destination.machineId, serverId: input.destination.serverId, accountId: params.destinationAccount?.accountId,
             signal: params.signal, input: { kind: 'prepared_transfer', source: preparedSource, destination: input.destination, overwrite: input.overwrite, recursive: input.recursive } }));
         if (!admission.success || !('status' in admission) || admission.status !== 'accepted') return admission;
@@ -274,7 +274,7 @@ async function copyPreparedFilesystemEntry(params: OwnedCopyParams): Promise<Fil
             serverId: input.destination.serverId, accountId: params.destinationAccount?.accountId, method: ACTION_OPERATION_RPC_METHODS_V2.get,
             payload: { operationId: admission.operationId, waitForTerminal: true }, operationTimeoutMs: null, signal: params.signal ?? undefined }));
         if (terminal.kind === 'not_found' || terminal.operation.state === 'running' || terminal.operation.state === 'accepted') return { success: false, status: 'unknown', error: 'Copy native outcome is unconfirmed', errorCode: 'indeterminate' };
-        if (terminal.operation.state === 'succeeded') return FilesystemCopyOutputSchema.parse(terminal.operation.result);
+        if (terminal.operation.state === 'succeeded') return FilesystemCopyOutputAnswerSchema.parse(terminal.operation.result);
         return { success: false, status: terminal.operation.state === 'cancelled' ? 'cancelled' : 'failed', error: terminal.operation.error?.error ?? 'Copy failed', errorCode: terminal.operation.error?.errorCode ?? 'cancelled' };
     } catch (error) {
         return { success: false, status: retainImports ? 'unknown' : params.signal?.aborted ? 'cancelled' : 'failed', error: error instanceof Error ? error.message : 'Copy failed',

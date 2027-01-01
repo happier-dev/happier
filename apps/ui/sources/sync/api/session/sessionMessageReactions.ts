@@ -5,7 +5,7 @@ import * as React from 'react';
 import { type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     buildSessionMessageReactionsPathV1,
-    MessageReactionMutationResponseV1Schema,
+    MessageReactionMutationResponseV1AnswerSchema,
     SessionMessageReactionMutationV1Schema,
     type SessionMessageReactionChangeV1,
     type MessageReactionV1,
@@ -387,7 +387,7 @@ export async function mutateSessionMessageReaction(input: Readonly<{
                 : 'error' in failure && typeof failure.error === 'string' ? failure.error : 'outcome_unknown';
             return { kind: 'failed', errorCode, ...(cause.success ? { failureCause: cause.data } : {}) };
         }
-        const parsed = MessageReactionMutationResponseV1Schema.safeParse(raw);
+        const parsed = MessageReactionMutationResponseV1AnswerSchema.safeParse(raw);
         if (!parsed.success) return { kind: 'failed', errorCode: 'outcome_unknown' };
         const contentEncryption = encryptionMode === 'e2ee' ? encryption : null;
         const key = accountLifetime?.isCurrent() ? serverAccountScopedResourceKey(accountLifetime.scope, sessionId, messageId) : null;

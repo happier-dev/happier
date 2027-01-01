@@ -17,8 +17,9 @@ describe('Team credential action registry import lifetime', () => {
     expect(output).toBe(resource.TeamCredentialResourcePageV1Schema);
     expect(output.parse({ resources: [], viewer: { manageCredentials: false, offerOwnCredential: false } }))
       .toEqual({ resources: [], viewer: { manageCredentials: false, offerOwnCredential: false }, nextCursor: null });
-    expect(output.safeParse({ resources: [], viewer: { manageCredentials: false, offerOwnCredential: false }, unknown: true }).success)
-      .toBe(false);
+    expect(output.parse({ resources: [], viewer: { manageCredentials: false, offerOwnCredential: false }, unknown: true }))
+      .toEqual({ resources: [], viewer: { manageCredentials: false, offerOwnCredential: false }, nextCursor: null });
+    expect(output.safeParse({ resources: [], viewer: { manageCredentials: false } }).success).toBe(false);
     expect(Object.keys(actions.TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1).sort()).toEqual([...actions.TEAM_CREDENTIAL_ACTION_IDS_V1].sort());
     expect(Object.keys(actions.TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1).sort()).toEqual([...actions.TEAM_CREDENTIAL_ACTION_IDS_V1].sort());
   });

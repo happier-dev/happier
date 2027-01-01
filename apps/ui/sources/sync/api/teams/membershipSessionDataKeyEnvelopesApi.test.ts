@@ -264,6 +264,34 @@ describe('membership history public Actions', () => {
 });
 
 describe('membership history envelope exact-Account transport', () => {
+    it('admits a history page with a cursor and refuses an extended Session row', async () => {
+        const env = await setup();
+        const recipient = await createRecipient();
+        const { createMembershipSessionDataKeyEnvelopeClient } = await import('./membershipSessionDataKeyEnvelopesApi');
+        const { encodeMembershipSessionDataKeyEnvelopeCursorV1 } = await import('@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const item = { sessionId: 'session-1', callerDataKeyEnvelope: sealLegacySessionDataKeyEnvelopeFixtureV1(
+            new Uint8Array(32).fill(3), encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
+        ) };
+        const page = { status: 'ready', recipientAccountId: 'recipient-1', contentKey: recipient.contentKey,
+            items: [item], exceptions: null, nextCursor: encodeMembershipSessionDataKeyEnvelopeCursorV1(item.sessionId) };
+        env.request.mockImplementationOnce(async () => Response.json({ ...page, serverHint: true }));
+        env.request.mockImplementationOnce(async () => Response.json({
+            ...page, items: [{ ...item, doNotReseal: true }],
+        }));
+        const client = createMembershipSessionDataKeyEnvelopeClient({
+            scope: { serverId: env.target.id, accountId: 'target-account' },
+            address: { serverId: env.target.id, teamId: TEAM_ID },
+            target: TEAM_TARGET,
+            recipientAccountId: 'recipient-1',
+            availability: 'available',
+        });
+
+        await expect(client.fetchPage(null)).resolves.toEqual(page);
+        await expect(client.fetchPage(page.nextCursor)).rejects.toThrow();
+    });
+
     it('shares only the raw page between a public reader and an Action while one borrower cancels', async () => {
         const env = await setup();
         const { createMembershipSessionDataKeyEnvelopeClient } = await import('./membershipSessionDataKeyEnvelopesApi');

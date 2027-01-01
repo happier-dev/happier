@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     BrokerEntrySuccessV1Schema,
     BrokerJobSuccessV1Schema,
@@ -51,7 +52,7 @@ const workosRef = {
     service: { pluginId: WORKOS_BROKER_PLUGIN_ID, localId: WORKOS_BROKER_SERVICE_ID },
     accountId: WORKOS_BROKER_PLATFORM_ACCOUNT_ID,
 };
-const portalUrlSchema = z.strictObject({ url: z.url({ protocol: /^https$/ }) });
+const portalUrlSchema = createAnswerReadSchema(z.strictObject({ url: z.url({ protocol: /^https$/ }) }));
 
 function captureWorkosAccount(scope: ServerAccountScope, signal?: AbortSignal) {
     const serverId = resolveServerProfileScopeIdForIdentifier(scope.serverId);

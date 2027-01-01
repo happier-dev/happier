@@ -6,7 +6,7 @@ import { readSessionOwnLeveledSettingV1, readSessionStartLeveledSettingV1 } from
 import type { LeveledSettingIdV1 } from '../../teams/leveledSettingsV1.js';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { projectStoredAccountSettingsV1 } from '../../account/settings/accountSettings.js';
-import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema, HomeSessionDefaultsProjectionV1Schema } from '../../home/governance/projection.js';
+import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1AnswerSchema, HomeSessionDefaultsProjectionV1Schema } from '../../home/governance/projection.js';
 import { ActionExecuteFailureSchema } from '../actionExecutionResult.js';
 import { ProjectSessionDefaultsGetOutputV1Schema } from '../../projects/loadManagedSessionDefaultsContextV1.js';
 import { ProjectOrganizationUpdateOutputV1Schema } from '../../projects/projectOrganizationV1.js';
@@ -206,7 +206,7 @@ export async function executeLeveledHomeSetting(params: LeveledSettingActionPara
   }
   const read = await execute({ actionId: 'home.governance.get', input: {}, context });
   if (!read.ok) return read;
-  const { policy } = HomeGovernanceProjectionV1Schema.parse(read.result);
+  const { policy } = HomeGovernanceProjectionV1AnswerSchema.parse(read.result);
   const current = policy.sessionDefaults?.settings;
   const settings = changeLeveledSettingChoice(setting, current, value);
   if (settings === current && (expectedRevision === undefined || expectedRevision === policy.revision)) {

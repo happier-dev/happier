@@ -18,7 +18,7 @@ import { isAxiosError } from 'axios';
 import { discardPendingQueueV2Messages } from '@/api/session/pendingQueueV2Transport';
 import { WORKFLOW_STEP_STOPPED_BY_PERSON, readDeferredWorkflowSessionStartupApprovalV1, readWorkflowInvocationActionApprovalV1, type WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStartResponseAnswerSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/sessions/agentTransition';
@@ -339,7 +339,7 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
         && !execution.awaitedRuns?.length && !execution.awaitedOperations?.length && !execution.awaitedWorkflows?.length;
       const startAndWait = failedInlineAction && isWorkflowExecutionRunStartAndWaitV1(execution.actionId, execution.input);
       if (startAndWait) {
-        const receipt = ExecutionRunStartResponseSchema.safeParse(params.progress.result);
+        const receipt = ExecutionRunStartResponseAnswerSchema.safeParse(params.progress.result);
         if (receipt.success) {
           const { wait } = receipt.data;
           if (wait?.ok && wait.status !== 'running') return { ...unavailable, activity: 'not_active' };

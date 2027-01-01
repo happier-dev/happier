@@ -1,4 +1,4 @@
-import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
+import { answerReader, createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { StoredWebhookEventPermissionV1Schema } from '../../broker/brokerPermissionReferenceV1.js';
 import { brokerDigestSchemaV1, SignedBrokerEntryV1Schema } from '../../broker/brokerEntryV1.js';
 import { PLUGIN_WEBHOOK_ACTION_IDS_V1, PLUGIN_WEBHOOK_PLUGIN_SURFACE_ACTION_IDS_V1 } from './endpointActionIdsV1.js';
@@ -341,6 +341,7 @@ export const PluginWebhookEndpointEnsureResultV1Schema = lazyZodSchema(() => z.s
   readiness: PluginWebhookEndpointReadinessV1Schema,
   oneTimeGeneratedSecret: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
 }));
+export const pluginWebhookEndpointEnsureResultV1Answer = answerReader(PluginWebhookEndpointEnsureResultV1Schema);
 
 export const PluginWebhookEndpointReadInputV1Schema = lazyZodSchema(() => z.strictObject({
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
@@ -353,10 +354,10 @@ export const PluginWebhookHeartbeatReadInputV1Schema = lazyZodSchema(() => z.str
   sourceInstanceId: PluginWebhookSourceInstanceIdV1Schema,
   checkId: DeploymentIdentifierV1Schema,
 }));
-export const PluginWebhookHeartbeatReadResultV1Schema = lazyZodSchema(() => z.union([
+export const PluginWebhookHeartbeatReadResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('ready'), lastAcceptedAt: z.nullable(PluginWebhookTimestampMsV1Schema) }),
   z.strictObject({ kind: z.literal('unavailable'), code: z.literal('endpoint_unavailable') }),
-]));
+])));
 export type PluginWebhookHeartbeatReadInputV1 = z.infer<typeof PluginWebhookHeartbeatReadInputV1Schema>;
 export type PluginWebhookHeartbeatReadResultV1 = z.infer<typeof PluginWebhookHeartbeatReadResultV1Schema>;
 export const PLUGIN_WEBHOOK_HEARTBEAT_READ_PATH_V1 = '/v1/daemon/plugins/webhooks/heartbeat/read' as const;
@@ -377,11 +378,11 @@ export const PluginWebhookHeartbeatManageInputV1Schema = lazyZodSchema(() => {
       expectedRevision: PluginWebhookRevisionV1Schema, idempotencyKey: PluginWebhookIdempotencyKeyV1Schema }),
   ]);
 });
-export const PluginWebhookHeartbeatManageResultV1Schema = lazyZodSchema(() => z.union([
+export const PluginWebhookHeartbeatManageResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.enum(['ready', 'rotated', 'revoked', 'alreadyRevoked']),
     webhookEndpointId: PluginWebhookEndpointIdV1Schema, revision: PluginWebhookRevisionV1Schema }),
   z.strictObject({ kind: z.literal('unavailable'), code: z.enum(['endpoint_unavailable', 'idempotency_conflict']) }),
-]));
+])));
 export type PluginWebhookHeartbeatManageInputV1 = z.infer<typeof PluginWebhookHeartbeatManageInputV1Schema>;
 export type PluginWebhookHeartbeatManageResultV1 = z.infer<typeof PluginWebhookHeartbeatManageResultV1Schema>;
 export const PluginWebhookHeartbeatManageInputV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(PluginWebhookHeartbeatManageInputV1Schema));
@@ -405,7 +406,7 @@ const BrokerWebhookVerifierConfigurationV1Schema = lazyZodSchema(() => z.strictO
   hostedRepository: z.optional(z.literal(true)),
   current: z.optional(z.strictObject({
     entryDigest: brokerDigestSchemaV1,
-    signedEntry: z.optional(SignedBrokerEntryV1Schema),
+    signedEntry: z.optional(exactAnswerPart(SignedBrokerEntryV1Schema)),
     eventPermissions: z.optional(z.array(StoredWebhookEventPermissionV1Schema)),
   })),
 }));
@@ -427,6 +428,7 @@ export const PluginWebhookEndpointReadResultV1Schema = lazyZodSchema(() => z.str
   createdAt: PluginWebhookTimestampMsV1Schema,
   revokedAt: z.optional(PluginWebhookTimestampMsV1Schema),
 }));
+export const pluginWebhookEndpointReadResultV1Answer = answerReader(PluginWebhookEndpointReadResultV1Schema);
 
 export const PluginWebhookEndpointRevokeInputV1Schema = lazyZodSchema(() => z.strictObject({
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
@@ -501,6 +503,7 @@ export const PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema = lazyZodSch
   revision: PluginWebhookRevisionV1Schema,
   routingPolicy: PluginWebhookRoutingPolicyV1Schema,
 }));
+export const pluginWebhookEndpointRoutingPolicyUpdateResultV1Answer = answerReader(PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema);
 
 export const PluginWebhookEndpointCheckCorrespondenceInputV1Schema = lazyZodSchema(() => z.strictObject({
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
@@ -686,6 +689,7 @@ export const PluginWebhookEndpointCredentialConfigureResultV1Schema = lazyZodSch
   credentialVersionId: PluginWebhookCredentialVersionIdV1Schema,
   oneTimeGeneratedSecret: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
 }));
+export const pluginWebhookEndpointCredentialConfigureResultV1Answer = answerReader(PluginWebhookEndpointCredentialConfigureResultV1Schema);
 
 export const PluginWebhookEndpointCredentialRotateInputV1Schema = lazyZodSchema(() => z.strictObject({
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
@@ -702,6 +706,7 @@ export const PluginWebhookEndpointCredentialRotateResultV1Schema = lazyZodSchema
   previousAcceptUntilMs: PluginWebhookTimestampMsV1Schema,
   oneTimeGeneratedSecret: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
 }));
+export const pluginWebhookEndpointCredentialRotateResultV1Answer = answerReader(PluginWebhookEndpointCredentialRotateResultV1Schema);
 
 export const PluginWebhookEndpointCredentialFinishRotationInputV1Schema = lazyZodSchema(() => z.strictObject({
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,

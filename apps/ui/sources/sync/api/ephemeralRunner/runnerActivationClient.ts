@@ -7,11 +7,11 @@ import {
     type RunnerEndpointFactsRecipientV1,
 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import {
-    RunnerActivationProjectionV1Schema,
+    RunnerActivationProjectionV1AnswerSchema,
     type RunnerActivationProjectionV1,
 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import {
-    RunnerArtifactAvailabilityProjectionV1Schema,
+    RunnerArtifactAvailabilityProjectionV1AnswerSchema,
     type RunnerArtifactAvailabilityProjectionV1,
 } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import {
@@ -29,7 +29,7 @@ import {
 } from '@happier-dev/protocol/ephemeralRunner/review';
 import {
     RunnerMaterializationRequestV1Schema,
-    RunnerMaterializationResponseV1Schema,
+    RunnerMaterializationResponseV1AnswerSchema,
     type RunnerMaterializationRequestV1,
     type RunnerMaterializationResponseV1,
 } from '@happier-dev/protocol/ephemeralRunner/materialization';
@@ -51,7 +51,7 @@ import { isAbortError } from '@/sync/http/abortError';
 
 const RunnerActivationCreateResponseV1Schema = z.object({
     status: z.literal('created'),
-    activation: RunnerActivationProjectionV1Schema,
+    activation: RunnerActivationProjectionV1AnswerSchema,
 });
 const RunnerActivationReviewResponseV1Schema = z.object({
     status: z.literal('stored'),
@@ -178,7 +178,7 @@ export function createRunnerActivationClient(request: ServerFetch): RunnerActiva
             version === undefined
                 ? EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1
                 : `${EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1}?version=${encodeURIComponent(version)}`,
-            RunnerArtifactAvailabilityProjectionV1Schema,
+            RunnerArtifactAvailabilityProjectionV1AnswerSchema,
             safeReadInit(signal),
         ),
         readCreatorRecipient: (signal) => requestAndParse(
@@ -216,7 +216,7 @@ export function createRunnerActivationClient(request: ServerFetch): RunnerActiva
             const activation = await requestAndParse(
                 request,
                 ephemeralRunnerActivationPathV1(activationId),
-                RunnerActivationProjectionV1Schema,
+                RunnerActivationProjectionV1AnswerSchema,
                 safeReadInit(signal),
             );
             if (activation.activationId !== activationId) {
@@ -228,7 +228,7 @@ export function createRunnerActivationClient(request: ServerFetch): RunnerActiva
             const activation = await requestAndParse(
                 request,
                 `${EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1}?draftId=${encodeURIComponent(draftId)}`,
-                RunnerActivationProjectionV1Schema,
+                RunnerActivationProjectionV1AnswerSchema,
                 safeReadInit(signal),
             );
             if (activation.draftId !== draftId) {
@@ -239,7 +239,7 @@ export function createRunnerActivationClient(request: ServerFetch): RunnerActiva
         cancel: (activationId) => requestAndParse(
             request,
             ephemeralRunnerActivationPathV1(activationId),
-            RunnerActivationProjectionV1Schema,
+            RunnerActivationProjectionV1AnswerSchema,
             { method: 'DELETE' },
         ),
         storeReview: async (activationId, rawReview) => {
@@ -278,7 +278,7 @@ export function createRunnerActivationClient(request: ServerFetch): RunnerActiva
             return await requestAndParse(
                 request,
                 ephemeralRunnerMaterializationPathV1(materialization.data.activationId),
-                RunnerMaterializationResponseV1Schema,
+                RunnerMaterializationResponseV1AnswerSchema,
                 {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },

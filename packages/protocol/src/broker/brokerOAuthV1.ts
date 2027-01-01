@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import nacl from 'tweetnacl';
 
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
@@ -128,7 +129,9 @@ const sealedAnswer = z.string().check(z.regex(/^[A-Za-z0-9_-]+$/u));
 
 export const BrokerOAuthPendingAnswerV1Schema = lazyZodSchema(() => z.extend(BrokerEntrySuccessV1Schema, awaitingOAuth));
 export const BrokerOAuthSealedStartAnswerV1Schema = lazyZodSchema(() => z.extend(BrokerEntrySuccessV1Schema, { ...awaitingOAuth, sealedAnswer }));
-export const BrokerOAuthSealedCompletionAnswerV1Schema = lazyZodSchema(() => z.extend(BrokerEntrySuccessV1Schema, { ...connected, sealedAnswer, installation: z.optional(StrictJsonValueSchema) }));
+export const BrokerOAuthSealedCompletionAnswerV1Schema = lazyZodSchema(() => z.extend(BrokerEntrySuccessV1Schema, { ...connected, sealedAnswer: exactAnswerPart(sealedAnswer), installation: z.optional(StrictJsonValueSchema) }));
+export const BrokerOAuthSealedCompletionAnswerV1AnswerSchema: typeof BrokerOAuthSealedCompletionAnswerV1Schema =
+  createAnswerReadSchema(BrokerOAuthSealedCompletionAnswerV1Schema);
 
 const BrokerOAuthAnswerPayloadV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
     z.strictObject({ ...awaitingOAuth, authorizationUrl: z.url(), form: z.optional(z.record(z.string(), z.string())) }),

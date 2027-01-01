@@ -42,10 +42,20 @@ function lifetime(isCurrent: () => boolean): ActiveServerAccountScopeLifetime {
 }
 
 describe('active Account immutable release reader', () => {
-    it('returns exact immutable target facts and their Availability cursor through active Account authority', async () => {
+    it('reads the immutable target facts and projects newer response fields', async () => {
         const request = vi.fn(async () => new Response(JSON.stringify({
             availabilityCursor: 17,
-            facts,
+            observedAt: 123,
+            facts: {
+                ...facts,
+                displayTitle: 'Plugin',
+                normalizedManifest: {
+                    ...facts.normalizedManifest,
+                    futureDisplayHint: true,
+                    engines: { ...facts.normalizedManifest.engines, extraEngine: '^2.0.0' },
+                    runtime: { ...facts.normalizedManifest.runtime, futureRuntimeHint: true },
+                },
+            },
         }), { status: 200 }));
         const reader = createActivePluginAccountReleaseReader({
             captureLifetime: () => lifetime(() => true),

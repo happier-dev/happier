@@ -95,6 +95,8 @@ export const growthSpeedInputSchema = z.discriminatedUnion('vendor', [
         deployId: z.string().min(1).optional(), commitSha: z.string().min(1).optional() }),
 ]);
 export const growthSpeedRefusalSchema = z.strictObject({ ok: z.literal(false), error: z.string().min(1) });
+export const growthSpeedRefusalAnswerSchema: typeof growthSpeedRefusalSchema =
+  createAnswerReadSchema(growthSpeedRefusalSchema);
 export const growthSpeedResultSchema = z.discriminatedUnion('status', [
     z.strictObject({ status: z.literal('synced'), periods: z.number().int().positive() }),
     z.strictObject({ status: z.literal('measured'), sample: growthSeoHistoryRowSchema }),
@@ -105,6 +107,8 @@ export const growthSpeedResultSchema = z.discriminatedUnion('status', [
         'hosted_crux_key_required', 'hosted_psi_setup_required', 'unsupported_lab_form_factor',
     ]) }),
 ]);
+export const growthSpeedResultAnswerSchema: typeof growthSpeedResultSchema =
+  createAnswerReadSchema(growthSpeedResultSchema);
 export type GrowthSpeedInput = z.infer<typeof growthSpeedInputSchema>;
 export type GrowthSpeedResult = z.infer<typeof growthSpeedResultSchema>;
 

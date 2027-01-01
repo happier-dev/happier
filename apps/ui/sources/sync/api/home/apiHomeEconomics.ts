@@ -4,10 +4,10 @@ import {
 } from '@happier-dev/protocol/home/governance';
 
 import {
-  HomeEconomicsCsvV1Schema,
-  HomeEconomicsPeriodV1Schema,
-  HomeEconomicsOverviewV1Schema,
-  HomeEconomicsAnalysisV1Schema,
+  HomeEconomicsCsvV1AnswerSchema,
+  HomeEconomicsPeriodV1AnswerSchema,
+  HomeEconomicsOverviewV1AnswerSchema,
+  HomeEconomicsAnalysisV1AnswerSchema,
   type HomeEconomicsAnalysisInputV1,
   type HomeEconomicsAnalysisV1,
   type HomeEconomicsOverviewInputV1,
@@ -40,19 +40,19 @@ type EconomicsRequest<Input> = Readonly<{
 export type HomeEconomicsOverviewRead = HomeEconomicsReadResult<HomeEconomicsOverviewV1>;
 
 export async function fetchHomeEconomicsOverview(params: EconomicsRequest<HomeEconomicsOverviewInputV1>): Promise<HomeEconomicsOverviewRead> {
-  return await fetchEconomics(params, HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HomeEconomicsOverviewV1Schema);
+  return await fetchEconomics(params, HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HomeEconomicsOverviewV1AnswerSchema);
 }
 
 export async function fetchHomeEconomicsPeriod(params: EconomicsRequest<HomeEconomicsPeriodInputV1>): Promise<HomeEconomicsReadResult<HomeEconomicsPeriodV1>> {
-  return await fetchEconomics(params, HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1, HomeEconomicsPeriodV1Schema);
+  return await fetchEconomics(params, HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1, HomeEconomicsPeriodV1AnswerSchema);
 }
 
 export async function fetchHomeEconomicsAnalysis(params: EconomicsRequest<HomeEconomicsAnalysisInputV1>): Promise<HomeEconomicsReadResult<HomeEconomicsAnalysisV1>> {
-  return await fetchEconomics(params, HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, HomeEconomicsAnalysisV1Schema);
+  return await fetchEconomics(params, HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, HomeEconomicsAnalysisV1AnswerSchema);
 }
 
 export async function fetchHomeEconomicsCsv(params: EconomicsRequest<HomeEconomicsCsvInputV1>): Promise<HomeEconomicsReadResult<HomeEconomicsCsvV1>> {
-  return await fetchEconomics(params, HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1, HomeEconomicsCsvV1Schema);
+  return await fetchEconomics(params, HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1, HomeEconomicsCsvV1AnswerSchema);
 }
 
 /** Use the exact Home and Account the console was opened for. */

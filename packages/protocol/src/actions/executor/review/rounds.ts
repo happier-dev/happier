@@ -35,7 +35,7 @@ import { resolveSessionProjectKeyV1 } from '../../../workspaces/workspaceRefReso
 import { resolveSessionProjectContextSourceV1, type ProjectContextSourceResolutionV1 } from '../../../projects/projectListProjectionV1.js';
 
 import { computeActionInputApprovalDigestV1 } from '../../actionInputApprovalDigestV1.js';
-import { InternalTaskReadOutputSchema, InternalTaskTransitionOutputSchema } from '../../internalTaskActions.js';
+import { InternalTaskReadOutputSchema, InternalTaskTransitionOutputAnswerSchema } from '../../internalTaskActions.js';
 import { buildTaskAddressKeyV1, type TaskResourceAddressV1 } from '../../../todos/taskResourceAddressV1.js';
 import { ReviewListItemV1Schema, type ReviewTaskLinkV1 } from '../../../reviews/reviewListV1.js';
 import { projectReviewHeadCurrentnessV1 } from '../../../reviews/reviewPublicationEvidence.js';
@@ -171,7 +171,7 @@ export async function takeReviewTaskReturnV1(
     claim: { kind: 'take', replaceAttempt: returned.by, attemptBinding: { sessionId }, takeKey, returnVersion: returned.version },
   }, ctx);
   if (!response.ok || isDeferredApprovalResult(response)) return response;
-  const taken = InternalTaskTransitionOutputSchema.safeParse(response.result);
+  const taken = InternalTaskTransitionOutputAnswerSchema.safeParse(response.result);
   if (!taken.success) return invalidActionOutputFailure(taken.error);
   return taken.data.status === 'applied' ? null : refusal('reason' in taken.data ? taken.data.reason : 'task_claim_lost');
 }

@@ -1,4 +1,4 @@
-import { answerReader } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, answerReader } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -35,7 +35,7 @@ export type SessionFollowSourcesErrorCodeV1 = typeof SESSION_FOLLOW_SOURCES_ERRO
 
 export const SessionFollowSourcesErrorCodeV1Schema = lazyZodSchema(() => z.enum(SESSION_FOLLOW_SOURCES_ERROR_CODES_V1));
 
-export const SessionFollowSourcesErrorResponseSchema = lazyZodSchema(() => z.strictObject({ error: SessionFollowSourcesErrorCodeV1Schema }));
+export const SessionFollowSourcesErrorResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ error: SessionFollowSourcesErrorCodeV1Schema })));
 export type SessionFollowSourcesErrorResponse = z.infer<typeof SessionFollowSourcesErrorResponseSchema>;
 
 /**

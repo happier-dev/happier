@@ -1,7 +1,7 @@
 import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import {
-    buildTaskAddressKeyV1, InternalTaskListOutputSchema, type InternalTaskListOutput, type TaskResourceAddressV1,
+    buildTaskAddressKeyV1, InternalTaskListOutputAnswerSchema, type InternalTaskListOutput, type TaskResourceAddressV1,
 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import * as React from 'react';
@@ -51,7 +51,7 @@ function createReader(lifetime: ServerAccountScopeLifetime) {
             const answer = await execute(INTERNAL_TASK_LIST_ACTION_ID_V1,
                 selection === null ? {} : { selection: { kind: 'ids', tasks: [...selection.values()] } },
                 { surface: 'ui', authority: 'present_user', signal: controller.signal });
-            const parsed = answer.ok ? InternalTaskListOutputSchema.safeParse(answer.result) : null;
+            const parsed = answer.ok ? InternalTaskListOutputAnswerSchema.safeParse(answer.result) : null;
             return parsed?.success ? parsed.data : null;
         } catch {
             return null;

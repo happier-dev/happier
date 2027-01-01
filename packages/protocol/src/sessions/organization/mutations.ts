@@ -87,9 +87,9 @@ export const SessionOrganizationFolderWriteRequestSchema = lazyZodSchema(() => z
 }, 'Folder order repair requires a moved Folder and distinct siblings')));
 export type SessionOrganizationFolderWriteRequest = z.infer<typeof SessionOrganizationFolderWriteRequestSchema>;
 
-export const CreateOrUpdateSessionOrganizationFolderResponseSchema = lazyZodSchema(() => z.strictObject({
+export const CreateOrUpdateSessionOrganizationFolderResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     folder: SessionOrganizationFolderSchema,
-  }));
+  })));
 export type CreateOrUpdateSessionOrganizationFolderResponse = z.infer<typeof CreateOrUpdateSessionOrganizationFolderResponseSchema>;
 
 export const DeleteSessionOrganizationFolderRequestSchema = lazyZodSchema(() => z.strictObject({
@@ -221,9 +221,9 @@ export const UpsertSessionOrganizationLabelRequestSchema = lazyZodSchema(() => z
   }));
 export type UpsertSessionOrganizationLabelRequest = z.infer<typeof UpsertSessionOrganizationLabelRequestSchema>;
 
-export const UpsertSessionOrganizationLabelResponseSchema = lazyZodSchema(() => z.strictObject({
+export const UpsertSessionOrganizationLabelResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     label: SessionOrganizationLabelSchema,
-  }));
+  })));
 export type UpsertSessionOrganizationLabelResponse = z.infer<typeof UpsertSessionOrganizationLabelResponseSchema>;
 
 export const DeleteSessionOrganizationLabelRequestSchema = lazyZodSchema(() => z.strictObject({
@@ -254,7 +254,7 @@ export const ImportLegacySessionOrganizationRequestSchema = lazyZodSchema(() => 
   }));
 export type ImportLegacySessionOrganizationRequest = z.infer<typeof ImportLegacySessionOrganizationRequestSchema>;
 
-export const ImportLegacySessionOrganizationResponseSchema = lazyZodSchema(() => z.strictObject({
+export const ImportLegacySessionOrganizationResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     imported: z.strictObject({
         pins: z.number().check(z.int(), z.nonnegative()),
         folders: z.number().check(z.int(), z.nonnegative()),
@@ -262,5 +262,5 @@ export const ImportLegacySessionOrganizationResponseSchema = lazyZodSchema(() =>
         orderEntries: z.number().check(z.int(), z.nonnegative()),
         labels: z.number().check(z.int(), z.nonnegative()),
       }),
-  }));
+  })));
 export type ImportLegacySessionOrganizationResponse = z.infer<typeof ImportLegacySessionOrganizationResponseSchema>;

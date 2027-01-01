@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     PluginAccountKvRowError,
     PluginAccountStorageMutationRequestV1Schema,
@@ -198,7 +199,7 @@ async function readSnapshot(input: Readonly<{
             ? kvError(ACCOUNT_STORAGE_UNAVAILABLE_CODE, 'Account KV is unavailable on this server')
             : kvError(ACCOUNT_STORAGE_UNAVAILABLE_CODE, 'Account KV read is unavailable', true);
     }
-    const parsed = PluginAccountStorageReadResponseV1Schema.safeParse(response.body);
+    const parsed = answerReader(PluginAccountStorageReadResponseV1Schema).safeParse(response.body);
     if (!parsed.success) {
         throw kvError(PROTOCOL_INVALID_CODE, 'Account KV read response is invalid');
     }
@@ -293,7 +294,7 @@ async function writeSnapshot(input: Readonly<{
             ? kvError(ACCOUNT_STORAGE_UNAVAILABLE_CODE, 'Account KV is unavailable on this server')
             : unavailableError('mutation-outcome-unknown');
     }
-    const parsed = PluginAccountStorageMutationResponseV1Schema.safeParse(response.body);
+    const parsed = answerReader(PluginAccountStorageMutationResponseV1Schema).safeParse(response.body);
     if (!parsed.success) {
         throw unavailableError('mutation-outcome-unknown');
     }

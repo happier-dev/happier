@@ -39,8 +39,8 @@ import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/syn
 import type { BrowserRuntimeDiagnosticsAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import { BrowserDiagnosticsEvalRequestV1Schema, BrowserDiagnosticsGetPropertiesRequestV1Schema,
     BrowserDiagnosticsReleaseObjectGroupRequestV1Schema, BrowserDiagnosticsElementPickerRequestV1Schema,
-    BrowserDiagnosticsEvalResultV1Schema, BrowserDiagnosticsGetPropertiesResultV1Schema,
-    BrowserDiagnosticsReleaseObjectGroupResultV1Schema, BrowserDiagnosticsElementPickerResultV1Schema } from '@happier-dev/protocol/browser/diagnostics/v1';
+    BrowserDiagnosticsEvalResultV1AnswerSchema, BrowserDiagnosticsGetPropertiesResultV1AnswerSchema,
+    BrowserDiagnosticsReleaseObjectGroupResultV1AnswerSchema, BrowserDiagnosticsElementPickerResultV1AnswerSchema } from '@happier-dev/protocol/browser/diagnostics/v1';
 
 const DEFAULT_COLLECTOR_VERSION = '1.0.0';
 const PENDING_DIAGNOSTICS: BrowserDiagnosticsAvailability = { status: 'pending' };
@@ -578,16 +578,16 @@ export function useBrowserDiagnosticsRuntime(
             else if (result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) showRefusal('approval_request_created');
             else if (request.tier === 'cdp') {
                 if ('evalRequestId' in request) {
-                    const parsed = BrowserDiagnosticsEvalResultV1Schema.safeParse(result.result);
+                    const parsed = BrowserDiagnosticsEvalResultV1AnswerSchema.safeParse(result.result);
                     if (parsed.success) handleEvalResult(parsed.data); else showRefusal('browser_diagnostics_unavailable');
                 } else if ('propertyRequestId' in request) {
-                    const parsed = BrowserDiagnosticsGetPropertiesResultV1Schema.safeParse(result.result);
+                    const parsed = BrowserDiagnosticsGetPropertiesResultV1AnswerSchema.safeParse(result.result);
                     if (parsed.success) handlePropertiesResult(parsed.data); else showRefusal('browser_diagnostics_unavailable');
                 } else if ('releaseRequestId' in request) {
-                    const parsed = BrowserDiagnosticsReleaseObjectGroupResultV1Schema.safeParse(result.result);
+                    const parsed = BrowserDiagnosticsReleaseObjectGroupResultV1AnswerSchema.safeParse(result.result);
                     if (parsed.success) handleReleaseObjectGroupResult(parsed.data); else showRefusal('browser_diagnostics_unavailable');
                 } else {
-                    const parsed = BrowserDiagnosticsElementPickerResultV1Schema.safeParse(result.result);
+                    const parsed = BrowserDiagnosticsElementPickerResultV1AnswerSchema.safeParse(result.result);
                     if (parsed.success) handleElementPickerResult(parsed.data); else showRefusal('browser_diagnostics_unavailable');
                 }
             }

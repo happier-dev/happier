@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import {
@@ -144,11 +145,11 @@ function areEquivalentHandoffPublicationValues(
 }
 
 export const SessionHandoffMetadataV2Schema = lazyZodSchema(() => z.pipe(z.looseObject({
-    agentBundleTransferPublication: z.optional(SessionHandoffAgentBundleTransferPublicationSchema),
+    agentBundleTransferPublication: z.optional(exactAnswerPart(SessionHandoffAgentBundleTransferPublicationSchema)),
     workspaceSeedTransferPublication: z.optional((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(SessionHandoffAgentBundleTransferPublicationSchema)),
     // Prospective remote-dev persisted prepare-target records used the Provider-era field.
     // Remove this reader only after no supported predecessor produces it and retained jobs are reconciled.
-    providerBundleTransferPublication: z.optional(SessionHandoffAgentBundleTransferPublicationSchema),
+    providerBundleTransferPublication: z.optional(exactAnswerPart(SessionHandoffAgentBundleTransferPublicationSchema)),
   }).check(z.superRefine((value, context) => {
     if (
       value.agentBundleTransferPublication

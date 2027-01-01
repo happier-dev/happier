@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import axios from '@/api/client/credentialAxios';
 import { createExternalActionHeaderRefusalError, externalActionHeaderRefusalFailure } from '@/api/externalActionHeaderRefusal';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -243,7 +244,7 @@ export function createSessionFollowActionDeps(input: Readonly<{
         if (forwardRulesAbort && signal) signal.removeEventListener('abort', forwardRulesAbort);
         const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, response.data);
         if (scopeDenial) return scopeDenial;
-        const failure = ruleTarget ? SessionFollowRuleErrorResponseV1Schema.safeParse(response.data) : actionId.startsWith('session.delivery.mute.')
+        const failure = ruleTarget ? answerReader(SessionFollowRuleErrorResponseV1Schema).safeParse(response.data) : actionId.startsWith('session.delivery.mute.')
           ? DeliveryMuteErrorResponseV1Schema.safeParse(response.data)
           : SessionFollowSourcesErrorResponseSchema.safeParse(response.data);
         if (failure.success) return { ok: false, errorCode: failure.data.error, error: failure.data.error };

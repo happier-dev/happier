@@ -1,6 +1,8 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     MembershipSessionDataKeyEnvelopeErrorV1Schema,
     MembershipSessionDataKeyEnvelopePageV1Schema,
+    MembershipSessionDataKeyEnvelopePageV1Reader,
     PatchMembershipSessionDataKeyEnvelopesResultV1Schema,
 } from '@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes';
 import { TeamMembershipHistoryInputV1Schema, type TeamMembershipHistoryActionIdV1,
@@ -154,7 +156,7 @@ function admitMembershipEnvelopeResponse(response: Pick<Response, 'ok' | 'status
         const record = typeof payload === 'object' && payload !== null
             ? payload as Record<string, unknown>
             : {};
-        const errorBody = MembershipSessionDataKeyEnvelopeErrorV1Schema.safeParse(record);
+        const errorBody = answerReader(MembershipSessionDataKeyEnvelopeErrorV1Schema).safeParse(record);
         throw new SessionAccessApiError(
             errorBody.success ? errorBody.data.error : 'membership_session_data_key_envelope_request_failed',
             response.status,
@@ -174,7 +176,7 @@ function createMembershipEnvelopeTransport(
             const key = JSON.stringify([transportKey ?? null, bound.path, bound.recipientAccountId, cursor ?? null]);
             try {
                 return await membershipEnvelopePages.run(key, async signal => {
-                    const consume = async (response: Response) => MembershipSessionDataKeyEnvelopePageV1Schema.parse(
+                    const consume = async (response: Response) => MembershipSessionDataKeyEnvelopePageV1Reader.parse(
                         admitMembershipEnvelopeResponse(response, await response.json()));
                     const path = `${bound.path}${membershipEnvelopePageQuery(cursor)}`;
                     return transport ? await transport.read(path, { signal }, undefined, consume)
@@ -190,7 +192,7 @@ function createMembershipEnvelopeTransport(
             // after settlement, including a response with unknown commit outcome.
             invalidateHomeAccountReadJoins(bound.authority.scope.serverId);
             try {
-                return PatchMembershipSessionDataKeyEnvelopesResultV1Schema.parse(
+                return answerReader(PatchMembershipSessionDataKeyEnvelopesResultV1Schema).parse(
                     await requestMembershipEnvelopeCollection(bound, {
                         method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
                     }),

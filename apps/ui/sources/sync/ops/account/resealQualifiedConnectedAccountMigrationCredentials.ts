@@ -1,6 +1,6 @@
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { ConnectedServiceCredentialRecordV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
-import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { QualifiedConnectedAccountConfigurationSnapshotV4AnswerSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { openQualifiedConnectedAccountContentEnvelopeResultWithHistory, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
@@ -138,10 +138,7 @@ export async function resealQualifiedConnectedAccountMigrationCredentials(
         'Qualified connected-account authentication mode is unavailable for migration',
       );
     }
-    const credential =
-      QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(
-        await params.fetchCredential(account.ref),
-      );
+    const credential = await params.fetchCredential(account.ref);
     if (credential.revisionSemantics !== 'revisioned') {
       throw new Error(
         'Qualified connected-account credential revision is unavailable for migration',
@@ -187,7 +184,7 @@ export async function resealQualifiedConnectedAccountMigrationCredentials(
       | undefined;
     if (credential.configurationRevision !== null) {
       const configuration =
-        QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse(
+        QualifiedConnectedAccountConfigurationSnapshotV4AnswerSchema.parse(
           await params.fetchConfiguration(account.ref),
         );
       if (configuration.revisionSemantics !== 'revisioned') {

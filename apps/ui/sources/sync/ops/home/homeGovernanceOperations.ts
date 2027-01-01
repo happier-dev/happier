@@ -1,6 +1,6 @@
 import {
-    HomeAccountDeleteResultV1Schema,
-    HomeAccountDetailV1Schema,
+    HomeAccountDeleteResultV1AnswerSchema,
+    HomeAccountDetailV1AnswerSchema,
     HomeAccountListResultV1Schema,
     HomeAccountSearchResultV1Schema,
     HomeAuditListResultV1Schema,
@@ -229,7 +229,7 @@ export async function deleteHomeAccount(params: Readonly<{
     }
     if (outcome.kind === 'approval_pending') return outcome;
 
-    const parsed = HomeAccountDeleteResultV1Schema.safeParse(outcome.result);
+    const parsed = HomeAccountDeleteResultV1AnswerSchema.safeParse(outcome.result);
     // Either answer means this Account's access is gone, so the Home moved.
     fireAndForget(invalidateHomeGovernance(params.scope), { tag: 'homeGovernanceOperations.revalidate' });
     if (!parsed.success) {
@@ -422,7 +422,7 @@ export function getHomeAccount(params: Readonly<{
         ...(params.signal ? { signal: params.signal } : {}),
         actionId: 'home.accounts.get',
         input: { accountId: params.accountId },
-        parse: (value) => HomeAccountDetailV1Schema.safeParse(value),
+        parse: (value) => HomeAccountDetailV1AnswerSchema.safeParse(value),
     });
 }
 

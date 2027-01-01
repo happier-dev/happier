@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     SessionOrganizationAccountEncryptionMigrationInventorySchema,
     type SessionOrganizationAccountEncryptionMigrationInventory,
@@ -36,7 +37,7 @@ export async function fetchSessionOrganizationAccountEncryptionMigrationInventor
     if (!response.ok) {
         const body: unknown = await response.json().catch(() => null);
         const requestId = response.headers?.get?.('x-request-id') ?? undefined;
-        if (params.includeFollowRules && SessionFollowRuleErrorResponseV1Schema.safeParse(body).success) {
+        if (params.includeFollowRules && answerReader(SessionFollowRuleErrorResponseV1Schema).safeParse(body).success) {
             throw homeDomainReadError(response.status, body, requestId, 'Session Follow rule migration census is unavailable',
                 SessionFollowRuleErrorResponseV1Schema);
         }

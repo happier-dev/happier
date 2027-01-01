@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
@@ -49,14 +50,14 @@ export const ArtifactFolderMutationResultV1Schema = lazyZodSchema(() => z.union(
   unavailable,
 ]));
 export type ArtifactFolderMutationResultV1 = z.infer<typeof ArtifactFolderMutationResultV1Schema>;
-export const ArtifactOrganizationMutationFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+export const ArtifactOrganizationMutationFailureDetailsV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   artifactId: id,
   contentRevision: z.optional(ArtifactRevisionV1Schema),
   organization: z.union([
     z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int(), z.minimum(-1)) }),
     z.strictObject({ status: z.literal('unavailable'), reason: z.string().check(z.minLength(1)) }),
   ]),
-}));
+})));
 export type ArtifactOrganizationMutationFailureDetailsV1 = z.infer<typeof ArtifactOrganizationMutationFailureDetailsV1Schema>;
 
 /** A content receipt survives failure of its independent personal organization mutation. */

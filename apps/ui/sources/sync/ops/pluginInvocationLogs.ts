@@ -1,6 +1,6 @@
 import {
     DaemonPluginInvocationLogReadRequestV1Schema,
-    DaemonPluginInvocationLogReadResponseV1Schema,
+    DaemonPluginInvocationLogReadResponseV1AnswerSchema, DaemonPluginInvocationLogReadResponseV1Schema,
     type DaemonPluginInvocationLogReadResponseV1,
     type PluginInvocationLogReadQueryV1,
 } from '@happier-dev/protocol/daemon/plugin-invocation-logs';
@@ -92,7 +92,7 @@ export async function readPluginInvocationLogsOnMachine(params: Readonly<{
         throw error;
     }
     throwIfAborted(params.signal);
-    const response = DaemonPluginInvocationLogReadResponseV1Schema.safeParse(raw);
+    const response = DaemonPluginInvocationLogReadResponseV1AnswerSchema.safeParse(raw);
     if (!response.success) {
         throw new Error('Plugin invocation log response was invalid');
     }

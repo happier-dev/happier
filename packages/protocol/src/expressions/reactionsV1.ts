@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { PendingLocalIdSchema } from '../sessions/pending/pendingLocalId.js';
@@ -101,11 +102,26 @@ export const MessageReactionMutationResponseV1Schema = lazyZodSchema(() => z.str
   facts: z.array(ReactionFactV1Schema),
   wakeStatus: z.optional(z.enum(['fact_only', 'queued', 'removed', 'already_delivered', 'delivery_unknown'])),
 }));
+const reactionAnswerFact = lazyZodSchema(() => {
+  const [encrypted, plain] = MessageReactionPayloadV1Schema.def.options;
+  return z.extend(ReactionFactV1Schema, {
+    encryptedPayload: z.discriminatedUnion('t', [exactAnswerPart(encrypted), plain]),
+  });
+});
+
+export const MessageReactionMutationResponseV1AnswerSchema: typeof MessageReactionMutationResponseV1Schema =
+  createAnswerReadSchema(lazyZodSchema(() => z.extend(MessageReactionMutationResponseV1Schema, {
+    facts: z.array(reactionAnswerFact),
+  })));
 export type MessageReactionMutationResponseV1 = z.infer<typeof MessageReactionMutationResponseV1Schema>;
 
 export const DiscussionMessageReactionMutationResponseV1Schema = lazyZodSchema(() => z.strictObject({
   facts: z.array(DiscussionReactionFactV1Schema),
 }));
+export const DiscussionMessageReactionMutationResponseV1AnswerSchema: typeof DiscussionMessageReactionMutationResponseV1Schema =
+  createAnswerReadSchema(lazyZodSchema(() => z.extend(DiscussionMessageReactionMutationResponseV1Schema, {
+    facts: z.array(z.extend(reactionAnswerFact, guestReactionAttribution)),
+  })));
 
 /** Opened Session facts returned to the person whose Action settled the write. */
 export const SessionMessageReactionActionResultV1Schema = lazyZodSchema(() => z.strictObject({

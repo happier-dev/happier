@@ -1,7 +1,7 @@
 import {
     type DaemonLocalServiceLauncherSnapshotRequestV1,
     DaemonLocalServiceLauncherSnapshotRequestV1Schema,
-    LocalServiceLauncherSnapshotV1Schema,
+    LocalServiceLauncherSnapshotV1AnswerSchema,
 } from '@happier-dev/protocol/local/services/launcher/v1';
 
 import type { LocalServiceRpcFailureMetadata } from '../rpcFailure';
@@ -51,7 +51,7 @@ function readResponseSnapshotPayload(value: unknown): unknown {
 }
 
 export function parseLocalServiceLauncherSnapshot(value: unknown): LocalServiceLauncherSnapshot {
-    return LocalServiceLauncherSnapshotV1Schema.parse(value);
+    return LocalServiceLauncherSnapshotV1AnswerSchema.parse(value);
 }
 
 export async function fetchLocalServiceLauncherSnapshot(
@@ -87,7 +87,7 @@ export async function fetchLocalServiceLauncherSnapshot(
         if (!response.ok) {
             return { ok: false, reason: 'request_failed' };
         }
-        const parsed = LocalServiceLauncherSnapshotV1Schema.safeParse(
+        const parsed = LocalServiceLauncherSnapshotV1AnswerSchema.safeParse(
             readResponseSnapshotPayload(await response.json()),
         );
         if (!parsed.success || parsed.data.machineId !== input.machineId) {

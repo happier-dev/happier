@@ -1,7 +1,7 @@
 import {
     ACCOUNT_ERASURE_CONFIRMATION_V1,
     ACCOUNT_ERASURE_HTTP_PATH_V1,
-    AccountErasureErrorV1Schema,
+    AccountErasureErrorV1AnswerSchema,
     AccountErasureRequestV1Schema,
     AccountErasureResponseV1Schema,
     type AccountErasureResponseV1,
@@ -59,7 +59,7 @@ export async function deleteCurrentAccount(credentials: Pick<AuthCredentials, 't
     );
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
-        const parsed = AccountErasureErrorV1Schema.safeParse(payload);
+        const parsed = AccountErasureErrorV1AnswerSchema.safeParse(payload);
         if (response.status === 409 && parsed.success && parsed.data.error === 'account_erasure_managed_resources_review_required') {
             throw new AccountErasureManagedResourcesReviewRequiredError(parsed.data.resources);
         }

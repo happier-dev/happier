@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
@@ -23,10 +24,10 @@ import { PendingLocalIdSchema } from '../../pending/pendingLocalId.js';
 export const SessionWorkStateGetRequestV1Schema = lazyZodSchema(() => z.looseObject({}));
 export type SessionWorkStateGetRequestV1 = z.infer<typeof SessionWorkStateGetRequestV1Schema>;
 
-export const SessionWorkStateGetResponseV1Schema = lazyZodSchema(() => z.looseObject({
+export const SessionWorkStateGetResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.looseObject({
     workState: z.nullable(SessionWorkStateV1Schema),
     sessionTitle: z.optional(z.nullable(z.string().check(z.minLength(1)))),
-  }));
+  })));
 export type SessionWorkStateGetResponseV1 = z.infer<typeof SessionWorkStateGetResponseV1Schema>;
 
 /** Actual Run surface selected by the host; not an Agent manifest hint. */

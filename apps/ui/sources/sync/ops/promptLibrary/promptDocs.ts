@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema, PromptDocRevisionV1Schema, type PromptDocRevisionV1, type PromptDocCreateActionInputV1 } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { ArtifactOrganizationMutationFailureV1, ArtifactOrganizationMutationFailureDetailsV1Schema, readArtifactOrganizationV1 } from '@happier-dev/protocol/prompts/library/promptFolderActionsV1';
 
@@ -63,7 +64,7 @@ export async function updatePromptDoc(
     );
   const output = readPromptDocActionOutput(result);
   const revision = output && typeof output === 'object' && 'revision' in output
-    ? PromptDocRevisionV1Schema.safeParse(output.revision) : null;
+    ? answerReader(PromptDocRevisionV1Schema).safeParse(output.revision) : null;
   if (!revision?.success) throw new Error('prompt_doc_update_receipt_unavailable');
   return revision.data;
 }

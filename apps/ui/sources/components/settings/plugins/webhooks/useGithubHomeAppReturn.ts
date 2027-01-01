@@ -3,7 +3,7 @@ import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugin
 import {
     GithubHomeAppInstallationV1Schema,
     PluginWebhookEndpointEnsureInputV1Schema,
-    PluginWebhookEndpointEnsureResultV1Schema,
+    pluginWebhookEndpointEnsureResultV1Answer,
 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import { homeAppRefusal, readHomeAppRefusalCode } from '@/components/plugins/homeChannelApps/homeAppApproval';
@@ -35,7 +35,7 @@ export function useGithubHomeAppReturn(
             if ('error' in returned) throw homeAppRefusal(returned.error);
             const { installationId, installationAuthorizationRef, targetMaterialization } =
                 GithubHomeAppInstallationV1Schema.parse(JSON.parse(returned.installation));
-            PluginWebhookEndpointEnsureResultV1Schema.parse(await executeAction('plugin.webhook.endpoint.ensure',
+            pluginWebhookEndpointEnsureResultV1Answer.parse(await executeAction('plugin.webhook.endpoint.ensure',
                 PluginWebhookEndpointEnsureInputV1Schema.parse({
                     webhookContribution: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
                     targetMaterialization,

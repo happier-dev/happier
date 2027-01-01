@@ -7,7 +7,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { growthIndexNowResultSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
-    growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema, growthSpeedRefusalSchema, growthSpeedResultSchema,
+    growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema, growthSpeedRefusalAnswerSchema, growthSpeedResultAnswerSchema,
     type GrowthBingObservation, type GrowthIndexNowRetryInput, type GrowthPlacementDestination, type GrowthPlacementTransfer, type GrowthRow,
     type GrowthSiteRowsSelection, type GrowthSpeedInput } from '@happier-dev/protocol/growth/growthPlacementV1';
 
@@ -98,10 +98,10 @@ export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginS
         assertMayUseAccount(seed);
         const { status, data } = await request('post', siteId, '/speed', options?.signal ?? seed.signal, input);
         if (status === 409) {
-            const refused = growthSpeedRefusalSchema.safeParse(data);
+            const refused = growthSpeedRefusalAnswerSchema.safeParse(data);
             if (refused.success) throw new PluginError({ code: refused.data.error });
         }
-        const parsed = growthSpeedResultSchema.safeParse(data);
+        const parsed = growthSpeedResultAnswerSchema.safeParse(data);
         if (status !== 200 || !parsed.success) throw unavailable();
         return parsed.data;
     }, async retryIndexNow(siteId: string, input: GrowthIndexNowRetryInput, options?: { signal?: AbortSignal }) {

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -135,5 +136,5 @@ export async function retireSessionSubagentCustodySource(params: Readonly<{
     config(params.token, params.signal),
   );
   if (response.status !== 200) throwForStatus(response.status, response.data);
-  parse(SessionSubagentCustodyRetirementResponseV1Schema, response.data);
+  parse(answerReader(SessionSubagentCustodyRetirementResponseV1Schema), response.data);
 }

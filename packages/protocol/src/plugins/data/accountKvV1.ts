@@ -1,7 +1,7 @@
 import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart, createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 import {
   getAccountScopedBlobCiphertextLengthV2,
@@ -166,10 +166,10 @@ export const PluginAccountStorageEnvelopeV1Schema = lazyZodSchema(() => z.discri
     t: z.literal('plain'),
     v: PluginAccountStorageRowV1Schema,
   }),
-  z.strictObject({
+  exactAnswerPart(z.strictObject({
     t: z.literal('encrypted'),
     c: PluginAccountStorageEncryptedCiphertextV1Schema,
-  }),
+  })),
 ]));
 export type PluginAccountStorageEnvelopeV1 = z.infer<typeof PluginAccountStorageEnvelopeV1Schema>;
 
@@ -255,9 +255,9 @@ export type PluginAccountStorageMutationResponseV1 = z.infer<
 >;
 
 /** Typed failure for an old server, incompatible Account mode, or unavailable key material. */
-export const PluginAccountStorageUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
+export const PluginAccountStorageUnavailableV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: z.literal('plugin_account_storage_unavailable'),
-}));
+})));
 
 /**
  * The logical-key layer over one opaque Account KV row.

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { answerReader } from '../json/storedReadSchema.js';
 import {
   ProviderBrokerRouteGrantPayloadV1Schema,
   ProviderBrokerModelRouteGrantPayloadV1Schema,
@@ -46,8 +47,11 @@ describe('Provider broker authority V1', () => {
     const refusal = { ok: false, reasonCode: 'broker_unavailable', failureCause };
     for (const schema of [ProviderBrokerOpenResponseV1Schema, ProviderBrokerActionExecuteResponseV3Schema]) {
       expect(schema.parse(JSON.parse(JSON.stringify(refusal)))).toEqual(refusal);
-      expect(schema.safeParse({ ...refusal, failureCause: { ...failureCause, message: 'PRIVATE_SOURCE_OUTPUT' } }).success).toBe(false);
+      expect(answerReader(schema).parse({ ...refusal, failureCause: { ...failureCause, message: 'PRIVATE_SOURCE_OUTPUT' } })).toEqual(refusal);
     }
+    expect(ProviderBrokerOpenResponseV1Schema.safeParse({
+      ...refusal, failureCause: { ...failureCause, message: 'PRIVATE_SOURCE_OUTPUT' },
+    }).success).toBe(false);
   });
 
   it('preserves closed source-open reasons while accepting refusals without diagnostic fields', () => {

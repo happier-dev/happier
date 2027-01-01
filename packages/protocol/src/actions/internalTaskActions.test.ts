@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { ActionIdSchema } from './actionIds.js';
-import { InternalTaskEditInputSchema, InternalTaskListOutputSchema } from './internalTaskActions.js';
+import { InternalTaskEditInputSchema, InternalTaskListOutputAnswerSchema, InternalTaskListOutputSchema } from './internalTaskActions.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { getActionSpec } from './actionSpecs.js';
 
@@ -67,13 +67,13 @@ it('keeps the Task of an exact read a required text field beside the saved-plan 
     .toMatchObject({ widget: 'text', required: true });
 });
 
-it('rejects the saved work marker in a public Task list response', () => {
+it('drops private fields when reading a public Task list response', () => {
   const output = {
     status: 'ok', scope: { serverId: 'home', accountId: 'viewer' }, undoneOrder: [], completedOrder: [],
     todos: [{ id: 'task', title: 'Saved work', state: 'backlog', done: false, createdAt: 1, updatedAt: 1 }],
   };
   expect(InternalTaskListOutputSchema.safeParse(output).success).toBe(true);
-  expect(InternalTaskListOutputSchema.safeParse({
-    ...output, todos: [{ ...output.todos[0], workSaveEndedAttempt: true }],
-  }).success).toBe(false);
+  const answer = { ...output, todos: [{ ...output.todos[0], workSaveEndedAttempt: true }] };
+  expect(InternalTaskListOutputAnswerSchema.parse(answer)).toEqual(output);
+  expect(InternalTaskListOutputSchema.safeParse(answer).success).toBe(false);
 });

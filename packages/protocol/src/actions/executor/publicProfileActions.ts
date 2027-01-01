@@ -6,7 +6,7 @@ import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, type Us
 import { mergePublicProfilePolicy, PublicProfilePolicyV1Schema, type PublicProfilePolicyV1,
   type PublicProfileMetadataV1, PublicProfileLinkV1Schema } from '../../account/publicProfile.js';
 import { resolvePublicProfileArtifactPeriod } from '../../account/publicProfileAccounting.js';
-import { PublicProfileOwnerReadV1Schema, PublicProfilePreparedRequestV1Schema, PublicProfileMutationResultV1Schema,
+import { PublicProfileOwnerReadV1AnswerSchema, PublicProfilePreparedRequestV1Schema, PublicProfileMutationResultV1Schema,
   type PublicProfileOwnerReadV1, type PublicProfilePreparedRequestV1, type PublicProfileOwnerRecordV1,
   type PublicProfileContextV1, type PublicProfileRefreshBodyV1 } from '../../account/publicProfilePublication.js';
 import { PublicProfilePreviewIntentV1Schema, PublicProfilePublishIntentV1Schema, PublicProfileUpdateIntentV1Schema,
@@ -63,7 +63,7 @@ export function bindPublicProfileActionPorts(input: Readonly<{
         ...(context.signal ? { signal: context.signal } : {}) });
       const refused = readActionFailureEnvelope(raw);
       if (refused) return refused;
-      const parsed = PublicProfileOwnerReadV1Schema.safeParse(raw);
+      const parsed = PublicProfileOwnerReadV1AnswerSchema.safeParse(raw);
       return parsed.success ? parsed.data : invalidActionOutputFailure(parsed.error);
     },
     dispatchPrepared: (request, context) => input.homeDomainAction({
@@ -235,7 +235,7 @@ export async function preparePublicProfileAction(actionId: PublicProfilePreparat
   throwIfAborted(context.signal);
   const refused = readActionFailureEnvelope(read);
   if (refused) return { kind: 'settled', result: refused };
-  const parsedRead = PublicProfileOwnerReadV1Schema.safeParse(read);
+  const parsedRead = PublicProfileOwnerReadV1AnswerSchema.safeParse(read);
   if (!parsedRead.success) return unavailable('invalid_stored_content');
   const owner = parsedRead.data;
   const record = owner.kind === 'ready' ? owner.record : null;

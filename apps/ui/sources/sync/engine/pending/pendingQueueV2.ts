@@ -144,7 +144,7 @@ import { findMachineInCollection } from '@/sync/domains/machines/identity/machin
 import { resolveSessionMachinesForServerId } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { PendingMessageWithdrawOutcomeV1Schema, PendingActivationHoldReasonV1Schema, PendingActivationAuthorizationV1Schema,
+import { PendingMessageWithdrawOutcomeV1Schema, PendingActivationHoldReasonV1Schema, pendingActivationAuthorizationAnswer,
     type PendingMessageWithdrawOutcomeV1, type PendingActivationHoldReasonV1, type PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { SessionMessageHostAdmissionOrigin } from '@/sync/domains/session/input/types';
 import { encodeBase64 } from '@/encryption/base64';
@@ -869,14 +869,14 @@ function serializePersistedPendingEnqueueForServerWire(
 function assertPendingTargetAcknowledgement(payload: unknown, recipient: PendingMessage['recipient']): void {
     if (!recipient) return;
     const pending = isPlainObject(payload) && isPlainObject(payload.pending) ? payload.pending : null;
-    const parsed = ParticipantExecutionRunRecipientRoutingIdentityV1Schema.safeParse(
+    const parsed = answerReader(ParticipantExecutionRunRecipientRoutingIdentityV1Schema).safeParse(
         isPlainObject(payload) ? payload.recipient ?? pending?.recipient : undefined,
     );
     if (!parsed.success || !isPendingMessageForRecipient({ recipient: parsed.data }, recipient)) {
         throw new Error('Pending acknowledgement does not identify the admitted Run');
     }
     if (pending?.recipient !== undefined) {
-        const pendingRecipient = ParticipantExecutionRunRecipientRoutingIdentityV1Schema.safeParse(pending.recipient);
+        const pendingRecipient = answerReader(ParticipantExecutionRunRecipientRoutingIdentityV1Schema).safeParse(pending.recipient);
         if (!pendingRecipient.success || !isPendingMessageForRecipient({ recipient: pendingRecipient.data }, recipient)) {
             throw new Error('Pending acknowledgement contains a conflicting Run');
         }
@@ -1024,7 +1024,7 @@ function parsePendingRows(raw: unknown, serverId: string): { rows: PendingRow[];
     for (const item of pending) {
         if (!isPlainObject(item)) continue;
         const recipient = item.recipient === undefined ? undefined
-            : ParticipantExecutionRunRecipientRoutingIdentityV1Schema.safeParse(item.recipient);
+            : answerReader(ParticipantExecutionRunRecipientRoutingIdentityV1Schema).safeParse(item.recipient);
         if (recipient && !recipient.success) return null;
         const localId = readPendingLocalId(item.localId);
         const messageRole = item.messageRole;
@@ -1091,10 +1091,10 @@ function parsePendingRows(raw: unknown, serverId: string): { rows: PendingRow[];
         if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) continue;
 
         const activationHoldReason = PendingActivationHoldReasonV1Schema.safeParse(item.activationHoldReason);
-        const autonomousExchangeRoot = AutonomousExchangeRootV1Schema.safeParse(item.autonomousExchangeRoot);
+        const autonomousExchangeRoot = answerReader(AutonomousExchangeRootV1Schema).safeParse(item.autonomousExchangeRoot);
         const recovery = pendingDeliveryRecoveryAnswer.safeParse(item.recovery);
-        const failure = PendingDeliveryFailureV1Schema.safeParse(item.failure);
-        const hostFollowInput = SessionFollowReceiptDeliveryV1Schema.safeParse(item.hostFollowInput);
+        const failure = answerReader(PendingDeliveryFailureV1Schema).safeParse(item.failure);
+        const hostFollowInput = answerReader(SessionFollowReceiptDeliveryV1Schema).safeParse(item.hostFollowInput);
         out.push({
             ...(hostFollowInput.success ? { hostFollowInput: hostFollowInput.data } : {}),
             ...(item.reactionWakeAdmitted === true ? { reactionWakeAdmitted: true as const } : {}),
@@ -3234,7 +3234,7 @@ async function enqueuePendingMessageV2Owned(params: {
             }
             const authorization = !recipient && !effectiveDeliveryMode && !terminal && typeof didWrite === 'boolean'
                 && isPlainObject(payload) && payload.pendingActivationAuthorization !== undefined
-                ? PendingActivationAuthorizationV1Schema.safeParse(payload.pendingActivationAuthorization).data
+                ? pendingActivationAuthorizationAnswer.safeParse(payload.pendingActivationAuthorization).data
                 : undefined;
             return { committed: true, cancelled: false, terminal, didWrite,
                 ...(authorization?.status === 'waiting' && authorization.requestId === localId

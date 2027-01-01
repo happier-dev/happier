@@ -1,10 +1,10 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { BrowserRequestRulesSetOutputV1Schema, type BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
-import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserCommandDispatchResultV1AnswerSchema } from '@happier-dev/protocol/browser/control/v1';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import {
-    BrowserDiagnosticsEvalResultV1Schema,
+    BrowserDiagnosticsEvalResultV1AnswerSchema,
     type BrowserDiagnosticsEvalRequestV1,
     type BrowserDiagnosticsEvalResultV1,
     type BrowserDiagnosticsReleaseObjectGroupRequestV1,
@@ -222,7 +222,7 @@ export function createPageEditorPreview({
             if (!result.ok) return { kind: 'refused', failure: result };
             const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
             if (approval.success) return { kind: 'approvalNeeded', approvalId: approval.data.artifactId };
-            const parsed = BrowserDiagnosticsEvalResultV1Schema.safeParse(result.result);
+            const parsed = BrowserDiagnosticsEvalResultV1AnswerSchema.safeParse(result.result);
             if (!parsed.success || parsed.data.evalRequestId !== request.evalRequestId || parsed.data.viewId !== scope.viewId
                 || parsed.data.navigationGeneration !== scope.navigationGeneration || parsed.data.tier !== scope.tier) return unavailable;
             if (parsed.data.status !== 'completed') return { kind: 'unavailable', errorCode: parsed.data.errorCode };
@@ -259,7 +259,7 @@ export function createPageEditorPreview({
             const reload = await delivery?.reload?.();
             const failure = ActionExecuteFailureSchema.safeParse(reload);
             if (failure.success) return { kind: 'refused', failure: failure.data } as const;
-            const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(reload);
+            const dispatched = BrowserCommandDispatchResultV1AnswerSchema.safeParse(reload);
             if (!dispatched.success || dispatched.data.status !== 'dispatched') return unavailable;
             needsReload = false;
             return { kind: 'reloaded' } as const;

@@ -31,7 +31,7 @@ import { admitOpaqueInternalReturnPath, normalizeInternalReturnPath } from '@/ut
 import { HappyError } from '@/utils/errors/errors';
 import { isExplicitlyRetryableError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { AccountDirectoryRequestError, isAccountDirectoryRelinkConflict, readDirectoryAccountForSignIn } from '@/sync/api/accountDirectory/accountDirectoryClient';
-import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { AccountDirectoryRouteErrorResponseV1AnswerSchema } from '@happier-dev/protocol/auth/accountDirectory';
 import { admitReportedAccountMode } from '@happier-dev/sync-client';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { loginEmailPassword } from '@/auth/password/loginEmailPassword';
@@ -681,7 +681,7 @@ export const accountDirectoryAuthClient = {
                 ...(input.action === 'provision' ? {} : { requireExistingAccount: true as const }),
             }).catch((error: unknown) => {
                 if (error instanceof HappyError && error.status !== undefined) {
-                    const parsed = AccountDirectoryRouteErrorResponseV1Schema.safeParse({ error: error.code });
+                    const parsed = AccountDirectoryRouteErrorResponseV1AnswerSchema.safeParse({ error: error.code });
                     if (parsed.success) throw new AccountDirectoryRequestError(error.status, parsed.data.error);
                 }
                 throw error;
@@ -776,7 +776,7 @@ export const accountDirectoryAuthClient = {
                 ...(input.signal ? { signal: input.signal } : {}),
             }).catch((error: unknown) => {
                 if (error instanceof HappyError && error.status !== undefined) {
-                    const parsed = AccountDirectoryRouteErrorResponseV1Schema.safeParse({ error: error.code });
+                    const parsed = AccountDirectoryRouteErrorResponseV1AnswerSchema.safeParse({ error: error.code });
                     if (parsed.success) throw new AccountDirectoryRequestError(error.status, parsed.data.error);
                 }
                 throw error;
@@ -940,7 +940,7 @@ export const accountDirectoryAuthClient = {
             }
             input.signal?.throwIfAborted();
             if (response && !response.ok) {
-                const parsed = AccountDirectoryRouteErrorResponseV1Schema.safeParse(body);
+                const parsed = AccountDirectoryRouteErrorResponseV1AnswerSchema.safeParse(body);
                 const error = new AccountDirectoryRequestError(response.status, parsed.success ? parsed.data.error : undefined);
                 if (isAccountDirectoryRelinkConflict(error)) return { kind: 'relink_required', error };
                 const code = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'

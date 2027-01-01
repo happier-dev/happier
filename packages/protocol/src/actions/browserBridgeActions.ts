@@ -86,6 +86,8 @@ export const BrowserBridgeInstallHostResultV1Schema = lazyZodSchema(() => z.disc
     message: z.optional(z.string().check(z.trim(), z.minLength(1))),
   }),
 ]));
+export const BrowserBridgeInstallHostResultV1AnswerSchema: typeof BrowserBridgeInstallHostResultV1Schema =
+  createAnswerReadSchema(BrowserBridgeInstallHostResultV1Schema);
 
 /** Undoes the installation for every supported browser on the Machine; they share one launcher. */
 export const BrowserBridgeRemoveHostInputV1Schema = lazyZodSchema(() => z.strictObject({

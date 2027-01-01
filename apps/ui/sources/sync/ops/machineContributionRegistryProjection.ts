@@ -20,7 +20,7 @@ import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resumeActionExecutionResult, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { readActionOperationTerminalResultV1, type ActionOperationDeclarationV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { FilesystemUploadOutputSchema, type FileUploadSourceV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { FilesystemUploadOutputAnswerSchema, type FileUploadSourceV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { observeActionOperation, observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
 import { subscribeActionOperationByRequestId } from '@/sync/domains/actionOperations/subscribeActionOperationByRequestId';
 import { buildMachinePluginActionExecuteRequest, isMachinePluginActionScopeCurrent, readEnvironmentTelemetryActionCarrier, type MachinePluginActionExecuteOptions } from './machinePluginActionRequest';
@@ -38,7 +38,7 @@ import {
     type DaemonPluginSettingsWatchRequest,
     type DaemonPluginSettingsWatchResponse,
 } from '@happier-dev/protocol/rpc';
-import { DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonContributionRegistryProjectionDescribeUnchangedResponseAnswerSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { DaemonProjectionDeferredSectionsResponseSchema, daemonProjectionSectionsCover,
     DAEMON_PROJECTION_SECTION_FRAME_BYTES, DAEMON_PROJECTION_SECTION_STALE_CODE,
     type DaemonProjectionDeferredSectionsResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -547,7 +547,7 @@ export async function machineContributionRegistryProjectionDescribe(
         }
         if (isAccountModeRecoveryRefusal(response)) return { supported: false, reason: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };
         if (response && typeof response === 'object' && 'unchanged' in response) {
-            const unchanged = DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema.safeParse(response);
+            const unchanged = DaemonContributionRegistryProjectionDescribeUnchangedResponseAnswerSchema.safeParse(response);
             if (!unchanged.success || opts?.selection || !opts?.knownProjection
                 || unchanged.data.projectionDigest !== opts.knownProjection.projectionDigest) {
                 return { supported: false, reason: 'invalid-response' };
@@ -1303,7 +1303,7 @@ export async function machinePluginStructuredMessageActionExecute(
         if (opts.actionFile && opts.accountLifetime && parsed.data.ok) {
             const { file, source } = opts.actionFile;
             const scope = opts.accountLifetime.scope;
-            const receipt = FilesystemUploadOutputSchema.safeParse(parsed.data.result).data;
+            const receipt = FilesystemUploadOutputAnswerSchema.safeParse(parsed.data.result).data;
             if (!receipt?.success || receipt.status !== 'accepted' || receipt.sourceId !== source.sourceId
                 || receipt.prepared.expectedSizeBytes !== source.sizeBytes) {
                 return { supported: true, result: { ok: false, code: 'filesystem_transfer_custody_required' } };

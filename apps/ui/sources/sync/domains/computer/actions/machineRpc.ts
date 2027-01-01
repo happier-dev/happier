@@ -1,7 +1,7 @@
 import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     DaemonComputerActionExecuteRequestV1Schema,
-    DaemonComputerActionExecuteResponseV1Schema,
+    DaemonComputerActionExecuteResponseV1AnswerSchema,
 } from '@happier-dev/protocol/computer/v1';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isRpcMethodNotFoundResult, RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -94,6 +94,6 @@ export const executeComputerActionViaMachineRpc: ComputerMachineRpc = async (inp
     if (isRpcMethodNotFoundResult(raw) && !isActionExecuteFailure(raw)) return refuse('computer_unavailable');
     const refusal = projectMachineActionRpcFailure(raw);
     if (refusal) return refusal;
-    const parsed = DaemonComputerActionExecuteResponseV1Schema.safeParse(raw);
+    const parsed = DaemonComputerActionExecuteResponseV1AnswerSchema.safeParse(raw);
     return parsed.success ? parsed.data.result : projectMachineActionRpcFailure(raw) ?? refuse('invalid_action_output');
 };

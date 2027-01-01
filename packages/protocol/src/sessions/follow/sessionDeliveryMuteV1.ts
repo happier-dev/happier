@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -41,9 +42,9 @@ export const ChangeDeliveryMuteResponseV1Schema = lazyZodSchema(() => z.strictOb
   changed: z.boolean(), disposition: z.enum(['muted', 'unmuted']),
 }));
 export const ListDeliveryMutesResponseV1Schema = lazyZodSchema(() => z.strictObject({ scopes: FollowDeliveryMuteScopesV1Schema }));
-export const DeliveryMuteErrorResponseV1Schema = lazyZodSchema(() => z.strictObject({ error: z.enum([
+export const DeliveryMuteErrorResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ error: z.enum([
   'invalid_parameters', 'account_inactive', 'session_not_found', 'mute_state_unavailable',
-]) }));
+]) })));
 
 export const DELIVERY_MUTE_HTTP_PATHS_V1 = Object.freeze({
   account: '/v2/account/session-delivery-mutes',

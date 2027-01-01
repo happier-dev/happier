@@ -1,4 +1,4 @@
-import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { HomeGovernanceProjectionV1AnswerSchema } from '@happier-dev/protocol/home/governance/projection';
 
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import { queryHomeGovernanceAction } from '@/sync/ops/home/homeGovernanceActionExecution';
@@ -93,7 +93,7 @@ const loader = createScopedSnapshotLoader<HomeGovernanceTarget>({
             scope,
             actionId: 'home.governance.get',
             input,
-            parse: value => HomeGovernanceProjectionV1Schema.safeParse(value),
+            parse: value => HomeGovernanceProjectionV1AnswerSchema.safeParse(value),
             signal: loadContext.signal,
             isCurrent: loadContext.isCurrent,
         });

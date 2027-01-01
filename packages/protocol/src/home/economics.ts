@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { AccountDisplayProfileV1Schema } from '../account/accountDisplayProfileV1.js';
@@ -53,6 +54,8 @@ export const HomeEconomicsPeriodV1Schema = z.strictObject({
     costs: z.array(z.strictObject({ accountId: z.nullable(z.string()), ...costTotals })),
     fixedCosts: z.array(fixedCost),
 });
+export const HomeEconomicsPeriodV1AnswerSchema: typeof HomeEconomicsPeriodV1Schema =
+  createAnswerReadSchema(HomeEconomicsPeriodV1Schema);
 
 export const HomeEconomicsOverviewV1Schema = z.strictObject({
     periodStatus,
@@ -61,6 +64,8 @@ export const HomeEconomicsOverviewV1Schema = z.strictObject({
     fixedCosts: z.array(fixedCost),
     accountsWithPositiveRevenue: z.optional(count),
 });
+export const HomeEconomicsOverviewV1AnswerSchema: typeof HomeEconomicsOverviewV1Schema =
+  createAnswerReadSchema(HomeEconomicsOverviewV1Schema);
 
 export const HomeEconomicsAnalysisInputV1Schema = z.strictObject({
     ...periodDates,
@@ -126,6 +131,8 @@ export const HomeEconomicsAnalysisV1Schema = z.discriminatedUnion('view', [
     z.strictObject({ view: z.literal('alerts'), accountsAboveRevenue: count, payingAccountsAboveRevenue: count,
         incomparableAccounts: count, accountsWithPartialCosts: count, feesEstimated: z.boolean() }),
 ]);
+export const HomeEconomicsAnalysisV1AnswerSchema: typeof HomeEconomicsAnalysisV1Schema =
+  createAnswerReadSchema(HomeEconomicsAnalysisV1Schema);
 
 export type HomeEconomicsAnalysisInputV1 = z.infer<typeof HomeEconomicsAnalysisInputV1Schema>;
 export type HomeEconomicsAnalysisV1 = z.infer<typeof HomeEconomicsAnalysisV1Schema>;
@@ -137,6 +144,8 @@ export const HomeEconomicsCsvInputV1Schema = z.strictObject({
 export type HomeEconomicsCsvInputV1 = z.infer<typeof HomeEconomicsCsvInputV1Schema>;
 
 export const HomeEconomicsCsvV1Schema = z.strictObject({ fileName: z.string(), csv: z.string() });
+export const HomeEconomicsCsvV1AnswerSchema: typeof HomeEconomicsCsvV1Schema =
+  createAnswerReadSchema(HomeEconomicsCsvV1Schema);
 
 // OperatorFixedCostEntry uses provider String and Int columns.
 const costText = z.string().check(z.trim(), z.minLength(1), z.maxLength(191));
@@ -149,6 +158,8 @@ const fixedCostEntry = z.strictObject({
 });
 export const HomeEconomicsFixedCostsReadInputV1Schema = z.strictObject({ monthKey: month });
 export const HomeEconomicsFixedCostsV1Schema = z.strictObject({ entries: z.array(fixedCostEntry) });
+export const HomeEconomicsFixedCostsV1AnswerSchema: typeof HomeEconomicsFixedCostsV1Schema =
+  createAnswerReadSchema(HomeEconomicsFixedCostsV1Schema);
 export const HomeEconomicsFixedCostsApplyInputV1Schema = z.discriminatedUnion('operation', [
     z.strictObject({ operation: z.literal('set'), entry: fixedCostEntry }),
     z.strictObject({ operation: z.literal('remove'), id: costText }),
@@ -175,6 +186,8 @@ export const HomeEconomicsRatesApplyInputV1Schema = z.strictObject({
 export const HomeEconomicsRatesV1Schema = z.strictObject({
     versions: z.array(z.strictObject({ version: rateVersion, effectiveAt: z.iso.datetime(), rates: HomeEconomicsRateCardV1Schema })),
 });
+export const HomeEconomicsRatesV1AnswerSchema: typeof HomeEconomicsRatesV1Schema =
+  createAnswerReadSchema(HomeEconomicsRatesV1Schema);
 
 export type HomeEconomicsPeriodInputV1 = z.infer<typeof HomeEconomicsPeriodInputV1Schema>;
 export type HomeEconomicsPeriodV1 = z.infer<typeof HomeEconomicsPeriodV1Schema>;

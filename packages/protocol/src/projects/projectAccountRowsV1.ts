@@ -17,8 +17,8 @@ export { ProjectAccountWorkspaceRefKeyV1Schema } from './workspaceRefKeyV1.js';
 export const PROJECT_ACCOUNT_ROWS_ROUTE_V1 = '/v1/account/project-rows' as const;
 /** Stable Context entry for a Project's review instructions, even if the document is renamed. */
 export const REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1 = 'review-instructions';
-export const ProjectAccountRowInvalidParamsResponseV1Schema = lazyDefinition(() => z.strictObject({ error: z.literal('invalid-params') }));
-export const ProjectAccountRowInternalErrorResponseV1Schema = lazyDefinition(() => z.strictObject({ error: z.literal('internal') }));
+export const ProjectAccountRowInvalidParamsResponseV1Schema = createAnswerReadSchema(lazyDefinition(() => z.strictObject({ error: z.literal('invalid-params') })));
+export const ProjectAccountRowInternalErrorResponseV1Schema = createAnswerReadSchema(lazyDefinition(() => z.strictObject({ error: z.literal('internal') })));
 export const PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1 = '@happier/account/project-rows/v1/' as const;
 export const PROJECT_ACCOUNT_ROW_BLOB_KIND_V1 = 'project_account_row' as const;
 const IdSchema = lazyDefinition(() => z.string().check(z.minLength(1), z.refine(value => value === value.trim())));
@@ -30,10 +30,10 @@ export const ProjectAccountOrganizationKeyV1Schema = lazyDefinition(() => z.stri
 export const ProjectAccountServicesOrganizationKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('services-organization'), serverId: IdSchema }));
 export const ProjectAccountSessionDefaultsKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('project-session-defaults'), serverId: IdSchema, projectKey: IdSchema }));
 export const ProjectAccountKeywordListsKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('project-keyword-lists'), serverId: IdSchema, projectKey: IdSchema }));
-export const ProjectAccountRowKeyV1Schema = exactAnswerPart(lazyDefinition(() => z.discriminatedUnion('kind', [
+export const ProjectAccountRowKeyV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
     ProjectAccountWorkspaceRefKeyV1Schema, ProjectAccountRelationshipGraphKeyV1Schema, ProjectAccountOrganizationKeyV1Schema,
     ProjectAccountServicesOrganizationKeyV1Schema, ProjectAccountSessionDefaultsKeyV1Schema, ProjectAccountKeywordListsKeyV1Schema,
-])));
+]));
 /** Every row kind, for the Account's own whole-record work (an encryption-mode migration). */
 export const PROJECT_ACCOUNT_ROW_KINDS_V1 = ['workspace-ref', 'relationship-graph', 'project-organization', 'services-organization', 'project-session-defaults', 'project-keyword-lists'] as const;
 /** Project navigation includes Services organization, but never demanded Session choices. */
@@ -123,10 +123,10 @@ export const ProjectAccountRowPayloadV1Schema = lazyDefinition(() => z.union([
 export type ProjectAccountRowPayloadV1 = z.infer<typeof ProjectAccountRowPayloadV1Schema>;
 export const StoredProjectAccountRowPayloadV1Schema: typeof ProjectAccountRowPayloadV1Schema = createStoredReadSchema(ProjectAccountRowPayloadV1Schema);
 function createProjectAccountRowContentSchema<Payload extends z.core.$ZodType>(payload: Payload) {
-    return exactAnswerPart(z.discriminatedUnion('t', [
+    return z.discriminatedUnion('t', [
         z.strictObject({ t: z.literal('plain'), v: payload }),
-        z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
-    ]));
+        exactAnswerPart(z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) })),
+    ]);
 }
 export const ProjectAccountRowContentV1Schema = lazyDefinition(() => createProjectAccountRowContentSchema(ProjectAccountRowPayloadV1Schema));
 export type ProjectAccountRowContentV1 = z.infer<typeof ProjectAccountRowContentV1Schema>;
@@ -186,12 +186,12 @@ export function parseProjectAccountRowPhysicalKeyV1(physicalKey: string): Projec
     return parsed.success && buildProjectAccountRowPhysicalKeyV1(parsed.data) === physicalKey ? parsed.data : null;
 }
 /** Server-visible display relationship only; titles and other Session content stay private. */
-export const ProjectAccountAuthoringSessionV1Schema = exactAnswerPart(lazyDefinition(() => z.strictObject({ serverId: IdSchema, sessionId: IdSchema })));
+export const ProjectAccountAuthoringSessionV1Schema = lazyDefinition(() => z.strictObject({ serverId: IdSchema, sessionId: IdSchema }));
 export type ProjectAccountAuthoringSessionV1 = z.infer<typeof ProjectAccountAuthoringSessionV1Schema>;
 export const ProjectAccountRowV1Schema = lazyDefinition(() => z.strictObject({ key: ProjectAccountRowKeyV1Schema, revision: RevisionSchema,
     content: z.nullable(ProjectAccountRowContentV1Schema), authoringSession: z.optional(ProjectAccountAuthoringSessionV1Schema) }));
 export type ProjectAccountRowV1 = z.infer<typeof ProjectAccountRowV1Schema>;
-/** Retained payloads project through their stored owner; transport identity and envelopes stay closed. */
+/** Retained payloads project through their stored owner; encrypted envelopes stay exact. */
 const ProjectAccountRowStoredReadV1Schema = lazyDefinition(() => z.strictObject({
     ...ProjectAccountRowV1Schema.shape,
     content: z.nullable(createProjectAccountRowContentSchema(StoredProjectAccountRowPayloadV1Schema)),

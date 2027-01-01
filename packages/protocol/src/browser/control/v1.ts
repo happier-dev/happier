@@ -182,6 +182,8 @@ export const BrowserCommandDispatchResultV1Schema = lazyZodSchema(() => z.discri
       error: BrowserCommandDispatchErrorV1Schema,
     }),
 ]));
+export const BrowserCommandDispatchResultV1AnswerSchema: typeof BrowserCommandDispatchResultV1Schema =
+  createAnswerReadSchema(BrowserCommandDispatchResultV1Schema);
 export type BrowserCommandDispatchResultV1 = z.infer<typeof BrowserCommandDispatchResultV1Schema>;
 
 /** Acceptance is observed through the existing Machine Action operation owner. */

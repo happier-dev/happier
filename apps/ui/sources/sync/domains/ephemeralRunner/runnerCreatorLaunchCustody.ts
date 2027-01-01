@@ -31,7 +31,7 @@ import {
     TeamCredentialProviderModelSelectionV1Schema,
     type TeamCredentialProviderModelSelectionV1,
 } from '@happier-dev/protocol/teams';
-import { RunnerActivationProjectionV1Schema, runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
+import { RunnerActivationProjectionV1AnswerSchema, runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import type { AttachmentsUploadFileSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 import { isRunnerArtifactAcquisitionCustodyHandle } from './package/runnerArtifactAcquisitionSink';
 import {
@@ -611,7 +611,7 @@ export async function writePreparedRunnerCreatorLaunchCustody(input: Readonly<{
 
 /** Accept server-selected identities once, from the correlated create response only. */
 export async function acceptRunnerCreatorActivationBinding(scope: ServerAccountScope, projection: unknown): Promise<void> {
-    const parsed = RunnerActivationProjectionV1Schema.parse(projection);
+    const parsed = RunnerActivationProjectionV1AnswerSchema.parse(projection);
     const binding = runnerActivationProjectionBindingV1(parsed);
     if (binding.creatorAccountId !== scope.accountId) throw new RunnerCreatorLaunchCustodyUnavailableError();
     const raw = await readDeviceLocalStorageString(await storageKey(scope, binding.activationId));
@@ -626,7 +626,7 @@ export async function readAcceptedRunnerCreatorActivationBinding(scope: ServerAc
     const stored = parseStored(await readDeviceLocalStorageString(await storageKey(scope, activationId)));
     const binding = stored.binding;
     if (!binding || binding.activationId !== activationId || binding.creatorAccountId !== scope.accountId
-        || (projection !== undefined && createCanonicalJsonSigningInput(runnerActivationProjectionBindingV1(RunnerActivationProjectionV1Schema.parse(projection))) !== createCanonicalJsonSigningInput(binding))) {
+        || (projection !== undefined && createCanonicalJsonSigningInput(runnerActivationProjectionBindingV1(RunnerActivationProjectionV1AnswerSchema.parse(projection))) !== createCanonicalJsonSigningInput(binding))) {
         throw new RunnerCreatorLaunchCustodyUnavailableError();
     }
     return binding;

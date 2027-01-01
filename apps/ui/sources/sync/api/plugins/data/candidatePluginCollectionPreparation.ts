@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1, PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1, PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1, PluginCollectionCandidatePreparationBindingV1Schema, PluginCollectionCandidatePreparationErrorV1Schema, PluginCollectionCandidatePreparationRetireRequestV1Schema, PluginCollectionCandidatePreparationRetireResultV1Schema, PluginCollectionCandidatePreparationSourcePageRequestV1Schema, PluginCollectionCandidatePreparationSourcePageResultV1Schema, PluginCollectionCandidatePreparationStageRequestV1Schema, PluginCollectionCandidatePreparationStageResultV1Schema, splitPluginCollectionCandidatePreparationStageRequestsForKnownLimitsV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionCandidatePreparationBindingV1, type PluginCollectionCandidatePreparationErrorV1, type PluginCollectionCandidatePreparationSourcePageResultV1, type PluginCollectionCandidatePreparationStageRequestV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { resolvePluginCollectionMigrationChainV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
@@ -126,7 +127,7 @@ function rejected(
 }
 
 function mapCandidatePreparationError(value: unknown): CandidatePreparationFailure {
-    const parsed = PluginCollectionCandidatePreparationErrorV1Schema.safeParse(value);
+    const parsed = answerReader(PluginCollectionCandidatePreparationErrorV1Schema).safeParse(value);
     if (!parsed.success) return unavailable('response-invalid');
     if (parsed.data.error === 'collection_candidate_preparation_source_changed') {
         return { kind: 'retryable', code: 'source_changed' };

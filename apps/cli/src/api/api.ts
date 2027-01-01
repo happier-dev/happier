@@ -679,7 +679,7 @@ export class ApiClient {
         signal,
       },
     );
-    return RunnerBrokerReadinessResponseV1Schema.parse(response.data);
+    return answerReader(RunnerBrokerReadinessResponseV1Schema).parse(response.data);
   }
 
   setLocalMachineId(machineId: string | null | undefined): void {
@@ -1762,7 +1762,7 @@ export class ApiClient {
           headers: { Authorization: `Bearer ${this.credential.token}`, 'Content-Type': 'application/json' },
           ...(options?.signal ? { signal: options.signal } : {}),
         });
-      return ProviderBrokerAccountOpenResponseV2Schema.parse(response.data);
+      return answerReader(ProviderBrokerAccountOpenResponseV2Schema).parse(response.data);
     } catch (error) {
       options?.signal?.throwIfAborted();
       return { ok: false, reasonCode: axios.isAxiosError(error) && error.response?.status === 404 ? 'update_required' : 'broker_unavailable' };
@@ -1778,7 +1778,7 @@ export class ApiClient {
           headers: { Authorization: `Bearer ${this.credential.token}`, 'Content-Type': 'application/json' },
           ...(options?.signal ? { signal: options.signal } : {}),
         });
-      return ProviderBrokerAccountAdmissionResponseV2Schema.parse(response.data);
+      return answerReader(ProviderBrokerAccountAdmissionResponseV2Schema).parse(response.data);
     } catch (error) {
       options?.signal?.throwIfAborted();
       return { ok: false, reasonCode: axios.isAxiosError(error) && error.response?.status === 404 ? 'update_required' : 'broker_unavailable' };
@@ -1854,7 +1854,7 @@ export class ApiClient {
         ...(options?.signal ? { signal: options.signal } : {}),
       },
     );
-    return ProviderBrokerModelCatalogAuthorizationResponseV1Schema.parse(response.data);
+    return answerReader(ProviderBrokerModelCatalogAuthorizationResponseV1Schema).parse(response.data);
   }
 
   async admitTeamCredentialExternalProviderRequest(
@@ -2133,7 +2133,7 @@ export class ApiClient {
         });
       }
       logger.debug(`[API] Machine ${opts.machineId} registered/updated with server`);
-      const replacement = MachineRegistrationReplacementResultSchema.safeParse(response.data.machineReplacement);
+      const replacement = answerReader(MachineRegistrationReplacementResultSchema).safeParse(response.data.machineReplacement);
       if (replacement.success && replacement.data.status === 'skipped') {
         logger.warnLocalFile('[API] Machine replacement skipped', {
           code: 'machine_replacement_skipped', phase: 'machine_registration', reason: replacement.data.reason,

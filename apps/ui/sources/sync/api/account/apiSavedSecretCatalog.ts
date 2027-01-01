@@ -10,7 +10,7 @@ import type * as z from 'zod/mini';
 import { TEAM_MEMBERS_LIST_HTTP_PATH_V1, TeamMembersPageV1Schema } from '@happier-dev/protocol/teams/membership';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SavedSecretOperationAdmissionFailureReasonV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { buildSavedSecretResourceMaterialReadPartsV1, SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1,
-    SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretListOutputV1Schema,
+    SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListOutputV1AnswerSchema, SharedSavedSecretListOutputV1Schema,
     type SharedHostedCredentialListInputV1, type SharedSavedSecretListInputV1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 
@@ -204,7 +204,7 @@ export async function readHostedWorkerAccountSecretChoices(
     | Readonly<{ ok: false; failure: HomeDomainFailure }>> {
     const read = await requestHomeDomain({
         scope, path: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list'], effect: 'read', method: 'POST',
-        input: { purpose, ref } satisfies SharedHostedCredentialListInputV1, schema: SharedHostedCredentialListOutputV1Schema, signal,
+        input: { purpose, ref } satisfies SharedHostedCredentialListInputV1, schema: SharedHostedCredentialListOutputV1AnswerSchema, signal,
     });
     return read.ok ? { ok: true, choices: read.value.resources.map(({ resourceId, revision, displayName, source }) =>
         ({ resourceId, revision, name: displayName, linked: source === 'qualified_connected_account' })) } : read;

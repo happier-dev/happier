@@ -7,7 +7,7 @@ import { canReplaceWorkflowRunLeafEngineV1, compareWorkflowRunDefinitionRevision
   readWorkflowRunUneditedSelectionV1, type WorkflowRunEditedLeafV1 } from '../../workflows/workflowRunRevisionV1.js';
 import { workflowRunRevisionRecordIdV1, type WorkflowRunRevisionRecordV1 } from '../../workflows/workflowRunStorageV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowIdsV1.js';
-import { BrowserCommandDispatchResultV1Schema, BrowserOpenViewCommandV1Schema, BrowserSetViewportCommandV1Schema } from '../../browser/control/v1.js';
+import { BrowserCommandDispatchResultV1AnswerSchema, BrowserOpenViewCommandV1Schema, BrowserSetViewportCommandV1Schema } from '../../browser/control/v1.js';
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1, BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1 } from '../actionIdsBrowser.js';
 import {
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
@@ -5813,7 +5813,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const sequence = BigInt(row.index.sequence);
       const execution = row.progress.execution;
       if (sequence >= failedSequence || execution?.kind !== 'action') continue;
-      const settled = BrowserCommandDispatchResultV1Schema.safeParse(row.progress.result);
+      const settled = BrowserCommandDispatchResultV1AnswerSchema.safeParse(row.progress.result);
       if (!settled.success || settled.data.status !== 'dispatched' || settled.data.commandId !== execution.input.commandId) continue;
       if (execution.actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1 && (!open || sequence > open.sequence)) {
         const request = BrowserOpenViewCommandV1Schema.safeParse(execution.input);

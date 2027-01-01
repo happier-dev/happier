@@ -7,7 +7,7 @@ export const ProjectSourceOwnerV1Schema = lazyZodSchema(() => z.discriminatedUni
   AccountPrincipalRefV1Schema, TeamPrincipalRefV1Schema,
 ]));
 // Unlike presentation extras, an ambiguous persisted owner cannot be dropped into validity.
-defineStoredReadProjection(ProjectSourceOwnerV1Schema, () => ProjectSourceOwnerV1Schema);
+defineStoredReadProjection(ProjectSourceOwnerV1Schema, () => ProjectSourceOwnerV1Schema, { storedOnly: true });
 export type ProjectSourceOwnerV1 = z.infer<typeof ProjectSourceOwnerV1Schema>;
 
 /** Shared create fields for direct Source creation and repository-free Deployment setup. */

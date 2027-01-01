@@ -10,7 +10,7 @@ import type { AutomationTriggerId } from '@happier-dev/protocol/automations/auto
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { pluginWebhookEndpointReadResultV1Answer, PluginWebhookEndpointRetargetResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { parseConversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
 import { randomUUID } from '@/platform/randomUUID';
 
@@ -336,7 +336,7 @@ async function retargetWorkflowTriggerWebhook(
         ...action,
         actionId: 'plugin.webhook.endpoint.read',
         input: { webhookEndpointId: observation.webhookEndpointId },
-        parseResult: PluginWebhookEndpointReadResultV1Schema.parse,
+        parseResult: pluginWebhookEndpointReadResultV1Answer.parse,
     });
     if (endpoint.targetMaterialization
         && !arePluginMachineMaterializationRefsEqual(endpoint.targetMaterialization, observation.endpointMaterializationRef)) {

@@ -1,5 +1,5 @@
 import { hasTeamArtifactCustodyReviewV1, type TeamArtifactCustodyReviewV1 } from '../../artifacts/artifactOwnerV1.js';
-import { HomeAccountDetailV1Schema } from '../../home/governance/accounts.js';
+import { HomeAccountDetailV1AnswerSchema } from '../../home/governance/accounts.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { TeamDirectorySourceRemovalPreflightV1Schema } from '../../teams/directory/v1.js';
 import { TeamMembershipV1Schema } from '../../teams/membership.js';
@@ -19,7 +19,7 @@ export async function readTeamArtifactCustodyReview(deps: Pick<ActionExecutorDep
     await deps.homeDomainAction!({ actionId: readId, input: readInput, context, ...(context.signal ? { signal: context.signal } : {}) });
   try {
     if (actionId === 'home.accounts.disable') {
-      const detail = HomeAccountDetailV1Schema.parse(await read('home.accounts.get',
+      const detail = HomeAccountDetailV1AnswerSchema.parse(await read('home.accounts.get',
         { accountId: readRecord(input).accountId, includeDisableImpact: true }));
       const items = detail.teamArtifactCustodyLoss ?? [];
       return items.length === 0 ? null : { status: 'known', items,

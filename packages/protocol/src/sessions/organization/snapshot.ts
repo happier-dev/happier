@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -103,7 +104,7 @@ export const SessionOrganizationSnapshotSchema = lazyZodSchema(() => z.strictObj
   }));
 export type SessionOrganizationSnapshot = z.infer<typeof SessionOrganizationSnapshotSchema>;
 
-export const SessionOrganizationSnapshotResponseSchema = lazyZodSchema(() => z.strictObject({
+export const SessionOrganizationSnapshotResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     snapshot: SessionOrganizationSnapshotSchema,
-  }));
+  })));
 export type SessionOrganizationSnapshotResponse = z.infer<typeof SessionOrganizationSnapshotResponseSchema>;

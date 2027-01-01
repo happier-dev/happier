@@ -247,6 +247,8 @@ export const FilesystemUploadOutputSchema = lazyZodSchema(() => z.union([
     sha256: z.string().check(z.regex(/^[a-f0-9]{64}$/i)) }),
   FilesystemTransferFailureSchema,
 ]));
+export const FilesystemUploadOutputAnswerSchema: typeof FilesystemUploadOutputSchema =
+  createAnswerReadSchema(FilesystemUploadOutputSchema);
 export const FilesystemDownloadOutputSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ success: z.literal(true), status: z.literal('accepted'), operationId: z.string().check(z.minLength(1)),
     destinationId: z.string().check(z.minLength(1)), prepared: FilesystemPreparedExportSchema, entryTree: FilesystemEntryTreeDescriptorSchema }),
@@ -277,5 +279,7 @@ export const FilesystemCopyOutputSchema = lazyZodSchema(() => z.union([
   z.strictObject({ success: z.literal(true), status: z.literal('completed'), sourceId: z.string().check(z.minLength(1)),
     path: z.string().check(z.minLength(1)), expectation: WorkspaceSyncEntryExpectationV1Schema }),
 ]));
+export const FilesystemCopyOutputAnswerSchema: typeof FilesystemCopyOutputSchema =
+  createAnswerReadSchema(FilesystemCopyOutputSchema);
 export type FilesystemCopyOutput = z.infer<typeof FilesystemCopyOutputSchema>;
 export type FilesystemEntryTreeDescriptor = z.infer<typeof FilesystemEntryTreeDescriptorSchema>;

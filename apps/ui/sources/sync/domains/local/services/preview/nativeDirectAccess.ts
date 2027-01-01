@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import type { EphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
 import { IrohMachineHandshakeV1Schema } from '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1';
 import { PeerTcpTunnelOpenV2Schema } from '@happier-dev/protocol/machines/peer/mediation/tunnel/openAuthorizationV2';
-import { LocalServicePreviewNativeDirectAccessRequestV1Schema, LocalServicePreviewNativeDirectAccessV1Schema, LocalServicePreviewServerAccessRequestV1Schema, LocalServicePreviewServerAccessV1Schema } from '@happier-dev/protocol/local/services/preview/nativeDirect';
+import { LocalServicePreviewNativeDirectAccessRequestV1Schema, LocalServicePreviewNativeDirectAccessV1AnswerSchema, LocalServicePreviewServerAccessRequestV1Schema, LocalServicePreviewServerAccessV1AnswerSchema } from '@happier-dev/protocol/local/services/preview/nativeDirect';
 import { resolveEffectivePeerDirectRoutePolicy } from '@happier-dev/peer-mediation';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -62,7 +62,7 @@ export async function acquireServerPreviewAccess(input: Readonly<{
                 ok: false,
                 ...(resolveBrowserPreviewRefusal(response.status, await response.json()) ?? { reasonCode: unavailable.reasonCode }),
             } satisfies ServerPreviewAccessResult;
-            const access = LocalServicePreviewServerAccessV1Schema.parse(await response.json());
+            const access = LocalServicePreviewServerAccessV1AnswerSchema.parse(await response.json());
             return eligible() && access.previewId === input.previewId && access.machineId === input.machineId
                 ? { ok: true, url: access.accessUrl } satisfies ServerPreviewAccessResult : unavailable;
         });
@@ -118,7 +118,7 @@ export async function acquireNativeDirectPreviewAccess(input: Readonly<{
                 body: JSON.stringify(request), signal: input.signal,
             });
             if (!response.ok) return null;
-            return LocalServicePreviewNativeDirectAccessV1Schema.parse(await response.json());
+            return LocalServicePreviewNativeDirectAccessV1AnswerSchema.parse(await response.json());
         });
         if (!access || !eligible() || !directAllowed() || access.previewId !== input.previewId || access.machineId !== input.machineId) return null;
         const { grant } = access;

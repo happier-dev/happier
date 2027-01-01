@@ -1,5 +1,5 @@
 import axios from '@/api/client/credentialAxios';
-import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokensServerErrorV1Schema, parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokensServerErrorV1AnswerSchema, parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
@@ -39,7 +39,7 @@ export function createAccountServerPatEncryptionAccessReader(options: Readonly<{
         }
       }
       if (response.status === 401) return { statusCode: 401, body: { error: 'invalid_token' } };
-      const failure = AccountApiTokensServerErrorV1Schema.safeParse(response.data);
+      const failure = AccountApiTokensServerErrorV1AnswerSchema.safeParse(response.data);
       if ((response.status === 403 || response.status === 409) && failure.success) {
         return { statusCode: response.status, body: failure.data };
       }
@@ -69,7 +69,7 @@ export function createAccountServerPatCurrentnessReader(options: Readonly<{ serv
         return { statusCode: response.status, body: { error: 'invalid_request' } };
       }
       if (response.status === 403) {
-        const failure = AccountApiTokensServerErrorV1Schema.safeParse(response.data);
+        const failure = AccountApiTokensServerErrorV1AnswerSchema.safeParse(response.data);
         if (failure.success) return { statusCode: 403, body: failure.data };
       }
     } catch (error) {

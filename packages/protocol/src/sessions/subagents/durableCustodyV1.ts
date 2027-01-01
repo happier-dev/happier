@@ -1,3 +1,4 @@
+import { exactAnswerPart, createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { readPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
@@ -48,11 +49,11 @@ export const SessionSubagentCustodyNativeProjectionV1Schema = lazyZodSchema(() =
 }));
 
 const SessionSubagentCustodyContentEnvelopeSchema = lazyZodSchema(() => z.discriminatedUnion('t', [
-  z.strictObject({
+  exactAnswerPart(z.strictObject({
     t: z.literal('encrypted'),
     c: z.string().check(z.minLength(1), maxCodeUnits(MAX_SESSION_SUBAGENT_CUSTODY_ENCRYPTED_CONTENT_CODE_UNITS), z.refine((value) => readPaddedBase64DecodedLength(value) !== null)),
     format: z.optional(z.literal(SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1)),
-  }),
+  })),
   z.strictObject({
     t: z.literal('plain'), v: StrictJsonValueSchema,
     format: z.optional(z.literal(SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1)),
@@ -194,10 +195,10 @@ export const SessionSubagentCustodyMutationRequestV1Schema = lazyZodSchema(() =>
 })));
 export type SessionSubagentCustodyMutationRequestV1 = z.infer<typeof SessionSubagentCustodyMutationRequestV1Schema>;
 
-export const SessionSubagentCustodyMutationResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionSubagentCustodyMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   record: SessionSubagentCustodyRecordV1Schema,
   replayed: z.boolean(),
-}));
+})));
 export type SessionSubagentCustodyMutationResponseV1 = z.infer<typeof SessionSubagentCustodyMutationResponseV1Schema>;
 
 export const SessionSubagentCustodyListQueryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -214,10 +215,10 @@ export const SessionSubagentCustodyListQueryV1Schema = lazyZodSchema(() => z.str
   'An exact child read cannot be paged')));
 export type SessionSubagentCustodyListQueryV1 = z.infer<typeof SessionSubagentCustodyListQueryV1Schema>;
 
-export const SessionSubagentCustodyPageV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionSubagentCustodyPageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   records: z.array(SessionSubagentCustodyRecordV1Schema).check(z.maxLength(SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE)),
   nextCursor: z.optional(SubagentKeySchema),
-}));
+})));
 export type SessionSubagentCustodyPageV1 = z.infer<typeof SessionSubagentCustodyPageV1Schema>;
 
 export const SessionSubagentCustodyContentRecordV1Schema = lazyZodSchema(() => z.extend(SessionSubagentCustodyRecordV1Schema, {
@@ -225,9 +226,9 @@ export const SessionSubagentCustodyContentRecordV1Schema = lazyZodSchema(() => z
 }));
 export type SessionSubagentCustodyContentRecordV1 = z.infer<typeof SessionSubagentCustodyContentRecordV1Schema>;
 
-export const SessionSubagentCustodyContentPageV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionSubagentCustodyContentPageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   records: z.array(SessionSubagentCustodyContentRecordV1Schema).check(z.maxLength(1)),
-}));
+})));
 
 export const SessionSubagentCustodyRetirementRequestV1Schema = lazyZodSchema(() => z.strictObject({
   pluginId: asProtocolZod(PluginIdSchema),
@@ -240,11 +241,11 @@ export const SessionSubagentCustodyRetirementResponseV1Schema = lazyZodSchema(()
 }));
 export type SessionSubagentCustodyRetirementResponseV1 = z.infer<typeof SessionSubagentCustodyRetirementResponseV1Schema>;
 
-export const SessionSubagentCustodyCapabilityV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionSubagentCustodyCapabilityV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   capability: z.literal(SESSION_SUBAGENT_CUSTODY_CAPABILITY_V1),
   summaryPageSize: z.literal(SESSION_SUBAGENT_CUSTODY_SUMMARY_PAGE_SIZE),
   receiptRetentionMs: z.literal(SESSION_SUBAGENT_CUSTODY_RECEIPT_RETENTION_MS),
-}));
+})));
 export type SessionSubagentCustodyCapabilityV1 = z.infer<typeof SessionSubagentCustodyCapabilityV1Schema>;
 
 export function isSessionSubagentStatusTransitionAllowed(current: string, next: string): boolean {

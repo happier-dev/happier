@@ -10,7 +10,7 @@ import { takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBind
 import { bringsPersonSignInToFullMachineV1, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { describeExecutionRunTransportNextStep } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { ExecutionRunGetResponseAnswerSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, withExecutionRunStartFailureDetails, type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunStartResponseAnswerSchema, withExecutionRunStartFailureDetails, type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -388,7 +388,7 @@ export function createUiExecutionRunActionDeps(
                     ...(sessionId !== null && isExecutionRunDraftLaunchOriginV1(launchOrigin, sessionId)
                         ? { launchOrigin } : {}),
                 }, opts);
-                const parsed = answerReader(ExecutionRunStartResponseSchema).safeParse(response);
+                const parsed = ExecutionRunStartResponseAnswerSchema.safeParse(response);
                 return parsed.success ? parsed.data : response;
             }
             let issued = false;

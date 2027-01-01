@@ -1,5 +1,5 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema, createActionExecuteFailureError, type ActionApprovalRequestCreatedResult, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema, createActionExecuteFailureError, type ActionApprovalRequestCreatedResult, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hasPresentUserActionConsentV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { ReadWorkspaceSyncFileResultV1Schema, ReadWorkspaceSyncFileV1Schema, WorkspaceSyncConflictPageRequestV1Schema, WorkspaceSyncConflictPageV1Schema, WorkspaceSyncRelationshipIdV1Schema, WorkspaceSyncLegacyStateInspectionV1Schema, WorkspaceSyncStatusV1Schema, WorkspaceSyncConflictResolveActionInputV1Schema, WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictInspectRpcRequestV1Schema, WorkspaceSyncConflictInspectRpcResultV1Schema, type WorkspaceSyncConflictResolutionV1, type WorkspaceSyncConflictResolutionResultV1, type WorkspaceSyncConflictInspectRpcRequestV1, type WorkspaceSyncConflictInspectRpcResultV1, type ReadWorkspaceSyncFileResultV1, type ReadWorkspaceSyncFileV1, type WorkspaceSyncConflictPageV1, type WorkspaceSyncStatusV1, type WorkspaceSyncLegacyStateInspectionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -325,7 +325,7 @@ export async function settleWorkspaceSyncConflict({ actionReceiptId, input, cont
     const canonical = WorkspaceSyncConflictResolutionResultV1Schema.safeParse(raw);
     if (canonical.success) return canonical.data;
     if (!shared) return unsupported(method);
-    const asked = ActionApprovalRequestCreatedResultSchema.safeParse(raw);
+    const asked = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(raw);
     if (asked.success) return asked.data;
     const started = ActionOperationAcceptedResultSchema.safeParse(raw);
     return started.success ? started.data : unsupported(method);

@@ -1,4 +1,4 @@
-import { QualifiedConnectedAccountRefListV4Schema, QualifiedConnectedAccountSummaryListResponseV4Schema, QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountServiceRefSchema, QualifiedConnectedAccountListResponseV4Schema, type QualifiedConnectedAccountListResponseV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { QualifiedConnectedAccountRefListV4Schema, QualifiedConnectedAccountSummaryListResponseV4AnswerSchema, QualifiedConnectedAccountConfigurationSnapshotV4AnswerSchema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4AnswerSchema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountServiceRefSchema, QualifiedConnectedAccountListResponseV4Schema, type QualifiedConnectedAccountListResponseV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupDeleteV4Schema, QualifiedConnectedAccountGroupListResponseV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountQuotaResponseV4Schema, type QualifiedConnectedAccountConfigurationSnapshotV4, type QualifiedConnectedAccountCredentialSnapshotV4, type QualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
@@ -38,7 +38,7 @@ function headers(credentials: AuthCredentials): HeadersInit {
 export type QualifiedConnectedAccountReadOptions = Readonly<{
   request?: ServerFetch;
   signal?: AbortSignal;
-  requestPurpose?: 'connected-accounts:qualification' | 'connected-accounts:quota-qualification' | 'connected-accounts:persistence';
+  requestPurpose?: 'connected-accounts:qualification' | 'connected-accounts:quota-qualification' | 'connected-accounts:persistence' | 'connected-accounts:encryption-migration';
   retry?: 'none';
 }>;
 
@@ -196,7 +196,7 @@ function structuredQuery<T>(
 export async function getQualifiedConnectedAccountCredentialV4(
   credentials: AuthCredentials,
   ref: QualifiedConnectedAccountRef,
-  opts?: QualifiedConnectedAccountReadOptions,
+  opts?: QualifiedConnectedAccountReadOptions & Readonly<{ forEncryptionMigration?: true }>,
 ): Promise<QualifiedConnectedAccountCredentialSnapshotV4> {
   const encoded = encodeURIComponent(
     encodeQualifiedConnectedAccountV4StructuredQueryValue(
@@ -207,10 +207,15 @@ export async function getQualifiedConnectedAccountCredentialV4(
   return await readQualifiedSnapshot({
     credentials,
     path: `/v4/connect/qualified/credential?ref=${encoded}`,
-    requestPurpose: opts?.requestPurpose ?? 'connected-accounts:qualification',
-    parse: (value) =>
-      QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(value),
     ...opts,
+    // The request purpose also keys the cache and concurrent reads. Migration writes
+    // the metadata back and must read it before the display projection discards fields.
+    requestPurpose: opts?.forEncryptionMigration
+      ? 'connected-accounts:encryption-migration'
+      : opts?.requestPurpose ?? 'connected-accounts:qualification',
+    parse: (value) => opts?.forEncryptionMigration
+      ? QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(value)
+      : QualifiedConnectedAccountCredentialSnapshotV4AnswerSchema.parse(value),
   });
 }
 
@@ -231,11 +236,11 @@ export async function listQualifiedConnectedAccountSummariesV4(
   credentials: AuthCredentials,
   account: QualifiedConnectedAccountRef,
   opts?: QualifiedConnectedAccountReadOptions,
-): Promise<ReturnType<typeof QualifiedConnectedAccountSummaryListResponseV4Schema.parse>> {
+): Promise<ReturnType<typeof QualifiedConnectedAccountSummaryListResponseV4AnswerSchema.parse>> {
   return await readQualifiedSnapshot({
     credentials,
     path: `/v4/connect/qualified/accounts?${structuredQuery('accounts', QualifiedConnectedAccountRefListV4Schema, [account])}`,
-    parse: value => QualifiedConnectedAccountSummaryListResponseV4Schema.parse(value),
+    parse: value => QualifiedConnectedAccountSummaryListResponseV4AnswerSchema.parse(value),
     ...opts,
   });
 }
@@ -430,7 +435,7 @@ export async function getQualifiedConnectedAccountConfigurationV4(
     path: `/v4/connect/qualified/configuration?target=${encoded}`,
     requestPurpose: opts?.requestPurpose ?? 'connected-accounts:qualification',
     parse: (value) =>
-      QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse(
+      QualifiedConnectedAccountConfigurationSnapshotV4AnswerSchema.parse(
         value,
       ),
     ...opts,

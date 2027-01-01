@@ -1,7 +1,7 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseLocator } from '@happier-dev/protocol/browser/automation/locators';
 import { BrowserAutomationActionResultV1Schema, readBrowserPrintablePressKey, voiceBrowserAutomationOperandsV1Schema, type BrowserAutomationActionResultV1 } from '@happier-dev/protocol/browser/automation/v1';
-import { BrowserDiagnosticsElementPickerResultV1Schema } from '@happier-dev/protocol/browser/diagnostics/v1';
+import { BrowserDiagnosticsElementPickerResultV1AnswerSchema } from '@happier-dev/protocol/browser/diagnostics/v1';
 
 import { randomUUID } from '@/platform/randomUUID';
 
@@ -122,7 +122,7 @@ export function createStepRecorder(deps: Readonly<{
             ...deps.page, v: 1, pickerRequestId: randomUUID(), navigationGeneration: Math.max(seenGeneration, deps.readGeneration()),
             tier: 'cdp', action: 'start', point, diagnosticsInteractionEnabled: true,
         });
-        const element = picked?.ok ? BrowserDiagnosticsElementPickerResultV1Schema.safeParse(picked.result).data : undefined;
+        const element = picked?.ok ? BrowserDiagnosticsElementPickerResultV1AnswerSchema.safeParse(picked.result).data : undefined;
         if (element?.status !== 'selected' || !element.selectorPath) { publish({ missed: true }); return; }
         const parsed = parseLocator(element.selectorPath);
         const locator = parsed.strategy === 'read-only' ? null : element.selectorPath;

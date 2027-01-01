@@ -7,12 +7,13 @@ import { z } from 'zod/mini';
 import { createFiniteUploadSender, TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '@happier-dev/transfers/node';
 import { bindPreparedUploadEnvelope, bindTransferEnvelope, createPreparedMachineTransferRpcRequester, uploadInChunks, type FiniteCarrierAdmission, type PreparedMachineTransferRpc, type TransferEnvelope } from '@happier-dev/transfers';
 import {
-  FilesystemUploadOutputSchema, FilesystemDownloadOutputSchema, FilesystemCopyOutputSchema,
+  FilesystemUploadOutputAnswerSchema, FilesystemDownloadOutputSchema, FilesystemCopyOutputAnswerSchema,
   type FilesystemUploadOutput, type FilesystemDownloadOutput, type FilesystemTransferActionId,
   type FilesystemUploadInput, type FilesystemPreparedCopyInput, type FilesystemTargetCopyInput, type FilesystemCopyOutput,
 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
-import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1, type ActionApprovalRequestCreatedResult, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { projectActionFailureCauseV1, type ActionApprovalRequestCreatedResult, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { MACHINE_CARRIER_UNAVAILABLE_CODE, MachineCarrierError, machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 import { logger } from '@/ui/logger';
@@ -124,9 +125,9 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         const admission = input.preparedAdmission ?? await invoke(input.preparedCopy ? 'daemon.filesystem.copy' : 'daemon.filesystem.upload', input.preparedCopy ?? {
           rootPath: input.rootPath, path: input.path, overwrite: input.overwrite, source: { sourceId, sizeBytes: stat.size, sha256 },
         }, input.targetMachineId, input.serverId, input.signal);
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(admission);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(admission);
         if (approval.success) return approval.data;
-        const receipt = FilesystemUploadOutputSchema.parse(admission);
+        const receipt = FilesystemUploadOutputAnswerSchema.parse(admission);
         if (!receipt.success || receipt.status !== 'accepted') return receipt;
         acceptedImport = true;
         preparedUploadId = receipt.prepared.uploadId;
@@ -181,7 +182,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         if (tunnelOutcome.status === 'fulfilled') tunnel = tunnelOutcome.value;
         if (admissionOutcome.status === 'rejected') throw admissionOutcome.reason;
         const admission = admissionOutcome.value;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(admission);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(admission);
         if (approval.success) return approval.data;
         const accepted = FilesystemDownloadOutputSchema.parse(admission);
         if (!accepted.success || accepted.status !== 'accepted') return accepted;
@@ -282,7 +283,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       if (sourceCarrierOutcome.status === 'fulfilled') sourceCarrier = sourceCarrierOutcome.value;
       if (admissionOutcome.status === 'rejected') throw admissionOutcome.reason;
       const admission = admissionOutcome.value;
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(admission);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(admission);
       if (approval.success) return approval.data;
       const receipt = FilesystemDownloadOutputSchema.parse(admission);
       if (!receipt.success || receipt.status !== 'accepted') return receipt;
@@ -340,9 +341,9 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         sizeBytes: receipt.prepared.sizeBytes, sha256: receipt.prepared.manifestHash.slice('sha256:'.length), entryTree: receipt.entryTree };
       const admittedCopy = await invoke('daemon.filesystem.copy', { kind: 'prepared_transfer', source, destination: input.destination,
         overwrite: input.overwrite, recursive: input.recursive }, input.destination.machineId, input.destination.serverId, input.signal);
-      const copyApproval = ActionApprovalRequestCreatedResultSchema.safeParse(admittedCopy);
+      const copyApproval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(admittedCopy);
       if (copyApproval.success) return copyApproval.data;
-      const accepted = FilesystemCopyOutputSchema.parse(admittedCopy);
+      const accepted = FilesystemCopyOutputAnswerSchema.parse(admittedCopy);
       if (!accepted.success || !('status' in accepted) || accepted.status !== 'accepted') return accepted;
       copyReceipt = accepted;
       if (!('manifest' in accepted.prepared) || accepted.sourceId !== source.sourceId) throw new Error('Entry destination custody is unavailable');
@@ -424,7 +425,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       const observed = ActionOperationGetV1ResponseSchema.parse(await invoke('action.operations.get', { serverId: input.destination.serverId,
         machineId: input.destination.machineId, operationId: accepted.operationId, waitForTerminal: true }, input.destination.machineId, input.destination.serverId, input.signal));
       if (observed.kind === 'not_found' || observed.operation.state === 'running' || observed.operation.state === 'accepted') return { success: false, status: 'unknown', error: 'Copy native outcome is unconfirmed', errorCode: 'indeterminate' };
-      if (observed.operation.state === 'succeeded') return FilesystemCopyOutputSchema.parse(observed.operation.result);
+      if (observed.operation.state === 'succeeded') return FilesystemCopyOutputAnswerSchema.parse(observed.operation.result);
       return withActionFailureCauseDiagnostic({ success: false, status: observed.operation.state === 'cancelled' ? 'cancelled' : 'failed',
         error: observed.operation.error?.error ?? 'Copy failed', errorCode: observed.operation.error?.errorCode ?? 'cancelled' },
         observed.operation.error, 'daemon.filesystem.copy');

@@ -1,20 +1,23 @@
-import { exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { computeSha256HexDigest } from '../../crypto/canonicalDigest.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { PluginManifestV2LoadSchema } from '../manifest/load.js';
+import { PluginCollectionContractRefV1Schema } from '../data/collectionContractRefV1.js';
+import { PluginManifestV2AnswerSchema, PluginManifestV2LoadSchema } from '../manifest/load.js';
 import { PluginUiArtifactDigestV1Schema, type PluginUiArtifactDigestV1 } from '../ui/artifactIntegrity.js';
 import {
   PluginMachineMaterializationSnapshotV1Schema,
   PluginMachineMaterializationV1Schema,
   PluginMachineUiArtifactV1Schema,
   PluginReleaseFactsV1Schema,
+  PluginUiReleaseSlotV1Schema,
   type PluginMachineUiArtifactV1,
   type PluginReleaseFactsV1,
   type PluginMachineMaterializationV1,
   type PluginMachineMaterializationSnapshotV1,
 } from './v1.js';
+import { PluginReleaseRefV1Schema } from './releaseRefV1.js';
 
 function replaceReadFields<T>(schema: z.ZodMiniType<T>, fields: Readonly<Record<string, z.core.$ZodType>>): z.ZodMiniType<T> {
   const definition = (schema as unknown as z.core.$ZodTypes)._zod.def;
@@ -26,14 +29,23 @@ function replaceReadFields<T>(schema: z.ZodMiniType<T>, fields: Readonly<Record<
 /** Read-only variants preserve the canonical output; new publication stays strict. */
 export const PluginReleaseFactsV1LoadSchema: z.ZodMiniType<PluginReleaseFactsV1> = lazyZodSchema(() => (
   replaceReadFields(PluginReleaseFactsV1Schema, {
-    normalizedManifest: exactAnswerPart(PluginManifestV2LoadSchema),
+    normalizedManifest: PluginManifestV2LoadSchema,
+  })
+));
+
+export const PluginReleaseFactsV1AnswerSchema: z.ZodMiniType<PluginReleaseFactsV1> = lazyZodSchema(() => (
+  replaceReadFields(PluginReleaseFactsV1Schema, {
+    // App publication and Collection resolution send these complete coordinates back to Home.
+    ref: exactAnswerPart(PluginReleaseRefV1Schema),
+    normalizedManifest: PluginManifestV2AnswerSchema,
+    collectionContracts: z.readonly(z.array(exactAnswerPart(PluginCollectionContractRefV1Schema))),
+    uiSlots: z.readonly(z.array(exactAnswerPart(PluginUiReleaseSlotV1Schema))),
   })
 ));
 
 export const PluginMachineMaterializationV1LoadSchema: z.ZodMiniType<PluginMachineMaterializationV1> = lazyZodSchema(() => (
   replaceReadFields(PluginMachineMaterializationV1Schema, {
-    // The App compares the complete loaded declaration between reads.
-    declaredManifest: z.optional(exactAnswerPart(PluginManifestV2LoadSchema)),
+    declaredManifest: z.optional(PluginManifestV2LoadSchema),
   })
 ));
 
@@ -49,7 +61,9 @@ export const PluginMachineMaterializationSnapshotV1LoadSchema: z.ZodMiniType<Plu
  */
 const admittedUiArtifactSets = new WeakSet<object>();
 
-const PluginMachineUiArtifactSetV1Schema = lazyZodSchema(() => z.readonly(z.array(PluginMachineUiArtifactV1Schema)));
+const PluginMachineUiArtifactSetV1Schema = createAnswerReadSchema(lazyZodSchema(() => (
+  z.readonly(z.array(PluginMachineUiArtifactV1Schema))
+)));
 
 function admitUiArtifactSet(list: readonly PluginMachineUiArtifactV1[]): readonly PluginMachineUiArtifactV1[] {
   const admitted = Object.freeze(list.map(artifact => Object.freeze({ ...artifact })));
@@ -64,6 +78,7 @@ export function isAdmittedPluginMachineUiArtifactSetV1(value: unknown): value is
 
 const PluginMachineMaterializationV1ReadSchema: z.ZodMiniType<PluginMachineMaterializationV1> = lazyZodSchema(() => (
   replaceReadFields(PluginMachineMaterializationV1LoadSchema, {
+    declaredManifest: z.optional(PluginManifestV2AnswerSchema),
     uiArtifacts: z.custom<readonly PluginMachineUiArtifactV1[]>(isAdmittedPluginMachineUiArtifactSetV1),
     uiArtifactSetDigest: z.optional(PluginUiArtifactDigestV1Schema),
   }).check(z.refine(value => value.uiArtifactSetDigest === undefined

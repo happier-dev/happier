@@ -217,7 +217,7 @@ export const PersonalFollowOnceOccurrenceV1Schema = lazyZodSchema(() => z.strict
 }));
 export type PersonalFollowOnceOccurrenceV1 = z.infer<typeof PersonalFollowOnceOccurrenceV1Schema>;
 
-defineStoredReadProjection(PersonalFollowOnceOccurrenceV1Schema, () => PersonalFollowOnceOccurrenceV1Schema);
+defineStoredReadProjection(PersonalFollowOnceOccurrenceV1Schema, () => PersonalFollowOnceOccurrenceV1Schema, { storedOnly: true });
 
 /**
  * Accepted one-shot attention is an exception for exactly this source reference,

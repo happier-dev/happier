@@ -1,4 +1,4 @@
-import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
+import { answerReader, createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PLUGIN_PROJECT_SCOPE_SET_ACTION_ID } from '../../actions/pluginAccountAdministrationActionIds.js';
@@ -167,6 +167,7 @@ export const PluginAvailabilityIntentSetActionOutputV1Schema = lazyZodSchema(() 
   intent: PluginAccountPluginIntentV1Schema,
 }));
 export type PluginAvailabilityIntentSetActionOutputV1 = z.infer<typeof PluginAvailabilityIntentSetActionOutputV1Schema>;
+export const pluginAvailabilityIntentSetActionOutputV1Answer = answerReader(PluginAvailabilityIntentSetActionOutputV1Schema);
 
 /**
  * A daemon-selected plugin (bundled first-party, trusted development, or
@@ -208,12 +209,13 @@ export async function parseDecodedPluginAvailabilityCollectionWritersClaimV1(
 export const PluginAvailabilityCollectionWritersClaimActionOutputV1Schema =
   lazyZodSchema(() => z.extend(PluginAvailabilityIntentSetActionOutputV1Schema, {
     preparation: z.optional(z.array(z.strictObject({
-      source: PluginAccountCollectionContributionV1Schema,
-      binding: PluginCollectionCandidatePreparationBindingV1Schema,
+      source: exactAnswerPart(PluginAccountCollectionContributionV1Schema),
+      binding: exactAnswerPart(PluginCollectionCandidatePreparationBindingV1Schema),
     }))),
   }));
 export type PluginAvailabilityCollectionWritersClaimActionOutputV1 =
   z.infer<typeof PluginAvailabilityCollectionWritersClaimActionOutputV1Schema>;
+export const pluginAvailabilityCollectionWritersClaimActionOutputV1Answer: ReturnType<typeof answerReader<z.ZodMiniType<PluginAvailabilityCollectionWritersClaimActionOutputV1>>> = answerReader(PluginAvailabilityCollectionWritersClaimActionOutputV1Schema);
 
 /** Transport for a daemon publishing the startup set. Preparation remains exact. */
 export const PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1 =
@@ -328,6 +330,8 @@ export type PluginAvailabilityReleaseReadActionInputV1 =
 export type PluginAvailabilityReleaseReadActionOutputV1 = PluginAccountAvailabilityReleaseReadResponseV1;
 export const PluginAvailabilityReleaseReadActionOutputV1Schema: z.ZodMiniType<PluginAvailabilityReleaseReadActionOutputV1> =
   lazyZodSchema(() => PluginAccountAvailabilityReleaseReadResponseV1Schema);
+export const pluginAvailabilityReleaseReadActionOutputV1Answer: ReturnType<typeof answerReader<z.ZodMiniType<PluginAvailabilityReleaseReadActionOutputV1>>> =
+  answerReader(PluginAvailabilityReleaseReadActionOutputV1Schema);
 
 export const PluginAvailabilityMaterializationsReportActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   expectedRevision: z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
@@ -348,7 +352,7 @@ export const PluginAvailabilityMaterializationsReadActionInputV1Schema = lazyZod
 export type PluginAvailabilityMaterializationsReadActionInputV1 = z.infer<typeof PluginAvailabilityMaterializationsReadActionInputV1Schema>;
 
 export const PluginAvailabilityMaterializationsReadActionOutputV1Schema: typeof PluginAccountAvailabilityMaterializationsReadResponseV1Schema =
-  createAnswerReadSchema(lazyZodSchema(() => PluginAccountAvailabilityMaterializationsReadResponseV1Schema));
+  lazyZodSchema(() => PluginAccountAvailabilityMaterializationsReadResponseV1Schema);
 export type PluginAvailabilityMaterializationsReadActionOutputV1 = z.infer<typeof PluginAvailabilityMaterializationsReadActionOutputV1Schema>;
 
 /**
@@ -372,10 +376,10 @@ export const PluginAvailabilityUiArtifactPublishActionInputV1Schema = lazyZodSch
 }));
 export type PluginAvailabilityUiArtifactPublishActionInputV1 = z.infer<typeof PluginAvailabilityUiArtifactPublishActionInputV1Schema>;
 
-export const PluginAvailabilityUiArtifactPublishActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const PluginAvailabilityUiArtifactPublishActionOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   link: PluginAccountPluginUiArtifactLinkV1Schema,
   outcome: z.enum(['created', 'rejoined']),
-}));
+})));
 export type PluginAvailabilityUiArtifactPublishActionOutputV1 = z.infer<typeof PluginAvailabilityUiArtifactPublishActionOutputV1Schema>;
 
 const PluginAvailabilityUiArtifactTargetV1Schema = lazyZodSchema(() => z.strictObject({
@@ -420,10 +424,10 @@ export const PluginAvailabilityArtifactReadEnvelopeV1Schema = lazyZodSchema(() =
 }));
 export type PluginAvailabilityArtifactReadEnvelopeV1 = z.infer<typeof PluginAvailabilityArtifactReadEnvelopeV1Schema>;
 
-export const PluginAvailabilityUiArtifactReadActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const PluginAvailabilityUiArtifactReadActionOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   link: PluginAccountPluginUiArtifactLinkV1Schema,
-  artifact: PluginAvailabilityArtifactReadEnvelopeV1Schema,
-}));
+  artifact: exactAnswerPart(PluginAvailabilityArtifactReadEnvelopeV1Schema),
+})));
 export type PluginAvailabilityUiArtifactReadActionOutputV1 = z.infer<typeof PluginAvailabilityUiArtifactReadActionOutputV1Schema>;
 
 /**
@@ -439,10 +443,10 @@ export const PluginAvailabilityPackageAssetPublishActionInputV1Schema = lazyZodS
 export type PluginAvailabilityPackageAssetPublishActionInputV1 =
   z.infer<typeof PluginAvailabilityPackageAssetPublishActionInputV1Schema>;
 
-export const PluginAvailabilityPackageAssetPublishActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const PluginAvailabilityPackageAssetPublishActionOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   link: PluginAccountPluginPackageAssetLinkV1Schema,
   outcome: z.enum(['created', 'rejoined']),
-}));
+})));
 export type PluginAvailabilityPackageAssetPublishActionOutputV1 =
   z.infer<typeof PluginAvailabilityPackageAssetPublishActionOutputV1Schema>;
 
@@ -454,10 +458,11 @@ export type PluginAvailabilityPackageAssetReadActionInputV1 =
 
 export const PluginAvailabilityPackageAssetReadActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
   link: PluginAccountPluginPackageAssetLinkV1Schema,
-  artifact: PluginAvailabilityArtifactReadEnvelopeV1Schema,
+  artifact: exactAnswerPart(PluginAvailabilityArtifactReadEnvelopeV1Schema),
 }));
 export type PluginAvailabilityPackageAssetReadActionOutputV1 =
   z.infer<typeof PluginAvailabilityPackageAssetReadActionOutputV1Schema>;
+export const pluginAvailabilityPackageAssetReadActionOutputV1Answer = answerReader(PluginAvailabilityPackageAssetReadActionOutputV1Schema);
 
 export const PluginAvailabilityPackageAssetRemoveActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   release: PluginReleaseRefV1Schema,

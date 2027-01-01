@@ -1,3 +1,4 @@
+import { exactAnswerPart, createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { ProviderBrokerApplicationBindingV1Schema } from '../../providers/brokerRouteGrantV1.js';
@@ -38,11 +39,11 @@ export type RunnerCredentialSelectionResolutionUnavailableReasonV1 = z.infer<
   typeof RunnerCredentialSelectionResolutionUnavailableReasonV1Schema
 >;
 
-export const RunnerCredentialSelectionResolutionResponseV1Schema = z.discriminatedUnion('status', [
+export const RunnerCredentialSelectionResolutionResponseV1Schema = createAnswerReadSchema(z.discriminatedUnion('status', [
   z.strictObject({
     v: z.literal(1),
     status: z.literal('resolved'),
-    credentialSelectionBinding: RunnerCredentialSelectionBindingV1Schema,
+    credentialSelectionBinding: exactAnswerPart(RunnerCredentialSelectionBindingV1Schema),
     displayFacts: RunnerConsentDisplayFactsV1Schema,
   }),
   z.strictObject({
@@ -50,7 +51,7 @@ export const RunnerCredentialSelectionResolutionResponseV1Schema = z.discriminat
     status: z.literal('unavailable'),
     reason: RunnerCredentialSelectionResolutionUnavailableReasonV1Schema,
   }),
-]);
+]));
 export type RunnerCredentialSelectionResolutionResponseV1 = z.infer<
   typeof RunnerCredentialSelectionResolutionResponseV1Schema
 >;

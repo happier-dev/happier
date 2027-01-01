@@ -141,16 +141,21 @@ describe('pendingQueueV2 decrypt mapping', () => {
                 meta: { happierInputRequestV1: { v: 1, producer: 'sessionAction', caller: { kind: 'host' },
                     permission: {}, followDeliveryV1: follow },
                     happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' }, hostFollowInput: follow } } }) };
-        for (const hostFollowInput of [follow, undefined, { ...follow, v: 99 }]) {
+        for (const { hostFollowInput, accepted } of [
+            { hostFollowInput: follow, accepted: true },
+            { hostFollowInput: { ...follow, displayLabel: 'Finished turn' }, accepted: true },
+            { hostFollowInput: undefined, accepted: false },
+            { hostFollowInput: { ...follow, v: 99 }, accepted: false },
+        ]) {
             await fetchAndApplyPendingMessagesV2({ sessionId, encryption,
                 request: async () => Response.json({ pending: [{ localId: 'host-input', messageRole: 'user',
                     content, hostFollowInput, status: 'queued', position: 0, createdAt: 1, updatedAt: 1 }] }) });
             const message = storage.getState().sessionPending[sessionId]?.messages[0];
             expect(message?.text).toBe('Followed source changed');
             expect(isHostAuthoredInput({ ...message, meta: message?.rawRecord.meta }, message?.pendingHostFollowInput, undefined))
-                .toBe(hostFollowInput === follow);
+                .toBe(accepted);
             expect(readHostFollowInput({ meta: message?.rawRecord.meta }, message?.pendingHostFollowInput, undefined))
-                .toEqual(hostFollowInput === follow ? follow : null);
+                .toEqual(accepted ? follow : null);
         }
     });
 
@@ -200,7 +205,7 @@ describe('pendingQueueV2 decrypt mapping', () => {
         const refresh = (autonomousExchangeRoot: unknown, held = true) => fetchAndApplyPendingMessagesV2({ sessionId, encryption,
             request: async () => Response.json({ pending: [{ ...row, autonomousExchangeRoot,
                 ...(held ? { deliveryState: 'blocked', deliveryBlockedReason: 'autonomous_check_in' } : {}) }] }) });
-        await refresh(root);
+        await refresh({ ...root, displayLabel: 'Original input' });
         expect(storage.getState().sessionPending[sessionId]?.messages[0]).toMatchObject({
             pendingDeliveryBlockedReason: 'autonomous_check_in', pendingAutonomousExchangeRoot: root,
         });

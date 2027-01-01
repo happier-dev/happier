@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -200,9 +201,11 @@ export type ExternalSessionTranscriptRefreshReadAfterResultV1 = z.infer<
  */
 export const ExternalSessionTranscriptRefreshReadAfterResponseV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
-  binding: ExternalSessionTranscriptRefreshBindingV1Schema,
+  binding: exactAnswerPart(ExternalSessionTranscriptRefreshBindingV1Schema),
   result: ExternalSessionTranscriptRefreshReadAfterResultV1Schema,
 }));
+export const ExternalSessionTranscriptRefreshReadAfterAnswerV1Schema =
+  createAnswerReadSchema(ExternalSessionTranscriptRefreshReadAfterResponseV1Schema);
 export type ExternalSessionTranscriptRefreshReadAfterResponseV1 = z.infer<
   typeof ExternalSessionTranscriptRefreshReadAfterResponseV1Schema
 >;

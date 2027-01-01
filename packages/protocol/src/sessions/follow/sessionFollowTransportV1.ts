@@ -1,4 +1,4 @@
-import { answerReader } from '../../json/storedReadSchema.js';
+import { answerReader, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -271,13 +271,14 @@ const SourceRoutesRefusalV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.l
 
 export const SessionFollowObserveAccountSourceRoutesResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), v: z.literal(1), sourceSessionId: SessionIdZodSchema,
-    receiverEvaluation: z.strictObject({ ownerAccountId: NonBlankStringSchema, production: z.literal('source') }),
+    receiverEvaluation: exactAnswerPart(z.strictObject({ ownerAccountId: NonBlankStringSchema, production: z.literal('source') })),
     // Positional prefix admitted in this source snapshot. A shorter prefix stops traversal.
     originals: z.array(z.strictObject({ originalCreatedAt: z.number().check(z.int(), z.gte(0)) }))
       .check(z.maxLength(SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1)),
   }),
   SourceRoutesRefusalV1Schema,
 ]));
+export const sessionFollowObserveAccountSourceRoutesResponseV1Answer = answerReader(SessionFollowObserveAccountSourceRoutesResponseV1Schema);
 export type SessionFollowObserveAccountSourceRoutesResponseV1 = z.infer<typeof SessionFollowObserveAccountSourceRoutesResponseV1Schema>;
 
 export const SessionFollowObserveAccountSourceRoutesBatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -289,6 +290,7 @@ export const SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema = lazy
   results: z.array(z.strictObject({ sourceSessionId: SessionIdZodSchema,
     observation: SessionFollowObserveAccountSourceRoutesResponseV1Schema })),
 }));
+export const sessionFollowObserveAccountSourceRoutesBatchResponseV1Answer = answerReader(SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema);
 
 export const SessionFollowObserveSourceRoutesResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), v: z.literal(1), sourceSessionId: SessionIdZodSchema,

@@ -21,7 +21,7 @@ import type {
     ActionId,
 } from '@happier-dev/protocol/actions/actionIds';
 import { bindBrowserSurfaceSessionIdToAccountV1 } from '@happier-dev/protocol/browser/session/surfaceId';
-import { BrowserCommandDispatchResultV1Schema, BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserCommandDispatchResultV1AnswerSchema, BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { browserViewDispatchFailure, browserViewUnavailable, settleBrowserViewOpen } from './settleBrowserViewOpen';
 import { ActionExecuteFailureSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createBrowserRuntimeActionExecutor, type BrowserRuntimeWorkspaceOpeningAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
@@ -398,7 +398,7 @@ export function createOpenBrowserTargetInWorkspace(
                 opened = await settleBrowserViewOpen(opened, {
                     scope: deps.accountLifetime!.scope, machineId: route.machineId, signal: context.signal, isCurrent: current,
                 });
-                const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(opened);
+                const dispatched = BrowserCommandDispatchResultV1AnswerSchema.safeParse(opened);
                 if (!dispatched.success) return opened;
                 if (dispatched.data.status === 'failed') return browserViewDispatchFailure(dispatched.data.error);
                 if (!current()) return unavailable();
@@ -474,7 +474,7 @@ export function createOpenBrowserTargetInWorkspace(
                         const result = await dispatch({ ...command, context });
                         const failure = ActionExecuteFailureSchema.safeParse(result);
                         if (failure.success) return failure.data;
-                        const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result);
+                        const dispatched = BrowserCommandDispatchResultV1AnswerSchema.safeParse(result);
                         if (!dispatched.success) return unavailable();
                         if (dispatched.data.status === 'failed') return { ok: false,
                             errorCode: dispatched.data.error.code, error: dispatched.data.error.message,

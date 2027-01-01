@@ -1,4 +1,4 @@
-import { createAnswerReadSchema } from '../json/storedReadSchema.js';
+import { exactAnswerPart, createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { HomeAuditListResultV1Schema } from '../home/governance/audit.js';
@@ -195,11 +195,11 @@ export const CommunityIndexReportedListingV1Schema = lazyZodSchema(() => z.stric
   versions: z.array(CommunityIndexVersionSummaryV1Schema),
   history: HomeAuditListResultV1Schema,
 }));
-export const CommunityIndexReportsV1Schema = lazyZodSchema(() => z.strictObject({
+export const CommunityIndexReportsV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   reports: z.array(CommunityIndexReportV1Schema),
   listing: z.optional(CommunityIndexReportedListingV1Schema),
   reviewedPublication: z.optional(CommunityIndexReviewedPublicationV1Schema),
-}));
+})));
 export const CommunityIndexModerateInputV1Schema = z.strictObject({ reason: nonemptyText });
 export const CommunityIndexVerificationGrantInputV1Schema = z.strictObject({
   ...CommunityIndexModerateInputV1Schema.shape,
@@ -223,9 +223,9 @@ export type CommunityIndexEngagementV1 = z.infer<typeof CommunityIndexEngagement
 export const CommunityIndexLikeInputV1Schema = z.strictObject({ liked: z.boolean() });
 export const CommunityIndexFollowInputV1Schema = z.strictObject({ following: z.boolean() });
 export const CommunityIndexModerationReceiptV1Schema = z.strictObject({ ok: z.literal(true) });
-export const CommunityIndexActionErrorV1Schema = z.strictObject({ error: z.enum([
+export const CommunityIndexActionErrorV1Schema = createAnswerReadSchema(z.strictObject({ error: z.enum([
   'community_index_not_found', 'not_found', 'invalid_payload', 'slug_taken',
   'version_exists', 'byline_changed', 'listing_unavailable', 'unknown_gallery_key', 'gallery_changed', 'community_index_publication_changed',
-]) });
+]) }));
 export const CommunityIndexFollowingV1Schema = lazyZodSchema(() => z.strictObject({ listings: z.array(RegistryItemSummaryV1Schema) }));
-export const CommunityIndexPublisherCredentialV1Schema = z.strictObject({ token: z.string() });
+export const CommunityIndexPublisherCredentialV1Schema = exactAnswerPart(z.strictObject({ token: z.string() }));

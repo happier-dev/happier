@@ -12,7 +12,7 @@ import { buildRecoveryCreditConsumeIdempotencyKey } from '@happier-dev/protocol/
 import { ConnectedServiceQuotaRecoveryCreditConsumeRequestV1Schema,
   type ConnectedServiceQuotaRecoveryCreditConsumeRequestV1,
   type ConnectedServiceQuotaRecoveryCreditConsumeResponseV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonControlResponseSchema, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountAttemptResponseSchema, connectedAccountDaemonControlAnswer, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import type { ConnectedAccountAuthenticationActionPorts } from '@/plugins/runtime/connectedAccounts/authenticationHost';
 import type { AccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
 import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
@@ -617,7 +617,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
       },
       controlCommand: async (machineId, command) => {
         await assertReadCurrent();
-        const native = async (target: string, nativeCommand: typeof command) => ConnectedAccountDaemonControlResponseSchema.parse(await params.callMachineAction({
+        const native = async (target: string, nativeCommand: typeof command) => connectedAccountDaemonControlAnswer.parse(await params.callMachineAction({
           machineId: target, ...(params.serverId ? { serverId: params.serverId } : {}),
           method: CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
           request: ConnectedAccountControlCommandRequestSchema.parse({ v: 1, machineId: target, command: nativeCommand }),

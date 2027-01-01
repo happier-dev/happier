@@ -1,4 +1,4 @@
-import { exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -292,7 +292,7 @@ export type SavedSecretResourceEnvelopeCensusRequestV1 = z.infer<
 export const SavedSecretResourceEnvelopeCensusResponseV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: z.string().check(z.minLength(1)),
   revision: z.number().check(z.int(), z.positive()),
-  recipients: z.array(SavedSecretResourceEnvelopeCensusRecipientV1Schema),
+  recipients: z.array(exactAnswerPart(SavedSecretResourceEnvelopeCensusRecipientV1Schema)),
   nextCursor: z.nullable(z.string().check(z.minLength(1))),
 }));
 export type SavedSecretResourceEnvelopeCensusResponseV1 = z.infer<
@@ -307,9 +307,11 @@ export const SavedSecretResourceOwedEnvelopeCensusResponseV1Schema = lazyZodSche
   resources: z.array(z.strictObject({
     resourceId: z.string().check(z.minLength(1)),
     revision: z.number().check(z.int(), z.positive()),
-    recipients: z.array(SavedSecretResourceEnvelopeCensusRecipientV1Schema),
+    recipients: z.array(exactAnswerPart(SavedSecretResourceEnvelopeCensusRecipientV1Schema)),
   })),
 }));
+export const SavedSecretResourceOwedEnvelopeCensusResponseV1AnswerSchema: typeof SavedSecretResourceOwedEnvelopeCensusResponseV1Schema =
+  createAnswerReadSchema(SavedSecretResourceOwedEnvelopeCensusResponseV1Schema);
 export type SavedSecretResourceOwedEnvelopeCensusResponseV1 = z.infer<
   typeof SavedSecretResourceOwedEnvelopeCensusResponseV1Schema
 >;

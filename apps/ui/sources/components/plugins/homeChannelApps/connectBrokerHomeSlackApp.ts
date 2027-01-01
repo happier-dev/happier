@@ -1,5 +1,5 @@
 import { HOME_BROKER_ENTRIES_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
-import { BrokerOAuthSealedCompletionAnswerV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { BrokerOAuthSealedCompletionAnswerV1AnswerSchema } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { HOME_CHANNEL_APP_BROKER_OAUTH_MODE_V1, HOME_CHANNEL_APP_PLUGIN_IDS_V1, SLACK_HOME_APP_INSTALLATION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { z } from 'zod/mini';
 
@@ -79,7 +79,7 @@ export async function connectBrokerHomeSlackApp(
             show('finishing');
             const activation = attempt.prepareActivation(returnUrl);
             if (!activation) throw homeAppRefusal('broker_operation_unavailable');
-            const response = BrokerOAuthSealedCompletionAnswerV1Schema.parse(await post(activation));
+            const response = BrokerOAuthSealedCompletionAnswerV1AnswerSchema.parse(await post(activation));
             const completion = attempt.readCompletion(response);
             const installation = installationProof.safeParse(response.installation);
             if (!completion || !installation.success) throw homeAppRefusal('installation_conflict');

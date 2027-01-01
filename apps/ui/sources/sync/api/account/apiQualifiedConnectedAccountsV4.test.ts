@@ -171,6 +171,28 @@ describe('apiQualifiedConnectedAccountsV4', () => {
         expect(observedPurpose).toBe('connected-accounts:persistence');
     });
 
+    it('refuses unknown credential metadata before Account encryption migration', async () => {
+        const { getQualifiedConnectedAccountCredentialV4 } = await import('./apiQualifiedConnectedAccountsV4');
+        const ref = { service, accountId: 'work' };
+        const credential = { ref, authenticationModeId: 'token', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: 'configuration',
+            content: { t: 'plain', v: { token: 'fixture' } }, metadata: { scopes: [] } };
+        const extended = { ...credential, metadata: { ...credential.metadata, issuerTenant: 'tenant-a' } };
+        const request = async (_path: string, init?: RequestInit) =>
+            new Headers(init?.headers).has('If-None-Match')
+                ? new Response(null, { status: 304 })
+                : Response.json(extended, { headers: { etag: '"credential"' } });
+        const migration = { request, retry: 'none' as const, forEncryptionMigration: true as const };
+
+        await expect(getQualifiedConnectedAccountCredentialV4(credentials, ref, { request })).resolves.toEqual(credential);
+        await expect(getQualifiedConnectedAccountCredentialV4(credentials, ref, {
+            ...migration, request: async () => Response.json(credential),
+        })).resolves.toEqual(credential);
+        await expect(getQualifiedConnectedAccountCredentialV4(credentials, ref, migration)).rejects.toMatchObject({
+            kind: 'server', status: 200,
+        });
+    });
+
     it('settles an explicitly single credential read failure without scheduling hidden retries', async () => {
         const { getQualifiedConnectedAccountCredentialV4 } = await import('./apiQualifiedConnectedAccountsV4');
         vi.useFakeTimers();

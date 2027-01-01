@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { LastUsedProfileSchema } from '@happier-dev/protocol/account/authoringMemory';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
@@ -108,7 +109,7 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
       assertCurrent();
       const errorContext = { machineId: payload.machineId, sourceProfileId: payload.sourceProfileId };
       try {
-        const parsed = schema.safeParse(await params.callMachineAction({ machineId: payload.machineId,
+        const parsed = answerReader(schema).safeParse(await params.callMachineAction({ machineId: payload.machineId,
           serverId: params.serverId, method, request: payload, signal: context.signal,
           authority: context.authority, authorization: context.rpcSessionAuthorization,
           context, effectActionId: request.actionId, exactMachine: true }));

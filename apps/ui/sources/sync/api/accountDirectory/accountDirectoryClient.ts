@@ -8,10 +8,10 @@ import {
     ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1,
     ACCOUNT_DIRECTORY_PREFERRED_HOME_HTTP_PATH_V1,
     HOME_LOGIN_HTTP_PATH_V1,
-    AccountDirectoryHomeDeleteResponseV1Schema,
+    AccountDirectoryHomeDeleteResponseV1AnswerSchema,
     AccountDirectoryHomeDeleteRequestV1Schema,
     AccountDirectoryHomePutRequestV1Schema,
-    AccountDirectoryHomePutResponseV1Schema,
+    AccountDirectoryHomePutResponseV1AnswerSchema,
     AccountDirectoryHomesResponseV1Schema,
     AccountDirectoryMeResponseV1Schema,
     AccountDirectoryPreferredHomePatchRequestV1Schema,
@@ -21,7 +21,7 @@ import {
     AccountDirectoryLinkPutRequestV1Schema,
     AccountDirectoryLinkPutResponseV1Schema,
     AccountDirectoryLinkReadResponseV1Schema,
-    AccountDirectoryRouteErrorResponseV1Schema,
+    AccountDirectoryRouteErrorResponseV1AnswerSchema,
     ACCOUNT_DIRECTORY_ERROR_CODES_V1,
     HomeConnectionDescriptorV1Schema,
     HomeLoginAssertionRequestV1Schema,
@@ -122,7 +122,7 @@ function normalizeTarget(target: AccountDirectoryCredentialTarget): Readonly<{
 async function readErrorCode(response: Response): Promise<AccountDirectoryErrorCodeV1 | undefined> {
     try {
         const payload: unknown = await response.json();
-        const parsed = AccountDirectoryRouteErrorResponseV1Schema.safeParse(payload);
+        const parsed = AccountDirectoryRouteErrorResponseV1AnswerSchema.safeParse(payload);
         return parsed.success ? parsed.data.error : undefined;
     } catch {
         return undefined;
@@ -241,7 +241,7 @@ export function createAccountDirectoryClient(
         return async () => {
             const entry = await request(buildAccountDirectoryHomeHttpPathV1(home.homeServerIdentityId), {
                 method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-            }, AccountDirectoryHomePutResponseV1Schema);
+            }, AccountDirectoryHomePutResponseV1AnswerSchema);
             return await openHome(entry, labelContext);
         };
     }
@@ -319,7 +319,7 @@ export function createAccountDirectoryClient(
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(AccountDirectoryHomeDeleteRequestV1Schema.parse({ v: 1 })),
             },
-            AccountDirectoryHomeDeleteResponseV1Schema,
+            AccountDirectoryHomeDeleteResponseV1AnswerSchema,
         ),
         setPreferredHome: (homeServerIdentityId: string | null) => request(
             ACCOUNT_DIRECTORY_PREFERRED_HOME_HTTP_PATH_V1,

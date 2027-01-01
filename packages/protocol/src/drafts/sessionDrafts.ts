@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../json/storedReadSchema.js';
 
 import { getAccountScopedBlobCiphertextLengthV2 } from '../crypto/accountScopedCipherEnvelope.js';
 import {
@@ -297,6 +297,8 @@ export type SessionDraftMutateResponseV1 = z.infer<typeof SessionDraftMutateResp
 export const SessionDraftRouteErrorResponseV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.enum(['session_unavailable', 'invalid_content_mode', 'invalid_address_binding']),
 }));
+export const SessionDraftRouteErrorResponseV1AnswerSchema: typeof SessionDraftRouteErrorResponseV1Schema =
+  createAnswerReadSchema(SessionDraftRouteErrorResponseV1Schema);
 export type SessionDraftRouteErrorResponseV1 = z.infer<
   typeof SessionDraftRouteErrorResponseV1Schema
 >;

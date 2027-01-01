@@ -206,7 +206,7 @@ const ProjectSourcesReadSuccessV1Schema = lazyZodSchema(() => z.strictObject({ o
   requiredReviewerAccountIds: z.optional(ReviewRequiredReviewerAccountIdsV1Schema),
   /** A Source that carries a setup: the link this Home renders for it (null when the Home cannot render one). */
   setupLink: z.optional(z.nullable(z.string().check(z.minLength(1)))) }));
-export const ProjectSourcesReadOutputV1Schema = lazyZodSchema(() => z.union([ProjectSourcesReadSuccessV1Schema, ProjectSourcesFailureV1Schema]));
+export const ProjectSourcesReadOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([ProjectSourcesReadSuccessV1Schema, ProjectSourcesFailureV1Schema])));
 export const PROJECT_SOURCES_READ_BATCH_PATH_V1 = '/v1/projects/sources/read';
 export const ProjectSourcesReadBatchInputV1Schema = lazyZodSchema(() => z.strictObject({ sourceIds: z.array(id).check(z.minLength(1)) }));
 export const ProjectSourcesReadBatchOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
@@ -233,15 +233,15 @@ const ProjectSourceMoveDocumentRecipientsV1Schema = lazyZodSchema(() => z.array(
 export const ProjectSourceMoveDocumentRefusalDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   documentRecipientsAwaitingSignIn: ProjectSourceMoveDocumentRecipientsV1Schema,
 }));
-export const ProjectSourcesUpdateOutputV1Schema = lazyZodSchema(() => z.union([
+export const ProjectSourcesUpdateOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ...ProjectSourcesReadSuccessV1Schema.shape, documentRecipientsAwaitingSignIn: z.optional(ProjectSourceMoveDocumentRecipientsV1Schema) }),
   z.strictObject({ ...ProjectSourcesFailureV1Schema.shape, details: z.optional(ProjectSourceMoveDocumentRefusalDetailsV1Schema) }),
-]));
-export const ProjectSourcesDeleteOutputV1Schema = lazyZodSchema(() => z.union([
+])));
+export const ProjectSourcesDeleteOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), sourceId: id, revision }),
   ProjectSourcesFailureV1Schema,
-]));
-export const ProjectSourcesListOutputV1Schema = lazyZodSchema(() => z.union([z.strictObject({ ok: z.literal(true), sources: z.array(ProjectSourceListItemV1Schema), coverage: z.strictObject({ complete: z.boolean(), nextCursor: z.nullable(id) }) }), ProjectSourcesFailureV1Schema]));
+])));
+export const ProjectSourcesListOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([z.strictObject({ ok: z.literal(true), sources: z.array(ProjectSourceListItemV1Schema), coverage: z.strictObject({ complete: z.boolean(), nextCursor: z.nullable(id) }) }), ProjectSourcesFailureV1Schema])));
 // Existing Action-operation addresses are observations, never transfer custody.
 const ProjectSourceMoveChildOperationV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: id, machineId: id, operationId: ActionOperationIdentifierV1Schema,

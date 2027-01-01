@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
@@ -50,12 +51,17 @@ export type DiscussionLeaveResponseV1 = z.infer<typeof DiscussionLeaveResponseV1
 
 export const DiscussionAccessRecipientCensusResponseV1Schema = lazyZodSchema(() => z.extend(ResourceAccessRecipientCensusV1Schema, {
   discussionId: DiscussionIdSchema,
+  recipients: exactAnswerPart(ResourceAccessRecipientCensusV1Schema.shape.recipients),
   ownerAccountId: DiscussionAccountIdSchema,
 }));
+export const DiscussionAccessRecipientCensusResponseV1AnswerSchema: typeof DiscussionAccessRecipientCensusResponseV1Schema =
+  createAnswerReadSchema(DiscussionAccessRecipientCensusResponseV1Schema);
 export type DiscussionAccessRecipientCensusResponseV1 = z.infer<typeof DiscussionAccessRecipientCensusResponseV1Schema>;
 
 export const DiscussionRecipientKeyEnvelopeCommitInputV1Schema = ResourceRecipientKeyEnvelopeCommitInputV1Schema;
 export type DiscussionRecipientKeyEnvelopeCommitInputV1 = z.infer<typeof DiscussionRecipientKeyEnvelopeCommitInputV1Schema>;
 
 export const DiscussionRecipientKeyEnvelopeCommitResponseV1Schema = ResourceRecipientKeyEnvelopeCommitResponseV1Schema;
+export const DiscussionRecipientKeyEnvelopeCommitResponseV1AnswerSchema: typeof DiscussionRecipientKeyEnvelopeCommitResponseV1Schema =
+  createAnswerReadSchema(DiscussionRecipientKeyEnvelopeCommitResponseV1Schema);
 export type DiscussionRecipientKeyEnvelopeCommitResponseV1 = z.infer<typeof DiscussionRecipientKeyEnvelopeCommitResponseV1Schema>;

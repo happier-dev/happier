@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { MachineProcessesAnswerV1Schema, MachineProcessesListInputV1Schema, MachineProcessesWatchInputV1Schema,
     MachineProcessesWatchResultV1Schema, MachineProcessesScopedWatchInputV1Schema, MachineProcessesScopedWatchResultV1Schema,
     type MachineProcessesAnswerV1, type MachineProcessesWatchResultV1, type MachineProcessesScopedWatchInputV1,
@@ -44,7 +45,7 @@ export function fetchMachineProcessesViaMachineRpc(input: MachineProcessesReadIn
         });
         if (!outcome.ok) throw createRpcCallError({ error: outcome.error, errorCode: outcome.errorCode, failureCause: outcome.failureCause });
         return outcome.result;
-    }, raw => MachineProcessesAnswerV1Schema.safeParse(raw));
+    }, raw => answerReader(MachineProcessesAnswerV1Schema).safeParse(raw));
 }
 export function watchMachineProcessesViaMachineRpc(input: MachineProcessesScopedReadInput): Promise<MachineProcessesRpcResult<MachineProcessesScopedWatchResultV1>>;
 export function watchMachineProcessesViaMachineRpc(input: MachineProcessesWatchInput): Promise<MachineProcessesRpcResult<MachineProcessesWatchResultV1>>;
@@ -56,7 +57,7 @@ export function watchMachineProcessesViaMachineRpc(input: MachineProcessesWatchI
             accountId: input.accountId, method: RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1, payload,
             ...(input.cursor === undefined ? {} : { operationTimeoutMs: null }), signal: input.signal }),
         raw => {
-            const parsed = MachineProcessesScopedWatchResultV1Schema.safeParse(raw);
+            const parsed = answerReader(MachineProcessesScopedWatchResultV1Schema).safeParse(raw);
             if (!parsed.success || !parsed.data.changed) return parsed;
             const answer = parsed.data.answer;
             const matches = payload.kind === 'detail'
@@ -72,5 +73,5 @@ export function watchMachineProcessesViaMachineRpc(input: MachineProcessesWatchI
     return read(input, () => machineRpcWithServerScope({ machineId: input.machineId, serverId: input.serverId,
         accountId: input.accountId, method: RPC_METHODS.DAEMON_PROCESSES_WATCH, payload,
         ...(input.signal ? { signal: input.signal } : {}) }),
-    raw => MachineProcessesWatchResultV1Schema.safeParse(raw));
+    raw => answerReader(MachineProcessesWatchResultV1Schema).safeParse(raw));
 }

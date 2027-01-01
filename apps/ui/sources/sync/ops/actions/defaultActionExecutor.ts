@@ -276,7 +276,7 @@ import { SESSION_MODEL_CHOICE_BY_OWNER_V1, SESSION_MODEL_NOT_SAVED_V1, SessionMo
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { buildManagedSessionDefaultsContext, projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PendingResetStartWaitingReasonV1Schema } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createAccountCertificateIdentityPort } from './accountCertificateIdentityPort';
@@ -1390,7 +1390,7 @@ function deferActionPort<T>(create: () => T): () => T {
     return result.ok ? result.result : result;
   });
   const readForwardedSpawnResult = (value: unknown) => {
-    const approval = answerReader(ActionApprovalRequestCreatedResultSchema).safeParse(value);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(value);
     return approval.success ? approval.data : readSessionSpawnNewActionResultV1(answerReader(SessionSpawnNewMachineActionResultV1Schema).parse(value));
   };
   // Public selections are forwarded unchanged to the sole receiving admission owner.

@@ -49,7 +49,7 @@ describe('API token encryption credentials', () => {
     }
   });
 
-  it('carries private labels as stored writes and reader-only projections', () => {
+  it('keeps private labels distinct on writes and carries grant restrictions on reads', () => {
     const stored = { content: { t: 'plain' as const, v: 'Staging CI' }, recipients: [] };
     const read = { content: stored.content, recipientEnvelope: null };
     const input = { tokenId: CREDENTIAL_ID, label: stored };
@@ -76,6 +76,14 @@ describe('API token encryption credentials', () => {
     expect(tokens.AccountApiTokensUpdateHttpInputV1Schema.safeParse(authored).success).toBe(false);
     expect(tokens.AccountApiTokenSummaryV1Schema.safeParse(summary).success).toBe(true);
     expect(tokens.AccountApiTokenSummaryV1Schema.safeParse({ ...summary, label: stored }).success).toBe(false);
+
+    const restricted = { ...summary, grant: { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['default'] } };
+    expect(tokens.AccountApiTokensListActionOutputV1AnswerSchema.parse({
+      tokens: [{ ...restricted, displayHint: 'Staging' }],
+    })).toEqual({ tokens: [restricted] });
+    expect(tokens.AccountApiTokensListActionOutputV1AnswerSchema.safeParse({
+      tokens: [{ ...restricted, grant: { ...restricted.grant, unknownRestriction: true } }],
+    }).success).toBe(false);
   });
 
   it('admits deployment Automatic or Ask intent without accepting caller-authored consent', () => {

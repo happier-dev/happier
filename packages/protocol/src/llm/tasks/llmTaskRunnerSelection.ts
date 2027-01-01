@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -224,6 +225,8 @@ export const LlmTaskRunnerResolutionWireV1Schema = lazyZodSchema(() => z.union([
     unavailableAgents: z.array(z.strictObject({ agentTargetKey: z.string(), reason: z.enum(LLM_TASK_RUNNER_UNAVAILABLE_REASONS_V1) })),
   }),
 ]));
+export const LlmTaskRunnerResolutionWireV1AnswerSchema: typeof LlmTaskRunnerResolutionWireV1Schema =
+  createAnswerReadSchema(LlmTaskRunnerResolutionWireV1Schema);
 export type LlmTaskRunnerResolutionWireV1 = z.infer<typeof LlmTaskRunnerResolutionWireV1Schema>;
 
 export function projectLlmTaskRunnerResolutionWireV1(resolution: LlmTaskRunnerResolutionV1): LlmTaskRunnerResolutionWireV1 {

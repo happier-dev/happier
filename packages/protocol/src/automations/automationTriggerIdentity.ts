@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AutomationIdV1Schema } from './automationIdV1.js';
@@ -25,6 +26,8 @@ export const AutomationTriggerSuccessorRequestSchema = lazyZodSchema(() => z.str
 export const AutomationTriggerSuccessorResponseSchema = lazyZodSchema(() => z.strictObject({
   triggerId: AutomationTriggerIdSchema,
 }));
+export const AutomationTriggerSuccessorResponseAnswerSchema: typeof AutomationTriggerSuccessorResponseSchema =
+  createAnswerReadSchema(AutomationTriggerSuccessorResponseSchema);
 export function automationTriggerSuccessorPrefix(triggerId: string): string {
   return `${triggerId}:`;
 }

@@ -396,7 +396,7 @@ describe('workspace sync protocol schemas', () => {
     }).success).toBe(false);
   });
 
-  it('keeps status and conflict projections strict and internally bounded', () => {
+  it('projects additive status fields and keeps status and conflicts internally bounded', () => {
     expect(WorkspaceSyncStatusV1Schema.parse({
       relationshipId: 'rel-1',
       controllerMachineId: 'machine-a',
@@ -505,7 +505,7 @@ describe('workspace sync protocol schemas', () => {
       status: 'cursor_invalidated',
       relationshipId: 'rel-1',
     })).toEqual({ status: 'cursor_invalidated', relationshipId: 'rel-1' });
-    expect(WorkspaceSyncStatusV1Schema.safeParse({
+    const status = {
       relationshipId: 'rel-1',
       controllerMachineId: 'machine-a',
       state: 'watching',
@@ -518,8 +518,8 @@ describe('workspace sync protocol schemas', () => {
       },
       conflictCount: 0,
       lastCycleObservedAtMs: null,
-      unexpected: true,
-    }).success).toBe(false);
+    };
+    expect(WorkspaceSyncStatusV1Schema.parse({ ...status, unexpected: true })).toEqual(status);
 
     expect(WorkspaceSyncRuntimeEventV1Schema.safeParse({
       v: 1,

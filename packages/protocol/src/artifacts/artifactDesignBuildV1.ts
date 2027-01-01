@@ -101,10 +101,14 @@ export const ArtifactDesignBuildStoredV1Schema = lazyZodSchema(() => z.strictObj
     })),
   })),
 }));
+export const ArtifactDesignBuildStoredV1AnswerSchema: typeof ArtifactDesignBuildStoredV1Schema =
+  createAnswerReadSchema(ArtifactDesignBuildStoredV1Schema);
 export type ArtifactDesignBuildStoredV1 = z.infer<typeof ArtifactDesignBuildStoredV1Schema>;
 export const ArtifactDesignBuildListV1Schema = lazyZodSchema(() => z.strictObject({
   builds: z.array(ArtifactDesignBuildStoredV1Schema),
 }));
+export const ArtifactDesignBuildListV1AnswerSchema: typeof ArtifactDesignBuildListV1Schema =
+  createAnswerReadSchema(ArtifactDesignBuildListV1Schema);
 export const ArtifactDesignBuildNumberResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   number: ArtifactDesignBuildNumberV1Schema,
 })));

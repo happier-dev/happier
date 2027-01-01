@@ -2,7 +2,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStartResponseAnswerSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionComposerActionExecutor } from '@/sync/domains/input/slashCommands/executeSessionComposerResolution';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -175,7 +175,7 @@ export async function admitSessionSideQuestion(
 ): Promise<Readonly<{ ok: true; run: SessionSideQuestionRunRef }> | ActionExecuteFailure> {
     const result = await executor.execute(SIDE_QUESTION_START_ACTION_ID, { sessionId: target.sessionId, question }, context);
     if (!result.ok) return result;
-    const started = ExecutionRunStartResponseSchema.safeParse(result.result);
+    const started = ExecutionRunStartResponseAnswerSchema.safeParse(result.result);
     if (!started.success) return { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };
     const { runId, sidechainId, machineId } = started.data;
     return { ok: true, run: { runId, sidechainId, question, ...(machineId ? { machineId } : {}) } };

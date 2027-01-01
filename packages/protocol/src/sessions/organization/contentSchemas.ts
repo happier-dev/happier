@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createStoredReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 
 import { SESSION_ORGANIZATION_MAX_DISPLAY_ENVELOPE_BYTES } from './constants.js';
 
@@ -29,10 +29,10 @@ export const SessionOrganizationContentEnvelopeSchema = lazyZodSchema(() => z.di
     t: z.literal('plain'),
     v: CycleSafeJsonValueSchema,
   }),
-  z.strictObject({
+  exactAnswerPart(z.strictObject({
     t: z.literal('encrypted'),
     c: z.string().check(z.minLength(1)),
-  }),
+  })),
 ]).check(z.superRefine((value, ctx) => {
   const byteLength = measureJsonUtf8Bytes(value);
   if (byteLength === null) {

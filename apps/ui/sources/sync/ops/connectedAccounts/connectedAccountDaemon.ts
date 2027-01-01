@@ -9,6 +9,7 @@ import {
     ConnectedAccountControlTargetSchema,
     ConnectedAccountDaemonCommandSchema,
     ConnectedAccountDaemonControlCommandSchema,
+    connectedAccountDaemonControlAnswer,
     ConnectedAccountDaemonControlResponseSchema,
     type ConnectedAccountAttemptResponse,
     type ConnectedAccountConfigurationTarget,
@@ -235,7 +236,7 @@ export async function listPendingConnectedAccountAuthenticationActions(
         if (!result.ok) throw createActionExecuteFailureError(result);
         assertExpected?.();
         input.assertCurrent?.();
-        const listed = ConnectedAccountDaemonControlResponseSchema.parse(result.result);
+        const listed = connectedAccountDaemonControlAnswer.parse(result.result);
         // Keep UI invocation metadata outside the strict daemon/Action response.
         return { ...(listed.status === 'pendingAttempts'
             ? { ...listed, attempts: listed.attempts.filter(attempt => !cancelledAttemptIds.has(attempt.attemptId)) } : listed), requestId };
@@ -289,7 +290,7 @@ export async function runConnectedAccountControlCommand(
             ...(input.signal ? { signal: input.signal } : {}),
             ...(input.readAdmission ? { readAdmission: input.readAdmission } : {}),
         });
-        return ConnectedAccountDaemonControlResponseSchema.parse(response);
+        return connectedAccountDaemonControlAnswer.parse(response);
     } catch (error) {
         if (error && typeof error === 'object') Object.assign(error, { requestId });
         throw error;

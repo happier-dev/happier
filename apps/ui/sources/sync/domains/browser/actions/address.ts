@@ -1,6 +1,6 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
-import { LocalServiceLauncherSnapshotV1Schema, type LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { LocalServiceLauncherSnapshotV1AnswerSchema, type LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -66,7 +66,7 @@ export async function resolveBrowserAddressTarget(input: Readonly<{
         if (ActionExecuteFailureSchema.safeParse(response).success || ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response).success) {
             return { status: 'failed', result: response };
         }
-        const snapshot = LocalServiceLauncherSnapshotV1Schema.safeParse(response);
+        const snapshot = LocalServiceLauncherSnapshotV1AnswerSchema.safeParse(response);
         if (!snapshot.success) return { status: 'failed', result: { ok: false,
             errorCode: 'invalid_response', error: 'invalid_response' } };
         rows = buildBrowserLaunchpadRows({ launcherSnapshot: snapshot.data });

@@ -1,4 +1,4 @@
-import { createAnswerReadSchema } from '../json/storedReadSchema.js';
+import { exactAnswerPart, createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { readPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -30,8 +30,8 @@ export const BinaryBlobStoredContentV1Schema = lazyZodSchema(() => z.discriminat
 export type BinaryBlobStoredContentV1 = z.infer<typeof BinaryBlobStoredContentV1Schema>;
 
 /** Signed conversion identifies already staged bytes instead of carrying a whole file in JSON. */
-export const BinaryBlobAccountEncryptionStageV1Schema = lazyZodSchema(() => z.strictObject({
+export const BinaryBlobAccountEncryptionStageV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   t: BinaryBlobContentKindV1Schema, uploadId: z.string().check(z.uuid()),
   contentSha256: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
-}));
+})));
 export type BinaryBlobAccountEncryptionStageV1 = z.infer<typeof BinaryBlobAccountEncryptionStageV1Schema>;

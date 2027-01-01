@@ -1,3 +1,4 @@
+import { answerReader, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -142,14 +143,14 @@ export const MembershipSessionDataKeyEnvelopePageV1Schema = z.discriminatedUnion
   z.strictObject({
     status: z.literal('recipient_unavailable'),
     recipientAccountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
-    contentKey: lazyZodSchema(() => SessionDataKeyRecipientContentKeyV1Schema.check(z.refine((contentKey) => contentKey.status === 'unavailable', { message: 'An unavailable recipient page cannot carry a usable binding' }))),
+    contentKey: exactAnswerPart(lazyZodSchema(() => SessionDataKeyRecipientContentKeyV1Schema.check(z.refine((contentKey) => contentKey.status === 'unavailable', { message: 'An unavailable recipient page cannot carry a usable binding' })))),
   }),
   z.strictObject({
     status: z.literal('ready'),
     recipientAccountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
-    contentKey: SessionDataKeyRecipientContentKeyV1Schema,
-    currentRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
-    items: z.array(MembershipSessionDataKeyEnvelopeItemV1Schema).check(z.maxLength(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1), z.refine(hasUniqueSessionIds, { message: 'Duplicate session ids' })),
+    contentKey: exactAnswerPart(SessionDataKeyRecipientContentKeyV1Schema),
+    currentRecipient: z.optional(exactAnswerPart(ResourceCurrentAccountRecipientV1Schema)),
+    items: z.array(exactAnswerPart(MembershipSessionDataKeyEnvelopeItemV1Schema)).check(z.maxLength(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1), z.refine(hasUniqueSessionIds, { message: 'Duplicate session ids' })),
     // Cursorless discovery and the cursorless final recheck carry the
     // authoritative aggregate. Continuations omit it so paging work never
     // reparses the entire authorized history merely to advance one page.
@@ -159,6 +160,7 @@ export const MembershipSessionDataKeyEnvelopePageV1Schema = z.discriminatedUnion
     message: 'A ready page requires the verified recipient binding',
   })),
 ]);
+export const MembershipSessionDataKeyEnvelopePageV1Reader = answerReader(MembershipSessionDataKeyEnvelopePageV1Schema);
 export type MembershipSessionDataKeyEnvelopePageV1 =
   Readonly<z.infer<typeof MembershipSessionDataKeyEnvelopePageV1Schema>>;
 

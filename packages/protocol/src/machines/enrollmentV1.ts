@@ -133,9 +133,9 @@ const ManagedBrokerSealedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.s
 export type ManagedBrokerSealedBootstrapRegistrationV1 = z.infer<typeof ManagedBrokerSealedBootstrapRegistrationV1Schema>;
 
 /** A Broker-originated refusal relayed by the Home during a manual rental. */
-export const ManagedBrokerRentalRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+export const ManagedBrokerRentalRefusalV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   code: id(), details: z.optional(z.unknown()),
-}));
+})));
 
 /** Every registration a guest accepts on its private enrollment stdin. */
 export const ManagedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.union([

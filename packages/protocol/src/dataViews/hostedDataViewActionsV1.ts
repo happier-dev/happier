@@ -113,6 +113,8 @@ export const HostedDataViewPublishFailureV1Schema = z.strictObject({ ok: z.liter
 export const HostedDataViewPublishSuccessV1Schema = z.strictObject({
   ok: z.literal(true), id, revision: positiveInt,
 });
+export const HostedDataViewPublishSuccessV1AnswerSchema: typeof HostedDataViewPublishSuccessV1Schema =
+  createAnswerReadSchema(HostedDataViewPublishSuccessV1Schema);
 export const HostedDataViewPublishResultV1Schema = z.union([
   HostedDataViewPublishSuccessV1Schema, HostedDataViewPublishFailureV1Schema,
 ]);

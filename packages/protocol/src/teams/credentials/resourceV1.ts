@@ -699,7 +699,7 @@ const TeamCredentialDirectSourceListEntryV1Schema = lazyZodSchema(() => z.strict
   source: TeamCredentialSourceBindingV1Schema,
 }));
 
-export const TeamCredentialResourcePageV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamCredentialResourcePageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   /** Administration rows: Team managers plus the viewer's own source rows only. */
   resources: z.array(TeamCredentialResourceSummaryV1Schema),
   /** Returned only on explicit custodian source reads. */
@@ -712,7 +712,7 @@ export const TeamCredentialResourcePageV1Schema = lazyZodSchema(() => z.strictOb
   teamComputePermissionSources: z.optional(z.array(TeamComputePermissionSourceV1Schema)),
   viewer: TeamCredentialViewerCapabilitiesV1Schema,
   nextCursor: z._default(z.nullable(TeamCredentialResourcesCursorSchema), null),
-}));
+})));
 
 export const TeamCredentialResourceEntitledPageV1Schema = lazyZodSchema(() => z.strictObject({
   resources: z.array(TeamCredentialResourceCatalogEntryV1Schema).check(z.maxLength(100)),

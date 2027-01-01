@@ -534,6 +534,7 @@ export const ExternalSessionStatusGetResponseSchema = lazyZodSchema(() => z.unio
       error: z.string().check(z.minLength(1)),
     }),
 ]));
+export const ExternalSessionStatusGetAnswerSchema = createAnswerReadSchema(ExternalSessionStatusGetResponseSchema);
 export type ExternalSessionStatusGetResponse = z.infer<typeof ExternalSessionStatusGetResponseSchema>;
 
 const ExternalSessionActionSessionIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(191), z.refine((value) => value === value.trim(), 'Session id must already be trimmed.')));

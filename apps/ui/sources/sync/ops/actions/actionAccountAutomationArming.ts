@@ -333,7 +333,7 @@ type InstalledBrokerOAuthInput = Readonly<{ callbackUrl: string; appCallbackUrl:
 async function openInstalledBrokerOAuth<T extends Readonly<{ entryDigest: string }>>(authority: InstalledBrokerJobAuthority,
     input: InstalledBrokerOAuthInput & Readonly<{ destination: string | null; authorizeOrigin: string }>,
     prepare: (secret: JsonValue, completion: NonNullable<BrokerEntryV1['completion']>) => Promise<T | null>) {
-    const { BROKER_OAUTH_STATE_PLACEHOLDER_V1, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema,
+    const { BROKER_OAUTH_STATE_PLACEHOLDER_V1, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1AnswerSchema,
         computeBrokerOAuthStateDigestV1, resolveBrokerOAuthCallbackV1, openBrokerOAuthAnswerV1, readBrokerOAuthAppCallbackV1, readBrokerOAuthAppReturnV1 }
         = await import('@happier-dev/protocol/broker/brokerOAuthV1');
     const callback = resolveBrokerOAuthCallbackV1(input.callbackUrl, input.destination);
@@ -391,7 +391,7 @@ async function openInstalledBrokerOAuth<T extends Readonly<{ entryDigest: string
             },
             openConnected(answer: unknown) {
                 if (!isActive()) return null;
-                const parsed = BrokerOAuthSealedCompletionAnswerV1Schema.safeParse(answer);
+                const parsed = BrokerOAuthSealedCompletionAnswerV1AnswerSchema.safeParse(answer);
                 if (!parsed.success || parsed.data.entryDigest !== entryDigest) return null;
                 const opened = openBrokerOAuthAnswerV1(answerKey, parsed.data);
                 if (opened?.status !== 'connected') return null;

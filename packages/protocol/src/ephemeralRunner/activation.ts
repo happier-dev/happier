@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -29,7 +30,7 @@ export const RunnerActivationSigningPrivateKeySchema = encodedBytes(32);
 // the supported MySQL string identity columns are bounded to 191 characters.
 export const RunnerResourceIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(191), z.refine((value) => value.trim() === value)));
 
-export const RunnerEndpointFactsRecipientV1Schema = lazyZodSchema(() => z.discriminatedUnion('mode', [
+export const RunnerEndpointFactsRecipientV1Schema = exactAnswerPart(lazyZodSchema(() => z.discriminatedUnion('mode', [
   z.strictObject({ mode: z.literal('plain'), creatorAccountId: RunnerResourceIdSchema }),
   z.strictObject({
     mode: z.literal('e2ee'),
@@ -38,7 +39,7 @@ export const RunnerEndpointFactsRecipientV1Schema = lazyZodSchema(() => z.discri
     /** The Account's signed current X-Wing key; each side verifies it against its own Home and Account pins. */
     accountRecipient: ResourceCurrentAccountRecipientV1Schema,
   }),
-]));
+])));
 export type RunnerEndpointFactsRecipientV1 = z.infer<typeof RunnerEndpointFactsRecipientV1Schema>;
 
 const CanonicalHomeIdentitySchema = lazyZodSchema(() => z.string().check(z.refine((value) => {

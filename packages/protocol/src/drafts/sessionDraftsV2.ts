@@ -403,9 +403,9 @@ export function isSessionDraftContentV1(
 }
 
 /** Existing HTTP operation-update result; unaffected V1 drafts remain usable. */
-export const SessionDraftEpochUnavailableResponseV2Schema = z.strictObject({
+export const SessionDraftEpochUnavailableResponseV2Schema = createAnswerReadSchema(z.strictObject({
   error: z.literal('session_draft_epoch_unavailable'),
-});
+}));
 
 export const SessionDraftRecordV2Schema: z.ZodMiniObject<{
     address: typeof SessionDraftAddressV2Schema;
@@ -508,13 +508,8 @@ export const SessionDraftListResponseV2Schema: z.ZodMiniObject<{
   nextAfter: z.optional(CanonicalSessionDraftAddressV2Schema),
 }));
 export type SessionDraftListResponseV2 = z.infer<typeof SessionDraftListResponseV2Schema>;
-export const SessionDraftListResponseV2StoredContentSchema: z.ZodMiniObject<{
-    items: z.ZodMiniArray<typeof SessionDraftRecordV2StoredContentSchema>;
-    nextAfter: z.ZodMiniOptional<typeof CanonicalSessionDraftAddressV2Schema>;
-}, z.core.$strict> = z.strictObject({
-  items: z.array(SessionDraftRecordV2StoredContentSchema),
-  nextAfter: z.optional(CanonicalSessionDraftAddressV2Schema),
-});
+/** The census reads legacy plain content through the same HTTP projection as the ordinary list. */
+export const SessionDraftListResponseV2StoredContentSchema = SessionDraftListResponseV2Schema;
 
 export const SessionDraftMutateRequestV2Schema: z.ZodMiniObject<{
     address: typeof SessionDraftAddressV2Schema;

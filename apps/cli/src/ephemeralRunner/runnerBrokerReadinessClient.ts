@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -75,7 +76,7 @@ export async function checkRunnerBrokerNonInferenceReadiness(input: Readonly<{
       }).catch(() => undefined);
       return payload ? withActionFailureCauseDiagnostic(refusal, { failureCause: payload }, 'runner.broker_readiness') : refusal;
     }
-    const checked = RunnerBrokerReadinessResponseV1Schema.safeParse(await response.json());
+    const checked = answerReader(RunnerBrokerReadinessResponseV1Schema).safeParse(await response.json());
     if (!checked.success || !doesRunnerBrokerReadinessResponseMatchRequestV1(request, checked.data)) {
       return { kind: 'broker_unavailable' };
     }

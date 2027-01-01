@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PrincipalRefV1Schema } from './principal.js';
@@ -96,7 +97,7 @@ export const ResourceAccessRecipientCensusV1Schema = lazyZodSchema(() => z.stric
   access: ResourceCallerAccessV1Schema,
   dataEncryptionKey: z.nullable(SessionDataKeyEnvelopeBytesV1Schema),
   callerDataEncryptionKey: z.nullable(SessionDataKeyEnvelopeBytesV1Schema),
-  recipients: z.array(ResourceRecipientCensusRowV1Schema),
+  recipients: exactAnswerPart(z.array(ResourceRecipientCensusRowV1Schema)),
 }));
 export type ResourceAccessRecipientCensusV1 = z.infer<typeof ResourceAccessRecipientCensusV1Schema>;
 
@@ -112,8 +113,8 @@ export const ResourceAccessRecipientCensusWithProvenanceV1Schema = lazyZodSchema
 export const ResourceOwedRecipientCensusQueryV1Schema = lazyZodSchema(() => z.strictObject({
   cursor: z.optional(z.string().check(z.minLength(1))),
 }));
-export const ResourceRecipientKeyEnvelopeCommitResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const ResourceRecipientKeyEnvelopeCommitResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   appliedRecipientAccountIds: z.array(z.string().check(z.minLength(1))),
   skippedRecipientAccountIds: z.array(z.string().check(z.minLength(1))),
-}));
+})));
 export type ResourceRecipientKeyEnvelopeCommitResponseV1 = z.infer<typeof ResourceRecipientKeyEnvelopeCommitResponseV1Schema>;

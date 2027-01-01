@@ -1,6 +1,6 @@
 import { ACTION_ID_FAMILIES_V1, type RuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { BrowserAutomationCancelActiveResultV1Schema, BrowserAutomationActionRequestV1Schema, resolveBrowserAutomationActionRequester, type BrowserAutomationActionRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
-import { BrowserCommandDispatchResultV1Schema, BrowserCommandV1Schema, type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserCommandDispatchResultV1AnswerSchema, BrowserCommandDispatchResultV1Schema, BrowserCommandV1Schema, type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
 import { getActionSpec, PUBLIC_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
@@ -217,7 +217,7 @@ async function dispatchBrowserMachineAction(
     if (!executeOnMachine) return browserRuntimeActionDisabledResult(unavailableReason);
     const result = await executeOnMachine({ ...args, input: parsedInput });
     if (control?.applyDaemonEvents) {
-        const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result);
+        const dispatched = BrowserCommandDispatchResultV1AnswerSchema.safeParse(result);
         if (dispatched.success && dispatched.data.status === 'dispatched') {
             await control.applyDaemonEvents(dispatched.data.events);
         }
@@ -481,7 +481,7 @@ async function executeBrowserControlAction(
         // recover that Browser. Other refusals of an automatic open can try the embedded engine.
         const opened = await dispatchBrowserMachineAction({ ...args, actionId: 'browser.view.open' }, managedOpen.command,
             executeOnMachine, 'browser_control_route_unavailable', control);
-        const dispatch = BrowserCommandDispatchResultV1Schema.safeParse(opened).data;
+        const dispatch = BrowserCommandDispatchResultV1AnswerSchema.safeParse(opened).data;
         const refusalCode = isActionExecuteFailure(opened) ? opened.errorCode
             : dispatch?.status === 'failed' ? dispatch.error.code : null;
         if (!refusalCode || refusalCode === 'sandbox_unavailable'

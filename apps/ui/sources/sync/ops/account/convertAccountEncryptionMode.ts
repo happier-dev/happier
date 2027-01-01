@@ -307,6 +307,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             }
         };
         const homeRequest = capturedRequest.request;
+        const fetchQualifiedConnectedAccountCredential = (ref: Parameters<typeof getQualifiedConnectedAccountCredentialV4>[1]) =>
+            getQualifiedConnectedAccountCredentialV4(credentials, ref, { request: homeRequest, forEncryptionMigration: true });
         const readConversionCurrentness = () => fetchAccountEncryptionCurrentness(credentials, { request: homeRequest }).catch((error: unknown) => {
             const code = readServerUnreachableFetchCode(error);
             if (code) throw new HappyError(code, true, { code, kind: 'network', cause: error });
@@ -1154,8 +1156,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 projectTrust,
                 fetchConnectedServiceCredentialSealed: async ({ serviceId, profileId }) =>
                     await getConnectedServiceCredentialSealed(credentials, { serviceId, profileId }, { request: homeRequest }),
-                fetchQualifiedConnectedAccountCredential: async (ref) =>
-                    await getQualifiedConnectedAccountCredentialV4(credentials, ref, { request: homeRequest }),
+                fetchQualifiedConnectedAccountCredential,
                 fetchQualifiedConnectedAccountConfiguration: async (ref) =>
                     await getQualifiedConnectedAccountConfigurationV4(credentials, ref, { request: homeRequest }),
                 decryptAutomationTemplateRaw: async (payloadCiphertext: string) =>
@@ -1203,8 +1204,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     : {}),
                 fetchConnectedServiceCredentialPlain: async ({ serviceId, profileId }) =>
                     await getConnectedServiceCredentialPlain(credentials, { serviceId, profileId }, { request: homeRequest }),
-                fetchQualifiedConnectedAccountCredential: async (ref) =>
-                    await getQualifiedConnectedAccountCredentialV4(credentials, ref, { request: homeRequest }),
+                fetchQualifiedConnectedAccountCredential,
                 fetchQualifiedConnectedAccountConfiguration: async (ref) =>
                     await getQualifiedConnectedAccountConfigurationV4(credentials, ref, { request: homeRequest }),
             });

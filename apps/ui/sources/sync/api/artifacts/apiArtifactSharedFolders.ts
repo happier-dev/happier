@@ -5,11 +5,11 @@ import {
   bindArtifactSharedFolderActionV1,
   readGainedAccessV1,
   ArtifactSharedFolderFailureV1Schema,
-  ArtifactSharedFolderGrantsV1Schema,
-  ArtifactSharedFolderListResponseV1Schema,
+  ArtifactSharedFolderGrantsV1AnswerSchema,
+  ArtifactSharedFolderListResponseV1AnswerSchema,
   ArtifactSharedFolderPlacementPreviewV1Schema,
-  ArtifactSharedFolderReparentPreviewV1Schema,
-  ArtifactSharedFolderPlacementV1Schema,
+  ArtifactSharedFolderReparentPreviewV1AnswerSchema,
+  ArtifactSharedFolderPlacementV1AnswerSchema,
   ArtifactSharedFolderV1Schema,
   type ArtifactSharedFolderCreateInputV1,
   type ArtifactSharedFolderFailureV1,
@@ -344,7 +344,7 @@ export async function listArtifactSharedFolders(
   signal?: AbortSignal,
   account?: LazyActionAccountContext,
 ): Promise<ArtifactSharedFolderResult<readonly ArtifactSharedFolderV1[]>> {
-  const result = await requestSharedFolder(scope, action.list, query ?? {}, ArtifactSharedFolderListResponseV1Schema, signal, account);
+  const result = await requestSharedFolder(scope, action.list, query ?? {}, ArtifactSharedFolderListResponseV1AnswerSchema, signal, account);
   return result.ok ? { ok: true, value: result.value.folders } : result;
 }
 
@@ -365,7 +365,7 @@ export function previewArtifactSharedFolderReparent(
   parentId: string | null,
 ) {
   const request = bindArtifactSharedFolderActionV1(action.reparent, { folderId, parentId });
-  return requestSharedFolderHttp(scope, { ...request, method: 'POST' }, ArtifactSharedFolderReparentPreviewV1Schema, undefined, undefined, true);
+  return requestSharedFolderHttp(scope, { ...request, method: 'POST' }, ArtifactSharedFolderReparentPreviewV1AnswerSchema, undefined, undefined, true);
 }
 
 export async function reparentArtifactSharedFolder(
@@ -383,7 +383,7 @@ export function readArtifactSharedFolderGrants(
   folderId: string,
   signal?: AbortSignal,
 ): Promise<ArtifactSharedFolderResult<ArtifactSharedFolderGrantsV1>> {
-  return requestSharedFolder(scope, action.listGrants, { folderId }, ArtifactSharedFolderGrantsV1Schema, signal);
+  return requestSharedFolder(scope, action.listGrants, { folderId }, ArtifactSharedFolderGrantsV1AnswerSchema, signal);
 }
 
 export async function setArtifactSharedFolderGrant(
@@ -411,7 +411,7 @@ export function readArtifactSharedFolderPlacement(
   artifactId: string,
   signal?: AbortSignal,
 ): Promise<ArtifactSharedFolderResult<ArtifactSharedFolderPlacementV1>> {
-  return requestSharedFolder(scope, action.readPlacement, { artifactId }, ArtifactSharedFolderPlacementV1Schema, signal);
+  return requestSharedFolder(scope, action.readPlacement, { artifactId }, ArtifactSharedFolderPlacementV1AnswerSchema, signal);
 }
 
 export function previewArtifactSharedFolderPlacement(

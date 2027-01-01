@@ -2,7 +2,7 @@ import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serv
 import {
     PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityReleaseReadActionInputV1Schema,
-    PluginAvailabilityReleaseReadActionOutputV1Schema,
+    pluginAvailabilityReleaseReadActionOutputV1Answer,
     type PluginAvailabilityReleaseReadActionInputV1,
     type PluginAvailabilityReleaseReadActionOutputV1,
 } from '@happier-dev/protocol/plugins/availability';
@@ -197,7 +197,7 @@ export function createActivePluginAccountReleaseReader(
                         : unavailable('transport_unavailable');
                 }
 
-                const output = PluginAvailabilityReleaseReadActionOutputV1Schema.safeParse(raw);
+                const output = pluginAvailabilityReleaseReadActionOutputV1Answer.safeParse(raw);
                 if (!output.success || !responseMatchesRequestedCoordinate({
                     response: output.data,
                     request: parsed.data,

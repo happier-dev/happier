@@ -1,7 +1,7 @@
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ExecutionRunLifecycleV1 } from '@happier-dev/protocol/execution/runs/executionRunLifecycleV1';
-import { LlmTaskRunnerResolutionWireV1Schema } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
+import { LlmTaskRunnerResolutionWireV1AnswerSchema } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 
@@ -32,7 +32,7 @@ const RUNNER_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
 /** Why a question didn't start, in the words of the choice that failed; other causes keep their owner's sentence. */
 export function presentSideQuestionRefusal(refusal: ActionExecuteFailure): string {
   if (refusal.errorCode === 'execution_run_target_not_selected') return t('sideQuestion.noComputer');
-  const runner = LlmTaskRunnerResolutionWireV1Schema.safeParse(refusal.details);
+  const runner = LlmTaskRunnerResolutionWireV1AnswerSchema.safeParse(refusal.details);
   if (runner.success && !runner.data.ok) {
     return t(runner.data.reason === 'no_ready_agent' ? 'llmTaskRunner.noReadyAgent' : 'llmTaskRunner.noMatchingModel');
   }

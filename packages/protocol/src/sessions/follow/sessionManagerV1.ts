@@ -60,14 +60,14 @@ export const SessionManagerSetActionInputV1Schema = lazyZodSchema(() => (<T exte
 })));
 export type SessionManagerSetActionInputV1 = z.infer<typeof SessionManagerSetActionInputV1Schema>;
 
-export const SessionManagerRefusalV1Schema = lazyZodSchema(() => z.union([
+export const SessionManagerRefusalV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(false), error: z.literal('manager_cycle') }),
   z.strictObject({ ok: z.literal(false), error: z.literal('manager_cas_conflict') }),
   z.strictObject({
     ok: z.literal(false), error: z.literal('manager_forbidden'),
     reason: z.enum(['read', 'input', 'pairwise']),
   }),
-]));
+])));
 export type SessionManagerRefusalV1 = z.infer<typeof SessionManagerRefusalV1Schema>;
 export const SessionManagerRefusalCodeV1Schema = lazyZodSchema(() => z.union([
   SessionManagerRefusalV1Schema._zod.def.options[0].shape.error,

@@ -288,6 +288,8 @@ export const QualifiedProviderAccountUsageReadFailureV4Schema = lazyZodSchema(()
   QualifiedProviderAccountUsageReadErrorV4Schema,
   QualifiedProviderAccountUsageOwnershipErrorV4Schema,
 ]));
+export const QualifiedProviderAccountUsageReadFailureV4AnswerSchema: typeof QualifiedProviderAccountUsageReadFailureV4Schema =
+  createAnswerReadSchema(QualifiedProviderAccountUsageReadFailureV4Schema);
 
 export const QualifiedConnectedAccountSuccessV4Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   success: z.literal(true),
@@ -299,6 +301,8 @@ export const QualifiedConnectedAccountRefreshLeaseResponseV4Schema = lazyZodSche
   ownerId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
   credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
 }));
+export const QualifiedConnectedAccountRefreshLeaseResponseV4AnswerSchema: typeof QualifiedConnectedAccountRefreshLeaseResponseV4Schema =
+  createAnswerReadSchema(QualifiedConnectedAccountRefreshLeaseResponseV4Schema);
 
 export const QualifiedConnectedAccountQuotaSnapshotV4Schema =
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ConnectedServiceQuotaSnapshotV1Schema, { serviceId: true, profileId: true }), { ref: asProtocolZod(QualifiedConnectedAccountRefSchema) })));

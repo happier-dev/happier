@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
 import { intersectComparableQuotaFreshness, projectTeamCredentialQuotaReadResult } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
@@ -39,7 +40,7 @@ export async function openTeamCredentialQuotaAtHome(input: Readonly<{
         },
         signal: input.signal,
     });
-    const result = ProviderBrokerQuotaOpenResponseV4Schema.safeParse(response.data);
+    const result = answerReader(ProviderBrokerQuotaOpenResponseV4Schema).safeParse(response.data);
     if (result.success && !result.data.ok) return result.data;
     if (result.success && response.status === 200) {
         const freshness = input.includeFreshness

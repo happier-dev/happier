@@ -106,7 +106,7 @@ describe('finite heartbeat Home client', () => {
       authorization: 'Bearer synthetic-heartbeat-account', body: { caller, input }, proof: expect.any(String) })]);
     reply = (_request, response) => response.end(JSON.stringify({ kind: 'rotated', webhookEndpointId: endpointId,
       revision: 3, publicUrl: `${serverHttpBaseUrl}/secret-ping-url` }));
-    expect(await client().manage({ caller, input })).toEqual({ kind: 'unavailable', code: 'endpoint_unavailable' });
+    expect(await client().manage({ caller, input })).toEqual({ kind: 'rotated', webhookEndpointId: endpointId, revision: 3 });
   });
 
   it('enrolls and reads at the supplied Home with exact installation-signed bodies and current Account credentials', async () => {

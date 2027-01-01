@@ -33,6 +33,7 @@ import {
   SessionDraftAddressV2Schema,
   SessionDraftChangeHintV2Schema,
   SessionDraftListRequestV2Schema,
+  SessionDraftListResponseV2StoredContentSchema,
   SessionDraftMutateRequestV2Schema,
   SessionDraftPrivatePayloadV2Schema,
   SessionDraftStoredContentEnvelopeV2Schema,
@@ -279,6 +280,15 @@ describe('strict V1 isolation', () => {
     expect(storedEnvelopeSchema.parse(retainedContent)).toEqual(content);
     expect(recordSchema.safeParse({ ...record, content: retainedContent }).success).toBe(false);
     expect(storedEnvelopeSchema.safeParse({ ...retainedContent, c: 7 }).success).toBe(false);
+  });
+
+  it('projects census metadata while keeping encrypted draft envelopes closed', () => {
+    const item = { address: { kind: 'newSession', draftId: '00000000-0000-4000-8000-00000000000a' },
+      revision: 1, content: { t: 'encrypted', v: 2, c: 'ciphertext' }, createdAt: 1, updatedAt: 2 };
+    const schema = SessionDraftListResponseV2StoredContentSchema;
+    expect(schema.parse({ items: [{ ...item, displayHint: true }], pageHint: true })).toEqual({ items: [item] });
+    expect(schema.safeParse({ items: [{ ...item, content: { ...item.content, futureEnvelopeField: true } }] }).success)
+      .toBe(false);
   });
 
   it('keeps every post-0.2 authoring field out of the released V1 document', () => {

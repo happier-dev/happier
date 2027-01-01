@@ -314,11 +314,11 @@ export const MachinePoolResolveResultV1Schema = createAnswerReadSchema(lazyZodSc
     kind: z.literal('start_preset'),
     poolId: MachinePoolIdV1Schema,
     priorityTier: MachinePoolPriorityTierV1Schema,
-    preset: exactAnswerPart(z.strictObject({
+    preset: z.strictObject({
       homeId: z.string().check(z.minLength(1)),
       id: z.string().check(z.minLength(1)),
       revision: z.number().check(z.int(), z.nonnegative()),
-    })),
+    }),
   }),
   MachinePoolCapacityWaitV1Schema,
   z.strictObject({

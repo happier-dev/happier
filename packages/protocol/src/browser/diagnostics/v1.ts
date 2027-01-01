@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -592,6 +593,8 @@ export const BrowserDiagnosticsEvalResultV1Schema = lazyZodSchema(() => z.strict
     result: z.optional(BrowserDiagnosticsRemoteObjectV1Schema),
     errorCode: z.optional(BrowserDiagnosticUnavailableReasonV1Schema),
   }));
+export const BrowserDiagnosticsEvalResultV1AnswerSchema: typeof BrowserDiagnosticsEvalResultV1Schema =
+  createAnswerReadSchema(BrowserDiagnosticsEvalResultV1Schema);
 export type BrowserDiagnosticsEvalResultV1 = z.infer<typeof BrowserDiagnosticsEvalResultV1Schema>;
 
 export const BrowserDiagnosticsEvalCommandMessageV1Schema = lazyZodSchema(() => z.strictObject({
@@ -699,6 +702,8 @@ export const BrowserDiagnosticsGetPropertiesResultV1Schema = lazyZodSchema(() =>
     properties: z._default(z.optional(z.array(BrowserDiagnosticsObjectPropertyV1Schema)), []),
     errorCode: z.optional(BrowserDiagnosticUnavailableReasonV1Schema),
   }));
+export const BrowserDiagnosticsGetPropertiesResultV1AnswerSchema: typeof BrowserDiagnosticsGetPropertiesResultV1Schema =
+  createAnswerReadSchema(BrowserDiagnosticsGetPropertiesResultV1Schema);
 export type BrowserDiagnosticsGetPropertiesResultV1 = z.infer<
   typeof BrowserDiagnosticsGetPropertiesResultV1Schema
 >;
@@ -797,6 +802,8 @@ export const BrowserDiagnosticsReleaseObjectGroupResultV1Schema = lazyZodSchema(
     objectGroupId: IdSchema,
     errorCode: z.optional(BrowserDiagnosticUnavailableReasonV1Schema),
   }));
+export const BrowserDiagnosticsReleaseObjectGroupResultV1AnswerSchema: typeof BrowserDiagnosticsReleaseObjectGroupResultV1Schema =
+  createAnswerReadSchema(BrowserDiagnosticsReleaseObjectGroupResultV1Schema);
 export type BrowserDiagnosticsReleaseObjectGroupResultV1 = z.infer<
   typeof BrowserDiagnosticsReleaseObjectGroupResultV1Schema
 >;
@@ -947,6 +954,8 @@ export const BrowserDiagnosticsElementPickerResultV1Schema = lazyZodSchema(() =>
     sourceLocation: z.optional(BrowserDiagnosticsElementSourceLocationV1Schema),
     errorCode: z.optional(BrowserDiagnosticUnavailableReasonV1Schema),
   }));
+export const BrowserDiagnosticsElementPickerResultV1AnswerSchema: typeof BrowserDiagnosticsElementPickerResultV1Schema =
+  createAnswerReadSchema(BrowserDiagnosticsElementPickerResultV1Schema);
 export type BrowserDiagnosticsElementPickerResultV1 = z.infer<
   typeof BrowserDiagnosticsElementPickerResultV1Schema
 >;

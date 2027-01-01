@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
@@ -130,4 +131,6 @@ export const RunnerMaterializationResponseV1Schema = z.discriminatedUnion('statu
     ]),
   }),
 ]);
+export const RunnerMaterializationResponseV1AnswerSchema: typeof RunnerMaterializationResponseV1Schema =
+  createAnswerReadSchema(RunnerMaterializationResponseV1Schema);
 export type RunnerMaterializationResponseV1 = z.infer<typeof RunnerMaterializationResponseV1Schema>;

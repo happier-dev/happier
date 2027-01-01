@@ -1,4 +1,4 @@
-import { exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyDefinition } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { SessionProjectFilesV1Schema } from '../machineIsolationV1.js';
@@ -57,8 +57,8 @@ export const ManagedHomeCreationInputV1Schema = lazyDefinition(() => z.strictObj
   /** The computer is done with it. With a code, its setup or the Start was refused there and the person's App takes over. */
   settled: z.optional(z.strictObject({ requestId: id(), errorCode: z.optional(id()) })),
 }));
-export const ManagedHomeCreationOutputV1Schema = lazyDefinition(() => z.strictObject({
+export const ManagedHomeCreationOutputV1Schema = createAnswerReadSchema(lazyDefinition(() => z.strictObject({
   creation: z.nullable(z.strictObject({ managedId: id(), requestId: id(), agentStart: z.optional(exactAnswerPart(ManagedAcquireStartV1Schema)),
     /** The Preset's own files, for a Start that names none. */
     projectFiles: z.optional(exactAnswerPart(SessionProjectFilesV1Schema)) })),
-}));
+})));

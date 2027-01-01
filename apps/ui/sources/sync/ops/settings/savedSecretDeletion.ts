@@ -3,7 +3,7 @@ import type { SavedSecretUnreadableReferencesWarningV1 } from '@happier-dev/cli-
 import type { ManagedMachinePresetSavedSecretUseV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { formatSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { listAccountSettingsSavedSecretReferences, type AccountSettingsSavedSecretReference, type SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { SharedSavedSecretDeleteOutputV1Schema, SavedSecretResourceMaterialSelectionV1Schema, SavedSecretResourceActionErrorV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SharedSavedSecretDeleteOutputV1AnswerSchema, SavedSecretResourceMaterialSelectionV1Schema, SavedSecretResourceActionErrorV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ManagedResourceDependencyV1, ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import type { ConnectedAccountSavedSecretCleanupV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 
@@ -166,7 +166,7 @@ export async function deleteSavedSecretResource(params: Readonly<{
                         ...(brokerWithdrawal ? { brokerWithdrawal: brokerWithdrawal.withdrawal } : {}),
                         ...(brokerWithdrawalUnavailable ? { removeWithoutBrokerWithdrawal: true } : {}),
                     },
-                    parse: value => SharedSavedSecretDeleteOutputV1Schema.parse(value),
+                    parse: value => SharedSavedSecretDeleteOutputV1AnswerSchema.parse(value),
                     ...(params.confirmedByPresentUser ? { approval: 'surface_confirmed' } : {}),
                     ...(ask ? { executorOptions: { presentUserActionConfirmation: ask } } : {}),
                     onApprovalSucceeded: async receipt => {
@@ -241,7 +241,7 @@ export async function deleteRevokedConnectedAccountSecretsInContext(context: Pro
     const executeAdmittedMutation: SavedSecretAdmittedMutationExecute = async mutation => {
         const outcome = await requestHomeDomain({
             scope, path: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.delete'],
-            method: 'POST', effect: 'write', input: mutation.input, schema: SharedSavedSecretDeleteOutputV1Schema,
+            method: 'POST', effect: 'write', input: mutation.input, schema: SharedSavedSecretDeleteOutputV1AnswerSchema,
             signal, requestAuthority: context,
         });
         return outcome.ok ? { kind: 'succeeded', value: mutation.parse(outcome.value) } : { kind: 'failed', failure: outcome.failure };

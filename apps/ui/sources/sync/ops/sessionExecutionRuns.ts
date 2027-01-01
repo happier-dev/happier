@@ -23,7 +23,7 @@ import type {
 import {
     ExecutionRunGetResponseSchema,
     ExecutionRunListResponseSchema,
-    ExecutionRunStartResponseSchema,
+    ExecutionRunStartResponseAnswerSchema,
     ExecutionRunWaitResultSchema,
     ExecutionRunSendResponseSchema,
     ExecutionRunStartFailureDetailsV1Schema,
@@ -377,7 +377,7 @@ export async function sessionExecutionRunStart(sessionId: string,
         });
         const errorResponse = readErrorResponseShape(response);
         if (errorResponse) return errorResponse;
-        const parsed = answerReader(ExecutionRunStartResponseSchema).safeParse(response);
+        const parsed = ExecutionRunStartResponseAnswerSchema.safeParse(response);
         if (!parsed.success) {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }

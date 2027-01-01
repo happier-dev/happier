@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -96,6 +97,8 @@ export const DaemonPluginInvocationLogReadResponseV1Schema = lazyZodSchema(() =>
     ]),
   }),
 ]));
+export const DaemonPluginInvocationLogReadResponseV1AnswerSchema: typeof DaemonPluginInvocationLogReadResponseV1Schema =
+  createAnswerReadSchema(DaemonPluginInvocationLogReadResponseV1Schema);
 export type DaemonPluginInvocationLogReadResponseV1 = z.infer<
   typeof DaemonPluginInvocationLogReadResponseV1Schema
 >;

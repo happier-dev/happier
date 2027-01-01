@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { AutomaticCheckStartRefusalV1Schema } from '@happier-dev/protocol/actions/actionFailurePresentation';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -232,7 +233,7 @@ export async function resolveScopedWorkflowTeamSummary(params: Readonly<{
     const input = { v: 1 as const, teamId: params.teamId };
     const { createAccountServerActionDeps } = await import('@/api/accountServerActionDeps');
     // A computer made for one Run signs for itself: its sign-in reads only the Team that sees this Run.
-    const parsed = TeamSummaryV1Schema.safeParse(readRestrictedMachineCredentialScope(token)
+    const parsed = answerReader(TeamSummaryV1Schema).safeParse(readRestrictedMachineCredentialScope(token)
       ? await readTeamOfOwnRun({ token, serverHttpBaseUrl, input, signal: fetchSignal })
       : await createAccountServerActionDeps({ token, serverId: params.serverId, serverHttpBaseUrl }).homeDomainAction!({
         actionId: 'teams.get',

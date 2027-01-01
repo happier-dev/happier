@@ -236,6 +236,8 @@ export const LocalServiceLauncherSnapshotV1Schema = lazyZodSchema(() => z.strict
       declaredSlots: z.optional(ProjectWorktreePortSlotsV1Schema),
       result: WorktreePortsResultV1Schema })),
   }));
+export const LocalServiceLauncherSnapshotV1AnswerSchema: typeof LocalServiceLauncherSnapshotV1Schema =
+  createAnswerReadSchema(LocalServiceLauncherSnapshotV1Schema);
 export type LocalServiceLauncherSnapshotV1 = z.infer<typeof LocalServiceLauncherSnapshotV1Schema>;
 
 export const DaemonLocalServiceLauncherSnapshotRequestV1Schema = lazyZodSchema(() => z.strictObject({

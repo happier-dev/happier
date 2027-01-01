@@ -118,7 +118,11 @@ function rowMutationSchema<Envelope>(content: z.ZodMiniType<Envelope>) {
         })));
 }
 export const ConnectedPresentationRowReadResponseV1Schema = rowReadSchema(StoredConnectedPresentationContentV1Schema);
+export const ConnectedPresentationRowReadResponseV1AnswerSchema: typeof ConnectedPresentationRowReadResponseV1Schema =
+  createAnswerReadSchema(ConnectedPresentationRowReadResponseV1Schema);
 export const ConnectedAcknowledgementsRowReadResponseV1Schema = rowReadSchema(StoredConnectedAcknowledgementsContentV1Schema);
+export const ConnectedAcknowledgementsRowReadResponseV1AnswerSchema: typeof ConnectedAcknowledgementsRowReadResponseV1Schema =
+  createAnswerReadSchema(ConnectedAcknowledgementsRowReadResponseV1Schema);
 export const ConnectedPresentationRowMutationV1Schema = rowMutationSchema(ConnectedPresentationContentV1Schema);
 export type ConnectedPresentationRowMutationV1 = z.infer<typeof ConnectedPresentationRowMutationV1Schema>;
 export const ConnectedAcknowledgementsRowMutationV1Schema = rowMutationSchema(ConnectedAcknowledgementsContentV1Schema);

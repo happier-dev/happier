@@ -1,4 +1,7 @@
-import { PluginManifestV2Schema, type ParsedPluginManifestV2 } from './v2.js';
+import { PluginManifestV2Schema, PluginRuntimeV2Schema, type ParsedPluginManifestV2 } from './v2.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { exactAnswerPart, projectAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { PLUGIN_CONTRIBUTION_CATALOG_V2, readTargetedContributionSurfaceRendererReferences } from '../contributions/catalog.js';
 import { readPluginSettingSecretCustody } from '../contributions/settings.js';
 import { isDynamicPluginResourceContributionV2 } from '../contributions/v2.js';
@@ -1134,9 +1137,26 @@ function readAgentCliSystemToolDiagnostics(manifest: ParsedPluginManifestV2): Pl
   });
 }
 
+const manifestAnswer = projectAnswerReadSchema(lazyZodSchema(() => {
+  const definition = PluginManifestV2Schema._zod.def;
+  const runtime = PluginRuntimeV2Schema._zod.def;
+  return z.core.clone(PluginManifestV2Schema, {
+    ...definition,
+    shape: {
+      ...definition.shape,
+      runtime: z._default(z.core.clone(PluginRuntimeV2Schema, {
+        ...runtime,
+        shape: { ...runtime.shape, agentFactories: exactAnswerPart(runtime.shape.agentFactories) },
+      }), () => definition.shape.runtime._zod.def.defaultValue),
+      hostAccess: exactAnswerPart(definition.shape.hostAccess),
+      secrets: exactAnswerPart(definition.shape.secrets),
+    },
+  });
+}));
+
 type PluginManifestIngestionOptions = Readonly<{
   /** Authoring stays strict. Host load withdraws failed contributions as units. */
-  mode?: 'author' | 'load';
+  mode?: 'author' | 'load' | 'answer';
   referenceManifests?: readonly ParsedPluginManifestV2[];
   unavailablePlugins?: readonly PluginUnavailableSourceDiagnostic[];
 }>;
@@ -1159,17 +1179,19 @@ export function admitDecodedPluginManifestV2(input: unknown, options: PluginMani
     };
   }
   const skipped: PluginManifestIngestionDiagnostic[] = [];
-  let candidate = options.mode === 'load' ? normalizeStoredPluginContributionFamilies(input) : input;
+  const loadsContributions = options.mode === 'load' || options.mode === 'answer';
+  const schema = options.mode === 'answer' ? manifestAnswer : PluginManifestV2Schema;
+  let candidate = loadsContributions ? normalizeStoredPluginContributionFamilies(input) : input;
   // Each retry removes at least one declaration. Settle dependency chains
   // iteratively rather than growing the JavaScript call stack with the graph.
   while (true) {
-  let parsed = PluginManifestV2Schema.safeParse(candidate);
-  while (!parsed.success && options.mode === 'load') {
+  let parsed = schema.safeParse(candidate);
+  while (!parsed.success && loadsContributions) {
     const withdrawn = skipInvalidPluginContributions(candidate, readSchemaDiagnostics(parsed.error.issues));
     if (!withdrawn) break;
     skipped.push(...withdrawn.diagnostics);
     candidate = withdrawn.input;
-    parsed = PluginManifestV2Schema.safeParse(candidate);
+    parsed = schema.safeParse(candidate);
   }
   if (!parsed.success) {
     return {
@@ -1226,7 +1248,7 @@ export function admitDecodedPluginManifestV2(input: unknown, options: PluginMani
         .filter(diagnostic => diagnostic.pluginId === manifest.id);
     })() : []),
   ];
-  if (semanticDiagnostics.length > 0 && options.mode === 'load') {
+  if (semanticDiagnostics.length > 0 && loadsContributions) {
     const withdrawn = skipInvalidPluginContributions(manifest, semanticDiagnostics);
     if (withdrawn) {
       skipped.push(...withdrawn.diagnostics);

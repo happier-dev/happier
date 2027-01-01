@@ -97,6 +97,8 @@ export const PublicProfileOwnerReadV1Schema = lazyZodSchema(() => z.discriminate
   z.strictObject({ kind: z.literal('absent'), context: PublicProfileContextV1Schema, storePublished }),
   z.strictObject({ kind: z.literal('ready'), record: exactAnswerPart(PublicProfileOwnerRecordV1Schema), context: PublicProfileContextV1Schema, storePublished }),
 ]));
+export const PublicProfileOwnerReadV1AnswerSchema: typeof PublicProfileOwnerReadV1Schema =
+  createAnswerReadSchema(PublicProfileOwnerReadV1Schema);
 export type PublicProfileOwnerReadV1 = z.infer<typeof PublicProfileOwnerReadV1Schema>;
 /** Prepared HTTP disclosure declares its population; ordinary Action intents remain broader. */
 const preparedQuery = lazyZodSchema(() => z.strictObject({

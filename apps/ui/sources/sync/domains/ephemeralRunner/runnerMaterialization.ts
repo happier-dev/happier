@@ -5,7 +5,7 @@ import {
     type RunnerActivationBindingV1,
 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import {
-    RunnerActivationProjectionV1Schema,
+    RunnerActivationProjectionV1AnswerSchema,
     runnerActivationProjectionBindingV1,
     type RunnerActivationProjectionV1,
 } from '@happier-dev/protocol/ephemeralRunner/projection';
@@ -117,7 +117,7 @@ export async function assertRunnerMaterializationCurrentnessV1(input: Readonly<{
     projection: unknown;
     custody: RunnerReviewCustodyV1;
 }>): Promise<ConsentedRunnerActivationProjectionV1> {
-    const projection = RunnerActivationProjectionV1Schema.parse(input.projection);
+    const projection = RunnerActivationProjectionV1AnswerSchema.parse(input.projection);
     const { binding, preparedAuthoring, launchManifest, review } = input.custody;
     const { verifyRunnerConsentV1, verifyRunnerReadinessV1 } = await import('@happier-dev/protocol/ephemeralRunner/runnerStatements');
     if ((projection.state !== 'consented' && projection.state !== 'materialized') || !projection.claim
@@ -180,7 +180,7 @@ async function loadRunnerActivationSigning() {
 }
 
 async function openEndpointFacts(input: Readonly<{
-    projection: ReturnType<typeof RunnerActivationProjectionV1Schema.parse>;
+    projection: ReturnType<typeof RunnerActivationProjectionV1AnswerSchema.parse>;
     credentials: AuthCredentials;
     encryption: Encryption | null;
 }>) {
@@ -234,7 +234,7 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
     encryption: Encryption | null;
     accountOwnerContent?: SessionOwnerWriteContent;
 }>): Promise<Readonly<{ review: RunnerActivationReviewV1; custody: RunnerReviewCustodyV1 }>> {
-    const projection = RunnerActivationProjectionV1Schema.parse(input.projection);
+    const projection = RunnerActivationProjectionV1AnswerSchema.parse(input.projection);
     const expectedBinding = RunnerActivationBindingV1Schema.parse(input.expectedBinding);
     const preparedAuthoring = RunnerPreparedAuthoringV1Schema.parse(input.preparedAuthoring);
     if (projection.state !== 'claimed' || !projection.claim
@@ -338,7 +338,7 @@ export async function prepareAndStoreRunnerActivationReviewV1(input: Parameters<
     retainPreparedCustody?: (custody: RunnerReviewCustodyV1) => Promise<void>;
 }>): Promise<Readonly<{ review: RunnerActivationReviewV1; custody: RunnerReviewCustodyV1 }>> {
     const candidate = await input.readRetainedCustody?.() ?? null;
-    const projection = RunnerActivationProjectionV1Schema.parse(input.projection);
+    const projection = RunnerActivationProjectionV1AnswerSchema.parse(input.projection);
     const retained = candidate !== null
         && projection.state === 'claimed'
         && projection.claim !== null

@@ -65,7 +65,7 @@ function hasBoundedResourceSet(resources: readonly PackageAssetArchiveResourceV1
   return true;
 }
 
-export const PackageAssetArchiveDescriptorV1Schema = lazyZodSchema(() => z.strictObject({
+export const PackageAssetArchiveDescriptorV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   archiveDigestSha256: PluginUiArtifactDigestV1Schema,
   // Readers compare this complete set to the archive link and manifest.
   resources: exactAnswerPart(z.array(PackageAssetArchiveResourceV1Schema)),
@@ -77,7 +77,7 @@ export const PackageAssetArchiveDescriptorV1Schema = lazyZodSchema(() => z.stric
       message: 'Package Asset archive resources must be unique and stay within the bounded archive capacity.',
     });
   }
-})));
+}))));
 export type PackageAssetArchiveDescriptorV1 = z.infer<typeof PackageAssetArchiveDescriptorV1Schema>;
 
 /** Produces the one comparison shape release facts persist and rejoin against. */

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { MANAGED_GITHUB_APP_ACTION_IDS_V1 } from './githubAppsActionIdsV1.js';
 export {
   GITHUB_CHANNEL_ACTION_IDS, GITHUB_WEBHOOK_ACTION_ID, GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID,
@@ -71,6 +72,8 @@ export const GitHubChannelRepositoryCredentialResponseV1Schema = lazyZodSchema((
   z.strictObject({ ok: z.literal(true), sealedCredential: z.string().check(z.minLength(1), z.base64()) }),
   z.strictObject({ ok: z.literal(false), code: GitHubChannelRepositoryCredentialRefusalV1Schema }),
 ]));
+export const GitHubChannelRepositoryCredentialResponseV1AnswerSchema: typeof GitHubChannelRepositoryCredentialResponseV1Schema =
+  createAnswerReadSchema(GitHubChannelRepositoryCredentialResponseV1Schema);
 
 /** Clear credential contents exist only inside Home and the selected daemon. */
 export const GitHubChannelRepositoryCredentialV1Schema = lazyZodSchema(() => z.strictObject({
@@ -105,6 +108,8 @@ export const GitHubAppCloneCredentialResponseV1Schema = lazyZodSchema(() => z.di
   z.strictObject({ ok: z.literal(true), sealedCredential: z.string().check(z.minLength(1), z.base64()) }),
   z.strictObject({ ok: z.literal(false), code: GitHubAppCloneCredentialRefusalV1Schema }),
 ]));
+export const GitHubAppCloneCredentialResponseV1AnswerSchema: typeof GitHubAppCloneCredentialResponseV1Schema =
+  createAnswerReadSchema(GitHubAppCloneCredentialResponseV1Schema);
 export const GitHubAppCloneCredentialV1Schema = GitHubChannelRepositoryCredentialV1Schema;
 export type GitHubAppCloneCredentialV1 = z.infer<typeof GitHubAppCloneCredentialV1Schema>;
 export const CanonicalGitHubHostV1Schema = lazyZodSchema(() => z.string().check(z.maxLength(512), z.url(), z.superRefine((value, ctx) => {

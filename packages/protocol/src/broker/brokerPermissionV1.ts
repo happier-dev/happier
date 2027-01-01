@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { DeploymentStageLogsReadInputV1Schema } from '../deployments/deploymentReadsV1.js';
 import { DEPLOYMENT_LOGS_READ_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { MaintenanceWindowV1Schema } from '../machines/maintenanceWindowV1.js';
@@ -460,9 +461,9 @@ export const BrokerBuildLogReadV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type BrokerBuildLogReadV1 = z.output<typeof BrokerBuildLogReadV1Schema>;
 export const BrokerBuildLogAnswerKeyV1Schema = lazyZodSchema(() => z.strictObject({ answerKey: fixedBytes(32) }));
-export const BrokerBuildLogReadSuccessV1Schema = lazyZodSchema(() => z.strictObject({
+export const BrokerBuildLogReadSuccessV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     ok: z.literal(true), sealedAnswer: z.string().check(z.minLength(1)),
-}));
+})));
 
 export function createBrokerBuildLogSealContextV1(request: BuildLogOwnerRequest, keyId: string): Uint8Array {
     return canonicalBytes({ domain: 'happier:broker:build-log-operand:v1', request, keyId });

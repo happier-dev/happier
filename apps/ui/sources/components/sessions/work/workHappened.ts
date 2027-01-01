@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { InternalTaskListOutputAnswerSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 
 import { resolveCurrentGoalItem } from '@/components/sessions/workState/sessionGoalSelectors';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -61,7 +61,7 @@ export function useWorkDeployTarget(lifetime: ServerAccountScopeLifetime | undef
         const { serverId, accountId } = lifetime.scope;
         void executeAction('tasks.internal.list', { selection: { kind: 'ids', tasks: JSON.parse(tasks) } },
             { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: accountId }).then(response => {
-            const list = response.ok ? InternalTaskListOutputSchema.safeParse(response.result) : null;
+            const list = response.ok ? InternalTaskListOutputAnswerSchema.safeParse(response.result) : null;
             if (!active || !lifetime.isCurrent() || !list?.success || list.data.status !== 'ok') return;
             const going = list.data.todos.flatMap(({ handoff }) => handoff?.deployTo ? [{ ...handoff.deployTo, online: handoff.deploymentOutcome === 'clean' }] : []);
             const [first] = going;

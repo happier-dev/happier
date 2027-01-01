@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -130,7 +131,7 @@ export const RunnerEndpointFactsPayloadV1Schema = lazyZodSchema(() => z.strictOb
 export type RunnerEndpointFactsPayloadV1 = z.infer<typeof RunnerEndpointFactsPayloadV1Schema>;
 
 export const RunnerEndpointFactsV1Schema = lazyZodSchema(() => z.strictObject({
-  payload: RunnerEndpointFactsPayloadV1Schema,
+  payload: exactAnswerPart(RunnerEndpointFactsPayloadV1Schema),
   installationSignature: MachineInstallationStatementSignatureSchema,
 }));
 export type RunnerEndpointFactsV1 = z.infer<typeof RunnerEndpointFactsV1Schema>;

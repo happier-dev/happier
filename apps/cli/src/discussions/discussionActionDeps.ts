@@ -33,7 +33,7 @@ import { admitCliDiscussionForMutation, openCliDiscussionKey, readCommittedDiscu
 import { cryptoContext, openPayload } from './storedContent';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionAgentPostResponseV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentCreateResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPublisherResponseV1, type DiscussionMessagesResponseV1, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionAgentPostResponseV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentCreateResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPublisherResponseV1, type DiscussionMessagesResponseV1, DiscussionPostResponseV1Schema, DiscussionReadResponseV1AnswerSchema } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionMessageV1Schema, DiscussionSummaryV1Schema, type DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionMessageContentV1StoredSchema, isDiscussionArtifactEditProposalContentV1, readDiscussionMentionedParticipantIdsV1, DiscussionTitleV1Schema, type DiscussionTitleV1 } from '@happier-dev/protocol/discussions/content';
@@ -41,13 +41,13 @@ import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqual
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
 import { DISCUSSION_AUDIENCE_ACCEPT_V1, DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Reader, DiscussionParticipantsListResponseV1Schema,
-  DiscussionPreparedInviteResponseV1Schema, DiscussionStoredInviteRequestV1Schema, DiscussionStoredParticipantsListResponseV1Schema,
+  DiscussionPreparedInviteResponseV1Schema, DiscussionStoredInviteRequestV1Schema, DiscussionStoredParticipantsListResponseV1AnswerSchema,
   type DiscussionStoredParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1, DiscussionParticipantLaunchPayloadV1Schema,
   DiscussionParticipantNamePayloadV1Schema, DiscussionSealedParticipantLaunchV1Schema, isDiscussionCrewParticipantLaunch, isDiscussionSealedParticipantLaunch,
   matchesDiscussionParticipantLaunchReservationV1, projectDiscussionModelParticipantDisplayV1,
   type DiscussionParticipantLaunchReservationV1, type DiscussionSealedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
-import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
+import { DiscussionAccessRecipientCensusResponseV1AnswerSchema, DiscussionRecipientKeyEnvelopeCommitResponseV1AnswerSchema } from '@happier-dev/protocol/discussions/access';
 import { hasResourceAccessLevelV1, type ResourceRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { refreshOwnResourceKeyCopyV1, requireAccountSealCurrentnessProofV1, runResourceRecipientKeyPreparationV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -76,7 +76,7 @@ import { readWorkflowCanvasDiscussionAdmission, withWorkflowCanvasDiscussionRepl
 import type { CreatePluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
-import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
+import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewResponseV1AnswerSchema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { DiscussionCandidatesListInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { isSessionTargetPreparationAction, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
@@ -482,7 +482,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       return cutoff === undefined ? args : { ...args, throughSeq: Math.min(args.throughSeq ?? cutoff, cutoff) };
     }
     const commitRecipientKeys = async (discussionId: string, body: ResourceRecipientKeyEnvelopeCommitInputV1) =>
-      DiscussionRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request({
+      DiscussionRecipientKeyEnvelopeCommitResponseV1AnswerSchema.parse(await request({
         method: 'PUT', path: DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes.replace(':discussionId', encodeURIComponent(discussionId)), body,
       }));
     /**
@@ -634,7 +634,7 @@ export function createDiscussionActionDeps(options: Readonly<{
         actor: { accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(options.credentials) },
         homeId: options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId) ?? undefined,
         dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null, randomBytes: getRandomBytes, signal,
-        readCensus: async () => DiscussionAccessRecipientCensusResponseV1Schema.parse(await request({
+        readCensus: async () => DiscussionAccessRecipientCensusResponseV1AnswerSchema.parse(await request({
           method: 'GET', path: path(DISCUSSION_HTTP_PATHS_V1.recipientCensus), body: undefined,
         })),
         validateIdentity: census => {
@@ -681,7 +681,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       if (actionId === 'discussion.second_opinion.start') {
         const args = DiscussionSecondOpinionStartInputV1Schema.parse(parsed.data);
         if (args.intent !== 'preview') return failure('unsupported_action');
-        return DiscussionSecondOpinionPreviewResponseV1Schema.parse(await request({ method: 'POST',
+        return DiscussionSecondOpinionPreviewResponseV1AnswerSchema.parse(await request({ method: 'POST',
           path: DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1,
           body: projectDiscussionSecondOpinionPreviewInputV1(args) }));
       }
@@ -722,7 +722,7 @@ export function createDiscussionActionDeps(options: Readonly<{
 
       if (actionId === 'discussion.participants.list') {
         const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(actionInput);
-        const value = DiscussionStoredParticipantsListResponseV1Schema.parse(await request(bound, undefined, undefined,
+        const value = DiscussionStoredParticipantsListResponseV1AnswerSchema.parse(await request(bound, undefined, undefined,
           args.includeAudience ? { accept: DISCUSSION_AUDIENCE_ACCEPT_V1 } : undefined));
         if (value.discussionId !== args.discussionId) return failure('discussion_not_found');
         return DiscussionParticipantsListResponseV1Schema.parse({ ...value, participants: await participantRoster(args.discussionId, value) });
@@ -1050,7 +1050,7 @@ export function createDiscussionActionDeps(options: Readonly<{
         const key = await openKeyForWrite(row);
         if (key.mode !== 'e2ee') return failure('recipient_key_unavailable');
         const path = DISCUSSION_HTTP_PATHS_V1.recipientCensus.replace(':discussionId', encodeURIComponent(row.id));
-        const census = DiscussionAccessRecipientCensusResponseV1Schema.parse(await request({ method: 'GET', path, body: undefined }));
+        const census = DiscussionAccessRecipientCensusResponseV1AnswerSchema.parse(await request({ method: 'GET', path, body: undefined }));
         const body = await prepareDiscussionOwnerTransferRequestV1({ discussionId: row.id, ownerAccountId,
           accountId: args.accountId, homeId: options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId),
           openedKey: key, census, randomBytes: getRandomBytes,
@@ -1073,7 +1073,7 @@ export function createDiscussionActionDeps(options: Readonly<{
         return DiscussionDetailsResultV1Schema.parse({ ...envelope, ...value, discussion: await projectSummary(value.discussion) });
       }
       if (actionId === 'discussion.read_state.set') {
-        return DiscussionReadStateResultV1Schema.parse({ ...envelope, cursor: DiscussionReadResponseV1Schema.parse(await request(bound)) });
+        return DiscussionReadStateResultV1Schema.parse({ ...envelope, cursor: DiscussionReadResponseV1AnswerSchema.parse(await request(bound)) });
       }
       const needsPreparation = shares && (actionId === 'discussion.invite' || actionId === 'discussion.access.grants.set');
       // Grant admission does not depend on content-key availability. The
@@ -1090,7 +1090,7 @@ export function createDiscussionActionDeps(options: Readonly<{
           const account = await readAccountStorage();
           if (account.mode === 'e2ee') {
             if (!account.material) return failure('discussion_participant_launch_unavailable');
-            const roster = DiscussionStoredParticipantsListResponseV1Schema.parse(await request(
+            const roster = DiscussionStoredParticipantsListResponseV1AnswerSchema.parse(await request(
               bindDiscussionActionHttpRequestV1('discussion.participants.list', { discussionId })));
             if (roster.discussionId !== discussionId) return failure('discussion_not_found');
             const existing = roster.participants.find(slot => slot.participant.kind === 'model'

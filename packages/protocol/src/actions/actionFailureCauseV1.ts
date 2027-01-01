@@ -228,7 +228,7 @@ export const ActionFailureCauseV1ProtocolSchema = lazyDefinition(() => projectZo
 
 /** Optional diagnostic reads degrade explicitly; unknown content is never retained. */
 export function readActionFailureCauseV1(value: unknown): ActionFailureCauseV1 {
-  const parsed = ActionFailureCauseV1Schema.safeParse(value);
+  const parsed = ActionFailureCauseV1AnswerSchema.safeParse(value);
   if (parsed.success) return parsed.data;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return UNKNOWN_ACTION_FAILURE_CAUSE_V1;
   const record = value as Readonly<Record<string, unknown>>;

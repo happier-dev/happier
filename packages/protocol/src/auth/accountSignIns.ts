@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { MachineAccessClassV1Schema } from '../machines/machineAccessV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -42,6 +43,8 @@ export const AccountSignInsListOutputSchema = lazyZodSchema(() => z.strictObject
   upgradeBlockingMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   currentSignInMachineAccess: z.optional(MachineAccessClassV1Schema),
 }));
+export const AccountSignInsListOutputAnswerSchema: typeof AccountSignInsListOutputSchema =
+  createAnswerReadSchema(AccountSignInsListOutputSchema);
 
 export type LegacySignInsStatus = z.infer<typeof AccountSignInsListOutputSchema>['legacySignIns'];
 

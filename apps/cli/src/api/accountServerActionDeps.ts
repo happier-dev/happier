@@ -43,7 +43,7 @@ import { ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1, ACCOUNT_API_TOKE
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { prepareApiTokenApprovalProfileUpdateV1, resolveOwnApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isApiTokenStatementCurrentV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
-import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokenApprovalProfileUpdateV1, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensUpdateHttpInputV1, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokenApprovalProfileUpdateV1, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensUpdateHttpInputV1, AccountApiTokensServerErrorV1AnswerSchema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ProjectWorkerActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import type { ActionExecuteFailure, ActionExecutorDeps, ActionId, ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
@@ -150,7 +150,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import type { UsageCoachSuppressionPort, UsageCoachSuppressionStateV1 } from '@happier-dev/protocol/usage/coach/coachActions';
 import { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
-import { createActionExecuteFailureError, ActionExecuteFailureSchema, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1, readUnexpectedActionErrorDiagnosticV1, type AccountActionHttpFailureDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, ActionExecuteFailureAnswerSchema, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1, readUnexpectedActionErrorDiagnosticV1, type AccountActionHttpFailureDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { readVerifiedDaemonReplayHome } from '@happier-dev/protocol/actions/actionExecutor';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -544,7 +544,7 @@ export function createAccountServerActionDeps(input: Readonly<{
   };
   const readAccountApiTokenHttpFailure = (response: AxiosResponse<unknown>): ActionExecuteFailure | null => {
     if (response.status < 400) return null;
-    const failure = AccountApiTokensServerErrorV1Schema.safeParse(response.data);
+    const failure = AccountApiTokensServerErrorV1AnswerSchema.safeParse(response.data);
     if (failure.success) {
       return { ok: false, errorCode: failure.data.error,
         error: failure.data.error === 'api_token_required' ? 'This API token no longer exists.' : failure.data.error,
@@ -823,7 +823,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             ...(context.signal ? { signal: context.signal } : {}) });
           context.signal?.throwIfAborted();
           if (typeof result === 'object' && result !== null && 'ok' in result) {
-            const refused = ActionExecuteFailureSchema.safeParse(result);
+            const refused = ActionExecuteFailureAnswerSchema.safeParse(result);
             if (refused.success) return refused.data;
           }
           const parsed = ConnectedServiceQuotaGetResultV1Schema.safeParse(result);
@@ -1853,7 +1853,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       if (actionId === 'machines.managed.inspect') {
         const inspection = ManagedMachineActionInputSchemasV1['machines.managed.inspect'].parse(body);
         const retained = await requestManagedMachineAction(MANAGED_GET_ACTION_ID_V1, { homeId, managedId: inspection.managedId });
-        const refusal = ActionExecuteFailureSchema.safeParse(retained);
+        const refusal = ActionExecuteFailureAnswerSchema.safeParse(retained);
         if (refusal.success) return refusal.data;
         const read = ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(retained);
         const machine = unwrapManagedMachineReadV1(read);

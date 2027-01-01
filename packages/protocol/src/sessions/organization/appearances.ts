@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SESSION_ORGANIZATION_MAX_ID_LENGTH } from './constants.js';
@@ -28,7 +29,7 @@ export const SetSessionAppearanceRequestSchema = lazyZodSchema(() => z.strictObj
 }));
 export type SetSessionAppearanceRequest = z.infer<typeof SetSessionAppearanceRequestSchema>;
 
-export const SetSessionAppearanceResponseSchema = lazyZodSchema(() => z.strictObject({
+export const SetSessionAppearanceResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   appearance: z.nullable(SessionOrganizationSessionAppearanceSchema),
-}));
+})));
 export type SetSessionAppearanceResponse = z.infer<typeof SetSessionAppearanceResponseSchema>;

@@ -1,5 +1,5 @@
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
-import { HomeGovernanceEligibilityV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { HomeGovernanceEligibilityV1AnswerSchema } from '@happier-dev/protocol/home/governance/projection';
 
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import { queryHomeGovernanceAction } from '@/sync/ops/home/homeGovernanceActionExecution';
@@ -37,7 +37,7 @@ const loader = createScopedSnapshotLoader<EligibilityTarget>({
             scope,
             actionId: 'home.governance.eligibility.get',
             input: {},
-            parse: value => HomeGovernanceEligibilityV1Schema.safeParse(value),
+            parse: value => HomeGovernanceEligibilityV1AnswerSchema.safeParse(value),
             signal: loadContext.signal,
             isCurrent: loadContext.isCurrent,
         });

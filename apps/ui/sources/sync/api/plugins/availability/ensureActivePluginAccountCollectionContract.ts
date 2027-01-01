@@ -1,6 +1,6 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { doesPluginCollectionContractMatchRefV1, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
-import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { PluginAvailabilityActionHttpPathsV1, pluginAvailabilityCollectionWritersClaimActionOutputV1Answer } from '@happier-dev/protocol/plugins/availability';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { readPrecomputedDeclarationField } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
 import { normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -216,7 +216,7 @@ export function createPluginAccountCollectionContractBootstrap(
                         response = await sendClaim(fullBody);
                     }
                     if (!response.ok) return false;
-                    const result = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.safeParse(await response.json());
+                    const result = pluginAvailabilityCollectionWritersClaimActionOutputV1Answer.safeParse(await response.json());
                     if (!result.success || result.data.intent.pluginId !== input.pluginId || !input.accountLifetime.isCurrent()) return false;
                     // The server derives and publishes the writer. Only the incumbent
                     // sync refresh can make that result visible to Data admission.

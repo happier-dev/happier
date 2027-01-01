@@ -4,7 +4,7 @@ import { openXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import {
     GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
     GitHubAppCloneCredentialRequestV1Schema,
-    GitHubAppCloneCredentialResponseV1Schema,
+    GitHubAppCloneCredentialResponseV1AnswerSchema,
     GitHubAppCloneCredentialV1Schema,
     type GitHubAppCloneCredentialRefusalV1,
     type GitHubAppCloneCredentialV1,
@@ -61,7 +61,7 @@ export async function readGitHubAppCloneCredential(input: Readonly<{
         return { ok: false, code: 'github_credential_unavailable' };
     }
     input.signal.throwIfAborted();
-    const parsed = GitHubAppCloneCredentialResponseV1Schema.safeParse(response);
+    const parsed = GitHubAppCloneCredentialResponseV1AnswerSchema.safeParse(response);
     if (!parsed.success) return { ok: false, code: 'github_credential_unavailable' };
     if (!parsed.data.ok) return parsed.data;
     const { sealedCredential } = parsed.data;

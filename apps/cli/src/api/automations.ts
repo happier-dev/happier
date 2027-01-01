@@ -11,7 +11,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { WorkflowHttpErrorDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
-import { AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, AutomationDefinitionDetailSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDeleteResponseSchema, AutomationV3RunMutationResponseSchema, type AutomationV3RunMutationResponse, type AutomationDeleteResponse, type AutomationDefinitionDetailsResponse } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, AutomationDefinitionDetailAnswerSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDeleteResponseSchema, AutomationV3RunMutationResponseSchema, type AutomationV3RunMutationResponse, type AutomationDeleteResponse, type AutomationDefinitionDetailsResponse } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationDefinitionListResponse, AutomationDefinitionListRequest, AutomationDefinitionDetail, AutomationDefinitionCreateRequest, AutomationDefinitionPatchRequest, AutomationDefinitionReconcileRequest } from '@happier-dev/protocol';
 
 import {
@@ -264,29 +264,29 @@ async function requestAutomationDefinition(params: Readonly<{
 
 export async function getAutomationDefinition(params: Readonly<{ token: string; automationId: string; signal?: AbortSignal; hostedWorkflowSite?: true }>): Promise<AutomationDefinitionDetail | null> {
   const raw = await requestAutomationDefinition({ ...params, method: 'GET' });
-  return raw === null ? null : AutomationDefinitionDetailSchema.parse(raw);
+  return raw === null ? null : AutomationDefinitionDetailAnswerSchema.parse(raw);
 }
 export async function createAutomationDefinition(params: Readonly<{ token: string; input: AutomationDefinitionCreateRequest; signal?: AbortSignal; hostedWorkflowSite?: true }>): Promise<AutomationDefinitionDetail> {
   return parseMutationReceipt(await requestAutomationDefinition({ token: params.token,
-    method: 'POST', signal: params.signal, hostedWorkflowSite: params.hostedWorkflowSite, body: AutomationDefinitionCreateRequestSchema.parse(params.input) }), raw => AutomationDefinitionDetailSchema.parse(raw));
+    method: 'POST', signal: params.signal, hostedWorkflowSite: params.hostedWorkflowSite, body: AutomationDefinitionCreateRequestSchema.parse(params.input) }), raw => AutomationDefinitionDetailAnswerSchema.parse(raw));
 }
 export async function updateAutomationDefinition(params: Readonly<{ token: string; automationId: string;
   input: AutomationDefinitionPatchRequest; signal?: AbortSignal;
 }>): Promise<AutomationDefinitionDetail> {
   const body = AutomationDefinitionPatchRequestSchema.parse(params.input);
   return parseMutationReceipt(await requestAutomationDefinition({ token: params.token, automationId: params.automationId,
-    signal: params.signal, method: 'PATCH', body }), raw => AutomationDefinitionDetailSchema.parse(raw));
+    signal: params.signal, method: 'PATCH', body }), raw => AutomationDefinitionDetailAnswerSchema.parse(raw));
 }
 export async function updateAutomationSchedulePolicy(params: Readonly<{ token: string; automationId: string;
   input: AutomationTriggerPatchRequest; signal?: AbortSignal;
 }>): Promise<AutomationDefinitionDetail> {
   const body = AutomationTriggerPatchRequestSchema.parse(params.input);
   return parseMutationReceipt(await requestAutomationDefinition({ token: params.token, automationId: params.automationId,
-    signal: params.signal, method: 'PATCH', triggerPatch: true, body }), raw => AutomationDefinitionDetailSchema.parse(raw));
+    signal: params.signal, method: 'PATCH', triggerPatch: true, body }), raw => AutomationDefinitionDetailAnswerSchema.parse(raw));
 }
 export async function reconcileAutomationDefinition(params: Readonly<{ token: string; automationId: string; input: AutomationDefinitionReconcileRequest; signal?: AbortSignal; hostedWorkflowSite?: true }>): Promise<AutomationDefinitionDetail> {
   return parseMutationReceipt(await requestAutomationDefinition({ token: params.token, automationId: params.automationId,
-    signal: params.signal, hostedWorkflowSite: params.hostedWorkflowSite, method: 'PUT', body: AutomationDefinitionReconcileRequestSchema.parse(params.input) }), raw => AutomationDefinitionDetailSchema.parse(raw));
+    signal: params.signal, hostedWorkflowSite: params.hostedWorkflowSite, method: 'PUT', body: AutomationDefinitionReconcileRequestSchema.parse(params.input) }), raw => AutomationDefinitionDetailAnswerSchema.parse(raw));
 }
 export async function deleteAutomationDefinition(params: Readonly<{ token: string; automationId: string }>): Promise<AutomationDeleteResponse> {
   return parseMutationReceipt(await requestAutomationDefinition({ ...params, method: 'DELETE' }), raw => AutomationDeleteResponseSchema.parse(raw));

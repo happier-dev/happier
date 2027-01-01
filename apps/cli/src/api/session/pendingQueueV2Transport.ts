@@ -48,7 +48,7 @@ import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/a
 import { SessionMessageContentSchema, type SessionMessageContent } from '../types';
 import { readKnownPendingQueueState, type KnownPendingQueueState } from './pendingQueueState';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
-import { PendingActivationAuthorizationV1Schema, PendingActivationHoldReasonV1Schema, PendingMessageWithdrawOutcomeV1Schema, type PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { pendingActivationAuthorizationAnswer, PendingActivationHoldReasonV1Schema, PendingMessageWithdrawOutcomeV1Schema, type PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { PENDING_RESET_START_RECEIVERS_PATH_V1, PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartReceiversV1Schema, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema, type PendingResetStartsReadInputV1, type PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
 const pendingRequestedActionAnswer = answerReader(PendingRequestedActionV1Schema);
@@ -530,7 +530,7 @@ function readPendingDeliveryStatusFromRecord(record: Record<string, unknown>) {
     const discardedAt = typeof record.discardedAt === 'string' ? Date.parse(record.discardedAt) : record.discardedAt;
     const occurredAt = typeof discardedAt === 'number' && discardedAt >= 0 && Number.isSafeInteger(discardedAt)
         ? discardedAt : Date.now();
-    const issue = projectPendingDeliveryFailureRuntimeIssueV1(PendingDeliveryFailureV1Schema.safeParse(record.failure).data?.errorDetail, occurredAt);
+    const issue = projectPendingDeliveryFailureRuntimeIssueV1(answerReader(PendingDeliveryFailureV1Schema).safeParse(record.failure).data?.errorDetail, occurredAt);
     const sanitizedPreview = issue?.code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING ? 'The Session folder is missing.'
         : issue?.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING ? AGENT_CLI_MISSING_PREVIEW : undefined;
     return issue && sanitizedPreview ? { ...status, runtimeIssueV1: { ...issue, sanitizedPreview } } : status;
@@ -1554,7 +1554,7 @@ async function postPendingQueueMessageViaHttp(params: {
         ? readPendingLocalId(data.message.localId) : null;
     const managedActivationLocalId = data && typeof data === 'object' && 'managedActivationLocalId' in data
         ? readPendingLocalId(data.managedActivationLocalId) : null;
-    const pendingActivation = PendingActivationAuthorizationV1Schema.safeParse(
+    const pendingActivation = pendingActivationAuthorizationAnswer.safeParse(
         data && typeof data === 'object' && 'pendingActivationAuthorization' in data ? data.pendingActivationAuthorization : undefined,
     );
     const terminal = data !== null && typeof data === 'object' && 'terminal' in data && data.terminal === true;

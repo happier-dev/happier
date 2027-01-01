@@ -1,4 +1,4 @@
-import { LocalServiceInventorySnapshotV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import { LocalServiceInventorySnapshotV1AnswerSchema } from '@happier-dev/protocol/local/services/inventory/v1';
 import type { LocalServiceLauncherScopeV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 
 import type { LocalServiceRpcFailureMetadata } from '../rpcFailure';
@@ -59,7 +59,7 @@ export async function fetchLocalServiceInventorySnapshot(
         if (!response.ok) {
             return { ok: false, reason: 'request_failed' };
         }
-        const parsed = LocalServiceInventorySnapshotV1Schema.safeParse(
+        const parsed = LocalServiceInventorySnapshotV1AnswerSchema.safeParse(
             readResponseSnapshotPayload(await response.json()),
         );
         if (!parsed.success || parsed.data.machineId !== input.machineId) {

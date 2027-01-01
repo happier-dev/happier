@@ -1,6 +1,6 @@
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { RunnerActivationBindingV1Schema, type RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { RunnerActivationProjectionV1Schema, runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
+import { RunnerActivationProjectionV1AnswerSchema, runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { parseHappierRunnerActivationFileV1 } from '@happier-dev/protocol/ephemeralRunner/activationFile';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -23,7 +23,7 @@ export async function readRunnerActivationExportFile(input: Readonly<{
     projection: unknown;
 }>) {
     const binding = RunnerActivationBindingV1Schema.safeParse(input.custody.binding);
-    const projection = RunnerActivationProjectionV1Schema.safeParse(input.projection);
+    const projection = RunnerActivationProjectionV1AnswerSchema.safeParse(input.projection);
     if (!binding.success || !projection.success
         || input.custody.scope.accountId !== binding.data.creatorAccountId
         || input.custody.key.activationId !== binding.data.activationId

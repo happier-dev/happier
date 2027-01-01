@@ -428,13 +428,16 @@ describe('TeamCredentialResourcePageV1Schema', () => {
       resources: [], viewer: { manageCredentials: true },
       nextCursor: null,
     }).success).toBe(false);
-    // A role, or any other fact a client might use to reconstruct authority,
-    // has no place in this projection.
-    expect(TeamCredentialResourcePageV1Schema.safeParse({
+  });
+
+  it('projects out Home metadata and roles from the viewer decision', () => {
+    const viewer = { manageCredentials: true, offerOwnCredential: false };
+    expect(TeamCredentialResourcePageV1Schema.parse({
       resources: [],
-      viewer: { manageCredentials: true, offerOwnCredential: true, viewerRole: 'admin' },
+      viewer: { ...viewer, viewerRole: 'admin' },
       nextCursor: null,
-    }).success).toBe(false);
+      displayHint: 'Credential resources',
+    })).toEqual({ resources: [], viewer, nextCursor: null });
   });
 
   it('rejects server-side text search and binds an opaque-id cursor to the exact non-content query', () => {

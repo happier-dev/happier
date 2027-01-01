@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherStartResponseV1Schema } from '../../local/services/launcher/v1.js';
@@ -247,9 +248,9 @@ export const MachineProcessesActionResultV1Schema = lazyZodSchema(() => z.strict
 export type MachineProcessesActionResultV1 = z.infer<typeof MachineProcessesActionResultV1Schema>;
 export const MachineProcessesCleanUpInputV1Schema = lazyZodSchema(() => z.strictObject({ ...target(), refs: refs() }));
 export type MachineProcessesCleanUpInputV1 = z.infer<typeof MachineProcessesCleanUpInputV1Schema>;
-export const MachineProcessesCleanUpResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineProcessesCleanUpResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   ended: z.array(z.strictObject({ ref: id(), freedBytes: bytes() })), skipped: z.array(z.strictObject({ ref: id(), reason: id() })),
-}));
+})));
 export type MachineProcessesCleanUpResultV1 = z.infer<typeof MachineProcessesCleanUpResultV1Schema>;
 export const MachineProcessesStartAgainInputV1Schema = lazyZodSchema(() => z.strictObject({ ...target(), ref: id() }));
 export type MachineProcessesStartAgainInputV1 = z.infer<typeof MachineProcessesStartAgainInputV1Schema>;

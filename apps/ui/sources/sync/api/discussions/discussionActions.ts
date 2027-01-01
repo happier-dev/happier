@@ -31,20 +31,20 @@ import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/arti
 import { openArtifactForSealing } from '@/sync/domains/artifacts/artifactSealedHeader';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { bindDiscussionActionHttpRequestV1, prepareDiscussionOwnerTransferRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, readDiscussionCandidatesV1, projectDiscussionCandidateSessionQueryV1, projectDiscussionTaskFirstPostV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
-import { bindDiscussionSettingsResponderSlotsPathV1, buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, discussionTaskAudiencePathV1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1, DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1, bindDiscussionPostSlotNoticePathV1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionReactionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostDefaultResponderResponseV1Schema, DiscussionReadResponseV1Schema, type DiscussionCreateRequestV1, type DiscussionSessionAnswerV1 } from '@happier-dev/protocol/discussions/api';
+import { bindDiscussionSettingsResponderSlotsPathV1, buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, discussionTaskAudiencePathV1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1, DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1, bindDiscussionPostSlotNoticePathV1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionReactionErrorResponseV1AnswerSchema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostDefaultResponderResponseV1Schema, DiscussionReadResponseV1AnswerSchema, type DiscussionCreateRequestV1, type DiscussionSessionAnswerV1 } from '@happier-dev/protocol/discussions/api';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { openDiscussionArtifactWrappedKeyV1, openDiscussionTaskWrappedKeyV1, prepareTaskDiscussionKeyV1, sealDiscussionArtifactWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
 import { createUiTaskResourceOptions } from '@/sync/domains/todos/taskResourceTransport';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
-import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
+import { DiscussionAccessRecipientCensusResponseV1AnswerSchema, DiscussionRecipientKeyEnvelopeCommitResponseV1AnswerSchema } from '@happier-dev/protocol/discussions/access';
 import type { ItemRecipientAdmissionV1, ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { admitCreatedDiscussionRecipientsV1, admitDiscussionRecipientsV1, deriveDiscussionIdV1, isHomePublicReviewDiscussionV1, readDiscussionTitleV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { runResourceRecipientKeyPreparationV1, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema, type DiscussionActionInputV1ById } from '@happier-dev/protocol/discussions/actions';
 import { type DiscussionMessageContentV1, DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, DiscussionTitleV1Schema, type DiscussionTitleV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, isDiscussionArtifactEditProposalContentV1 } from '@happier-dev/protocol/discussions/content';
 import { computeDiscussionGuestPassOnContentVersionV1, deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
-import { buildDiscussionMessageReactionsPathV1, DiscussionMessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema,
+import { buildDiscussionMessageReactionsPathV1, DiscussionMessageReactionMutationResponseV1AnswerSchema, MessageReactionMutationV1Schema,
     type MessageReactionChangeV1, type OpenedDiscussionMessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, type DiscussionActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
@@ -74,9 +74,9 @@ import { randomUUID } from '@/platform/randomUUID';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { prepareDiscussionExecutableParticipantInvitation, type DiscussionExecutableParticipantInviteInput } from './executableParticipantInvitation';
-import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
+import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewResponseV1AnswerSchema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
-import { bindDiscussionParticipantInvitersPathV1, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1Schema, DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Reader, DiscussionStoredInviteRequestV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionStoredParticipantsListResponseV1Schema, type DiscussionSessionKeyV1, type DiscussionPreparedInviteResponseV1, type DiscussionInitialParticipantV1, type DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
+import { bindDiscussionParticipantInvitersPathV1, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1AnswerSchema, DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Reader, DiscussionStoredInviteRequestV1Schema, DiscussionRemoveParticipantResponseV1AnswerSchema, DiscussionStoredParticipantsListResponseV1AnswerSchema, type DiscussionSessionKeyV1, type DiscussionPreparedInviteResponseV1, type DiscussionInitialParticipantV1, type DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema, projectDiscussionInviteCandidatesV1 } from '@happier-dev/protocol/discussions/actions';
 import { bindDiscussionReviewedArtifactPathV1, DiscussionReviewedArtifactResponseV1Schema, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
@@ -195,7 +195,7 @@ function invalidateDiscussionsConditionalCache(scope: ServerAccountScope): void 
 }
 
 async function readTransportJson(options: AdapterOptions, path: string, method: string, body: unknown, signal?: AbortSignal,
-    recipientKeyPublication = false, accept?: string, errorSchema: Pick<typeof DiscussionReactionErrorResponseV1Schema, 'safeParse'> = DiscussionErrorResponseV1Schema,
+    recipientKeyPublication = false, accept?: string, errorSchema: Pick<typeof DiscussionReactionErrorResponseV1AnswerSchema, 'safeParse'> = DiscussionErrorResponseV1Schema,
     reviewedAudience?: string): Promise<unknown> {
     signal?.throwIfAborted();
     const isGet = method === 'GET' && body === undefined && !recipientKeyPublication;
@@ -324,7 +324,7 @@ async function sealKeysForSessions(participants: readonly DiscussionInitialParti
     return keys.flat();
 }
 
-type StoredRoster = z.infer<typeof DiscussionStoredParticipantsListResponseV1Schema>;
+type StoredRoster = z.infer<typeof DiscussionStoredParticipantsListResponseV1AnswerSchema>;
 const PARTICIPANT_LAUNCH_KIND = 'discussion_participant_launch';
 
 async function openParticipantLaunch(options: AdapterOptions, discussionId: string, participantSlotId: string,
@@ -358,7 +358,7 @@ async function prepareParticipantReservation(options: MutationAdapterOptions,
         return;
     }
     const { participantSlotId, launch } = participant;
-    const previous = DiscussionStoredParticipantsListResponseV1Schema.parse(await readJson(options,
+    const previous = DiscussionStoredParticipantsListResponseV1AnswerSchema.parse(await readJson(options,
         'discussion.participants.list', { discussionId }, signal));
     if (previous.discussionId !== discussionId) throw refusal('discussion_not_found');
     const existing = previous.participants.find(row => row.participant.kind === 'model' && row.participant.participantSlotId === participantSlotId);
@@ -507,11 +507,11 @@ async function prepareDiscussionRecipients(options: AdapterOptions, row: Discuss
     await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null,
         randomBytes: getRandomBytes, signal, homeId: options.serverIdentityId, admits,
         actor: discussionSealActor(options),
-        readCensus: async () => DiscussionAccessRecipientCensusResponseV1Schema.parse(await readTransportJson(options,
+        readCensus: async () => DiscussionAccessRecipientCensusResponseV1AnswerSchema.parse(await readTransportJson(options,
             path(DISCUSSION_HTTP_PATHS_V1.recipientCensus), 'GET', undefined, signal)),
         validateIdentity: census => { if (census.discussionId !== row.id) throw refusal('discussion_not_found'); },
         dataKeyChangedError: () => refusal('discussion_data_key_changed'),
-        commit: async input => DiscussionRecipientKeyEnvelopeCommitResponseV1Schema.parse(await readTransportJson(options,
+        commit: async input => DiscussionRecipientKeyEnvelopeCommitResponseV1AnswerSchema.parse(await readTransportJson(options,
             path(DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes), 'PUT', input, signal, true)),
     });
 }
@@ -695,7 +695,7 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                     ]);
                     assertCurrent();
                     dispatched = true;
-                    const stored = args.discussionId ? DiscussionStoredParticipantsListResponseV1Schema.parse(await readTransportJson(options,
+                    const stored = args.discussionId ? DiscussionStoredParticipantsListResponseV1AnswerSchema.parse(await readTransportJson(options,
                         DISCUSSION_HTTP_PATHS_V1.participants.replace(':discussionId', encodeURIComponent(args.discussionId)), 'GET', undefined, signal)) : null;
                     const roster = stored ? await openParticipantRoster(options, stored, signal) : null;
                     if (roster && roster.discussionId !== args.discussionId) throw refusal('discussion_not_found');
@@ -728,7 +728,7 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                 const args = DiscussionSecondOpinionStartInputV1Schema.parse(input);
                 if (args.intent !== 'preview') return failure('unsupported_action');
                 dispatched = true;
-                return DiscussionSecondOpinionPreviewResponseV1Schema.parse(await readTransportJson(options,
+                return DiscussionSecondOpinionPreviewResponseV1AnswerSchema.parse(await readTransportJson(options,
                     DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, 'POST',
                     projectDiscussionSecondOpinionPreviewInputV1(args), signal));
             }
@@ -888,7 +888,7 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                     const key = await resourceKey(options, row);
                     if (key?.mode !== 'e2ee') return failure('recipient_key_unavailable');
                     const path = DISCUSSION_HTTP_PATHS_V1.recipientCensus.replace(':discussionId', encodeURIComponent(row.id));
-                    const census = DiscussionAccessRecipientCensusResponseV1Schema.parse(await readTransportJson(options, path, 'GET', undefined, signal));
+                    const census = DiscussionAccessRecipientCensusResponseV1AnswerSchema.parse(await readTransportJson(options, path, 'GET', undefined, signal));
                     body = await prepareDiscussionOwnerTransferRequestV1({ discussionId: row.id, ownerAccountId: options.scope.accountId,
                         accountId: args.accountId, homeId: options.serverIdentityId, openedKey: key, census, randomBytes: getRandomBytes,
                         readOwnAccountXWingPublicKey: async () => {
@@ -1077,7 +1077,7 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                     ...(value.defaultResponderUnavailable ? { defaultResponderUnavailable: true } : {}),
                     ...(value.waitingDefaultResponderSlotId ? { waitingDefaultResponderSlotId: value.waitingDefaultResponderSlotId } : {}) });
             }
-            if (actionId === 'discussion.read_state.set') return DiscussionReadStateResultV1Schema.parse({ ...envelope, cursor: DiscussionReadResponseV1Schema.parse(payload) });
+            if (actionId === 'discussion.read_state.set') return DiscussionReadStateResultV1Schema.parse({ ...envelope, cursor: DiscussionReadResponseV1AnswerSchema.parse(payload) });
             if (actionId === 'discussion.invite' || actionId === 'discussion.access.grants.set') {
                 let result: DiscussionPreparedInviteResponseV1;
                 if (actionId === 'discussion.invite') {
@@ -1118,11 +1118,11 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
             }
             if (actionId === 'discussion.participants.list') {
                 const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
-                const roster = DiscussionStoredParticipantsListResponseV1Schema.parse(payload);
+                const roster = DiscussionStoredParticipantsListResponseV1AnswerSchema.parse(payload);
                 if (roster.discussionId !== args.discussionId) throw refusal('discussion_not_found');
                 return await openParticipantRoster(options, roster, signal);
             }
-            if (actionId === 'discussion.participant.remove') return DiscussionRemoveParticipantResponseV1Schema.parse(payload);
+            if (actionId === 'discussion.participant.remove') return DiscussionRemoveParticipantResponseV1AnswerSchema.parse(payload);
             return discussionActionOutputSchemaV1(actionId).parse(payload);
         } catch (error) {
             const retiredEffect = dispatched && isActionEffectResult(getActionSpec(actionId).sideEffectClass) && isActionAccountScopeChangedError(error);
@@ -1341,8 +1341,8 @@ async function mutateDiscussionMessageReaction(
         const mutation = MessageReactionMutationV1Schema.safeParse(body);
         if (!mutation.success) return { kind: 'failed', errorCode: 'invalid_parameters' };
         const path = buildDiscussionMessageReactionsPathV1(discussionId, messageId);
-        const result = DiscussionMessageReactionMutationResponseV1Schema.parse(await readTransportJson(options, path, 'PUT', mutation.data,
-            signal, false, undefined, DiscussionReactionErrorResponseV1Schema));
+        const result = DiscussionMessageReactionMutationResponseV1AnswerSchema.parse(await readTransportJson(options, path, 'PUT', mutation.data,
+            signal, false, undefined, DiscussionReactionErrorResponseV1AnswerSchema));
         const reactions = await openMessageReactions(target, result.facts, fact => openMessageReaction(fact, key));
         options.assertCurrent?.();
         return { kind: 'succeeded', value: reactions };
@@ -1898,7 +1898,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         taskAudience: (anchorTask: TriageEntryRefV1, signal?: AbortSignal, reviewedAudience?: string) =>
             runOnAccount(signal, async adapter => {
                 try {
-                    const audiencePreview = DiscussionAudiencePreviewV1Schema.parse(await readTransportJson(adapter,
+                    const audiencePreview = DiscussionAudiencePreviewV1AnswerSchema.parse(await readTransportJson(adapter,
                         discussionTaskAudiencePathV1(anchorTask), 'GET', undefined, signal, false,
                         DISCUSSION_AUDIENCE_ACCEPT_V1, DiscussionErrorResponseV1Schema, reviewedAudience));
                     return { kind: 'succeeded', value: { audiencePreview } };

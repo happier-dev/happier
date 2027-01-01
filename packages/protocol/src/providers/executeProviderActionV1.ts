@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { PairingContentRelinkRequiredError } from '../crypto/pairingProvisioning.js';
 import { normalizeActionExecutorThrownError } from '../actions/executor/normalizeActionExecutorThrownError.js';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type ActionExecuteFailure, type ActionExecuteResult } from '../actions/actionExecutionResult.js';
@@ -45,7 +46,7 @@ export async function saveReturnedProviderMachineGrantV1(request: ProviderAction
 ): Promise<ActionExecuteResult> {
   // Only turning it on there asks that Machine for a grant.
   if (request.actionId !== 'providers.connections.enabled.set' || resolveProviderActionOwnerV1(request) !== 'machine') return { ok: true, result };
-  const output = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1[request.actionId].safeParse(result);
+  const output = createAnswerReadSchema(PROVIDER_ACTION_OUTPUT_SCHEMAS_V1[request.actionId]).safeParse(result);
   if (!output.success || !('machineGrant' in output.data) || !output.data.machineGrant) return { ok: true, result };
   const { machineGrant, ...enabled } = output.data;
   const saved = await save(request, context, machineGrant);
@@ -88,7 +89,7 @@ async function enableSavedConnectionV1<T extends { connection: DaemonProviderCon
   enable: (input: ProviderMachineEnableInputV1) => Promise<unknown>): Promise<T> {
   let error;
   try {
-    const enabled = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.enabled.set'].parse(await enable(input));
+    const enabled = createAnswerReadSchema(PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.enabled.set']).parse(await enable(input));
     if (enabled.status !== 'error') return 'connection' in enabled ? { ...saved, connection: enabled.connection } : saved;
     error = enabled.error;
   } catch (caught) {
@@ -112,7 +113,7 @@ export async function completeSavedProviderConnectionV1(request: ProviderActionR
   if (resolveProviderActionOwnerV1(request) !== 'accountCatalog'
     || (request.actionId !== PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1.createContribution
       && request.actionId !== PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1.createCustom) || !request.input.machineId) return saved;
-  const parsed = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1[request.actionId].safeParse(saved);
+  const parsed = createAnswerReadSchema(PROVIDER_ACTION_OUTPUT_SCHEMAS_V1[request.actionId]).safeParse(saved);
   if (!parsed.success || parsed.data.status !== 'success' || !('connection' in parsed.data)) return saved;
   const output = parsed.data;
   const machineId = request.input.machineId;
@@ -128,12 +129,12 @@ export async function completeSavedProviderConnectionV1(request: ProviderActionR
   if (!credential?.accountBound && (credential || !request.input.enable || !output.created
     || output.connection.deployment.kind !== 'external')) return saved;
   try {
-    const probe = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.probe'].parse(await host.probe({ machineId, connectionId }));
+    const probe = createAnswerReadSchema(PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.probe']).parse(await host.probe({ machineId, connectionId }));
     if (probe.status === 'not_supported') return saved;
     // The probe owns health; read its published summary rather than deriving
     // a second health verdict from its model list, including failed observations.
     const described = await host.describe({ machineId, connectionId })
-      .then(value => PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.describe'].parse(value))
+      .then(value => createAnswerReadSchema(PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.describe']).parse(value))
       .catch(caught => ({ status: 'error' as const,
         error: providerErrorFromRpcFailure(caught, { machineId, connectionId }) }));
     const connection = described.status === 'success'
@@ -239,7 +240,7 @@ export function createProviderActionExecuteV1(host: Readonly<{
     const approvedWhereOn = request.actionId === 'providers.connections.endpoint.set' && request.input.machineId
       && context.approvedActionReplay?.approvedProviderAddress ? { machineId: request.input.machineId, connectionId: request.input.connectionId } : null;
     const current = approvedWhereOn && await describe(approvedWhereOn)
-      .then(value => PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.describe'].safeParse(value).data, () => undefined);
+      .then(value => createAnswerReadSchema(PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.describe']).safeParse(value).data, () => undefined);
     const connection = current?.status === 'success' ? current.connections.find(row => row.connectionId === approvedWhereOn?.connectionId) : undefined;
     const wasOn = connection?.grants.effectiveState === 'valid';
     if (connection && request.actionId === 'providers.connections.endpoint.set') {
@@ -296,7 +297,7 @@ export function createProviderActionExecuteV1(host: Readonly<{
         return { ok: true, result: pending.data };
       }
     }
-    const parsed = schema.safeParse(result);
+    const parsed = createAnswerReadSchema(schema).safeParse(result);
     // A different successful operation is not an acknowledgement of this request.
     const output = parsed.success ? readRecord(parsed.data) : {};
     if (!parsed.success || output.status === 'success' && typeof output.action === 'string' && output.action !== input.action) {
@@ -306,7 +307,7 @@ export function createProviderActionExecuteV1(host: Readonly<{
     // Mutation ACKs survive post-commit Account retirement; reads never disclose stale content.
     if (!mutation) host.assertCurrent(context, request);
     if (wasOn && approvedWhereOn) {
-      const saved = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.endpoint.set'].parse(parsed.data);
+      const saved = createAnswerReadSchema(PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.endpoint.set']).parse(parsed.data);
       if (saved.status === 'success' && 'connection' in saved && saved.connection.grants.effectiveState !== 'valid') {
         return { ok: true, result: await enableSavedConnectionV1(saved, { action: 'setEnabled', scope: 'machine', enabled: true, ...approvedWhereOn }, enable) };
       }

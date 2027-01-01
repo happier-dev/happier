@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionHandoffStatusAnswerSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ActionOperationAcceptedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -342,7 +343,7 @@ export async function startSessionHandoff(options: StartSessionHandoffOptions): 
 
     // Retain parsing of the richer start response only to distinguish a
     // genuinely valid predecessor response from malformed daemon output.
-    const legacyStart = SessionHandoffStartResponseSchema.safeParse(raw);
+    const legacyStart = answerReader(SessionHandoffStartResponseSchema).safeParse(raw);
     if (legacyStart.success) {
         if (options.workspaceAction && options.workspaceAction.kind !== 'none') {
             return {

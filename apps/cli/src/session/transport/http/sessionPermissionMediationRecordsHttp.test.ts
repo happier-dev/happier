@@ -6,13 +6,13 @@ import { readPermissionMediationRecordHttp, listPermissionMediationRecordsHttp, 
 describe('permission mediation stored HTTP rows', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it.each(['read', 'list', 'write'] as const)('opens retained rows on %s and keeps routing envelopes strict', async (operation) => {
+  it.each(['read', 'list', 'write'] as const)('opens retained rows on %s and rejects unknown fields on the record', async (operation) => {
     const identity = { sessionId: 'session', turnId: 'turn', requestId: 'request' };
     const canonical = { ...identity, kind: 'remote_settlement.v1' as const,
       content: { t: 'encrypted' as const, c: 'opaque' }, revision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ' };
     const record = { ...canonical, content: { ...canonical.content, retiredField: true } };
     const body = operation === 'list' ? { records: [record], nextCursor: null, hasNext: false } : { record };
-    const invalidRecord = { ...canonical, retiredRoutingField: true };
+    const invalidRecord = { ...canonical, requiresFreshApproval: true };
     vi.spyOn(axios, operation === 'write' ? 'put' : 'get')
       .mockResolvedValueOnce({ status: 200, data: body })
       .mockResolvedValueOnce({ status: 200, data: operation === 'list'
@@ -27,6 +27,6 @@ describe('permission mediation stored HTTP rows', () => {
         } });
     await expect(open()).resolves.toEqual(canonical);
     await expect(open()).rejects.toThrow();
-    await expect(open()).rejects.toThrow();
+    await expect(open()).resolves.toEqual(canonical);
   });
 });

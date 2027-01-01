@@ -7,7 +7,7 @@ import type {
 import type {
     SpawnSessionNonceResolution,
 } from '@happier-dev/protocol/sessions/spawnSessionNonce';
-import { BugReportMachineDiagnosticsSnapshotSchema, MachineDoctorDiagnosticsSnapshotSchema, type BugReportDiagnosticsRequest, type BugReportLogSelection } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
+import { BugReportMachineDiagnosticsSnapshotSchema, MachineDoctorDiagnosticsSnapshotAnswerSchema, type BugReportDiagnosticsRequest, type BugReportLogSelection } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
 import type { DoctorSnapshot } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { MACHINE_RPC_POLL_INTERVAL_MS } from './machineRpcPollInterval';
 import { normalizeSpawnSessionNonceResolution, settleSpawnSessionNonce } from '@happier-dev/protocol/sessions/spawnSessionNonce';
@@ -491,7 +491,7 @@ export async function machineCollectLegacyDoctorDiagnostics(
             return { status: isMachineRpcTimeoutError(error) || isSocketIoAckTimeoutError(error) ? 'timeout' : 'unavailable' };
         }
     }
-    const parsed = MachineDoctorDiagnosticsSnapshotSchema.safeParse(response);
+    const parsed = MachineDoctorDiagnosticsSnapshotAnswerSchema.safeParse(response);
     if (parsed.success && parsed.data.doctorSnapshot) return { status: 'ready', snapshot: parsed.data.doctorSnapshot };
     if (!parsed.success && isPlainObject(response) && response.doctorSnapshot != null) return { status: 'invalid' };
     return { status: 'unavailable' };

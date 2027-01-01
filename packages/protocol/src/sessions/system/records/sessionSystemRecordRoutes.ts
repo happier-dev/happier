@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
-import { createAnswerReadSchema, createStoredReadSchema } from '../../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, exactAnswerPart } from '../../../json/storedReadSchema.js';
 import {
   addRegisteredSessionSystemRecordKindIssue,
   addSessionSystemRecordPlainContentPayloadIssue,
@@ -110,13 +110,13 @@ export type SessionSystemRecordStoredBatchUpsertRequest = z.infer<typeof Session
 export const SessionSystemRecordStoredBatchUpsertResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ ok: z.literal(true) })));
 export const SessionSystemRecordStoredUpsertResponseSchema = lazyZodSchema(() => z.strictObject({ record: SessionSystemRecordStoredSchema }));
 export type SessionSystemRecordStoredUpsertResponse = z.infer<typeof SessionSystemRecordStoredUpsertResponseSchema>;
-export const SessionSystemRecordStoredReadResponseSchema = lazyZodSchema(() => z.strictObject({ record: z.nullable(SessionSystemRecordStoredSchema) }));
+export const SessionSystemRecordStoredReadResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ record: z.nullable(SessionSystemRecordStoredSchema) })));
 export type SessionSystemRecordStoredReadResponse = z.infer<typeof SessionSystemRecordStoredReadResponseSchema>;
-export const SessionSystemRecordStoredPageResponseSchema = lazyZodSchema(() => z.strictObject({
+export const SessionSystemRecordStoredPageResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   records: z.array(SessionSystemRecordStoredSchema),
   nextCursor: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   hasNext: z.boolean(),
-}));
+})));
 export type SessionSystemRecordStoredPageResponse = z.infer<typeof SessionSystemRecordStoredPageResponseSchema>;
 
 /**
@@ -142,9 +142,9 @@ export type SessionPermissionMediationRecordStored = z.infer<
   typeof SessionPermissionMediationRecordStoredSchema
 >;
 
-export const SessionPermissionMediationRecordReadResponseSchema = lazyZodSchema(() => z.strictObject({
-  record: z.nullable(SessionPermissionMediationRecordStoredSchema),
-}));
+export const SessionPermissionMediationRecordReadResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
+  record: z.nullable(exactAnswerPart(SessionPermissionMediationRecordStoredSchema)),
+})));
 export type SessionPermissionMediationRecordReadResponse = z.infer<
   typeof SessionPermissionMediationRecordReadResponseSchema
 >;
@@ -159,9 +159,9 @@ export type SessionPermissionMediationRecordWriteRequest = z.infer<
   typeof SessionPermissionMediationRecordWriteRequestSchema
 >;
 
-export const SessionPermissionMediationRecordWriteResponseSchema = lazyZodSchema(() => z.strictObject({
-  record: SessionPermissionMediationRecordStoredSchema,
-}));
+export const SessionPermissionMediationRecordWriteResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
+  record: exactAnswerPart(SessionPermissionMediationRecordStoredSchema),
+})));
 export type SessionPermissionMediationRecordWriteResponse = z.infer<
   typeof SessionPermissionMediationRecordWriteResponseSchema
 >;
@@ -178,9 +178,9 @@ export type SessionPermissionMediationRecordPruneRequest = z.infer<
   typeof SessionPermissionMediationRecordPruneRequestSchema
 >;
 
-export const SessionPermissionMediationRecordPruneResponseSchema = lazyZodSchema(() => z.strictObject({
+export const SessionPermissionMediationRecordPruneResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
-}));
+})));
 export type SessionPermissionMediationRecordPruneResponse = z.infer<
   typeof SessionPermissionMediationRecordPruneResponseSchema
 >;
@@ -193,11 +193,11 @@ export type SessionPermissionMediationRecordListQuery = z.infer<
   typeof SessionPermissionMediationRecordListQuerySchema
 >;
 
-export const SessionPermissionMediationRecordListResponseSchema = lazyZodSchema(() => z.strictObject({
-  records: z.array(SessionPermissionMediationRecordStoredSchema),
+export const SessionPermissionMediationRecordListResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
+  records: z.array(exactAnswerPart(SessionPermissionMediationRecordStoredSchema)),
   nextCursor: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   hasNext: z.boolean(),
-}));
+})));
 export type SessionPermissionMediationRecordListResponse = z.infer<
   typeof SessionPermissionMediationRecordListResponseSchema
 >;

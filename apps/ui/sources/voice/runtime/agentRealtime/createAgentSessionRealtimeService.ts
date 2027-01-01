@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type {
   AgentSessionRealtimeAvailability,
   AgentSessionRealtimeHandle,
@@ -225,7 +226,7 @@ export function createAgentSessionRealtimeService(input: Readonly<{
         { ...selection, applicationAttemptId: input.applicationAttemptId },
         signal,
       );
-      const parsed = AgentSessionRealtimeStopResultV1Schema.safeParse(raw);
+      const parsed = answerReader(AgentSessionRealtimeStopResultV1Schema).safeParse(raw);
       if (!parsed.success) {
         return {
           kind: 'ambiguous',
@@ -405,7 +406,7 @@ export function createAgentSessionRealtimeService(input: Readonly<{
       { ...selection, applicationAttemptId: input.applicationAttemptId },
       input.signal,
     ).then((raw) => {
-      const parsed = AgentSessionRealtimeWatchResultV1Schema.safeParse(raw);
+      const parsed = answerReader(AgentSessionRealtimeWatchResultV1Schema).safeParse(raw);
       if (!parsed.success) {
         emitTerminal({
           kind: 'terminal',
@@ -558,7 +559,7 @@ export function createAgentSessionRealtimeService(input: Readonly<{
           parsedRequest.data,
           signal,
         ).then(async (raw) => {
-          const parsed = AgentSessionRealtimeStartResultV1Schema.safeParse(raw);
+          const parsed = answerReader(AgentSessionRealtimeStartResultV1Schema).safeParse(raw);
           if (
             signal.aborted
             && parsed.success

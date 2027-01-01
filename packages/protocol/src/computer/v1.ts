@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -350,4 +351,6 @@ export const DaemonComputerActionExecuteResponseV1Schema = lazyZodSchema(() => z
   /** The Action's declared payload, or the owner's `{ ok: false, errorCode }` refusal envelope. */
   result: z.unknown(),
 }));
+export const DaemonComputerActionExecuteResponseV1AnswerSchema: typeof DaemonComputerActionExecuteResponseV1Schema =
+  createAnswerReadSchema(DaemonComputerActionExecuteResponseV1Schema);
 export type DaemonComputerActionExecuteResponseV1 = z.infer<typeof DaemonComputerActionExecuteResponseV1Schema>;

@@ -158,6 +158,8 @@ export type AutomationSharedChartCheckV1 = z.infer<typeof AutomationSharedChartC
 export const AutomationSharedChartChecksResponseV1Schema = lazyZodSchema(() => z.strictObject({
   checks: z.array(AutomationSharedChartCheckV1Schema),
 }));
+export const AutomationSharedChartChecksResponseV1AnswerSchema: typeof AutomationSharedChartChecksResponseV1Schema =
+  createAnswerReadSchema(AutomationSharedChartChecksResponseV1Schema);
 
 /** Target vocabulary retained for 0.2-created frozen execution-input data. */
 export const AutomationTargetTypeV2Schema = lazyZodSchema(() => z.enum(['new_session', 'existing_session']));
@@ -1012,6 +1014,8 @@ export const AutomationDefinitionListItemSchema: z.ZodMiniObject<(ReturnType<typ
     }
   }
 })));
+export const AutomationDefinitionListItemAnswerSchema: typeof AutomationDefinitionListItemSchema =
+  createAnswerReadSchema(AutomationDefinitionListItemSchema);
 export type AutomationDefinitionListItem = z.infer<typeof AutomationDefinitionListItemSchema>;
 
 export const AutomationScheduleHoldV1Schema = lazyZodSchema(() => {
@@ -1107,6 +1111,8 @@ export const AutomationDefinitionDetailSchema: z.ZodMiniObject<(ReturnType<typeo
   /** Private-reader current recipe; ordinary summary lists never disclose it. */
   executionRecipe: z.optional(z.union([AutomationStoredDefinitionExecutionRecipeV1ReadSchema, AutomationStoredWorkflowDefinitionRecipeV2ReadSchema])),
 })).check(z.superRefine(requireExactlyOneDefinitionContent)));
+export const AutomationDefinitionDetailAnswerSchema: typeof AutomationDefinitionDetailSchema =
+  createAnswerReadSchema(AutomationDefinitionDetailSchema);
 export type AutomationDefinitionDetail = z.infer<typeof AutomationDefinitionDetailSchema>;
 
 type AutomationCreateHeader = Pick<AutomationDefinitionDetail,
@@ -1349,6 +1355,8 @@ export const AutomationV3SettingsSchema = lazyZodSchema(() => z.strictObject({
   maxActiveRunsPerMachine: AutomationV3MaxActiveRunsPerMachineSchema,
   runRetention: AutomationV3RunRetentionSchema,
 }));
+export const AutomationV3SettingsAnswerSchema: typeof AutomationV3SettingsSchema =
+  createAnswerReadSchema(AutomationV3SettingsSchema);
 export type AutomationV3Settings = z.infer<typeof AutomationV3SettingsSchema>;
 
 /** A PUT changes only the preferences it names, so overlapping saves of different ones both stay. */
@@ -1362,6 +1370,8 @@ export type AutomationV3SettingsUpdateRequest = z.infer<
 
 /** Whether this Account lets its Home hold encrypted Workflows for unattended starts. Off unless the person turns it on. */
 export const AutomationV3HostedEscrowSettingSchema = lazyZodSchema(() => z.strictObject({ enabled: z.boolean() }));
+export const AutomationV3HostedEscrowSettingAnswerSchema: typeof AutomationV3HostedEscrowSettingSchema =
+  createAnswerReadSchema(AutomationV3HostedEscrowSettingSchema);
 export type AutomationV3HostedEscrowSetting = z.infer<typeof AutomationV3HostedEscrowSettingSchema>;
 
 /** The worker consumes only the per-machine claim cap, never retention policy. */
@@ -2162,6 +2172,8 @@ export const AutomationV3RunDetailSchema = lazyZodSchema(() => z.strictObject({
     });
   }
 })));
+export const AutomationV3RunDetailAnswerSchema: typeof AutomationV3RunDetailSchema =
+  createAnswerReadSchema(AutomationV3RunDetailSchema);
 export type AutomationV3RunDetail = z.infer<typeof AutomationV3RunDetailSchema>;
 
 /** Canonical public Run-list/API page bound. */
@@ -2198,6 +2210,8 @@ export function bindAutomationV3MissedIssueEvidencePath(automationId: string, di
 export const AutomationV3MissedIssueEvidenceResponseSchema = lazyZodSchema(() => z.strictObject({
   envelope: z.nullable(AutomationStoredContentEnvelopeV1Schema),
 }));
+export const AutomationV3MissedIssueEvidenceResponseAnswerSchema: typeof AutomationV3MissedIssueEvidenceResponseSchema =
+  createAnswerReadSchema(AutomationV3MissedIssueEvidenceResponseSchema);
 
 /** Result of removing eligible terminal history for one Automation. */
 export const AutomationV3ClearRunHistoryResponseSchema = lazyZodSchema(() => z.strictObject({

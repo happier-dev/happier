@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     TeamSummaryV1Schema,
     type TeamActionIdV1,
@@ -87,7 +88,7 @@ async function mutateTeam(params: Readonly<{
         scope: params.scope,
         actionId: params.actionId,
         input: params.input,
-        parse: (value) => TeamSummaryV1Schema.parse(value),
+        parse: (value) => answerReader(TeamSummaryV1Schema).parse(value),
         ...(onApprovalSucceeded
             ? { onApprovalSucceeded: async (team: TeamSummaryV1) => await onApprovalSucceeded(publish(team)) }
             : {}),
@@ -223,7 +224,7 @@ export async function editTeamWorkSetting(params: Readonly<{
     const read: TeamActionOutcome<TeamSummaryV1> = await runTeamAction({
         scope, actionId: 'teams.get',
         input: { v: 1, teamId: address.teamId, includeManagedDefaultsRevision: true },
-        parse: value => TeamSummaryV1Schema.parse(value),
+        parse: value => answerReader(TeamSummaryV1Schema).parse(value),
     });
     if (read.kind === 'failed') return read;
     const { managedDefaults, managedDefaultsRevision: expectedRevision } = read.value.policy;

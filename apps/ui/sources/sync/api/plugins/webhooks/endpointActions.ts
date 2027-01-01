@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -67,7 +68,7 @@ export function createPluginWebhookAdministrationHttpClient({ executeAction }: R
     return Object.freeze({
         executeAction,
         readStatus: async (input: PluginWebhookAccountStatusRequestV1) => {
-            return PluginWebhookAccountSafeStatusResultV1Schema.parse(await executeAction(
+            return answerReader(PluginWebhookAccountSafeStatusResultV1Schema).parse(await executeAction(
                 PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1,
                 input,
             ));

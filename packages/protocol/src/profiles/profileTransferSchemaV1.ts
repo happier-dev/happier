@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { createAnswerReadSchema, createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { ProfileRecordIdV1Schema, ProfileRowMutationV1Schema, ProfileRowRevisionV1Schema, ProfileReferenceGuardRevisionV1Schema, ProfileRowStorageFailureV1Schema } from './profileRecordSchemaV1.js';
@@ -39,7 +39,7 @@ export const StoredProfileTransferControlV1Schema = createStoredReadSchema(Profi
 
 export const ProfileTransferContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('plain'), v: ProfileTransferControlV1Schema }),
-  z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
+  exactAnswerPart(z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) })),
 ]));
 export type ProfileTransferContentV1 = z.infer<typeof ProfileTransferContentV1Schema>;
 export const StoredProfileTransferContentV1Schema = createStoredReadSchema(ProfileTransferContentV1Schema);
@@ -90,12 +90,12 @@ export const ProfileTransferMutationV1Schema = lazyZodSchema(() => z.discriminat
 })));
 export type ProfileTransferMutationV1 = z.infer<typeof ProfileTransferMutationV1Schema>;
 
-export const ProfileTransferMutationResponseV1Schema = lazyZodSchema(() => z.union([
+export const ProfileTransferMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('updated'), revision: ProfileRowRevisionV1Schema, cursor: ProfileRowRevisionV1Schema }),
   z.strictObject({ status: z.literal('already-active'), revision: ProfileRowRevisionV1Schema }),
   z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int(), z.minimum(-1)) }),
   z.strictObject({ status: z.literal('settings-conflict'), revision: ProfileRowRevisionV1Schema }),
   z.strictObject({ status: z.literal('inventory-incomplete') }),
   ProfileRowStorageFailureV1Schema,
-]));
+])));
 export type ProfileTransferMutationResponseV1 = z.infer<typeof ProfileTransferMutationResponseV1Schema>;

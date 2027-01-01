@@ -5,7 +5,7 @@ import { PLUGIN_PROJECT_SCOPE_SET_ACTION_ID } from '@happier-dev/protocol/action
 import {
     PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityIntentSetActionInputV1Schema,
-    PluginAvailabilityIntentSetActionOutputV1Schema,
+    pluginAvailabilityIntentSetActionOutputV1Answer,
     type PluginAvailabilityIntentSetActionInputV1,
     type PluginAvailabilityIntentSetActionOutputV1,
 } from '@happier-dev/protocol/plugins/availability';
@@ -219,7 +219,7 @@ export function createActivePluginAccountAvailabilityIntentSetter(
                 if (afterBody || controller.signal.aborted) {
                     return Object.freeze({ kind: 'unavailable', code: afterBody ?? 'account_scope_changed' });
                 }
-                const output = PluginAvailabilityIntentSetActionOutputV1Schema.safeParse(raw);
+                const output = pluginAvailabilityIntentSetActionOutputV1Answer.safeParse(raw);
                 if (!output.success || !responseMatchesRequest({ response: output.data, request: parsed.data })) {
                     return Object.freeze({ kind: 'unavailable', code: 'response_invalid' });
                 }

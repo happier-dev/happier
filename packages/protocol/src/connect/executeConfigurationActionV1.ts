@@ -10,7 +10,7 @@ import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from './qualifi
 import { buildQualifiedConnectedAccountGroupMutationRequestV4 } from './qualifiedConnectedAccountGroupRequestsV4.js';
 import { isQualifiedConnectedAccountProfileUsableV4, qualifiedConnectedAccountGroupMemberSelectorKeyV4, readQualifiedConnectedAccountGroupMemberSelectorV4 } from './qualifiedConnectedAccountProjectionsV4.js';
 import { QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountQuotaNotFoundV4Schema, QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCredentialDeleteV4Schema, QualifiedConnectedAccountCredentialDeleteResponseV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from './qualifiedConnectedAccountsV4.js';
-import { assertConnectedAccountOperationTransportV1, buildConnectedAccountListDescriptionCommand, ConnectedAccountDaemonCommandSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonControlResponseSchema, ConnectedAccountRevokeResponseV1Schema, type ConnectedAccountDaemonCommand, type ConnectedAccountDaemonControlCommand, type ConnectedAccountDaemonControlResponse } from './connectedAccountDaemonRpcV1.js';
+import { assertConnectedAccountOperationTransportV1, buildConnectedAccountListDescriptionCommand, ConnectedAccountDaemonCommandSchema, ConnectedAccountAttemptResponseSchema, connectedAccountDaemonControlAnswer, ConnectedAccountRevokeResponseV1Schema, type ConnectedAccountDaemonCommand, type ConnectedAccountDaemonControlCommand, type ConnectedAccountDaemonControlResponse } from './connectedAccountDaemonRpcV1.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from './configurationActionIdsV1.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/jsonSchema.js';
 import { PluginDiagnosticDataV1Schema } from '../daemon/pluginContributionIntrospection.js';
@@ -184,7 +184,7 @@ export async function prepareConnectedServiceRevokeInputV1(
     return inputs['connectedServices.accounts.revoke'].parse({ ...args, expectedCredentialRevision: credential.credentialRevision });
   }
   if (!host.controlCommand) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' } as const;
-  const admission = ConnectedAccountDaemonControlResponseSchema.parse(await host.controlCommand(args.machineId, {
+  const admission = connectedAccountDaemonControlAnswer.parse(await host.controlCommand(args.machineId, {
     operation: 'describeService', service: args.account.service, requiredOperation: 'credential_delete',
   }));
   host.assertCurrent();
@@ -249,7 +249,7 @@ export async function executeConnectedServiceConfigurationActionV1(
       const args = inputs[actionId].parse(input);
       if (!host.controlCommand) return outputs[actionId].parse({ status: 'unsupported',
         code: 'connected_account_connection_test_unsupported', reason: 'This service does not provide a connection test.' });
-      const response = ConnectedAccountDaemonControlResponseSchema.parse(await host.controlCommand(args.machineId,
+      const response = connectedAccountDaemonControlAnswer.parse(await host.controlCommand(args.machineId,
         { operation: 'testConnection', account: args.account }));
       host.assertCurrent();
       if (response.status === 'unavailable') return connectedAccountControlActionFailure(response);
@@ -436,7 +436,7 @@ export async function executeConnectedServiceConfigurationActionV1(
                 .map(([key, value]) => [key, PluginJsonValueV2Schema.parse(value)])),
               secretValues: replacement.secretValues }
           : { operation: 'readConfiguration', target: args.target };
-        const response = ConnectedAccountDaemonControlResponseSchema.parse(await host.controlCommand('machineId' in args ? args.machineId : undefined, command));
+        const response = connectedAccountDaemonControlAnswer.parse(await host.controlCommand('machineId' in args ? args.machineId : undefined, command));
         if (response.status === 'unavailable') return connectedAccountControlActionFailure(response);
         if (response.status !== (actionId === 'connectedServices.configuration.get' ? 'configuration' : 'configurationCommitted')) {
           const code = 'code' in response ? response.code : 'connected_account_configuration_target_unavailable';
@@ -515,7 +515,7 @@ export async function executeConnectedServiceConfigurationActionV1(
     case 'connectedServices.billing.open': {
       const args = inputs[actionId].parse(input);
       if (!host.controlCommand || !host.openBillingDestination) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-      const admission = ConnectedAccountDaemonControlResponseSchema.parse(await host.controlCommand(args.machineId, {
+      const admission = connectedAccountDaemonControlAnswer.parse(await host.controlCommand(args.machineId, {
         operation: 'describeService', service: args.account.service,
       }));
       host.assertCurrent();
@@ -857,7 +857,7 @@ export async function executeConnectedServiceConfigurationActionV1(
       }
       const { account, machineId } = request;
       if (!host.controlCommand) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-      const admission = ConnectedAccountDaemonControlResponseSchema.parse(await host.controlCommand(machineId, {
+      const admission = connectedAccountDaemonControlAnswer.parse(await host.controlCommand(machineId, {
         operation: 'describeService', service: account.service, requiredOperation: 'quota_refresh',
       }));
       host.assertCurrent();

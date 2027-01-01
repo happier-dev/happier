@@ -9,7 +9,7 @@ import { MachineGuardActivityRowV1Schema, MachineGuardActivityListV1Schema,
 
 const count = () => z.number().check(z.int(), z.nonnegative());
 const bytes = () => z.number().check(z.nonnegative());
-export const MachineGuardViewV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineGuardViewV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   policy: MachineGuardPolicyV1Schema, policyRevision: count(), state: MachineGuardStateV1Schema,
   ladder: MachineGuardLadderV1Schema,
   othersWorkCount: count(),
@@ -28,7 +28,7 @@ export const MachineGuardViewV1Schema = lazyZodSchema(() => z.strictObject({
   recentActivityOthers: count(),
   // GRD-25: evaluated once at get/watch admission, never on each parked answer.
   otherMemoryGuards: z.optional(z.array(z.enum(['systemd-oomd', 'earlyoom']))),
-}));
+})));
 export type MachineGuardViewV1 = z.infer<typeof MachineGuardViewV1Schema>;
 export const MachineGuardGetInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1)), serverId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -52,10 +52,10 @@ export type MachineGuardWarningV1 = z.infer<typeof guardWarning>;
 export const MachineGuardWarningsWatchInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...MachineGuardGetInputV1Schema.shape, cursor: z.optional(warningCursor()),
 }));
-export const MachineGuardWarningsWatchResultV1Schema = lazyZodSchema(() => z.union([
+export const MachineGuardWarningsWatchResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ changed: z.literal(true), warnings: z.array(guardWarning), cursor: warningCursor() }),
   z.strictObject({ changed: z.literal(false) }),
-]));
+])));
 export type MachineGuardWarningsWatchResultV1 = z.infer<typeof MachineGuardWarningsWatchResultV1Schema>;
 
 /** Activity V1 observation is independent of the Guard planner/census watch. All envelopes are closed. */
@@ -64,8 +64,8 @@ export const MachineGuardActivityWatchInputV1Schema = lazyZodSchema(() => z.stri
   range: MachineGuardActivityRangeV1Schema, filter: z.optional(MachineGuardActivityFilterV1Schema), since: z.optional(count()),
   dayStartMs: z.optional(MachineGuardActivityDayStartV1Schema),
 }));
-export const MachineGuardActivityWatchResultV1Schema = lazyZodSchema(() => z.union([
+export const MachineGuardActivityWatchResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ changed: z.literal(true), list: MachineGuardActivityListV1Schema, since: count() }),
   z.strictObject({ changed: z.literal(false) }),
-]));
+])));
 export type MachineGuardActivityWatchResultV1 = z.infer<typeof MachineGuardActivityWatchResultV1Schema>;

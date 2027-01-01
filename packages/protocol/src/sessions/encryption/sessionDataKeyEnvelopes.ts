@@ -1,4 +1,4 @@
-import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
+import { exactAnswerPart, createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../../account/encryptionMode.js';
@@ -332,27 +332,27 @@ export const SessionDataKeyEnvelopeDueRecipientV1Schema = lazyZodSchema(() => z.
   SessionEmbedEnvelopeDeliveryV1Schema,
 ]));
 
-export const SessionDataKeyEnvelopeDuePageV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionDataKeyEnvelopeDuePageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   items: z.array(z.strictObject({
     sessionId: asProtocolZod(SessionIdSchema),
-    recipient: SessionDataKeyEnvelopeDueRecipientV1Schema,
+    recipient: exactAnswerPart(SessionDataKeyEnvelopeDueRecipientV1Schema),
   })).check(z.maxLength(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1)),
   /**
    * What the Home stores about each Embed in `items`, and on the first page about each limited token. The owner's
    * client proves it before sealing.
    */
-  embeds: z.array(z.strictObject({
+  embeds: exactAnswerPart(z.array(z.strictObject({
     ...SessionEmbedRecipientV1Schema.shape,
     binding: EmbedSessionRecipientBindingSchema,
     targets: EmbedSessionTargetsV1Schema,
-  })),
-  teamMembers: z.optional(z.array(z.strictObject({
+  }))),
+  teamMembers: z.optional(z.array(exactAnswerPart(z.strictObject({
     teamId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
     teamMembershipId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
     recipientAccountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
-  })).check(z.maxLength(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1))),
+  }))).check(z.maxLength(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1))),
   nextCursor: z.nullable(SessionDataKeyEnvelopeDueCursorV1Schema),
-}));
+})));
 export type SessionDataKeyEnvelopeDuePageV1 = Readonly<z.infer<typeof SessionDataKeyEnvelopeDuePageV1Schema>>;
 
 export type SessionDataKeyEnvelopeSummaryBucketV1 = keyof SessionDataKeyEnvelopeSummaryV1;

@@ -194,7 +194,7 @@ describe('current-Account API-token Action transport', () => {
         ]);
     });
 
-    it('drops stale/currentness-invalid responses and rejects a list response that attempts to disclose a bearer', async () => {
+    it('drops stale responses and discards a bearer from a token list row', async () => {
         const retired = await loadClient({ retireBeforeRequest: true });
         await expect(retired.listCurrentAccountApiTokens({})).rejects.toThrow('account_api_tokens_unavailable');
         expect(retired.transport).not.toHaveBeenCalled();
@@ -204,11 +204,7 @@ describe('current-Account API-token Action transport', () => {
                 ? { tokens: [{ ...token, token: created.token }] }
                 : { tokens: [token] },
         });
-        await expect(malformed.listCurrentAccountApiTokens({})).resolves.toEqual({
-            ok: false,
-            errorCode: 'invalid_response',
-            error: 'invalid_response',
-        });
+        await expect(malformed.listCurrentAccountApiTokens({})).resolves.toEqual({ tokens: [token] });
     });
 
     it('distinguishes pre-dispatch refusal from response loss after issuing every token mutation', async () => {

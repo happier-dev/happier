@@ -14,7 +14,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import type { AutomationCloudDataViewTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationCheckChartRefV1, AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { AutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
-import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishFailureV1Schema, HostedDataViewPublishSuccessV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishFailureV1Schema, HostedDataViewPublishSuccessV1AnswerSchema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import type { BrokerDataViewDeliveryPinV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryPinV1';
 import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -247,7 +247,7 @@ async function writeHostedDataViewPublication(account: LazyActionAccountContext,
     const result = await requestHomeDomain({ scope: accountLifetime.scope, requestAuthority: {
         ...account, requestWithResponse: account.requestHomeAction, isAccountCurrent: account.accountOnlyLifetime.isCurrent,
     }, path: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, method: 'POST', effect: 'write', signal,
-    schema: HostedDataViewPublishSuccessV1Schema, errorSchema: HostedDataViewPublishFailureV1Schema.shape.code, input });
+    schema: HostedDataViewPublishSuccessV1AnswerSchema, errorSchema: HostedDataViewPublishFailureV1Schema.shape.code, input });
     if (!result.ok) {
         const failure = homeDomainActionFailureFromDomainFailure(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, result.failure);
         throw new WorkflowActionError({ rawCode: failure.errorCode, message: failure.error,

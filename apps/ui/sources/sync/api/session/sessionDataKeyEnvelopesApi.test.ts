@@ -338,6 +338,25 @@ describe('Temporary computer Session initial access recovery', () => {
 });
 
 describe('Session envelope exact Account transport', () => {
+    it('admits a due page with a Team history cursor and refuses an extended recipient row', async () => {
+        const env = await setup();
+        const { readSessionDataKeyEnvelopeDuePage, runWithSessionEnvelopeAuthority } = await import('./sessionDataKeyEnvelopeTransport');
+        const { encodeSessionTeamHistoryDueCursorV1 } = await import('@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes');
+        const member = { teamId: 'team-1', teamMembershipId: 'membership-1', recipientAccountId: 'recipient-1' };
+        const page = { items: [], embeds: [], teamMembers: [member],
+            nextCursor: encodeSessionTeamHistoryDueCursorV1(member.teamMembershipId) };
+        env.request.mockImplementationOnce(async () => Response.json({ ...page, serverHint: true }));
+        env.request.mockImplementationOnce(async () => Response.json({
+            ...page, teamMembers: [{ ...member, requiresFreshSignIn: true }],
+        }));
+        const read = () => runWithSessionEnvelopeAuthority({
+            scope: { serverId: env.target.id, accountId: 'target-account' },
+        }, bound => readSessionDataKeyEnvelopeDuePage(bound, null));
+
+        await expect(read()).resolves.toEqual(page);
+        await expect(read()).rejects.toThrow();
+    });
+
     it('shares equivalent page reads across captured callers while cancellation detaches only one reader', async () => {
         const env = await setup();
         const { createSessionDataKeyEnvelopeClient } = await import('./sessionDataKeyEnvelopesApi');

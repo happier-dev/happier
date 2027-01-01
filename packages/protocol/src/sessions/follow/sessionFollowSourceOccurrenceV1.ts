@@ -6,7 +6,7 @@ import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionFollowRuleWitnessV1Schema } from './sessionFollowRuleV1.js';
 import { TurnIdSchema } from '../idsV1.js';
 import { isProjectedSessionStalledV1 } from '../awareness/runtime.js';
-import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import { defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { ExecutionRunFollowSourceV1Schema } from './sessionDeliveryMuteV1.js';
 import { SessionFollowTerminalTurnV1Schema } from './sessionFollowFrontierV1.js';
 import { SessionFollowSelectedDeliveryV1Schema } from './sessionFollowSelectedDeliveryV1.js';
@@ -34,10 +34,10 @@ export const SessionFollowRelationWitnessesV1Schema = lazyZodSchema(() => z.arra
   z.strictObject({ relation: z.literal('follower') }),
   z.strictObject({ relation: z.literal('manager'), attachedAt: relationAttachedAt }),
   z.strictObject({ relation: z.literal('follower'), attachedAt: relationAttachedAt,
-    source: ExecutionRunFollowSourceV1Schema,
+    source: exactAnswerPart(ExecutionRunFollowSourceV1Schema),
     expectedTerminalEventId: z.nullable(z.string().check(z.minLength(1))) }),
   z.strictObject({ relation: z.literal('follower'), attachedAt: relationAttachedAt,
-    source: z.strictObject({ kind: z.literal('workflow_run'), runId: z.string().check(z.minLength(1)) }),
+    source: exactAnswerPart(z.strictObject({ kind: z.literal('workflow_run'), runId: z.string().check(z.minLength(1)) })),
     expectedRevision: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)) }),
 ])).check(z.minLength(1), z.refine(values => new Set(values.map(value => JSON.stringify([
   value.relation, 'source' in value ? value.source : null,
@@ -45,7 +45,7 @@ export const SessionFollowRelationWitnessesV1Schema = lazyZodSchema(() => z.arra
 export type SessionFollowRelationWitnessV1 = z.infer<typeof SessionFollowRelationWitnessesV1Schema>[number];
 // Routing custody is closed even on retained reads. Dropping Run fields could
 // reinterpret its witness as the less specific Session follower union arm.
-defineStoredReadProjection(SessionFollowRelationWitnessesV1Schema, () => SessionFollowRelationWitnessesV1Schema);
+defineStoredReadProjection(SessionFollowRelationWitnessesV1Schema, () => SessionFollowRelationWitnessesV1Schema, { storedOnly: true });
 export const SessionFollowSourceMessageV1Schema = lazyZodSchema(() => z.strictObject({
   localId: PendingLocalIdSchema, seq: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
 }));

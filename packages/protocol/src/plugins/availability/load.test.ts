@@ -4,7 +4,10 @@ import { z } from 'zod/mini';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { PluginManifestV2LoadSchema } from '../manifest/load.js';
 import { PluginManifestV2Schema } from '../manifest/v2.js';
-import { PluginAvailabilityReleasePublishActionInputV1Schema } from './actions.js';
+import {
+  PluginAvailabilityReleasePublishActionInputV1Schema,
+  pluginAvailabilityReleaseReadActionOutputV1Answer,
+} from './actions.js';
 import {
   PluginAccountAvailabilityReleaseReadResponseV1Schema,
   PluginReleaseFactsV1LoadSchema,
@@ -37,7 +40,7 @@ describe('Availability stored manifest admission', () => {
         expect(read.normalizedManifest.contributes).not.toHaveProperty('tools');
         expect(read.normalizedManifest.contributes).not.toHaveProperty('commands');
       }
-      // Persistence drops future record fields; wire and manifest envelopes stay closed.
+      // The durable load entry point keeps its closed record shape; the stored projection drops new fields.
       const stored = createStoredReadSchema(PluginReleaseFactsV1Schema).parse({ ...input, storedExtension: true });
       expect(stored).not.toHaveProperty('storedExtension');
       expect(PluginReleaseFactsV1LoadSchema.safeParse({ ...input, storedExtension: true }).success).toBe(false);
@@ -64,6 +67,24 @@ describe('Availability stored manifest admission', () => {
     expect(stored.safeParse(facts({ ...input, unknownEnvelope: true })).success).toBe(false);
     expect(JSON.stringify(input)).toBe(before);
     expect(healthy.inputSchema).toHaveProperty('enum', undefined);
+  });
+
+  it('projects additive manifest fields on release answers while keeping publication closed', () => {
+    const input = manifest({});
+    const newerFacts = facts({
+      ...input,
+      presentationHint: 'Fixture',
+      engines: { ...input.engines, extraEngine: '^2.0.0' },
+      runtime: { ...input.runtime, extraRuntimeHint: true },
+    });
+    const answer = { availabilityCursor: 1, facts: { ...newerFacts, presentationHint: 'Fixture' } };
+
+    expect(pluginAvailabilityReleaseReadActionOutputV1Answer.parse(answer)).toEqual(
+      PluginAccountAvailabilityReleaseReadResponseV1Schema.parse({ ...answer, facts: facts(input) }),
+    );
+    expect(PluginAvailabilityReleasePublishActionInputV1Schema.safeParse({
+      facts: newerFacts, sourceClass: 'registryPackage',
+    }).success).toBe(false);
   });
 
   it('preserves the canonical output schema projection', () => {

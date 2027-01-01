@@ -36,7 +36,7 @@ import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { z } from 'zod/mini';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, encodeArtifactUploadFrameV1, iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
 import {
-  ARTIFACT_DESIGN_BUILD_ADMISSION_PATH_V1, ArtifactDesignBuildAdmissionResultV1Schema,
+  ARTIFACT_DESIGN_BUILD_ADMISSION_PATH_V1, ArtifactDesignBuildAdmissionResultV1AnswerSchema,
   ArtifactDesignBuildAdmissionV1Schema, ArtifactDesignBuildAudienceWidenedV1Schema, ArtifactDesignBuildUploadV1Schema,
   type ArtifactDesignBuildAudienceApprovalV1,
 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
@@ -44,8 +44,8 @@ import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } fro
 import { normalizeStrictJsonValue, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import {
-  ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1Schema,
-  ArtifactDesignBuildNumberResultV1Schema, ArtifactDesignBuildStoredV1Schema,
+  ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1AnswerSchema,
+  ArtifactDesignBuildNumberResultV1Schema, ArtifactDesignBuildStoredV1AnswerSchema,
   ArtifactDesignBuildSummariesV1Schema, openArtifactDesignBuildDecisionData,
 } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
@@ -266,7 +266,7 @@ export type ArtifactRequestAuthorizationHeaders = (request: Readonly<{ method: '
 
 type DesignBuildSaveInput = Parameters<NonNullable<NonNullable<PluginAccountActionContext['services']['designBuilds']>['save']>>[0];
 export type DesignBuildSaveImage = DesignBuildSaveInput['images'][number];
-export type DesignBuildAdmission = ReturnType<typeof ArtifactDesignBuildAdmissionResultV1Schema.parse> | (Pick<
+export type DesignBuildAdmission = ReturnType<typeof ArtifactDesignBuildAdmissionResultV1AnswerSchema.parse> | (Pick<
   ReturnType<typeof ArtifactDesignBuildAudienceWidenedV1Schema.parse>, 'buildNumber' | 'readers'
 > & { designTitle: string | null });
 /** The command host opens retained builds and pictures. The App picks new pictures and recovers missing references. */
@@ -2900,8 +2900,8 @@ export function createAccountArtifactStore(params: Readonly<{
         return readBuildResource(artifactId, readOptions?.includeDecisions ? `${leaf}?includeDecisions=${readOptions.includeLaterBuilds ? 'withLaterBuilds' : 'true'}` : leaf);
       };
       const listStoredBuilds = async (artifactId: string) =>
-        ArtifactDesignBuildListV1Schema.parse(await readBuildData(artifactId)).builds;
-      const openBuild = (codec: Codec, build: ReturnType<typeof ArtifactDesignBuildStoredV1Schema.parse>) => ({
+        ArtifactDesignBuildListV1AnswerSchema.parse(await readBuildData(artifactId)).builds;
+      const openBuild = (codec: Codec, build: ReturnType<typeof ArtifactDesignBuildStoredV1AnswerSchema.parse>) => ({
         number: build.number, createdAt: build.createdAt, bytes: build.bytes, manifest: openArtifactAssociatedContent(codec, build.manifest),
       });
       const service: CliDesignBuilds = {
@@ -2935,7 +2935,7 @@ export function createAccountArtifactStore(params: Readonly<{
               return { readers, buildNumber: widened.data.buildNumber, designTitle: typeof title === 'string' ? title : null };
             }
           }
-          return ArtifactDesignBuildAdmissionResultV1Schema.parse(checkedData(response));
+          return ArtifactDesignBuildAdmissionResultV1AnswerSchema.parse(checkedData(response));
         },
         async save({ design, requestId, sessionId, images, manifest, reusableReferences }) {
           const { savedBy, audienceApproval } = options;
@@ -3014,7 +3014,7 @@ export function createAccountArtifactStore(params: Readonly<{
         },
         async read(design, number, selectPicture, readOptions) {
           await options.verifyHome(design.serverId);
-          const stored = ArtifactDesignBuildStoredV1Schema.parse(await readBuildData(design.artifactId, number, readOptions));
+          const stored = ArtifactDesignBuildStoredV1AnswerSchema.parse(await readBuildData(design.artifactId, number, readOptions));
           const codec = await openBuildCodec(design.artifactId);
           const build = openBuild(codec, stored);
           if (!selectPicture) return { ...build, ...await openArtifactDesignBuildDecisionData(stored, content => {

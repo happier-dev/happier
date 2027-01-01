@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
-import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SharedHostedCredentialListOutputV1AnswerSchema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { isHostedWorkerConsentAllowedOnE2eeAccount } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { isActionApprovalDeclinedErrorCode, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -22,7 +22,7 @@ const HOME_CLOUD_SESSION_CONSENT = { service: 'always_on', purpose: 'cloud_sessi
 
 type HomeCloudConsentPin = Readonly<{ resourceId: string; revision: number }>;
 type HomeCloudEmailEndpoint = NonNullable<Parameters<typeof updateSavedSecretResource>[0]['cloudSessionEmailEndpoint']>;
-type HomeCloudEmailConsent = ReturnType<typeof SharedHostedCredentialListOutputV1Schema.parse>['cloudSessionEmail'];
+type HomeCloudEmailConsent = ReturnType<typeof SharedHostedCredentialListOutputV1AnswerSchema.parse>['cloudSessionEmail'];
 
 function sameEmailAddresses(first: Pick<HomeCloudEmailEndpoint, 'mailbox' | 'receivingAddress'> | undefined, second: HomeCloudEmailEndpoint) {
     return first?.mailbox === second.mailbox && first.receivingAddress === second.receivingAddress;
@@ -94,7 +94,7 @@ export function useHomeCloudConsent(
         const result = await executeCaptured(binding, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
             { purpose: HOME_CLOUD_SESSION_CONSENT.purpose, ref: account, brokerCredentialRevision,
                 ...(endpointId === undefined ? {} : { cloudSessionEmailEndpointId: endpointId }) }, { signal });
-        return result.ok ? SharedHostedCredentialListOutputV1Schema.safeParse(result.result) : null;
+        return result.ok ? SharedHostedCredentialListOutputV1AnswerSchema.safeParse(result.result) : null;
     }, [executeCaptured]);
 
     // A press ends with its Account, its sign-in or this page. A page that reads again must not end it.

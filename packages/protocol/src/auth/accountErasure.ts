@@ -29,5 +29,7 @@ export const AccountErasureErrorV1Schema = z.union([z.strictObject({
   warning: z.literal(ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1),
   storeCancellations: z.array(AccountErasureStoreCancellationV1Schema),
 }), HomeGovernanceErrorV1Schema]);
+export const AccountErasureErrorV1AnswerSchema: typeof AccountErasureErrorV1Schema =
+  createAnswerReadSchema(AccountErasureErrorV1Schema);
 export type AccountErasureErrorV1 = z.infer<typeof AccountErasureErrorV1Schema>;
 export const ACCOUNT_ERASURE_HTTP_PATH_V1 = '/v1/auth/account/delete' as const;

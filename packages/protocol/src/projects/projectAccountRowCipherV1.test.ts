@@ -29,7 +29,7 @@ describe('Project Account row cipher admission', () => {
         }).success).toBe(false);
     });
 
-    it('opens retained unknown copy provenance as ordinary Sync through closed row read responses without admitting new writes', () => {
+    it('opens retained unknown copy provenance as ordinary Sync through compatible row read responses without admitting new writes', () => {
         const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
         const relationship = { v: 1 as const, relationshipId: 'retained-link', controllerMachineId: 'controller',
             alphaWorkspaceRefId: 'source', betaWorkspaceRefId: 'target', mode: 'keep_synced' as const,
@@ -41,10 +41,15 @@ describe('Project Account row cipher admission', () => {
         const row = { key, revision: 3, content: { t: 'plain' as const, v: payload } };
         const listed = { status: 'listed' as const, coverage: 'complete' as const, rows: [row] };
         const read = ProjectAccountRowReadResponseV1Schema.parse({ status: 'present', row });
+        const authoringSession = { serverId: 'home', sessionId: 'author' };
         const list = ProjectAccountRowListResponseV1Schema.parse({
-            ...listed, futureResponse: true, rows: [{ ...row, futureRow: true }],
+            ...listed, futureResponse: true, rows: [{
+                ...row, futureRow: true, key: { ...key, displayName: 'Graph' },
+                content: { ...row.content, migratedAt: 123 },
+                authoringSession: { ...authoringSession, displayName: 'Author' },
+            }],
         });
-        expect(list).toEqual(ProjectAccountRowListResponseV1Schema.parse(listed));
+        expect(list).toEqual(ProjectAccountRowListResponseV1Schema.parse({ ...listed, rows: [{ ...row, authoringSession }] }));
         expect(ProjectAccountRowListResponseV1Schema.parse({ status: 'invalid-request', rows: listed.rows }))
             .toEqual({ status: 'invalid-request' });
         expect(read.status).toBe('present');
@@ -70,10 +75,8 @@ describe('Project Account row cipher admission', () => {
         }).success).toBe(false);
         for (const invalid of [
             { ...listed, coverage: 'partial' },
-            { ...listed, rows: [{ ...row, authoringSession: { serverId: 'home', sessionId: 'author', future: true } }] },
-            { ...listed, rows: [{ ...row, key: { ...key, futureKey: true } }] },
             { ...listed, rows: [{ ...row, revision: -1 }] },
-            { ...listed, rows: [{ ...row, content: { ...row.content, futureEnvelope: true } }] },
+            { ...listed, rows: [{ ...row, content: { t: 'encrypted', c: 'ciphertext', migratedAt: 123 } }] },
             { ...listed, rows: [{ ...row, content: { t: 'encrypted', c: 1 } }] },
             { ...listed, rows: [{ ...row, content: { t: 'plain', v: { key, value: { relationships: [{ ...relationship,
                 provenance: { kind: 'worker_clean_copy', sourceWorkspaceRefId: 'source', targetWorkspaceRefId: 'source' } }] } } } }] },

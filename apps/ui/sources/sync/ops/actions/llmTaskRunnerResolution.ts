@@ -1,6 +1,6 @@
 import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
-import { LlmTaskRunnerResolutionWireV1Schema, type LlmTaskIdV1, type LlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
+import { LlmTaskRunnerResolutionWireV1AnswerSchema, type LlmTaskIdV1, type LlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 
 import type { captureLazyActionAccountContext } from './actionAccountContext';
 import { createUiAccountAction } from './accountActionDeps';
@@ -36,7 +36,7 @@ export async function executeLlmTaskRunnerResolutionOnMachine(account: ActionAcc
 export async function readLlmTaskRunnerResolutionForMachine(account: ActionAccount, params: RunnerResolutionParams): Promise<LlmTaskRunnerResolutionWireV1 | ActionExecuteFailure | null> {
     const result = await executeLlmTaskRunnerResolutionOnMachine(account, params);
     if (isActionExecuteFailure(result)) return result;
-    const parsed = LlmTaskRunnerResolutionWireV1Schema.safeParse(result && typeof result === 'object'
+    const parsed = LlmTaskRunnerResolutionWireV1AnswerSchema.safeParse(result && typeof result === 'object'
         && 'llmTaskRunner' in result ? result.llmTaskRunner : null);
     return parsed.success ? parsed.data : null;
 }

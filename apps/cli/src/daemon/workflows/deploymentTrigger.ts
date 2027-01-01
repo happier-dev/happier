@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ActionExecutorContext, WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
@@ -146,7 +147,7 @@ export async function admitDeploymentTriggerOccurrence(input: Readonly<{
     for (;;) {
       context.signal?.throwIfAborted();
       if (!currentResult.ok) return deploy;
-      const page = ScmLogListResponseSchema.safeParse(currentResult.result);
+      const page = answerReader(ScmLogListResponseSchema).safeParse(currentResult.result);
       if (!page.success || !page.data.success || !page.data.entries || !page.data.revisionRange?.historyComplete
         || page.data.revisionRange.baseOid !== occurrence.range.baseOid || page.data.revisionRange.headOid !== occurrence.range.headOid
         || page.data.revisionRange.graphRelation === undefined || page.data.revisionRange.totalCount === undefined

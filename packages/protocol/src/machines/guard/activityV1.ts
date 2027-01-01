@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { ActionIdSchema } from '../../actions/actionIds.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { RequesterWorkAttributionV1Schema } from '../requesterWorkAttributionV1.js';
@@ -63,11 +63,11 @@ export const MachineGuardActivityRowV1Schema = lazyZodSchema(() => z.safeExtend(
 export type MachineGuardActivityRowV1 = z.infer<typeof MachineGuardActivityRowV1Schema>;
 export const MachineGuardActivityRangeV1Schema = z.enum(['today', '7d', '30d']);
 export const MachineGuardActivityFilterV1Schema = z.enum(['all', 'stopped', 'cleaned_up', 'needs_look']);
-export const MachineGuardActivityListV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineGuardActivityListV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   entries: z.array(MachineGuardActivityRowV1Schema),
   counts: z.strictObject({ stopped: count(), cleanedUp: count(), needsLook: count(), others: count() }),
   asOf: bytes(),
-}));
+})));
 export type MachineGuardActivityListV1 = z.infer<typeof MachineGuardActivityListV1Schema>;
 
 export function matchesMachineGuardActivityFilterV1(

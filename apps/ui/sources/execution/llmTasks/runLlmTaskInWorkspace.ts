@@ -1,6 +1,6 @@
 import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol';
 import { executionRunKindForIntent, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
-import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, type ExecutionRunError, type ExecutionRunGetResponse, type ExecutionRunStatus, type ExecutionRunStopResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStartResponseAnswerSchema, ExecutionRunStopResponseSchema, type ExecutionRunError, type ExecutionRunGetResponse, type ExecutionRunStatus, type ExecutionRunStopResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { parseActionExecuteFailure, readActionErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -9,7 +9,7 @@ import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/prot
 import { parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { LlmTaskRunnerChoiceV1, LlmTaskRunnerConfigV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
-import { type LlmTaskRunnerUnavailableAgentV1, type LlmTaskIdV1, LLM_TASK_DECLARATIONS_V1, LlmTaskRunnerResolutionWireV1Schema, needsLlmTaskRunnerCandidatesV1, resolveLlmTaskRunnerV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
+import { type LlmTaskRunnerUnavailableAgentV1, type LlmTaskIdV1, LLM_TASK_DECLARATIONS_V1, LlmTaskRunnerResolutionWireV1AnswerSchema, needsLlmTaskRunnerCandidatesV1, resolveLlmTaskRunnerV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { readTeamCredentialSessionUseRequirementV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 import { presentExecutionRunStartupUnavailable, presentExecutionRunTeamCredentialFailure, presentRunTeamCredentialRejection, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -52,7 +52,7 @@ function readActionError(
     value: ActionExecuteFailure,
 ): Extract<LlmTaskRunResult, { ok: false }> {
     const details = readObject(value.details);
-    const runner = LlmTaskRunnerResolutionWireV1Schema.safeParse(details?.llmTaskRunner).data;
+    const runner = LlmTaskRunnerResolutionWireV1AnswerSchema.safeParse(details?.llmTaskRunner).data;
     const refusal = readExecutionRunTeamCredentialRejection(value.errorCode, details?.reason);
     return {
         ok: false,
@@ -134,7 +134,7 @@ export async function resolveWorkspaceLlmTaskRunner(host: LlmTaskHostV1, choice:
         ...(host.kind === 'session' && host.agentTargetKey ? { sessionAgentTargetKey: host.agentTargetKey } : {}),
     }, llmTaskActionContext(host));
     if (!result.ok) return readActionError(result);
-    const resolution = LlmTaskRunnerResolutionWireV1Schema.safeParse(readObject(result.result)?.llmTaskRunner);
+    const resolution = LlmTaskRunnerResolutionWireV1AnswerSchema.safeParse(readObject(result.result)?.llmTaskRunner);
     if (!resolution.success) return { ok: false, error: 'Task failed' };
     if (!resolution.data.ok) {
         return { ok: false, errorCode: resolution.data.errorCode, reason: resolution.data.reason,
@@ -272,7 +272,7 @@ export async function runLlmTaskInWorkspace(params: Readonly<{
 function readLlmTaskStartResult(startResult: ActionExecuteResult): LlmTaskRunResult {
     if (!startResult.ok) return readActionError(startResult);
 
-    const started = ExecutionRunStartResponseSchema.safeParse(startResult.result);
+    const started = ExecutionRunStartResponseAnswerSchema.safeParse(startResult.result);
     if (!started.success) {
         return { ok: false, error: 'Task failed' };
     }

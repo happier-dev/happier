@@ -1,4 +1,4 @@
-import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserCommandDispatchResultV1AnswerSchema } from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserCommandV1 } from '@happier-dev/protocol';
 import { logger } from '@/ui/logger';
 
@@ -27,7 +27,7 @@ function normalizeAdapterResult(
   command: BrowserCommandV1,
   rawResult: unknown,
 ) {
-  const parsed = BrowserCommandDispatchResultV1Schema.safeParse(rawResult);
+  const parsed = BrowserCommandDispatchResultV1AnswerSchema.safeParse(rawResult);
   if (parsed.success) {
     const result = parsed.data;
     if (result.commandId !== command.commandId) {

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { readMachineIsolationPolicyV1, type MachineIsolationPolicyV1, type MachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -277,7 +278,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
           ...(params.readTeam ? { readTeam: async (teamId: string) => {
             const raw = await params.readTeam!(teamId);
             const failure = ActionExecuteFailureSchema.safeParse(raw);
-            return failure.success ? failure.data : TeamSummaryV1Schema.parse(raw);
+            return failure.success ? failure.data : answerReader(TeamSummaryV1Schema).parse(raw);
           } } : {}),
           ...(params.readHome ? { readHome: async () => HomeSessionDefaultsProjectionV1Schema.parse(readGovernanceResult(await params.readHome!())) } : {}),
         })

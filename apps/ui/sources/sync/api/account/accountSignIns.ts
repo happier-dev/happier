@@ -5,7 +5,7 @@ import {
     ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1,
     AccountSignInForOtherComputerOutputSchema,
     AccountSignInNotFoundSchema,
-    AccountSignInsListOutputSchema,
+    AccountSignInsListOutputAnswerSchema,
     type AccountSignInsListInputSchema,
     AccountSignInsRevokeOutputSchema,
 } from '@happier-dev/protocol/auth/accountSignIns';
@@ -71,7 +71,7 @@ async function requestAccountSignIns<T>(
 
 export function listAccountSignIns(input: z.infer<typeof AccountSignInsListInputSchema>, options: RequestOptions) {
     const query = input.includeUpgradeBlockers ? '?includeUpgradeBlockers=1' : '';
-    return requestAccountSignIns(ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1 + query, {}, AccountSignInsListOutputSchema, options);
+    return requestAccountSignIns(ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1 + query, {}, AccountSignInsListOutputAnswerSchema, options);
 }
 
 export function revokeLegacyAccountSignIns(options: RequestOptions) {

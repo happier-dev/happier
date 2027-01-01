@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import tweetnacl from 'tweetnacl';
@@ -82,7 +83,7 @@ export const AutomationTriggerInstallationOccurrenceV1Schema = lazyZodSchema(() 
   occurrenceKey: AutomationOccurrenceKeyV1Schema,
 }));
 
-export const AutomationTriggerRecipientContextV1Schema = lazyZodSchema(() => z.strictObject({
+export const AutomationTriggerRecipientContextV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   grant: AccountArmedWorkflowGrantV1Schema,
   presetId: z.string().check(z.minLength(1)),
   requesterBinding: AccountPqCurrentBindingProofSchema,
@@ -92,17 +93,17 @@ export const AutomationTriggerRecipientContextV1Schema = lazyZodSchema(() => z.s
     binding: AutomationTriggerDefinitionBindingV1Schema,
     envelope: ENCRYPTED_STORED_CONTENT_SCHEMA,
   }),
-}));
+})));
 
 const keptRecipientScope = () => {
   const { homeId, accountId, automationId, machineId, installationId, armingGrantId } = AutomationKeptStartGrantV1Schema.shape;
   return { homeId, accountId, automationId, machineId, installationId, armingGrantId };
 };
 
-export const AutomationKeptConversationRecipientContextV1Schema = lazyZodSchema(() => z.strictObject({
+export const AutomationKeptConversationRecipientContextV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   ...keptRecipientScope(),
   conversationRecipient: ENCRYPTED_STORED_CONTENT_SCHEMA.shape.c,
-}));
+})));
 
 const keptRecipientPayloadSchema = lazyZodSchema(() => z.strictObject({
   ...keptRecipientScope(),

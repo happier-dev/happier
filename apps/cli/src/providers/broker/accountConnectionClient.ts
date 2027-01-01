@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { readDecodedFetchResponseHeaders } from '@happier-dev/cli-common/plugins/http';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
@@ -98,7 +99,7 @@ export async function openAccountConnectionProviderBrokerAccess(input: Parameter
       consumer: input.consumer, application: input.application,
     };
     failedReason = 'broker_open_refused';
-    const opened = ProviderBrokerAccountOpenResponseV2Schema.parse(await input.openBroker(request, input.signal));
+    const opened = answerReader(ProviderBrokerAccountOpenResponseV2Schema).parse(await input.openBroker(request, input.signal));
     if (!opened.ok) {
       admissionReasonCode = opened.reasonCode;
       throw unavailable(opened);

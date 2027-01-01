@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { PluginWebhookEndpointReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { pluginWebhookEndpointReadResultV1Answer } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import { useClipboardWriteResult } from '@/hooks/ui/useClipboardWrite';
 import { Modal } from '@/modal';
@@ -26,7 +26,7 @@ export function useCopyWebhookUrl(scope: ServerAccountScope | null, executeActio
     const { markCopied } = feedback;
     const copy = React.useCallback(async (webhookEndpointId: string) => {
         try {
-            const result = await writeResolvedClipboardTextFromUi(async () => PluginWebhookEndpointReadResultV1Schema.parse(
+            const result = await writeResolvedClipboardTextFromUi(async () => pluginWebhookEndpointReadResultV1Answer.parse(
                 await executeAction('plugin.webhook.endpoint.read', { webhookEndpointId })).publicUrl, writeClipboard);
             if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return;
             if (isClipboardWriteCopied(result)) markCopied();

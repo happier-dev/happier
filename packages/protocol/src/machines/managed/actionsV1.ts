@@ -1153,10 +1153,10 @@ export const ManagedAdmissionOutputV1Schema: z.ZodMiniUnion<readonly [
 ]));
 export type ManagedAdmissionOutputV1 = z.infer<typeof ManagedAdmissionOutputV1Schema>;
 /** Metadata-only controls carry the authenticated actor's read of the committed row. */
-export const ManagedMetadataControlAdmissionOutputV1Schema = lazyZodSchema(() => z.union([
+export const ManagedMetadataControlAdmissionOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ machine: ManagedMachinePublicFullV1Schema, replayed: mini.boolean() }),
   z.safeExtend(ManagedOpaquePresetReadV1Schema, { replayed: mini.boolean() }),
-]));
+])));
 export function projectManagedMetadataControlResultV1(
   admission: z.infer<typeof ManagedMetadataControlAdmissionOutputV1Schema>,
 ): ManagedMachineReadV1 {
@@ -1212,8 +1212,8 @@ export const ManagedPolicyAdmissionOutputV1Schema = lazyZodSchema(() => z.union(
   causedByCustodian: z.optional(z.literal(true)),
   /** Accepted work the computer is set to wake for. */
   acceptedWork: z.optional(z.literal(true)) })));
-export const ManagedControllerMachineOutputV1Schema = lazyZodSchema(() => z.strictObject({ machine: ManagedMachineV1Schema }));
-export const ManagedControllerSubmitOutputV1Schema = lazyZodSchema(() => z.strictObject({ machine: ManagedMachineV1Schema, submitted: mini.boolean() }));
+export const ManagedControllerMachineOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ machine: ManagedMachineV1Schema })));
+export const ManagedControllerSubmitOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ machine: ManagedMachineV1Schema, submitted: mini.boolean() })));
 /** Only the admitted controller captures this source-owned metadata before native spend. */
 export const ManagedControllerSubmitInputV1Schema = lazyZodSchema(() => z.strictObject({ ...current(),
   credentials: mini.optional(RetainedManagedCredentialSelectionsV1Schema),

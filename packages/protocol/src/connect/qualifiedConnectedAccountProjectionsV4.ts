@@ -209,6 +209,8 @@ export const QualifiedConnectedAccountMultiServiceListResponseV4Schema = lazyZod
 export const QualifiedConnectedAccountSummaryListResponseV4Schema = lazyZodSchema(() => z.strictObject({
   accounts: z.array(QualifiedConnectedAccountProfileV4Schema),
 }));
+export const QualifiedConnectedAccountSummaryListResponseV4AnswerSchema: typeof QualifiedConnectedAccountSummaryListResponseV4Schema =
+  createAnswerReadSchema(QualifiedConnectedAccountSummaryListResponseV4Schema);
 
 export const QualifiedConnectedAccountConfigurationTargetV4Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('account'),
@@ -230,6 +232,8 @@ export const QualifiedConnectedAccountConfigurationSnapshotV4Schema =
       QualifiedConnectedAccountConfigurationRevisionV4Schema,
     configurationContent: StoredJsonContentEnvelopeSchema,
   });
+export const QualifiedConnectedAccountConfigurationSnapshotV4AnswerSchema: typeof QualifiedConnectedAccountConfigurationSnapshotV4Schema =
+  createAnswerReadSchema(QualifiedConnectedAccountConfigurationSnapshotV4Schema);
 
 export const QualifiedConnectedAccountCredentialSnapshotV4Schema =
   createQualifiedConnectedAccountRevisionSemanticsV4Schema({
@@ -246,6 +250,8 @@ export const QualifiedConnectedAccountCredentialSnapshotV4Schema =
     health: z.optional(ConnectedServiceCredentialHealthV1Schema),
     exportProjection: z.optional(ConnectedAccountDirectExportProjectionV1Schema),
   });
+export const QualifiedConnectedAccountCredentialSnapshotV4AnswerSchema: typeof QualifiedConnectedAccountCredentialSnapshotV4Schema =
+  createAnswerReadSchema(QualifiedConnectedAccountCredentialSnapshotV4Schema);
 
 // A borrowed member has its own identity, even when an owned Account id has the
 // same string value. Callers must select it through the memberKey arm.

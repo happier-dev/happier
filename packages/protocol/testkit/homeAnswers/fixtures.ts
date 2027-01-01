@@ -68,6 +68,18 @@ const installation = {
 };
 const accountSignedInstallation = { ...installation, v: 1, accountSignature: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES) };
 
+const accountPqProof = {
+    binding: {
+        v: 1, homeId: installation.homeId, accountId: installation.accountId, ed25519Pk: bytes(32),
+        predecessorInstallations: [], mlDsa65Pk: installation.installationMlDsa65Pk,
+        xWingDraft11Pk: installation.installationXWingPk,
+    },
+    incumbentSignature: bytes(64),
+    possessionSignature: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
+};
+
+const apiTokenId = '12345678-2222-4333-8444-555555555555';
+
 const publicProfile = projectPublicProfile({
     context: {
         handle: 'owner', identity: {},
@@ -95,6 +107,12 @@ const releaseFacts = {
     collectionContracts: [], uiSlots: [],
     packageAssetArchive: { archiveDigestSha256: `sha256:${'d'.repeat(64)}`, resources: [] },
 };
+const runnerRecipient = {
+    mode: 'e2ee', creatorAccountId: installation.accountId,
+    accountSigningPublicKey: Buffer.from('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', 'hex').toString('base64url'),
+};
+const runnerArtifact = { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) };
+
 const materializationHost = { serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1' };
 const externalOperation = {
     ok: true,
@@ -225,13 +243,62 @@ export const examples: Readonly<Record<string, readonly unknown[]>> = {
         machineContentKeyFingerprint: RUNNER_MACHINE_CONTENT_KEY_FINGERPRINT_PREFIX + 'a'.repeat(64),
         accountSignatureBase64Url: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
     }],
+    AccountApiTokensCreateActionOutputV1AnswerSchema: [{
+        token: `hap_v1_${apiTokenId}_${bytes(32)}`,
+        apiToken: {
+            tokenId: apiTokenId, label: { content: { t: 'plain', v: 'API token' }, recipientEnvelope: null },
+            displayPrefix: 'hap_v1_12345678', createdAt: '2025-01-01T00:00:00.000Z',
+            lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+            grant: { v: 1, actions: null, targets: null, approve: false, origins: [], models: null, permissionModes: null, create: null },
+            parentTokenId: null, activeChildCount: 0, embedConfig: null,
+        },
+    }],
+    AutomationTriggerRecipientContextV1Schema: [{
+        grant: {
+            v: 1, homeId: installation.homeId, accountId: installation.accountId, automationId: 'automation-1',
+            templateVersion: 1, armingGrantId: apiTokenId, resources: [], tokenEpoch: 0,
+            recipientBindingDigest: bytes(32), sealedContent: 'sealed',
+        },
+        presetId: 'preset-1', requesterBinding: accountPqProof, installationBinding: accountSignedInstallation,
+        controllerAccountMlDsa65Pk: installation.installationMlDsa65Pk,
+        triggerDefinition: {
+            binding: { v: 1, triggerKind: 'action', automationId: 'automation-1', triggerId: 'trigger-1', triggerRevision: 1 },
+            envelope: { t: 'encrypted', c: 'sealed' },
+        },
+    }],
+    AccountDirectoryHomePutResponseV1AnswerSchema: [directoryHome],
     AccountDirectoryHomesResponseV1Schema: [directory],
     AccountDirectoryPreferredHomePatchResponseV1Schema: [directory],
+    RunnerActivationProjectionV1AnswerSchema: [{
+        activationId: '11111111-2222-4333-8444-555555555555', draftId: 'draft-1',
+        homeServerIdentityId: installation.homeId, creatorAccountId: installation.accountId, creatorTokenEpoch: 0,
+        activationExpiresAt: null, workspace: { kind: 'choose_on_endpoint' }, sessionId: 'session-1',
+        machineId: installation.machineId, activationSigningPublicKey: installation.installationMlDsa65Pk,
+        authoringCommitment: bytes(32), artifact: runnerArtifact,
+        endpointFactsRecipient: { mode: 'plain', creatorAccountId: installation.accountId },
+        state: 'pending', closeReason: null, claim: null, endpointFacts: null,
+    }],
+    RunnerEndpointFactsRecipientV1Schema: [{
+        ...runnerRecipient,
+        accountRecipient: {
+            signedXWingRecipient: {
+                binding: {
+                    v: 1, homeId: installation.homeId, accountId: installation.accountId, ed25519Pk: runnerRecipient.accountSigningPublicKey,
+                    predecessorInstallations: [], mlDsa65Pk: installation.installationMlDsa65Pk, xWingDraft11Pk: installation.installationXWingPk,
+                },
+                incumbentSignature: bytes(64), possessionSignature: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
+            },
+            recipientEd25519Pk: runnerRecipient.accountSigningPublicKey,
+        },
+    }],
     WorkflowDefinitionExportResultV1Schema: [
         { definitionId: 'workflow-1', revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Checks' }, document: workflowDocument, json: '{}' },
         { document: workflowDocument, json: '{}' },
     ],
     DaemonLspApplyResponseSchema: [lspError],
+    DaemonLspSyncResponseSchema: [lspError],
+    DaemonLspWatchResponseSchema: [lspError],
+
     DaemonLspQueryResponseSchema: [lspError],
     DaemonLspRestartResponseSchema: [lspError],
     DaemonProviderModelProjectionResponseV1Schema: [{ status: 'error', error: providerError }],
@@ -265,11 +332,12 @@ export const examples: Readonly<Record<string, readonly unknown[]>> = {
         },
     }],
     PublicProfileReadResultV1Schema: [{ kind: 'published', view: publicProfile }],
-    LocalServicePreviewNativeDirectAccessV1Schema: [previewAccess],
+    LocalServicePreviewNativeDirectAccessV1AnswerSchema: [previewAccess],
     LocalServiceTemporaryPreviewAdmissionV1Schema: [{ binding: preview, ttlMs: 1000 }],
     PrivateProvisionBrokerArmWithdrawalReceiptV1Schema: [{ receiptSignature: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES) }],
     PrivateProvisionBrokerPublicKeyV1Schema: [{ publicKey: bytes(XWING_DRAFT11_PUBLIC_KEY_BYTES) }],
     PluginAvailabilityReleasePublishActionOutputV1Schema: [{ facts: releaseFacts, outcome: 'created' }],
+    PluginAccountAvailabilityReleaseReadResponseV1Schema: [{ facts: releaseFacts, availabilityCursor: 17 }],
     PluginAvailabilityReleaseReadActionOutputV1Schema: [{ facts: releaseFacts, availabilityCursor: 17 }],
     PluginAvailabilityMaterializationsReadActionOutputV1Schema: [{
         availabilityCursor: 12, snapshots: [{ ...materializationHost, materializations: [{
@@ -277,6 +345,24 @@ export const examples: Readonly<Record<string, readonly unknown[]>> = {
             sourceClass: 'localPath', portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
         }] }],
     }],
+    DaemonProviderModelsResponseV1Schema: [{ status: 'error', error: providerError }],
+    DaemonProviderProbeResponseV1Schema: [{ status: 'error', error: providerError }],
+    DaemonProviderUsageRefreshResponseV1Schema: [{ status: 'error', error: providerError }],
+    DaemonProviderModelLoadResponseV1Schema: [{ status: 'error', error: providerError }],
+    DaemonProviderConnectionsDescribeResponseV1Schema: [{ status: 'error', error: providerError }],
+    DaemonProviderConnectionMutationResponseV1Schema: [{ status: 'error', error: providerError }],
+    DaemonProviderModelSettingsMutationResponseV1Schema: [{ status: 'error', error: providerError }],
+    DaemonProviderProfileMigrationPreviewResponseV1Schema: [{ status: 'error', error: providerError }],
+    DaemonProviderProfileMigrationConfirmResponseV1Schema: [{ status: 'error', error: providerError }],
+    DaemonProviderProfileMigrationConflictConfirmResponseV1Schema: [{ status: 'error', error: providerError }],
+    ProviderBatchResultV1Schema: [{ status: 'error', error: providerError }],
+    DaemonProviderBindingStatusResponseV1Schema: ['connection_missing', 'contribution_unavailable',
+        'disabled', 'grant_stale', 'incompatible'].map(status => ({ status, error: providerError })),
+    DaemonProviderModelRefreshResponseV1Schema: [{ status: 'error', error: providerError },
+        { status: 'success', connectionId: 'pc_work', connectionRevision: 1, manualModelPolicy: 'allowed',
+            modelLoadAction: 'available', models: [] }],
+    ProviderGatewayChoiceResultV1Schema: [{ status: 'selected',
+        contribution: { contributionKey: 'happier.provider.openai/openai', purposes: [] } }],
     ProviderBrokerAccountOpenResponseV2Schema: [{
         ok: true,
         authority: {
@@ -309,6 +395,11 @@ export const examples: Readonly<Record<string, readonly unknown[]>> = {
             },
         },
     }],
+    WorkflowRunReportOutcomeV1Schema: [{
+        status: 'kept',
+        fileId: 'report-00000000-0000-4000-8000-000000000001',
+        reason: 'report_origin_unavailable',
+    }],
     ExternalSessionMaterializeStartResponseV1Schema: [externalOperation],
     ExternalSessionOperationActionResponseV1Schema: [externalOperation],
     SessionSystemRecordStoredUpsertResponseSchema: [{
@@ -319,6 +410,13 @@ export const examples: Readonly<Record<string, readonly unknown[]>> = {
             revision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
             createdAt: '2026-05-19T12:00:00.000Z',
             updatedAt: '2026-05-19T12:01:00.000Z',
+        },
+    }],
+    SessionPermissionMediationRecordWriteResponseSchema: [{
+        record: {
+            sessionId: 'session-1', turnId: 'turn-1', requestId: 'request-1',
+            kind: 'remote_settlement.v1', content: { t: 'encrypted', c: 'ciphertext' },
+            revision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
         },
     }],
     PluginAccountSettingsReadResponseV1Schema: [

@@ -87,7 +87,7 @@ import { getActionSpec, isActionAboutSessionV1, readDirectMachineRunOrReviewKind
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
-import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SharedHostedCredentialListOutputV1AnswerSchema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
 import { projectConnectedServiceBindingsForChild } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { roleEngineModelFieldsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -1604,7 +1604,7 @@ export async function readHomeCloudDisclosureRefusal(params: Readonly<{
         input: { purpose: 'cloud_session', ref, brokerCredentialRevision }, context: context ?? {}, signal });
     const refusal = parseActionExecuteFailure(consent);
     if (refusal) return { ...refusal, effectAttempted: false };
-    return SharedHostedCredentialListOutputV1Schema.parse(consent).cloudSelection === 'ready' ? null : missingConsent;
+    return SharedHostedCredentialListOutputV1AnswerSchema.parse(consent).cloudSelection === 'ready' ? null : missingConsent;
 }
 
 /** Sign the exact Send input and confirm current Allow before sending it to the Home. */

@@ -2,7 +2,8 @@ import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { ActionFailureCauseV1 } from '../../actions/actionFailureCauseV1.js';
-import { ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1 } from '../../machines/managed/managedDependencyV1.js';
+import type { ManagedResourceDependencyV1 } from '../../machines/managed/managedDependencyV1.js';
+import { ManagedResourceDependencyReviewV1Schema } from '../../machines/managed/managedResourceDependencyV1.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
 import { preparePluginContributionPointDeclarationsV1 } from '../contributions/targetedContributions.js';
 
@@ -13,13 +14,14 @@ import { PluginAccountPluginIntentV1Schema, type PluginAccountPluginIntentV1 } f
 export { PluginAccountPluginIntentV1Schema, type PluginAccountPluginIntentV1 } from './accountIntentV1.js';
 export { normalizePluginProjectScopeV1, resolvePluginProjectScopeRefusalV1, resolveSessionPluginProjectAdmissionV1, type PluginProjectAdmissionRefusalV1, type PluginProjectScopeV1 } from './accountIntentV1.js';
 import { PluginPortableReleaseManifestV1Schema, type PluginPortableReleaseManifestV1 } from './compatibilityProjectionV1.js';
-import { PluginManifestV2LoadSchema } from '../manifest/load.js';
+import { PluginManifestV2AnswerSchema } from '../manifest/load.js';
 import { answerReader, createAnswerReadSchema, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 import {
   PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema,
   PluginMachineMaterializationSnapshotV1LoadSchema,
   PluginMachineMaterializationSnapshotV1ReadSchema,
   PluginMachineMaterializationV1LoadSchema,
+  PluginReleaseFactsV1AnswerSchema,
   PluginReleaseFactsV1LoadSchema,
   expandPluginAccountAvailabilitySnapshotsV1,
 } from './load.js';
@@ -432,8 +434,7 @@ export const PluginMachineMaterializationV1Schema: z.ZodMiniType<PluginMachineMa
   portableRelease: z.boolean(),
   /** Admitted installed declaration for discovery; never an execution grant. */
   declaredManifest: zMini.optional(PluginPortableReleaseManifestV1Schema),
-  // The App compares the complete installed declaration between reads.
-  declaredUiEntries: zMini.optional(exactAnswerPart(PluginDeclaredUiEntriesV1Schema)),
+  declaredUiEntries: zMini.optional(PluginDeclaredUiEntriesV1Schema),
   archiveDigestSha256: zMini.optional(PluginUiArtifactDigestV1Schema),
   uiArtifacts: z.readonly(z.array(PluginMachineUiArtifactV1Schema)),
   enabled: z.boolean(),
@@ -576,6 +577,7 @@ export type PluginAccountDeclarationIdentityV1 = Readonly<{
 }>;
 export const PluginAccountDeclarationIdentityV1Schema: z.ZodMiniType<PluginAccountDeclarationIdentityV1> = lazyZodSchema(() => z.strictObject({
   declarationDigestSha256: PluginUiArtifactDigestV1Schema,
+  manifest: z.optional(z.never()),
 }));
 export type PluginAccountDeclarationBodyV1 = Readonly<{
   declarationDigestSha256: PluginUiArtifactDigestV1;
@@ -583,7 +585,8 @@ export type PluginAccountDeclarationBodyV1 = Readonly<{
 }>;
 export const PluginAccountDeclarationBodyV1Schema: z.ZodMiniType<PluginAccountDeclarationBodyV1> = lazyZodSchema(() => z.strictObject({
   declarationDigestSha256: PluginUiArtifactDigestV1Schema,
-  manifest: PluginManifestV2LoadSchema,
+  // Stored loading can withdraw a renderer before the outer answer reader retries.
+  manifest: PluginManifestV2AnswerSchema,
 }));
 
 export type PluginAccountAvailabilityIntentReadResponseV1 = {
@@ -605,23 +608,23 @@ export type PluginAccountAvailabilityIntentReadResponseV1 = {
   managedResources?: readonly ManagedResourceDependencyV1[];
   managedResourcesReviewed?: boolean;
 };
-export const PluginAccountAvailabilityIntentReadResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityIntentReadResponseV1> = lazyZodSchema(() => z.strictObject({
+export const PluginAccountAvailabilityIntentReadResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityIntentReadResponseV1> = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   availabilityCursor: MachineMaterializationRevisionSchema,
   hostingCapability: PluginUiArtifactHostingCapabilityV1Schema,
   intent: z.nullable(PluginAccountPluginIntentV1Schema),
-  release: z.nullable(exactAnswerPart(PluginReleaseFactsV1LoadSchema)),
-  currentDeclaration: z.optional(z.nullable(exactAnswerPart(PluginAccountDeclarationIdentityV1Schema))),
-  machineDeclarations: z.optional(z.readonly(z.array(exactAnswerPart(z.strictObject({
+  release: z.nullable(PluginReleaseFactsV1AnswerSchema),
+  currentDeclaration: z.optional(z.nullable(PluginAccountDeclarationIdentityV1Schema)),
+  machineDeclarations: z.optional(z.readonly(z.array(z.strictObject({
     machineId: z.string().check(z.minLength(1)),
     machineInstallationId: z.string().check(z.minLength(1)),
     declaration: PluginAccountDeclarationIdentityV1Schema,
-  }))))),
-  declarationBodies: z.optional(z.readonly(z.array(exactAnswerPart(PluginAccountDeclarationBodyV1Schema)))),
-  uiArtifacts: z.readonly(z.array(exactAnswerPart(PluginAccountPluginUiArtifactLinkV1Schema))),
-  packageAssets: z.readonly(z.array(exactAnswerPart(PluginAccountPluginPackageAssetLinkV1Schema))),
-  managedResources: z.optional(z.readonly(z.array(exactAnswerPart(ManagedResourceDependencyV1Schema)))),
+  })))),
+  declarationBodies: z.optional(z.readonly(z.array(PluginAccountDeclarationBodyV1Schema))),
+  uiArtifacts: z.readonly(z.array(PluginAccountPluginUiArtifactLinkV1Schema)),
+  packageAssets: z.readonly(z.array(PluginAccountPluginPackageAssetLinkV1Schema)),
+  managedResources: z.optional(z.readonly(z.array(ManagedResourceDependencyReviewV1Schema))),
   managedResourcesReviewed: z.optional(z.boolean()),
-}));
+})));
 
 export const PluginAccountAvailabilityIntentReadAnswerV1 = answerReader(PluginAccountAvailabilityIntentReadResponseV1Schema);
 
@@ -718,10 +721,12 @@ export type PluginAccountAvailabilityReleaseReadResponseV1 = {
   availabilityCursor: number;
   facts: PluginReleaseFactsV1;
 };
-export const PluginAccountAvailabilityReleaseReadResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityReleaseReadResponseV1> = lazyZodSchema(() => z.strictObject({
+export const PluginAccountAvailabilityReleaseReadResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityReleaseReadResponseV1> = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   availabilityCursor: MachineMaterializationRevisionSchema,
-  facts: PluginReleaseFactsV1LoadSchema,
-}));
+  facts: PluginReleaseFactsV1AnswerSchema,
+  // A scoped release read cannot carry Account selection authority.
+  intent: z.optional(z.never()),
+})));
 
 export type PluginAccountAvailabilityMaterializationsReadResponseV1 = Readonly<{
   availabilityCursor: number;
@@ -743,7 +748,7 @@ export const PluginAccountAvailabilityMaterializationsReadResponseV1Schema: z.Zo
     /** Omitted machine rows are unknown if any complete machine snapshot could not be read. */
     inventoryComplete: z.optional(z.boolean()),
     /** Immutable facts for reported portable coordinates, independent of enabled selection intent. */
-    releases: z.optional(z.readonly(z.array(PluginReleaseFactsV1LoadSchema))),
+    releases: z.optional(z.readonly(z.array(PluginReleaseFactsV1AnswerSchema))),
     /** Present only for a client that negotiated the cold census with intents. */
     intentCensus: z.optional(PluginAccountAvailabilityIntentsListResponseV1Schema),
   })),

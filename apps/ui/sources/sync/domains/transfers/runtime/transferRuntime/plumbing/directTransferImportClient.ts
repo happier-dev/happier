@@ -1,5 +1,5 @@
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { FilesystemEffectFailureDetailsV1Schema, type FilesystemEffectFailureDetailsV1, FilesystemUploadOutputSchema, FilesystemTransferCancelOutputSchema, type FilesystemPreparedCopyInput, type FilesystemUploadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { FilesystemEffectFailureDetailsV1Schema, type FilesystemEffectFailureDetailsV1, FilesystemUploadOutputAnswerSchema, FilesystemTransferCancelOutputSchema, type FilesystemPreparedCopyInput, type FilesystemUploadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { randomUUID } from '@/platform/randomUUID';
 import { callFilesystemTransferAction } from './filesystemTransferActionClient';
 import type { ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
@@ -465,7 +465,7 @@ export async function prepareDirectImportSession(params: Readonly<{
                 source: { sourceId, sizeBytes: params.request.sizeBytes,
                     ...(typeof params.request.sha256 === 'string' ? { sha256: params.request.sha256 } : {}) } },
         });
-        const receipt = FilesystemUploadOutputSchema.safeParse(response);
+        const receipt = FilesystemUploadOutputAnswerSchema.safeParse(response);
         prepare = receipt.success && receipt.data.success && receipt.data.status === 'accepted' && receipt.data.sourceId === sourceId
             ? { success: true, ...receipt.data.prepared }
             : { success: false, error: isObject(response) && typeof response.error === 'string' ? response.error : unsupportedPrepareResponseError(response),

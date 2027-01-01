@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1, PluginAccountDataEraseActionInputV1Schema, PluginAccountDataEraseServerOutputV1Schema, PluginAccountDataEraseServerErrorV1Schema, type PluginAccountDataEraseActionInputV1, type PluginAccountDataEraseDataArmResultV1 } from '@happier-dev/protocol/plugins/data/accountEraseV1';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -118,7 +119,7 @@ export async function eraseCurrentAccountPluginData(
         if (response.status >= 500) return { status: 'pending', reason: 'outcome-unknown' };
         if (response.status === 409) {
             try {
-                const parsed = PluginAccountDataEraseServerErrorV1Schema.safeParse(await response.json());
+                const parsed = answerReader(PluginAccountDataEraseServerErrorV1Schema).safeParse(await response.json());
                 if (parsed.success && parsed.data.error === 'managed_resources_review_required') {
                     // These are private native/recovery facts, not a
                     // content-free receipt of an already-issued effect.

@@ -6,6 +6,7 @@ import { defineProtocolObject, defineProtocolString } from '../actions/protocolC
 import * as protocolSchemas from '../actions/protocolComposableSchema.js';
 import { DeploymentTargetPreparationBaseV1ProtocolSchema, deploymentTargetRoleWithNativeSelectorV1 } from '../contributions/deploymentTargets.js';
 import { preparePluginContributionPointDeclarationsV1, rehydratePluginContributionPointSemanticsV1 } from '../contributions/targetedContributions.js';
+import { normalizePluginUiDestinationBindingV1 } from '../ui/index.js';
 import { parsePluginAvailabilityCollectionWritersClaimBatchV1 } from './actions.js';
 import * as availability from './index.js';
 import { PluginReleaseRefV1Schema as PluginReleaseRefV1NeutralSchema } from './releaseRefV1.js';
@@ -38,8 +39,9 @@ it('reads the current declaration as an identity, and named bodies once each', (
     .toEqual(read.currentDeclaration);
   expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ ...read, currentDeclaration: null }))
     .toHaveProperty('currentDeclaration', null);
-  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...read,
-    currentDeclaration: { ...read.currentDeclaration, ignoredAuthority: true } }).success).toBe(false);
+  expect(availability.PluginAccountAvailabilityIntentReadAnswerV1.parse({ ...read,
+    currentDeclaration: { ...read.currentDeclaration, displayHint: true } }).currentDeclaration)
+    .toEqual(read.currentDeclaration);
   // Identities never carry bodies; bodies arrive only as named declarationBodies.
   expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...read,
     currentDeclaration: { ...read.currentDeclaration, manifest: declaration } }).success).toBe(false);
@@ -47,6 +49,24 @@ it('reads the current declaration as an identity, and named bodies once each', (
   expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.parse(withBodies)).toEqual(withBodies);
   expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...withBodies,
     declarationBodies: [{ declarationDigestSha256: digest, manifest: { ...declaration, version: 'invalid-semver' } }] }).success).toBe(false);
+});
+
+it('keeps the renderer selected by kind when a Home declaration adds a field', () => {
+  const renderer = { id: 'notice', kind: 'declarative', root: { kind: 'text', text: 'Notice' } };
+  const manifestWith = (row: unknown) => manifest({ contributes: { ui: { renderers: [row] } } });
+  const replyWith = (row: unknown) => ({
+    availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
+    release: null, uiArtifacts: [], packageAssets: [],
+    declarationBodies: [{ declarationDigestSha256: `sha256:${'c'.repeat(64)}`, manifest: manifestWith(row) }],
+  });
+  const reader = availability.PluginAccountAvailabilityIntentReadAnswerV1;
+  const clean = reader.parse(replyWith(renderer));
+  expect(clean.declarationBodies?.[0]?.manifest.contributes.ui.renderers).toEqual([renderer]);
+  const newer = { ...renderer, artifact: 'some-artifact' };
+  const newerAnswer = { ...replyWith(newer), displayHint: 'Home' };
+  expect(reader.parse(newerAnswer)).toEqual(clean);
+  expect(availability.PluginAvailabilityIntentReadActionOutputV1Schema.parse(newerAnswer)).toEqual(clean);
+  expect(availability.PluginPortableReleaseManifestV1Schema.safeParse(manifestWith(newer)).success).toBe(false);
 });
 
 function manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -176,15 +196,32 @@ it('reads per-Machine declaration identities without inventing an Account-select
     release: null, uiArtifacts: [], packageAssets: [], currentDeclaration: null,
     machineDeclarations: [{ machineId: 'machine-a', machineInstallationId: 'installation-a', declaration }] };
   expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.parse(read)).toEqual(read);
-  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...read,
-    machineDeclarations: [{ ...read.machineDeclarations[0], ignoredAuthority: true }] }).success).toBe(false);
-  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...read,
-    machineDeclarations: [{ ...read.machineDeclarations[0], declaration: { ...declaration, ignoredAuthority: true } }] }).success).toBe(false);
+  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ ...read,
+    machineDeclarations: [{ ...read.machineDeclarations[0], displayHint: true,
+      declaration: { ...declaration, displayHint: true } }] })).toEqual(read);
   expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...read,
     machineDeclarations: [{ ...read.machineDeclarations[0], declaration: { ...declaration,
       manifest: availability.PluginPortableReleaseManifestV1Schema.parse(manifest()) } }] }).success).toBe(false);
   expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...read,
     machineDeclarations: [{ ...read.machineDeclarations[0], declaration: { declarationDigestSha256: 'invalid' } }] }).success).toBe(false);
+});
+
+it('keeps only the provider bindings returned during managed resource review exact', () => {
+  const selector = { pluginId: 'com.acme.fixture', localId: 'compute' };
+  const nativeBinding = { contributionRef: selector, schemaVersion: 1, value: { providerId: 'resource-a' } };
+  const recovery = { reference: 'resource-a', reason: 'needs-review' };
+  const row = { managedId: 'resource-a', homeId: 'home-a', custodianAccountId: 'account-a',
+    intentRevision: 1, allocation: 'bound', provider: selector, resource: nativeBinding,
+    nativeOperationRef: nativeBinding, recovery };
+  const read = { availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
+    release: null, uiArtifacts: [], packageAssets: [], managedResources: [row] };
+  const schema = availability.PluginAccountAvailabilityIntentReadResponseV1Schema;
+  expect(schema.parse({ ...read, managedResources: [{ ...row, displayHint: true }] })).toEqual(read);
+  for (const field of ['resource', 'nativeOperationRef', 'recovery'] as const) {
+    expect(schema.safeParse({ ...read, managedResources: [{ ...row, [field]: { ...row[field], displayHint: true } }] }).success)
+      .toBe(false);
+  }
+  expect(schema.safeParse({ ...read, managedResources: [{ ...row, allocation: 'future-state' }] }).success).toBe(false);
 });
 
 function contractDigest(fill: string): string {
@@ -1033,34 +1070,57 @@ describe('Plugin Account availability v1', () => {
       .toBe(false);
   });
 
-  it('reads additive materialization fields and keeps compared artifact slot facts exact', () => {
-    const { parse } = availability.PluginAccountAvailabilityMaterializationsReadAnswerV1;
+  it('projects Machine materialization views and keeps release coordinates, archives and publication slots exact', () => {
     const owner = { serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1' };
     const slot = { contributionId: 'ui', artifactId: 'artifact', tier: 'hostedWeb', platform: 'web',
       artifactDigest: `sha256:${'a'.repeat(64)}`, hostUiApiRange: '^1.0.0' } as const;
-    const row = { ...owner, materializationId: 'installation', pluginId: 'com.acme.fixture', version: '2.0.0',
+    const pluginId = 'com.acme.fixture';
+    const pageId = `surfacePlacement:${pluginId}:page`;
+    const binding = normalizePluginUiDestinationBindingV1({
+      pluginId, destinationId: 'page', rendererId: 'renderer', container: 'appPage', target: { kind: 'app' },
+    });
+    const renderer = { kind: 'declarative', contributionId: 'renderer' };
+    const entry = { id: pageId, pluginId, contributionKind: 'surfacePlacement', descriptorId: 'page', binding,
+      target: { kind: 'app' }, renderer, display: { title: 'Page' },
+      availability: { state: 'available', reason: 'available', diagnostics: [] } };
+    const declaredManifest = manifest({ version: '2.0.0' });
+    const row = { ...owner, materializationId: 'installation', pluginId, version: '2.0.0',
       sourceClass: 'bundledFirstParty', portableRelease: false, enabled: true, trustState: 'trusted',
-      observedAt: 1, uiArtifacts: [slot] } as const;
+      observedAt: 1, uiArtifacts: [slot], declaredManifest, declaredUiEntries: { [pageId]: entry } } as const;
     const snapshot = { ...owner, materializations: [row] };
+    const contract = { pluginId: row.pluginId, collectionId: 'data', schemaVersion: 1, contractDigest: contractDigest('f') };
     const release = { ref: { pluginId: row.pluginId, version: row.version },
-      archiveDigestSha256: `sha256:${'b'.repeat(64)}`, normalizedManifest: manifest({ version: row.version }),
-      collectionContracts: [], uiSlots: [], packageAssetArchive: packageAssetArchive() };
+      archiveDigestSha256: `sha256:${'b'.repeat(64)}`, normalizedManifest: declaredManifest,
+      collectionContracts: [contract], uiSlots: [slot], packageAssetArchive: packageAssetArchive() };
     const answer = { availabilityCursor: 12, snapshots: [snapshot], releases: [release] };
     const annotation = { displayHint: 'current' };
-    const current = parse(answer);
-    expect(parse({ ...answer, ...annotation, snapshots: [{ ...snapshot, ...annotation,
-      materializations: [{ ...row, ...annotation }] }], releases: [{
-        ...release, ...annotation, ref: { ...release.ref, ...annotation },
-        packageAssetArchive: { ...release.packageAssetArchive, ...annotation },
-      }] })).toEqual(current);
-    const compact = availability.encodePluginAccountAvailabilityMaterializationsReadV1(answer, { compactCensus: true });
-    const [template] = compact.materializationTemplates as Record<string, unknown>[];
-    const [machine] = compact.snapshots as Record<string, unknown>[];
-    expect(parse({ ...compact, ...annotation, snapshots: [{ ...machine, ...annotation }],
-      materializationTemplates: [{ ...template, ...annotation }] })).toEqual(parse(compact));
-    expect(() => parse({ ...answer, snapshots: [{ ...snapshot, materializations: [{
-      ...row, uiArtifacts: [{ ...slot, ...annotation }],
-    }] }] })).toThrow();
+    const extended = { ...answer, ...annotation, snapshots: [{ ...snapshot, ...annotation, materializations: [{
+      ...row, ...annotation, declaredManifest: { ...declaredManifest, ...annotation },
+      declaredUiEntries: { [pageId]: { ...entry, ...annotation, renderer: { ...renderer, ...annotation } } },
+      uiArtifacts: [{ ...slot, ...annotation }],
+    }] }], releases: [{ ...release, ...annotation, normalizedManifest: { ...declaredManifest, ...annotation } }] };
+    for (const reader of [
+      availability.PluginAccountAvailabilityMaterializationsReadAnswerV1,
+      availability.PluginAvailabilityMaterializationsReadActionOutputV1Schema,
+    ]) {
+      const parse = (input: unknown) => reader.parse(input);
+      const current = parse(answer);
+      expect(parse(extended)).toEqual(current);
+      const compact = availability.encodePluginAccountAvailabilityMaterializationsReadV1(current);
+      expect(parse({ ...compact, ...annotation, uiArtifactSets: [[{ ...slot, ...annotation }]],
+        releases: extended.releases })).toEqual(current);
+      for (const facts of [
+        { ...release, ref: { ...release.ref, ...annotation } },
+        { ...release, collectionContracts: [{ ...contract, ...annotation }] },
+        { ...release, packageAssetArchive: { ...release.packageAssetArchive, ...annotation } },
+        { ...release, uiSlots: [{ ...slot, ...annotation }] },
+      ]) {
+        expect(() => parse({ ...answer, releases: [facts] })).toThrow();
+      }
+      expect(() => parse({ ...answer, snapshots: [{ ...snapshot, materializations: [{
+        ...row, uiArtifacts: [{ ...slot, tier: 'future-tier' }],
+      }] }] })).toThrow();
+    }
   });
 
   it('shares repeated census row facts while preserving every Machine installation and observation', () => {

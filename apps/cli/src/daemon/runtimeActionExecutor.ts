@@ -1,7 +1,7 @@
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily, isRuntimeActionExecutorReal } from '@happier-dev/protocol/actions/executor/dispatch';
 import type { RuntimeActionExecute } from '@happier-dev/protocol';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { ActionExecuteFailureAnswerSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { BrowserCommandDispatchResultV1AnswerSchema } from '@happier-dev/protocol/browser/control/v1';
 import type { HostActionOperationRuntime } from './actionOperations/createHostActionOperationRuntime';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
@@ -208,9 +208,9 @@ export function createDaemonRuntimeActionExecutor(
         const release = readRequesterAccountActionContext(context.externalActionExecutionAuthorization)?.retain();
         try {
           const result = await execute({ ...args, context: { ...context, ...operation } });
-          const failure = ActionExecuteFailureSchema.safeParse(result);
+          const failure = ActionExecuteFailureAnswerSchema.safeParse(result);
           if (failure.success) return failure.data;
-          const terminal = BrowserCommandDispatchResultV1Schema.safeParse(result);
+          const terminal = BrowserCommandDispatchResultV1AnswerSchema.safeParse(result);
           if (!terminal.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
           // A typed command failure is still the Action's valid result. Retain
           // its completion and retryability facts for callers and bound get readers.

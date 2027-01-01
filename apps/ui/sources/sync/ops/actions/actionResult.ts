@@ -1,5 +1,5 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_COMPACT_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionCompactResultV1 } from '@happier-dev/protocol/sessions/control/index';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
@@ -26,6 +26,6 @@ export function requireActionSuccess(result: ActionExecuteResult, actionId?: Act
 /** The deferred approval {@link requireActionSuccess} threw, so a caller can wait on it instead of failing. */
 export function readActionApprovalRequestCreatedError(error: unknown): Readonly<{ artifactId: string }> | null {
   if (!(error instanceof HappyError) || error.code !== 'approval_request_created') return null;
-  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(error.details);
+  const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(error.details);
   return approval.success ? { artifactId: approval.data.artifactId } : null;
 }

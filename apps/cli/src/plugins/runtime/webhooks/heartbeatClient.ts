@@ -15,7 +15,7 @@ import {
   type PluginWebhookHeartbeatManageInputV1,
   type PluginWebhookHeartbeatManageResultV1,
   PluginWebhookEndpointEnsureInputV1Schema,
-  PluginWebhookEndpointEnsureResultV1Schema,
+  pluginWebhookEndpointEnsureResultV1Answer,
   PluginWebhookHeartbeatDisabledV1Schema,
   PluginWebhookHeartbeatReadInputV1Schema,
   PluginWebhookHeartbeatReadResultV1Schema,
@@ -116,7 +116,7 @@ export function createPluginWebhookHeartbeatClient(params: Readonly<{
           setup: { kind: 'capabilityUrlV1', checkId: request.checkId },
           idempotencyKey,
         });
-        const result = PluginWebhookEndpointEnsureResultV1Schema.parse(await post(
+        const result = pluginWebhookEndpointEnsureResultV1Answer.parse(await post(
           PLUGIN_WEBHOOK_HEARTBEAT_ENSURE_PATH_V1, { caller: request.caller, input }, signal,
         ));
         return { webhookEndpointId: result.webhookEndpointId };

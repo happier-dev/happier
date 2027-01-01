@@ -1,5 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { PluginCollectionContractRefV1Schema, pluginCollectionContractKeyV1 } from '../data/collectionContractRefV1.js';
 import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
 import { PluginIdSchema } from '../pluginId.js';
@@ -45,9 +46,9 @@ export const PluginAccountPluginIntentV1Schema = lazyZodSchema(() => z.strictObj
   pluginId: asProtocolZod(PluginIdSchema),
   desiredVersion: z.nullable(PluginReleaseVersionV1Schema),
   enabled: z.boolean(),
-  projectScope: z.optional(PluginProjectScopeV1Schema),
+  projectScope: z.optional(exactAnswerPart(PluginProjectScopeV1Schema)),
   offlineUiHosting: z.enum(['disabled', 'enabled']),
-  writableCollections: z.array(PluginCollectionContractRefV1Schema),
+  writableCollections: exactAnswerPart(z.array(PluginCollectionContractRefV1Schema)),
   revision: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
 }).check(z.superRefine((value, context) => {
   const keys = new Set<string>();

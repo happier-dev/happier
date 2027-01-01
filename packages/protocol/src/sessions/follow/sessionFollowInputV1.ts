@@ -14,6 +14,7 @@ import { ExecutionRunFollowSourceV1Schema } from './sessionDeliveryMuteV1.js';
 import { ExecutionRunOutputRefV1Schema } from '../../reviews/reviewNarration.js';
 import { ScmDiffSummaryOutputStateSchema } from '../../scm/diffSummary.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import type { ExecutionRunOutputRefV1 } from '../../reviews/reviewNarration.js';
 export { ExecutionRunFollowSourceV1Schema } from './sessionDeliveryMuteV1.js';
 
@@ -22,27 +23,27 @@ const SessionFollowMessageOriginalV1Schema = lazyZodSchema(() => z.strictObject(
   sourceSessionId: asProtocolZod(SessionIdSchema), sourceMessage: SessionFollowSourceMessageV1Schema,
 }));
 const ExecutionRunFollowTerminalOriginalV1Schema = lazyZodSchema(() => z.strictObject({
-  source: ExecutionRunFollowSourceV1Schema, terminalEventId: z.string().check(z.minLength(1)),
+  source: exactAnswerPart(ExecutionRunFollowSourceV1Schema), terminalEventId: z.string().check(z.minLength(1)),
 }));
 const ExecutionRunFollowPermissionOriginalV1Schema = lazyZodSchema(() => z.strictObject({
-  source: ExecutionRunFollowSourceV1Schema,
+  source: exactAnswerPart(ExecutionRunFollowSourceV1Schema),
   permissionRequests: z.array(ExecutionRunPermissionRequestWitnessSchema).check(z.minLength(1), z.refine(requests =>
     requests.every((request, index) => index === 0 || requests[index - 1]!.requestId < request.requestId),
     { message: 'Permission identities must be sorted and unique' })),
 }));
 export const ExecutionRunFollowOutputV1Schema = lazyZodSchema(() => z.strictObject({
-  outputRef: ExecutionRunOutputRefV1Schema, revision: z.number().check(z.int(), z.nonnegative()),
+  outputRef: exactAnswerPart(ExecutionRunOutputRefV1Schema), revision: z.number().check(z.int(), z.nonnegative()),
   state: ScmDiffSummaryOutputStateSchema,
 }));
 const ExecutionRunFollowOutputOriginalV1Schema = lazyZodSchema(() => z.strictObject({
-  source: ExecutionRunFollowSourceV1Schema,
+  source: exactAnswerPart(ExecutionRunFollowSourceV1Schema),
   output: ExecutionRunFollowOutputV1Schema.check(z.refine(output => output.state !== 'pending' && output.state !== 'writing')),
 }));
 export const ExecutionRunFollowOriginalV1Schema = lazyZodSchema(() => z.union([
   ExecutionRunFollowTerminalOriginalV1Schema, ExecutionRunFollowPermissionOriginalV1Schema, ExecutionRunFollowOutputOriginalV1Schema,
 ]));
 export const WorkflowRunFollowOriginalV1Schema = lazyZodSchema(() => z.strictObject({
-  source: z.strictObject({ kind: z.literal('workflow_run'), runId: z.string().check(z.minLength(1)) }),
+  source: exactAnswerPart(z.strictObject({ kind: z.literal('workflow_run'), runId: z.string().check(z.minLength(1)) })),
   revision: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
 }));
 const ExecutionRunFollowTerminalEventV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.enum(['finished', 'failed_or_stopped']) }));

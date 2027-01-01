@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { isExternalActionProjectSessionDefaultsReadAdmittedV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
@@ -152,7 +153,7 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
         const raw = await homeDomainAction!({ actionId: 'teams.get', input: { v: 1, teamId, includeManagedDefaultsRevision: true }, context,
           ...(input.signal ? { signal: input.signal } : {}) });
         const failure = ActionExecuteFailureSchema.safeParse(raw);
-        return failure.success ? failure.data : TeamSummaryV1Schema.parse(raw);
+        return failure.success ? failure.data : answerReader(TeamSummaryV1Schema).parse(raw);
       },
     } : {}),
     ...(homeAvailable ? {

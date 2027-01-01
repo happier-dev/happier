@@ -88,6 +88,8 @@ export const DiscussionReactionErrorResponseV1Schema = lazyZodSchema(() => z.uni
   z.strictObject({ error: z.enum(MESSAGE_REACTION_MUTATION_ERROR_CODES_V1) }),
   z.strictObject({ error: z.literal('present_user_required') }),
 ]));
+export const DiscussionReactionErrorResponseV1AnswerSchema: typeof DiscussionReactionErrorResponseV1Schema =
+  createAnswerReadSchema(DiscussionReactionErrorResponseV1Schema);
 
 /**
  * One path owner shared by the Action catalog, explicit server routes, and
@@ -726,6 +728,8 @@ export const DiscussionAgentPublisherResponseV1Schema = createAnswerReadSchema(l
 export type DiscussionAgentPublisherResponseV1 = z.infer<typeof DiscussionAgentPublisherResponseV1Schema>;
 
 export const DiscussionReadResponseV1Schema = lazyZodSchema(() => DiscussionReadCursorV1Schema);
+export const DiscussionReadResponseV1AnswerSchema: typeof DiscussionReadResponseV1Schema =
+  createAnswerReadSchema(DiscussionReadResponseV1Schema);
 export type DiscussionReadResponseV1 = z.infer<typeof DiscussionReadResponseV1Schema>;
 
 export { DiscussionAttentionFactsV1Schema };

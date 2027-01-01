@@ -6,7 +6,7 @@ import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { PROJECT_DEFINITION_ACTION_INPUT_SCHEMAS, PROJECT_DEFINITION_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { isRequesterProjectDefinitionActionIdV1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { ProjectWorkerActionInputSchemasV1, ProjectWorkerActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
-import { ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureAnswerSchema, ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { updatePersonalProjectContextV1 } from '@happier-dev/protocol/projects/projectContextV1';
 import type { readProjectAccountRows, createProjectAccountSnapshotMutation, mutateProjectAccountOrganization, mutateProjectAccountRows, OpenedProjectAccountRowMutationRequest, ProjectAccountRowsSelection } from '@/workspaces/projectAccountRows';
 import type { readProjectLastOpenedMemoryMap } from '@/workspaces/projectLastOpenedMemory';
@@ -299,7 +299,7 @@ export function createCliProjectActionDeps(
               serverId: request.data.workspace.serverId, machineId: request.data.workspace.machineId,
               operationId: request.data.heldOperationId!, ...(refreshSetupReview ? { refreshSetupReview } : {}),
             }, context, signal: context.signal });
-            const failure = ActionExecuteFailureSchema.safeParse(response);
+            const failure = ActionExecuteFailureAnswerSchema.safeParse(response);
             if (failure.success) throw Object.assign(new Error(failure.data.errorCode), { code: failure.data.errorCode });
             return ActionOperationGetV1ResponseSchema.parse(response);
           };
@@ -383,7 +383,7 @@ export function createCliProjectActionDeps(
       // A received finite acknowledgement retains its operation custody even
       // if observation is cancelled while consuming it. Cancellation before
       // issue and strict output validation remain unchanged; this is not Stop.
-      const failure = ActionExecuteFailureSchema.safeParse(raw);
+      const failure = ActionExecuteFailureAnswerSchema.safeParse(raw);
       if (failure.success) return failure.data;
       const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(raw);
       if (approval.success && approval.data.actionId === actionId) return approval.data;
@@ -550,7 +550,7 @@ export function createCliProjectActionDeps(
         : await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, call) : call());
       // Cancellation retires a read, not an already received write acknowledgement.
       if (spec.sideEffectClass === 'read') signal?.throwIfAborted();
-      const failure = ActionExecuteFailureSchema.safeParse(raw);
+      const failure = ActionExecuteFailureAnswerSchema.safeParse(raw);
       if (failure.success) return failure.data;
       const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(raw);
       if (deferred.success && deferred.data.actionId === actionId) return deferred.data;
@@ -627,7 +627,7 @@ export function createCliProjectActionDeps(
         ...(context.signal ? { signal: context.signal } : {}) });
       const raw = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, call) : call());
       context.signal?.throwIfAborted();
-      const failure = ActionExecuteFailureSchema.safeParse(raw);
+      const failure = ActionExecuteFailureAnswerSchema.safeParse(raw);
       if (failure.success) return failure.data;
       const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(raw);
       if (deferred.success && deferred.data.actionId === actionId) return deferred.data;

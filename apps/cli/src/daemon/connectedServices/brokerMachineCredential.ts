@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { BrokerConnectedAccountCredentialDeliveryError, type BrokerConnectedAccountCredentialOpener } from '@happier-dev/cli-common/connectedAccounts';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureAnswerSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrokerConnectedAccountCredentialV1Schema } from '@happier-dev/protocol/broker/brokerEntryV1';
 import { HOME_BROKER_JOBS_PATH_V1, verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
@@ -131,7 +131,7 @@ async function openBrokerMachineCredential({ credentials, ref, serverBaseUrl, in
         if (!response) return { status: 'ambiguous', code: 'server_unreachable' } as const;
 
         const { status, data } = response;
-        const refusal = ActionExecuteFailureSchema.safeParse(data);
+        const refusal = ActionExecuteFailureAnswerSchema.safeParse(data);
         if (refusal.success) {
             const code = refusal.data.errorCode;
             if (code === 'broker_operation_outcome_uncertain') return { status: 'ambiguous', code } as const;

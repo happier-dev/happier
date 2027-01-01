@@ -11,7 +11,7 @@ import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workf
 import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, nameSharedPoolStartFailureV1, projectWorkflowStepPoolSignInV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseAnswerSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ActionApprovalRequestCreatedResultSchema, isActionExecuteFailure, isActionOutcomeUnknownErrorCodeV1, isActionRefusedBeforeEffectV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -1029,7 +1029,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           return { kind: 'failed', code: settlement.code ?? 'action_failed',
             ...(settlement.failureCause === undefined ? {} : { failureCause: settlement.failureCause }) };
         }
-        const started = existing.actionId === 'execution.run.start' ? ExecutionRunStartResponseSchema.safeParse(settlement.result) : null;
+        const started = existing.actionId === 'execution.run.start' ? ExecutionRunStartResponseAnswerSchema.safeParse(settlement.result) : null;
         const runId = started?.success ? started.data.runId
           : existing.actionId === 'execution.run.send' && typeof existing.input.runId === 'string' ? existing.input.runId : null;
         if (!runId) return { kind: 'outcome_uncertain', code: 'execution_run_start_ambiguous' };
@@ -1221,7 +1221,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         );
         if (!started.ok) return classifyActionFailure(started, { kind: 'start', id: startContext.actionRequestId, workflowRunId: params.runId, signal: params.signal });
         if (await retainApproval('execution.run.start', started.result, undefined, providerResumeIdentity)) return { kind: 'needs_attention', code: 'approval_required' };
-        const payload = ExecutionRunStartResponseSchema.safeParse(started.result);
+        const payload = ExecutionRunStartResponseAnswerSchema.safeParse(started.result);
         if (!payload.success) {
           return { kind: 'outcome_uncertain', code: 'execution_run_start_ambiguous' };
         }
@@ -1261,7 +1261,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       );
       if (!started.ok) return classifyActionFailure(started, { kind: 'start', id: startContext.actionRequestId, workflowRunId: params.runId, signal: params.signal });
       if (await retainApproval('execution.run.start', started.result)) return { kind: 'needs_attention', code: 'approval_required' };
-      const payload = ExecutionRunStartResponseSchema.safeParse(started.result);
+      const payload = ExecutionRunStartResponseAnswerSchema.safeParse(started.result);
       if (!payload.success) {
         return { kind: 'outcome_uncertain', code: 'execution_run_start_ambiguous' };
       }

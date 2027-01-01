@@ -5,7 +5,7 @@ import {
     ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { AccountSignInsListOutputSchema, OTHER_COMPUTER_SIGN_IN_METHOD_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import { AccountSignInsListOutputAnswerSchema, OTHER_COMPUTER_SIGN_IN_METHOD_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { Modal } from '@/modal';
@@ -45,7 +45,7 @@ export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSig
                     withUpgradeBlockers ? { includeUpgradeBlockers: true } : {});
                 if (!result) return null;
                 if (!result.ok) throw result;
-                const parsed = AccountSignInsListOutputSchema.safeParse(result.result);
+                const parsed = AccountSignInsListOutputAnswerSchema.safeParse(result.result);
                 if (!parsed.success) throw { code: 'invalid_response' };
                 return {
                     rows: parsed.data.signIns,

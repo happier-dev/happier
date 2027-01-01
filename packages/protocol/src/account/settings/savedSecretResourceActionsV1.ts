@@ -275,6 +275,8 @@ export const SharedHostedCredentialListOutputV1Schema = lazyZodSchema(() => z.st
     z.strictObject({ kind: z.literal('unsupported') }),
   ])),
 }));
+export const SharedHostedCredentialListOutputV1AnswerSchema: typeof SharedHostedCredentialListOutputV1Schema =
+  createAnswerReadSchema(SharedHostedCredentialListOutputV1Schema);
 export type SharedHostedCredentialListInputV1 = z.infer<typeof SharedHostedCredentialListInputV1Schema>;
 /** Person disclosure is client-owned; neither its input nor result can carry material. */
 export const SharedSavedSecretRevealInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -355,6 +357,8 @@ export const SavedSecretCopyRecordV1Schema = lazyZodSchema(() => z.strictObject(
   outcome: SavedSecretCopyOutcomeV1Schema,
 }));
 export const SavedSecretDisclosureRecordResultV1Schema = lazyZodSchema(() => z.strictObject({ historyEntryId: z.string().check(z.minLength(1)) }));
+export const SavedSecretDisclosureRecordResultV1AnswerSchema: typeof SavedSecretDisclosureRecordResultV1Schema =
+  createAnswerReadSchema(SavedSecretDisclosureRecordResultV1Schema);
 export const SavedSecretDisclosureHistoryV1Schema = lazyZodSchema(() => z.strictObject({
   items: z.array(z.strictObject({
     id: z.string(), ref: SharedResourceReferenceSchema, resourceRevision: z.number().check(z.int(), z.positive()),
@@ -366,6 +370,8 @@ export const SavedSecretDisclosureHistoryV1Schema = lazyZodSchema(() => z.strict
   })),
   nextCursor: z.nullable(z.string()),
 }));
+export const SavedSecretDisclosureHistoryV1AnswerSchema: typeof SavedSecretDisclosureHistoryV1Schema =
+  createAnswerReadSchema(SavedSecretDisclosureHistoryV1Schema);
 /** The owner's disclosure history page; the Home's activity reader keeps its own page size and cursor. */
 export const SharedSavedSecretDisclosuresListInputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: ResourceIdSchema,
@@ -580,8 +586,12 @@ export const SharedSavedSecretMutationOutputV1Schema = lazyZodSchema(() => z.str
 export const SharedSavedSecretUpdateOutputV1Schema = lazyZodSchema(() => z.extend(SharedSavedSecretMutationOutputV1Schema, {
   brokerWithdrawalReceipt: z.optional(BrokerWithdrawalReceiptV1Schema),
 }));
+export const SharedSavedSecretUpdateOutputV1AnswerSchema: typeof SharedSavedSecretUpdateOutputV1Schema =
+  createAnswerReadSchema(SharedSavedSecretUpdateOutputV1Schema);
 export type SharedSavedSecretUpdateOutputV1 = z.output<typeof SharedSavedSecretUpdateOutputV1Schema>;
 export const SavedSecretResourceEnvelopeRepairOutputV1Schema = SharedSavedSecretMutationOutputV1Schema;
+export const SavedSecretResourceEnvelopeRepairOutputV1AnswerSchema: typeof SavedSecretResourceEnvelopeRepairOutputV1Schema =
+  createAnswerReadSchema(SavedSecretResourceEnvelopeRepairOutputV1Schema);
 export const SharedSavedSecretPromoteOutputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: z.string().check(z.minLength(1)),
   settingsVersion: z.number().check(z.int(), z.nonnegative()),
@@ -591,10 +601,14 @@ export const SharedSavedSecretPromoteOutputV1Schema = lazyZodSchema(() => z.stri
   /** The same transaction's credential receipt; no readback after promotion. */
   connectedAccountCredential: z.optional(z.omit(QualifiedConnectedAccountCredentialMutationSuccessV4Schema, { success: true })),
 }));
+export const SharedSavedSecretPromoteOutputV1AnswerSchema: typeof SharedSavedSecretPromoteOutputV1Schema =
+  createAnswerReadSchema(SharedSavedSecretPromoteOutputV1Schema);
 export const SharedSavedSecretDeleteOutputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: z.string(),
   brokerWithdrawalReceipt: z.optional(BrokerWithdrawalReceiptV1Schema),
 }));
+export const SharedSavedSecretDeleteOutputV1AnswerSchema: typeof SharedSavedSecretDeleteOutputV1Schema =
+  createAnswerReadSchema(SharedSavedSecretDeleteOutputV1Schema);
 export type SharedSavedSecretDeleteOutputV1 = z.output<typeof SharedSavedSecretDeleteOutputV1Schema>;
 
 /** Replacement leaves the current revision intact until repository keys are migrated or legacy routing is refreshed. */

@@ -1,4 +1,4 @@
-import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
+import { exactAnswerPart, createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -71,7 +71,7 @@ export const HomeGovernancePolicyProjectionV1Schema = lazyZodSchema(() => z.stri
   teamCreationPolicy: TeamCreationPolicyV1Schema,
   /** Optional because a Home that predates it reports nothing; absent means Teams are shown. */
   teamsVisibleToMembers: z.optional(z.boolean()),
-  authentication: HomeAuthenticationPolicyProjectionV1Schema,
+  authentication: exactAnswerPart(HomeAuthenticationPolicyProjectionV1Schema),
   teamProviders: z.optional(HomeTeamProviderPolicyProjectionV1Schema),
   identityNetwork: z.optional(HomeIdentityNetworkPolicyProjectionV1Schema),
   sessionDefaults: z.optional(z.nullable(ManagedSessionDefaultsV1Schema)),
@@ -195,8 +195,10 @@ export const HomeGovernanceProjectionV1Schema = lazyZodSchema(() => z.strictObje
   // been replaced yet simply does not report these facts, and the surface shows
   // the section as unavailable instead of inventing a deployment answer.
   identityServices: z.optional(HomeIdentityDeploymentServicesV1Schema),
-  authenticationOptions: HomeAuthenticationOptionsV1Schema,
+  authenticationOptions: exactAnswerPart(HomeAuthenticationOptionsV1Schema),
 }));
+export const HomeGovernanceProjectionV1AnswerSchema: typeof HomeGovernanceProjectionV1Schema =
+  createAnswerReadSchema(HomeGovernanceProjectionV1Schema);
 
 export type HomeGovernanceProjectionV1 = z.infer<typeof HomeGovernanceProjectionV1Schema>;
 
@@ -244,5 +246,7 @@ export const HomeGovernanceEligibilityV1Schema = lazyZodSchema(() => z.strictObj
    */
   homeAdministration: z.optional(z.boolean()),
 }));
+export const HomeGovernanceEligibilityV1AnswerSchema: typeof HomeGovernanceEligibilityV1Schema =
+  createAnswerReadSchema(HomeGovernanceEligibilityV1Schema);
 
 export type HomeGovernanceEligibilityV1 = z.infer<typeof HomeGovernanceEligibilityV1Schema>;

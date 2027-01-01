@@ -328,8 +328,8 @@ export const AccountDirectoryHomeEntryV1Schema = lazyZodSchema(() => z.strictObj
   v: z.literal(1),
   homeServerIdentityId: ServerIdentityIdSchema,
   canonicalServerUrl: HttpsOrLoopbackApplicationOriginV1Schema,
-  label: z.nullable(PrivateLabelReadV1Schema),
-  connectionDescriptor: AccountDirectoryHomeConnectionDescriptorV1Schema,
+  label: exactAnswerPart(z.nullable(PrivateLabelReadV1Schema)),
+  connectionDescriptor: exactAnswerPart(AccountDirectoryHomeConnectionDescriptorV1Schema),
   createdAtMs: TimestampMsSchema,
   updatedAtMs: TimestampMsSchema,
   preferred: z.boolean(),
@@ -347,6 +347,8 @@ export const AccountDirectoryHomePutRequestV1Schema = lazyZodSchema(() => z.stri
 export type AccountDirectoryHomePutRequestV1 = z.infer<typeof AccountDirectoryHomePutRequestV1Schema>;
 
 export const AccountDirectoryHomePutResponseV1Schema = AccountDirectoryHomeEntryV1Schema;
+export const AccountDirectoryHomePutResponseV1AnswerSchema: typeof AccountDirectoryHomePutResponseV1Schema =
+  createAnswerReadSchema(AccountDirectoryHomePutResponseV1Schema);
 export type AccountDirectoryHomePutResponseV1 = AccountDirectoryHomeEntryV1;
 
 export const AccountDirectoryHomeDeleteRequestV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1) }));
@@ -363,18 +365,13 @@ export const AccountDirectoryHomeDeleteResponseV1Schema = lazyZodSchema(() => z.
   homeServerIdentityId: ServerIdentityIdSchema,
   preferredHomeServerIdentityId: z.nullable(ServerIdentityIdSchema),
 }));
+export const AccountDirectoryHomeDeleteResponseV1AnswerSchema: typeof AccountDirectoryHomeDeleteResponseV1Schema =
+  createAnswerReadSchema(AccountDirectoryHomeDeleteResponseV1Schema);
 export type AccountDirectoryHomeDeleteResponseV1 = z.infer<typeof AccountDirectoryHomeDeleteResponseV1Schema>;
 
 export const AccountDirectoryHomesResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.pipe(z.strictObject({
   v: z.literal(1),
-  homes: z.array(z.core.clone(AccountDirectoryHomeEntryV1Schema, {
-    ...AccountDirectoryHomeEntryV1Schema.def,
-    shape: {
-      ...AccountDirectoryHomeEntryV1Schema.shape,
-      label: exactAnswerPart(AccountDirectoryHomeEntryV1Schema.shape.label),
-      connectionDescriptor: exactAnswerPart(AccountDirectoryHomeEntryV1Schema.shape.connectionDescriptor),
-    },
-  })),
+  homes: z.array(AccountDirectoryHomeEntryV1Schema),
   preferredHomeServerIdentityId: z.nullable(ServerIdentityIdSchema),
 }).check(z.superRefine((value, context) => {
   const preferred = value.preferredHomeServerIdentityId;
@@ -686,6 +683,8 @@ export type AccountDirectoryErrorCodeV1 = z.infer<typeof AccountDirectoryErrorCo
 export const AccountDirectoryRouteErrorResponseV1Schema = lazyZodSchema(() => z.strictObject({
   error: AccountDirectoryErrorCodeV1Schema,
 }));
+export const AccountDirectoryRouteErrorResponseV1AnswerSchema: typeof AccountDirectoryRouteErrorResponseV1Schema =
+  createAnswerReadSchema(AccountDirectoryRouteErrorResponseV1Schema);
 export type AccountDirectoryRouteErrorResponseV1 = z.infer<typeof AccountDirectoryRouteErrorResponseV1Schema>;
 
 /**

@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { TeamCredentialResourceReadinessV1Schema, type TeamCredentialResourceReadinessV1 } from './resourceReadinessV1.js';
 export { TeamCredentialResourceReadinessV1Schema, type TeamCredentialResourceReadinessV1 } from './resourceReadinessV1.js';
@@ -40,7 +41,7 @@ const RunnerBrokerReadinessResponseBindingV1Schema = lazyZodSchema(() => z.omit(
 export const RunnerBrokerReadinessResponseV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   binding: RunnerBrokerReadinessResponseBindingV1Schema,
-  credentialSelectionBinding: RunnerCredentialSelectionBindingV1Schema,
+  credentialSelectionBinding: exactAnswerPart(RunnerCredentialSelectionBindingV1Schema),
   readiness: TeamCredentialResourceReadinessV1Schema,
   failureCause: z.optional(ActionFailureCauseV1Schema),
 }).check(z.superRefine((value, context) => {

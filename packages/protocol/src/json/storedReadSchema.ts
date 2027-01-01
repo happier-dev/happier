@@ -21,9 +21,10 @@ type AnswerParseContext = z.core.ParseContextInternal & { [exactRun]?: true };
 export function defineStoredReadProjection<T extends z.core.$ZodType>(
   schema: T,
   read: () => z.core.$ZodType<z.core.output<T>>,
-  options?: Readonly<{ storedOnly: true }>,
+  options?: Readonly<{ storedOnly: true; answer?: () => z.core.$ZodType<z.core.output<T>> }>,
 ): T {
   storedCustomReads.set(schema, { read, storedOnly: options?.storedOnly });
+  if (options?.answer) answerCustomReads.set(schema, options.answer);
   return schema;
 }
 
@@ -107,6 +108,11 @@ export function exactAnswerPart<T extends z.core.$ZodType>(schema: T): T {
   answerCustomReads.set(part, read);
   storedCustomReads.set(part, { read: storedRead });
   return part;
+}
+
+/** Projects immediately when an enclosing reader already owns the refusal retry. */
+export function projectAnswerReadSchema<T extends z.core.$ZodType>(schema: T): T {
+  return readSchema(schema, answers);
 }
 
 /** Keeps the original schema for composition and reflection. Only a refused read needs a projection. */

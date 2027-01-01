@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { openSessionStoredContent, sealSessionStoredContent } from '@happier-dev/sync-client';
 import { admitExactSessionMode } from '@/sync/domains/session/admitExactSessionMode';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -144,7 +145,7 @@ export async function persistUsageCompactInput(input: UsageCompactInputWrite): P
         if (!response.ok) throw Object.assign(new Error('Usage Session fact was not saved'), {
             code: readSessionSystemRecordErrorCodeV1(result) ?? 'usage_work_facts_write_failed',
         });
-        if (!SessionSystemRecordStoredUpsertResponseSchema.safeParse(result).success) throw new SessionPartsInvalidResponseError();
+        if (!answerReader(SessionSystemRecordStoredUpsertResponseSchema).safeParse(result).success) throw new SessionPartsInvalidResponseError();
     });
 }
 

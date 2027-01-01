@@ -1,6 +1,6 @@
 import * as React from 'react';
 import {
-  PublicProfileOwnerReadV1Schema,
+  PublicProfileOwnerReadV1AnswerSchema,
   type PublicProfileOwnerReadV1,
   type PublicProfileOwnerRecordV1,
 } from '@happier-dev/protocol/account/publicProfilePublication';
@@ -55,7 +55,7 @@ export function usePublicProfileOwnerRead(
         : { kind: 'loading' },
     );
     try {
-      const read = PublicProfileOwnerReadV1Schema.parse(
+      const read = PublicProfileOwnerReadV1AnswerSchema.parse(
         await executeValue.current('account.public_profile.get', {}),
       );
       setState({ kind: 'ready', read, refreshing: false });

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
@@ -75,7 +76,7 @@ export { AccountApiTokenLabelSourceV1Schema, type AccountApiTokenLabelSourceV1 }
 /** A non-secret, Account-scoped token projection suitable for Settings lists. */
 export const AccountApiTokenSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   tokenId: AccountApiTokenIdV1Schema,
-  label: PrivateLabelReadV1Schema,
+  label: exactAnswerPart(PrivateLabelReadV1Schema),
   labelSource: z.optional(AccountApiTokenLabelSourceV1Schema),
   displayPrefix: AccountApiTokenDisplayPrefixV1Schema,
   createdAt: AccountApiTokenInstantV1Schema,
@@ -83,14 +84,14 @@ export const AccountApiTokenSummaryV1Schema = lazyZodSchema(() => z.strictObject
   expiresAt: z.nullable(AccountApiTokenInstantV1Schema),
   hasEncryptionAccess: z.boolean(),
   hasUnattendedTeamAccess: z.boolean(),
-  grant: ApiTokenGrantReadV1Schema,
+  grant: exactAnswerPart(ApiTokenGrantReadV1Schema),
   parentTokenId: z.nullable(AccountApiTokenIdV1Schema),
   activeChildCount: z.number().check(z.int(), z.nonnegative()),
   embedConfig: z.nullable(EmbedConfigV1Schema),
   /** The saved Embed has no bearer credential after Account recovery. */
   keyMissing: z.optional(z.literal(true)),
   /** An Embed's or limited token's own key for current encrypted Sessions; absent when it has none. */
-  embedSessionRecipient: z.optional(EmbedSessionRecipientStateV1Schema),
+  embedSessionRecipient: z.optional(exactAnswerPart(EmbedSessionRecipientStateV1Schema)),
 }));
 export type AccountApiTokenSummaryV1 = z.infer<typeof AccountApiTokenSummaryV1Schema>;
 
@@ -156,6 +157,8 @@ export const AccountApiTokensReapplyProfileHttpInputV1Schema = lazyZodSchema(() 
 }));
 export type AccountApiTokensReapplyProfileHttpInputV1 = z.infer<typeof AccountApiTokensReapplyProfileHttpInputV1Schema>;
 export const AccountApiTokensReapplyProfileHttpOutputV1Schema = lazyZodSchema(() => z.strictObject({ updatedCount: z.int().check(z.minimum(0)) }));
+export const AccountApiTokensReapplyProfileHttpOutputV1AnswerSchema: typeof AccountApiTokensReapplyProfileHttpOutputV1Schema =
+  createAnswerReadSchema(AccountApiTokensReapplyProfileHttpOutputV1Schema);
 export type AccountApiTokensReapplyProfileHttpOutputV1 = z.infer<typeof AccountApiTokensReapplyProfileHttpOutputV1Schema>;
 
 /** Keyholding hosts resolve the saved profile and prepare its exact revision. */
@@ -217,6 +220,8 @@ export const AccountApiTokensUpdateActionInputV1Schema = lazyZodSchema(() =>
 export type AccountApiTokensUpdateActionInputV1 = z.infer<typeof AccountApiTokensUpdateActionInputV1Schema>;
 
 export const AccountApiTokensUpdateActionOutputV1Schema = lazyZodSchema(() => z.strictObject({ apiToken: AccountApiTokenSummaryV1Schema }));
+export const AccountApiTokensUpdateActionOutputV1AnswerSchema: typeof AccountApiTokensUpdateActionOutputV1Schema =
+  createAnswerReadSchema(AccountApiTokensUpdateActionOutputV1Schema);
 export type AccountApiTokensUpdateActionOutputV1 = z.infer<typeof AccountApiTokensUpdateActionOutputV1Schema>;
 
 export const AccountApiTokenChildCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -239,9 +244,11 @@ export const AccountApiTokenSelfV1Schema = lazyZodSchema(() => z.strictObject({
   credentialId: AccountApiTokenIdV1Schema,
   parentTokenId: z.nullable(AccountApiTokenIdV1Schema),
   expiresAt: z.nullable(AccountApiTokenInstantV1Schema),
-  grant: ApiTokenGrantReadV1Schema,
+  grant: exactAnswerPart(ApiTokenGrantReadV1Schema),
   embedConfig: z.nullable(EmbedConfigV1Schema),
 }));
+export const AccountApiTokenSelfV1AnswerSchema: typeof AccountApiTokenSelfV1Schema =
+  createAnswerReadSchema(AccountApiTokenSelfV1Schema);
 export type AccountApiTokenSelfV1 = z.infer<typeof AccountApiTokenSelfV1Schema>;
 
 export const ACCOUNT_API_TOKEN_EMBED_CHILD_LABEL_RECIPIENT_V1 = 'embed-child-label' as const;
@@ -278,6 +285,8 @@ export const AccountApiTokensCreateActionOutputV1Schema = lazyZodSchema(() => z.
     });
   }
 })));
+export const AccountApiTokensCreateActionOutputV1AnswerSchema: typeof AccountApiTokensCreateActionOutputV1Schema =
+  createAnswerReadSchema(AccountApiTokensCreateActionOutputV1Schema);
 export type AccountApiTokensCreateActionOutputV1 = z.infer<typeof AccountApiTokensCreateActionOutputV1Schema>;
 
 /** Observers receive the existing non-secret summary, never the one-time bearer. */
@@ -313,6 +322,8 @@ export type AccountApiTokensListActionInputV1 = z.infer<typeof AccountApiTokensL
 export const AccountApiTokensListActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
   tokens: z.array(AccountApiTokenSummaryV1Schema),
 }));
+export const AccountApiTokensListActionOutputV1AnswerSchema: typeof AccountApiTokensListActionOutputV1Schema =
+  createAnswerReadSchema(AccountApiTokensListActionOutputV1Schema);
 export type AccountApiTokensListActionOutputV1 = z.infer<typeof AccountApiTokensListActionOutputV1Schema>;
 
 export const AccountApiTokensRevokeActionInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -323,6 +334,8 @@ export type AccountApiTokensRevokeActionInputV1 = z.infer<typeof AccountApiToken
 export const AccountApiTokensRevokeActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
   revoked: z.boolean(),
 }));
+export const AccountApiTokensRevokeActionOutputV1AnswerSchema: typeof AccountApiTokensRevokeActionOutputV1Schema =
+  createAnswerReadSchema(AccountApiTokensRevokeActionOutputV1Schema);
 export type AccountApiTokensRevokeActionOutputV1 = z.infer<typeof AccountApiTokensRevokeActionOutputV1Schema>;
 
 export const AccountApiTokensRevokeAllActionInputV1Schema = lazyZodSchema(() => z.strictObject({}));
@@ -332,6 +345,8 @@ export const AccountApiTokensRevokeAllActionOutputV1Schema = lazyZodSchema(() =>
   revokedCount: z.number().check(z.int(), z.nonnegative()),
   revokedTokenIds: z.optional(z.array(ApiTokenUuidV4Schema)),
 }));
+export const AccountApiTokensRevokeAllActionOutputV1AnswerSchema: typeof AccountApiTokensRevokeAllActionOutputV1Schema =
+  createAnswerReadSchema(AccountApiTokensRevokeAllActionOutputV1Schema);
 export type AccountApiTokensRevokeAllActionOutputV1 = z.infer<typeof AccountApiTokensRevokeAllActionOutputV1Schema>;
 
 /** Authenticated endpoints below the Action boundary; the Account is never a URL or body selector. */
@@ -431,6 +446,8 @@ export const AccountApiTokensServerErrorV1Schema = lazyZodSchema(() => z.strictO
     });
   }
 })));
+export const AccountApiTokensServerErrorV1AnswerSchema: typeof AccountApiTokensServerErrorV1Schema =
+  createAnswerReadSchema(AccountApiTokensServerErrorV1Schema);
 export type AccountApiTokensServerErrorV1 = z.infer<typeof AccountApiTokensServerErrorV1Schema>;
 
 export const AccountApiTokenEncryptionAccessRequestV1Schema = lazyZodSchema(() => z.strictObject({}));

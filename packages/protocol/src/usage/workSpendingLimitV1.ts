@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import type { UsageQueryBatchInput } from '../inputs/usageQuery.js';
 import type { UsageQueryBatchResult } from './projectUsageQueryDelivery.js';
 import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
@@ -147,10 +148,10 @@ export const WorkSpendingLimitDateRangeSchema = lazyZodSchema(() => z.strictObje
 }).check(z.refine(({ startMs, endMs }) => startMs < endMs && Number.isFinite(new Date(endMs).getTime()))));
 export type WorkSpendingLimitDateRange = Readonly<z.infer<typeof WorkSpendingLimitDateRangeSchema>>;
 
-export const WorkflowScheduleSpendingAmountV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowScheduleSpendingAmountV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   amount: z.nullable(SerializedPricedUsageMoneySchema),
   bound: UsageCoverageTotalBoundSchema,
-}));
+})));
 export type WorkflowScheduleSpendingAmountV1 = z.infer<typeof WorkflowScheduleSpendingAmountV1Schema>;
 
 export const WorkflowScheduleSpendingUsageV1Schema = lazyZodSchema(() => z.strictObject({

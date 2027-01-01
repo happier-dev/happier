@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { AutomationV3SettingsSchema, type AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationV3SettingsAnswerSchema, type AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -110,7 +110,7 @@ export function AutomationSettingsScreen(): React.ReactElement {
                 anchor: WORKFLOW_RUN_SETTINGS.settings[field].anchor,
                 value,
             }));
-            const accepted = AutomationV3SettingsSchema.shape[field].parse('value' in updated ? updated.value : undefined);
+            const accepted = AutomationV3SettingsAnswerSchema.shape[field].parse('value' in updated ? updated.value : undefined);
             if (requestEpoch !== requestEpochRef.current || requestAccountLifetime?.isCurrent() === false) return false;
             setSettings(current => current === null ? current : { ...current, [field]: accepted });
             return true;
@@ -140,7 +140,7 @@ export function AutomationSettingsScreen(): React.ReactElement {
 
     const commitMaxActiveRuns = React.useCallback(async (draft: string) => {
         if (settings === null || saving) return false;
-        const candidate = AutomationV3SettingsSchema.safeParse({
+        const candidate = AutomationV3SettingsAnswerSchema.safeParse({
             ...settings,
             maxActiveRunsPerMachine: Number(draft),
         });

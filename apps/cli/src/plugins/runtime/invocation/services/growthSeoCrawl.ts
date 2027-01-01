@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
-    AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationV3RunDetailSchema,
+    AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationV3RunDetailAnswerSchema,
     type AutomationCloudGrowthTarget,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
@@ -34,7 +34,7 @@ async function waitForCrawlRun(
     serverUrl: string,
     runId: string,
     signal: AbortSignal,
-    read: () => Promise<ReturnType<typeof AutomationV3RunDetailSchema.parse>>,
+    read: () => Promise<ReturnType<typeof AutomationV3RunDetailAnswerSchema.parse>>,
 ) {
     signal.throwIfAborted();
     let dispose: (() => Promise<void>) | undefined;
@@ -183,7 +183,7 @@ export async function runGrowthSeoCrawl(
             const response = await axios.get(runPath, request);
             if (response.status >= 500) throw createHttpStatusError(response.status, 'Cloud SEO Run unavailable');
             if (response.status !== 200) throw unavailable();
-            return AutomationV3RunDetailSchema.parse(response.data);
+            return AutomationV3RunDetailAnswerSchema.parse(response.data);
         }));
         const rows = await reconnect(async () => {
             const query = new URLSearchParams({ kind: 'crawl', take: '1', idPrefix: runId });

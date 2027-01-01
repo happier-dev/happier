@@ -310,15 +310,15 @@ export const ManagedMachinePresetUpdateInputV1Schema = lazyZodSchema(() => z.str
   }),
 }));
 export { ManagedRefusalCodeV1Schema as ManagedMachinePresetRefusalCodeV1Schema } from './managedRefusalCodeV1.js';
-export const ManagedMachinePresetRefusedV1Schema = lazyZodSchema(() => z.strictObject({
+export const ManagedMachinePresetRefusedV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   kind: z.literal('refused'), code: ManagedRefusalCodeV1Schema,
-}));
-export const PresetMutationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+})));
+export const PresetMutationResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('saved'), preset: ManagedMachinePresetV1Schema,
     skippedRecipientAccountIds: z.optional(z.array(id()).check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('conflict'), currentRevision: revision() }),
   ManagedMachinePresetRefusedV1Schema,
-]));
+])));
 /**
  * The keyholding host's opening of one E2EE preset for its admitted requester.
  * The server never returns this: it sees only the sealed carrier in `preset`.

@@ -2,7 +2,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { serverFetch } from '@/sync/http/client';
 import {
     AUTOMATION_V3_RUN_LIST_MAX_ITEMS,
-    AutomationV3MissedIssueEvidenceResponseSchema,
+    AutomationV3MissedIssueEvidenceResponseAnswerSchema,
     AutomationV3RunListResponseSchema,
     bindAutomationV3MissedIssueEvidencePath,
     type AutomationV3RunListItem,
@@ -53,5 +53,5 @@ export async function readAutomationMissedIssueEvidenceEnvelope(params: Readonly
         { headers: getAutomationAuthHeaders(params.credentials), signal: params.signal },
         { includeAuth: false }, params.requestContext, params.requestContext.request, params.credentials,
     );
-    return AutomationV3MissedIssueEvidenceResponseSchema.parse(raw).envelope;
+    return AutomationV3MissedIssueEvidenceResponseAnswerSchema.parse(raw).envelope;
 }

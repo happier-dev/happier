@@ -22,8 +22,8 @@ import {
   AccountEncryptionMigrateBlockersResponseSchema,
   AccountEncryptionMigrateCollectionRowInventorySchema,
   AccountEncryptionMigratePluginRecordsSchema,
-  AccountEncryptionMigrateAnyErrorResponseSchema,
-  AccountEncryptionMigrateNotFoundResponseSchema,
+  AccountEncryptionMigrateAnyErrorResponseAnswerSchema,
+  AccountEncryptionMigrateNotFoundResponseAnswerSchema,
   type AccountEncryptionMigrateRequest,
 } from '@happier-dev/protocol/account/encryptionMigrate';
 
@@ -83,7 +83,7 @@ export function accountEncryptionMigrationResponseError(
   migrationToMode?: AccountEncryptionMigrateRequest['toMode'],
 ): HappyError {
   if (status === 404) {
-    const optOutUnavailable = migrationToMode === 'plain' && AccountEncryptionMigrateNotFoundResponseSchema.safeParse(data).success;
+    const optOutUnavailable = migrationToMode === 'plain' && AccountEncryptionMigrateNotFoundResponseAnswerSchema.safeParse(data).success;
     const error = data !== null && typeof data === 'object' && 'error' in data ? data.error : undefined;
     const code = readActionErrorCodeV1({ code: error }) ?? readActionErrorCodeV1(data) ?? undefined;
     return new HappyError(optOutUnavailable ? 'Encryption opt-out is not enabled on this server' : t('settingsAccount.encryptionUpdateFailed'), false, {
@@ -99,7 +99,7 @@ export function accountEncryptionMigrationResponseError(
     });
   }
 
-  const parsedError = AccountEncryptionMigrateAnyErrorResponseSchema.safeParse(data);
+  const parsedError = AccountEncryptionMigrateAnyErrorResponseAnswerSchema.safeParse(data);
   if (parsedError.success) {
     const err = parsedError.data;
     if (err.error === 'invalid-params' && err.reason) {

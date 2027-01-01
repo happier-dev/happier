@@ -3612,6 +3612,8 @@ export const DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema
   unchanged: z.literal(true),
   projectionDigest: z.string(),
 }));
+export const DaemonContributionRegistryProjectionDescribeUnchangedResponseAnswerSchema: typeof DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema =
+  createAnswerReadSchema(DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema);
 export type DaemonContributionRegistryProjectionDescribeUnchangedResponse = z.infer<
   typeof DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema
 >;

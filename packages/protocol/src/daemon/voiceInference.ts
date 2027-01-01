@@ -245,6 +245,8 @@ export const DaemonVoiceInferenceStatusResponseSchema = lazyZodSchema(() => z.un
   }),
   DaemonVoiceInferenceErrorSchema,
 ]));
+export const DaemonVoiceInferenceStatusResponseAnswerSchema: typeof DaemonVoiceInferenceStatusResponseSchema =
+  createAnswerReadSchema(DaemonVoiceInferenceStatusResponseSchema);
 export type DaemonVoiceInferenceStatusResponse = z.infer<typeof DaemonVoiceInferenceStatusResponseSchema>;
 
 export const DaemonVoiceInferenceModelsListRequestSchema = lazyZodSchema(() => z.looseObject({}));
@@ -257,6 +259,8 @@ export const DaemonVoiceInferenceModelsListResponseSchema = lazyZodSchema(() => 
   }),
   DaemonVoiceInferenceErrorSchema,
 ]));
+export const DaemonVoiceInferenceModelsListResponseAnswerSchema: typeof DaemonVoiceInferenceModelsListResponseSchema =
+  createAnswerReadSchema(DaemonVoiceInferenceModelsListResponseSchema);
 export type DaemonVoiceInferenceModelsListResponse = z.infer<typeof DaemonVoiceInferenceModelsListResponseSchema>;
 
 export const DaemonVoiceInferenceModelsInstallRequestSchema = lazyZodSchema(() => z.strictObject({
@@ -271,6 +275,8 @@ export const DaemonVoiceInferenceModelsInstallResponseSchema = lazyZodSchema(() 
   }),
   DaemonVoiceInferenceErrorSchema,
 ]));
+export const DaemonVoiceInferenceModelsInstallResponseAnswerSchema: typeof DaemonVoiceInferenceModelsInstallResponseSchema =
+  createAnswerReadSchema(DaemonVoiceInferenceModelsInstallResponseSchema);
 export type DaemonVoiceInferenceModelsInstallResponse = z.infer<typeof DaemonVoiceInferenceModelsInstallResponseSchema>;
 
 export const DaemonVoiceInferenceModelLicenseAcceptRequestSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(DaemonVoiceModelPackLicenseReviewV1Schema, { licenseTitle: true, licenseText: true, accepted: true }), { qualifiedPackId: z.string().check(z.minLength(1), z.maxLength(2048)) })));
@@ -280,6 +286,8 @@ export const DaemonVoiceInferenceModelLicenseAcceptResponseSchema = lazyZodSchem
   z.looseObject({ ok: z.literal(true), model: DaemonVoiceInferenceModelStatusSchema }),
   DaemonVoiceInferenceErrorSchema,
 ]));
+export const DaemonVoiceInferenceModelLicenseAcceptResponseAnswerSchema: typeof DaemonVoiceInferenceModelLicenseAcceptResponseSchema =
+  createAnswerReadSchema(DaemonVoiceInferenceModelLicenseAcceptResponseSchema);
 export type DaemonVoiceInferenceModelLicenseAcceptResponse = z.infer<typeof DaemonVoiceInferenceModelLicenseAcceptResponseSchema>;
 
 export const DaemonVoiceInferenceModelsRemoveRequestSchema = lazyZodSchema(() => z.strictObject({
@@ -291,6 +299,8 @@ export const DaemonVoiceInferenceModelsRemoveResponseSchema = lazyZodSchema(() =
   z.looseObject({ ok: z.literal(true) }),
   DaemonVoiceInferenceErrorSchema,
 ]));
+export const DaemonVoiceInferenceModelsRemoveResponseAnswerSchema: typeof DaemonVoiceInferenceModelsRemoveResponseSchema =
+  createAnswerReadSchema(DaemonVoiceInferenceModelsRemoveResponseSchema);
 export type DaemonVoiceInferenceModelsRemoveResponse = z.infer<typeof DaemonVoiceInferenceModelsRemoveResponseSchema>;
 
 const DaemonVoiceInferenceInstallObservationSchema = lazyZodSchema(() => z.strictObject({
@@ -330,6 +340,8 @@ export const DaemonVoiceInferenceModelsStatusResponseSchema = lazyZodSchema(() =
   }),
   DaemonVoiceInferenceErrorSchema,
 ]));
+export const DaemonVoiceInferenceModelsStatusResponseAnswerSchema: typeof DaemonVoiceInferenceModelsStatusResponseSchema =
+  createAnswerReadSchema(DaemonVoiceInferenceModelsStatusResponseSchema);
 export type DaemonVoiceInferenceModelsStatusResponse = z.infer<typeof DaemonVoiceInferenceModelsStatusResponseSchema>;
 
 /** Frames on the optional continuation of an unscoped Machine model status call. */
@@ -371,6 +383,8 @@ export const DaemonVoiceInferenceTtsStreamStartResponseSchema = lazyZodSchema(()
   }),
   DaemonVoiceInferenceErrorSchema,
 ]));
+export const DaemonVoiceInferenceTtsStreamStartResponseAnswerSchema: typeof DaemonVoiceInferenceTtsStreamStartResponseSchema =
+  createAnswerReadSchema(DaemonVoiceInferenceTtsStreamStartResponseSchema);
 export type DaemonVoiceInferenceTtsStreamStartResponse = z.infer<typeof DaemonVoiceInferenceTtsStreamStartResponseSchema>;
 
 export const DaemonVoiceInferenceTtsStreamSegmentAudioSchema = lazyZodSchema(() => z.strictObject({
@@ -431,6 +445,8 @@ export const DaemonVoiceInferenceTtsStreamNextResponseSchema = lazyZodSchema(() 
   }),
   DaemonVoiceInferenceErrorSchema,
 ]));
+export const DaemonVoiceInferenceTtsStreamNextResponseAnswerSchema: typeof DaemonVoiceInferenceTtsStreamNextResponseSchema =
+  createAnswerReadSchema(DaemonVoiceInferenceTtsStreamNextResponseSchema);
 export type DaemonVoiceInferenceTtsStreamNextResponse = z.infer<typeof DaemonVoiceInferenceTtsStreamNextResponseSchema>;
 
 export const DaemonVoiceInferenceTtsStreamAckRequestSchema = lazyZodSchema(() => z.strictObject({
@@ -451,6 +467,8 @@ export const DaemonVoiceInferenceTtsStreamAckResponseSchema = lazyZodSchema(() =
   }),
   DaemonVoiceInferenceErrorSchema,
 ]));
+export const DaemonVoiceInferenceTtsStreamAckResponseAnswerSchema: typeof DaemonVoiceInferenceTtsStreamAckResponseSchema =
+  createAnswerReadSchema(DaemonVoiceInferenceTtsStreamAckResponseSchema);
 export type DaemonVoiceInferenceTtsStreamAckResponse = z.infer<typeof DaemonVoiceInferenceTtsStreamAckResponseSchema>;
 
 export const DaemonVoiceInferenceTtsStreamCancelReasonSchema = lazyZodSchema(() => z.enum([
@@ -569,6 +587,8 @@ export const DaemonVoiceInferenceSttTranscribeResponseSchema = lazyZodSchema(() 
   }),
   DaemonVoiceInferenceErrorSchema,
 ]));
+export const DaemonVoiceInferenceSttTranscribeResponseAnswerSchema: typeof DaemonVoiceInferenceSttTranscribeResponseSchema =
+  createAnswerReadSchema(DaemonVoiceInferenceSttTranscribeResponseSchema);
 export type DaemonVoiceInferenceSttTranscribeResponse = z.infer<typeof DaemonVoiceInferenceSttTranscribeResponseSchema>;
 
 export const DaemonVoiceInferenceSttCancelRequestSchema = lazyZodSchema(() => z.looseObject({
@@ -605,6 +625,8 @@ export const DaemonVoiceInferenceSttStreamStartResponseSchema = lazyZodSchema(()
   }),
   DaemonVoiceInferenceErrorSchema,
 ]));
+export const DaemonVoiceInferenceSttStreamStartResponseAnswerSchema: typeof DaemonVoiceInferenceSttStreamStartResponseSchema =
+  createAnswerReadSchema(DaemonVoiceInferenceSttStreamStartResponseSchema);
 export type DaemonVoiceInferenceSttStreamStartResponse = z.infer<typeof DaemonVoiceInferenceSttStreamStartResponseSchema>;
 
 /** Daemon observation clock; never substitute the receiving client's clock. */
@@ -681,6 +703,8 @@ export const DaemonVoiceInferenceSttStreamFinishResponseSchema = lazyZodSchema((
   }),
   DaemonVoiceInferenceErrorSchema,
 ]));
+export const DaemonVoiceInferenceSttStreamFinishResponseAnswerSchema: typeof DaemonVoiceInferenceSttStreamFinishResponseSchema =
+  createAnswerReadSchema(DaemonVoiceInferenceSttStreamFinishResponseSchema);
 export type DaemonVoiceInferenceSttStreamFinishResponse = z.infer<typeof DaemonVoiceInferenceSttStreamFinishResponseSchema>;
 
 export const DaemonVoiceInferenceSttStreamCancelRequestSchema = lazyZodSchema(() => z.strictObject({

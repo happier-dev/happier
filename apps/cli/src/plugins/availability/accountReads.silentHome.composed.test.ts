@@ -98,7 +98,7 @@ it.each(['plain', 'encrypted'])('reads newer Home plugin intent answers for a %s
         intentReads: [{ pluginId, response: answer }] };
     const siblingId = 'happier.agent.codex';
     const siblingAnswer = { ...answer, intent: null };
-    let variant: 'current' | 'newer' | 'unknown-restriction' | 'duplicate' | 'bad-plugin' | 'bad-cursor' = 'current';
+    let variant: 'current' | 'newer' | 'unknown-restriction' | 'unknown-limit' | 'duplicate' | 'bad-plugin' | 'bad-cursor' = 'current';
     const home = createServer((request, response) => {
         const responseBody = request.url === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']
             ? {
@@ -111,8 +111,10 @@ it.each(['plain', 'encrypted'])('reads newer Home plugin intent answers for a %s
             } : answer;
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(responseBody, (key, value) => {
             if (variant === 'current' || !value || typeof value !== 'object' || Array.isArray(value)) return value;
-            return { ...value, zzNewField: true,
-                ...(key === 'projectScope' && variant === 'unknown-restriction' ? { kind: 'newer-restriction' } : {}) };
+            // The Project limit is enforced here: nothing unknown in it may be left out without a word.
+            if (key === 'projectScope') return variant === 'unknown-restriction' ? { ...value, kind: 'newer-restriction' }
+                : variant === 'unknown-limit' ? { ...value, zzNewField: true } : value;
+            return { ...value, zzNewField: true };
         }));
     });
     await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
@@ -137,10 +139,89 @@ it.each(['plain', 'encrypted'])('reads newer Home plugin intent answers for a %s
         await expect(list(failedPluginIds)).resolves.toEqual(new Map([[siblingId, siblingAnswer]]));
         expect([...failedPluginIds]).toEqual([pluginId]);
         await expect(list()).rejects.toThrow('plugin_account_execution_unavailable');
+        variant = 'unknown-limit';
+        await expect(read()).rejects.toMatchObject({ issues: expect.arrayContaining([
+            expect.objectContaining({ path: ['intent', 'projectScope'] }),
+        ]) });
         for (const invalidPage of ['duplicate', 'bad-plugin', 'bad-cursor'] as const) {
             variant = invalidPage;
             await expect(list(new Set())).rejects.toThrow();
         }
+    } finally {
+        await new Promise<void>(resolve => {
+            home.close(() => resolve());
+            home.closeAllConnections();
+        });
+    }
+});
+
+it('admits the Claude declaration through a Home intent page with newer fields', async () => {
+    const pluginId = 'happier.agent.claude';
+    const credentials: StoredCredentials = { token: 'fixture', encryption: null };
+    const digest = `sha256:${'a'.repeat(64)}`;
+    const ref = { pluginId, version: '1.2.3' };
+    const archive = { archiveDigestSha256: digest, resources: [] };
+    const slot = {
+        contributionId: 'claude-notice', artifactId: 'claude-notice', tier: 'hostedWeb',
+        platform: 'web', artifactDigest: digest, hostUiApiRange: '^1.0.0',
+    };
+    const release = {
+        ref, archiveDigestSha256: digest, packageAssetArchive: archive,
+        normalizedManifest: { schemaVersion: 2, id: pluginId, version: ref.version, displayName: 'Claude',
+            engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: {} },
+        collectionContracts: [], uiSlots: [slot],
+    };
+    const intent = { pluginId, enabled: true, desiredVersion: null, offlineUiHosting: 'disabled', writableCollections: [], revision: '1' };
+    const declaration = { declarationDigestSha256: digest };
+    const machineDeclaration = { machineId: 'machine-a', machineInstallationId: 'installation-a', declaration };
+    const uiArtifact = { ...slot, release: ref, accountArtifactId: '00000000-0000-4000-8000-000000000001' };
+    const packageAsset = { release: ref, artifactId: '00000000-0000-4000-8000-000000000002', descriptor: archive };
+    const controller = { machineId: 'machine-a', installationId: 'installation-a' };
+    const managedResource = { controller, managedId: 'resource-a', homeId: 'home-a', custodianAccountId: 'account-a',
+        intentRevision: 1, allocation: 'may-exist', provider: { pluginId, localId: 'compute' } };
+    const answer = { availabilityCursor: 1, hostingCapability: { enabled: false }, intent, release,
+        machineDeclarations: [machineDeclaration], uiArtifacts: [uiArtifact], packageAssets: [packageAsset],
+        managedResources: [managedResource], managedResourcesReviewed: true };
+    const extend = <T extends object>(row: T) => ({ ...row, displayHint: 'newer Home' });
+    const newerAnswer = { ...answer,
+        machineDeclarations: [extend({ ...machineDeclaration, declaration: extend(declaration) })],
+        release: extend({ ...release, normalizedManifest: extend(release.normalizedManifest) }),
+        uiArtifacts: [extend({ ...uiArtifact, release: extend(ref) })],
+        packageAssets: [extend({ ...packageAsset, release: extend(ref) })],
+        managedResources: [extend({ ...managedResource, controller: extend(controller) })],
+    };
+    let reply: unknown = answer;
+    const home = createServer((request, response) => {
+        if (request.url !== PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+            response.writeHead(404).end();
+            return;
+        }
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            availabilityCursor: 1, pluginIds: [pluginId], failedPluginIds: [], intentReads: [{ pluginId, response: reply }],
+        }));
+    });
+    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+    try {
+        const address = home.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a TCP test server');
+        const serverUrl = 'http://127.0.0.1:' + address.port;
+        const { readCurrentBundledPluginEnablement } = await import('@/plugins/projection/registry/builtIn/snapshot');
+        const admit = async () => {
+            let admitted: unknown;
+            const enablement = await readCurrentBundledPluginEnablement({
+                pluginIds: [pluginId], machineEnabledById: { [pluginId]: true },
+                accountStorageDependencies: { readCredentials: async () => credentials, resolveBaseUrl: () => serverUrl },
+                onDeclarationCensus: ({ reads }) => { admitted = reads.get(pluginId); },
+            });
+            expect(enablement[pluginId]).toMatchObject({ enabled: true, accountEnabled: true });
+            expect(admitted).toMatchObject({ machineDeclarations: [machineDeclaration], packageAssets: [packageAsset] });
+            return admitted;
+        };
+        const admitted = await admit();
+        reply = { ...answer, machineDeclarations: newerAnswer.machineDeclarations };
+        expect(await admit()).toEqual(admitted);
+        reply = newerAnswer;
+        expect(await admit()).toEqual(admitted);
     } finally {
         await new Promise<void>(resolve => {
             home.close(() => resolve());

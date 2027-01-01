@@ -195,7 +195,7 @@ import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
-import { FilesystemPreparedCopyInputSchema, FilesystemTargetCopyInputSchema, FilesystemUploadOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { FilesystemPreparedCopyInputSchema, FilesystemTargetCopyInputSchema, FilesystemUploadOutputAnswerSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ActionExecuteFailureSchema,
   type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionRequesterPolicy, resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -3548,7 +3548,7 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
           const signal = combineInvocationSignals(invocationSignal, context?.signal);
           let sourceTransport: Awaited<ReturnType<typeof createCredentialedFilesystemTransferClient>> | undefined;
           let destinationTransport: Awaited<ReturnType<typeof createCredentialedFilesystemTransferClient>> | undefined;
-          let preparedAdmission: Extract<ReturnType<typeof FilesystemUploadOutputSchema.parse>, { success: true; status: 'accepted' }> | undefined;
+          let preparedAdmission: Extract<ReturnType<typeof FilesystemUploadOutputAnswerSchema.parse>, { success: true; status: 'accepted' }> | undefined;
           try {
             await assertCurrent();
             const [{ createCredentialedFilesystemTransferClient }, { createPreparedFilesystemTransferClient }] = await Promise.all([
@@ -3630,7 +3630,7 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
               const admission = await executeDestination('daemon.filesystem.copy', parsed, concreteContext);
               if (!admission.ok) return admission;
               if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(admission.result).success) return admission;
-              const receipt = FilesystemUploadOutputSchema.parse(admission.result);
+              const receipt = FilesystemUploadOutputAnswerSchema.parse(admission.result);
               if (!receipt.success || receipt.status !== 'accepted') return admission;
               preparedAdmission = receipt;
             }

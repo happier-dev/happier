@@ -134,11 +134,11 @@ export const DaemonLspSyncRequestSchema = lazyZodSchema(() => z.strictObject({
   ]),
 }));
 export type DaemonLspSyncRequest = z.infer<typeof DaemonLspSyncRequestSchema>;
-export const DaemonLspSyncResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonLspSyncResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('ok'), generation: nonempty(), version: z.optional(revision()),
     servers: z.array(LanguageIntelligenceServerStatusSchema), capabilities: z.optional(LanguageIntelligenceCapabilitiesSchema) }),
   failureSchema,
-]));
+])));
 export type DaemonLspSyncResponse = z.infer<typeof DaemonLspSyncResponseSchema>;
 
 export const LanguageIntelligenceQueryPositionSchema = lazyZodSchema(() => z.union([
@@ -284,11 +284,11 @@ export const LanguageIntelligenceDiagnosticsEntrySchema = lazyZodSchema(() => z.
 export type LanguageIntelligenceDiagnosticsEntry = z.infer<typeof LanguageIntelligenceDiagnosticsEntrySchema>;
 export const DaemonLspWatchRequestSchema = lazyZodSchema(() => z.strictObject({ rootPath: nonempty(), sinceRevision: z.optional(revision()) }));
 export type DaemonLspWatchRequest = z.infer<typeof DaemonLspWatchRequestSchema>;
-export const DaemonLspWatchResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonLspWatchResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('ok'), revision: revision(), servers: z.array(LanguageIntelligenceServerStatusSchema),
     diagnostics: ownStringRecord(LanguageIntelligencePathSchema, ownStringRecord(nonempty(), LanguageIntelligenceDiagnosticsEntrySchema)) }),
   failureSchema,
-]));
+])));
 export type DaemonLspWatchResponse = z.infer<typeof DaemonLspWatchResponseSchema>;
 export const DaemonLspRestartRequestSchema = lazyZodSchema(() => z.strictObject({ rootPath: nonempty(), serverId: z.optional(nonempty()) }));
 export type DaemonLspRestartRequest = z.infer<typeof DaemonLspRestartRequestSchema>;

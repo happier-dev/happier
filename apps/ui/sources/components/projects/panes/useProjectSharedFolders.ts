@@ -1,6 +1,6 @@
 import * as React from 'react';
 import {
-    ArtifactSharedFolderListResponseV1Schema,
+    ArtifactSharedFolderListResponseV1AnswerSchema,
     type ArtifactSharedFolderListResponseV1,
 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
@@ -53,7 +53,7 @@ export function useProjectSharedFolders(serverId: string, projectKey: string | n
             signal: controller.signal,
         }).then(result => {
             if (!result.ok) { settle(null, result); return; }
-            const parsed = ArtifactSharedFolderListResponseV1Schema.safeParse(result.result);
+            const parsed = ArtifactSharedFolderListResponseV1AnswerSchema.safeParse(result.result);
             if (parsed.success) settle(parsed.data.folders, null);
             else settle(null, { ok: false, errorCode: 'invalid_action_output', error: t('errors.operationFailed') });
         }).catch((error: unknown) => settle(null, isActionExecuteFailure(error) ? error

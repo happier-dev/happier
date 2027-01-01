@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
@@ -36,6 +37,8 @@ export type SharedChartCheckConsentMutationV1 = z.infer<typeof SharedChartCheckC
 export const SharedChartCheckConsentSuccessV1Schema = lazyZodSchema(() => z.strictObject({
     ok: z.literal(true), consent: SharedChartCheckConsentV1Schema,
 }));
+export const SharedChartCheckConsentSuccessV1AnswerSchema: typeof SharedChartCheckConsentSuccessV1Schema =
+  createAnswerReadSchema(SharedChartCheckConsentSuccessV1Schema);
 export const SharedChartCheckConsentRefusalV1Schema = lazyZodSchema(() => z.strictObject({
     ok: z.literal(false), error: z.enum(['check_not_found', 'request_not_found', 'notice_not_delivered']),
 }));

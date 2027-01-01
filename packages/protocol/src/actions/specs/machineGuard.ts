@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -15,6 +16,8 @@ export const MachineGuardKeepRunningInputV1Schema = lazyZodSchema(() => (<T exte
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))), terminalId: z.optional(z.string().check(z.trim(), z.minLength(1))),
 })).check(z.refine((input) => Boolean(input.sessionId) !== Boolean(input.terminalId), { message: 'Exactly one session or terminal target is required' })));
 export const MachineGuardKeepRunningResultV1Schema = z.strictObject({ status: z.enum(['kept', 'not_pending']) });
+export const MachineGuardKeepRunningResultV1AnswerSchema: typeof MachineGuardKeepRunningResultV1Schema =
+  createAnswerReadSchema(MachineGuardKeepRunningResultV1Schema);
 export const MachineGuardSessionCeilingSetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineGuardGetInputV1Schema, {
   sessionId: z.string().check(z.trim(), z.minLength(1)), bytes: z.nullable(z.number().check(z.int(), z.positive())),
 })));

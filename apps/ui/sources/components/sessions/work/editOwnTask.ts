@@ -1,5 +1,5 @@
 import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
-import { InternalTaskTransitionOutputSchema, type InternalTaskActionOutput } from '@happier-dev/protocol/actions/internalTaskActions';
+import { InternalTaskTransitionOutputAnswerSchema, type InternalTaskActionOutput } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ListReorderOutputV1Schema } from '@happier-dev/protocol/actions/listReorderAction';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { TodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
@@ -67,7 +67,7 @@ export async function moveOwnTask(
         const response = await executeAction('tasks.internal.transition', { ownerAccountId: address.ownerAccountId, taskId: address.taskId, ...change },
             { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: scope.serverId, expectedAccountId: scope.accountId });
         if (!response.ok) return { problem: describePieceRefusal(response.errorCode, response.error) };
-        const result = InternalTaskTransitionOutputSchema.safeParse(response.result).data;
+        const result = InternalTaskTransitionOutputAnswerSchema.safeParse(response.result).data;
         return result?.status === 'applied' && result.todo.version !== undefined ? { version: result.todo.version }
             : { problem: describePieceRefusal(result && 'reason' in result ? result.reason : 'invalid_action_output') };
     } catch {

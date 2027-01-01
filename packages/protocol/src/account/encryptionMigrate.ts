@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { WorkflowRunReportFileIdV1Schema } from '../workflows/workflowRunStorageV1.js';
 import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
 import {
@@ -1937,6 +1938,8 @@ export type AccountEncryptionMigrateForbiddenResponse = z.infer<
 >;
 
 export const AccountEncryptionMigrateNotFoundResponseSchema = lazyZodSchema(() => z.strictObject({ error: z.literal('not_found') }));
+export const AccountEncryptionMigrateNotFoundResponseAnswerSchema: typeof AccountEncryptionMigrateNotFoundResponseSchema =
+  createAnswerReadSchema(AccountEncryptionMigrateNotFoundResponseSchema);
 export type AccountEncryptionMigrateNotFoundResponse = z.infer<
   typeof AccountEncryptionMigrateNotFoundResponseSchema
 >;
@@ -1963,6 +1966,8 @@ export const AccountEncryptionMigrateAnyErrorResponseSchema = lazyZodSchema(() =
   AccountEncryptionMigrateConflictResponseSchema,
   AccountEncryptionMigrateInternalResponseSchema,
 ]));
+export const AccountEncryptionMigrateAnyErrorResponseAnswerSchema: typeof AccountEncryptionMigrateAnyErrorResponseSchema =
+  createAnswerReadSchema(AccountEncryptionMigrateAnyErrorResponseSchema);
 export type AccountEncryptionMigrateAnyErrorResponse = z.infer<
   typeof AccountEncryptionMigrateAnyErrorResponseSchema
 >;

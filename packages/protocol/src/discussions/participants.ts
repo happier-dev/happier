@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { answerReader, exactAnswerPart } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, answerReader, exactAnswerPart } from '../json/storedReadSchema.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { ResourceRecipientKeyEnvelopeInputV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { DiscussionAccountIdSchema, DiscussionIdSchema, DiscussionAccountParticipantRefV1Schema,
@@ -93,6 +93,8 @@ export type DiscussionOwnedSessionV1 = z.infer<typeof DiscussionOwnedSessionV1Sc
 export const DiscussionRemoveParticipantResponseV1Schema = lazyZodSchema(() => z.extend(DiscussionAccessGrantMutationResponseV1Schema, {
   ownedSession: z.optional(DiscussionOwnedSessionV1Schema),
 }));
+export const DiscussionRemoveParticipantResponseV1AnswerSchema: typeof DiscussionRemoveParticipantResponseV1Schema =
+  createAnswerReadSchema(DiscussionRemoveParticipantResponseV1Schema);
 export type DiscussionRemoveParticipantResponseV1 = z.infer<typeof DiscussionRemoveParticipantResponseV1Schema>;
 
 export const DiscussionParticipantsProjectionQueryV1Schema = lazyZodSchema(() => z.object({
@@ -115,6 +117,8 @@ export const DiscussionAudiencePreviewV1Schema = lazyZodSchema(() => z.strictObj
   includesFutureTeamMembers: z.boolean(),
   publicReviewReplies: z.optional(z.enum(['author_and_owner', 'everyone'])),
 }));
+export const DiscussionAudiencePreviewV1AnswerSchema: typeof DiscussionAudiencePreviewV1Schema =
+  createAnswerReadSchema(DiscussionAudiencePreviewV1Schema);
 export type DiscussionAudiencePreviewV1 = z.infer<typeof DiscussionAudiencePreviewV1Schema>;
 
 export const DiscussionParticipantsListResponseV1Schema = lazyZodSchema(() => z.extend(DiscussionAccessGrantsListResponseV1Schema, {
@@ -129,6 +133,8 @@ export const DiscussionStoredParticipantsListResponseV1Schema = lazyZodSchema(()
   z.extend(DiscussionParticipantsListResponseV1Schema, { participants: z.array(z.union([
     DiscussionSessionParticipantV1Schema, DiscussionStoredModelParticipantV1Schema, DiscussionStoredSharedModelParticipantV1Schema,
   ])) }));
+export const DiscussionStoredParticipantsListResponseV1AnswerSchema: typeof DiscussionStoredParticipantsListResponseV1Schema =
+  createAnswerReadSchema(DiscussionStoredParticipantsListResponseV1Schema);
 export type DiscussionStoredParticipantsListResponseV1 = z.infer<typeof DiscussionStoredParticipantsListResponseV1Schema>;
 
 export const DiscussionInitialSessionParticipantV1Schema = lazyZodSchema(() => z.extend(DiscussionSessionParticipantRefV1Schema, {

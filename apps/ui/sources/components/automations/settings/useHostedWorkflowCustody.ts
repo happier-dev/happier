@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { AutomationV3HostedEscrowSettingSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationV3HostedEscrowSettingAnswerSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
 import { ensureHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -112,7 +112,7 @@ export function useHostedWorkflowCustody(scope: ServerAccountScope | null, homeS
         // The person just answered this surface's own question, so the executor doesn't ask it again.
         const result = await executeForPresentation(ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1, { enabled }, { confirmed: true }).catch(() => undefined);
         if (signal.aborted) return false;
-        const accepted = result?.ok ? AutomationV3HostedEscrowSettingSchema.safeParse(result.result) : null;
+        const accepted = result?.ok ? AutomationV3HostedEscrowSettingAnswerSchema.safeParse(result.result) : null;
         // A failed change can be stored in part, so a failure shows what is stored now.
         const choice = accepted?.success ? (accepted.data.enabled ? 'on' : 'off')
             : await readStoredChoice(binding, signal).catch(() => 'unreadable' as const);

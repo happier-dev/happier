@@ -12,8 +12,8 @@ import { DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deplo
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { MachineAccessGrantsListResultV1Reader, MachineAccessMutationResultV1Reader } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ArtifactAccessGrantMutationResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { accountApiTokenLabelBindingV1, AccountApiTokensCreateActionOutputV1Schema,
-    AccountApiTokensRevokeActionOutputV1Schema, formatAccountApiTokenCredentialV1,
+import { accountApiTokenLabelBindingV1, AccountApiTokensCreateActionOutputV1AnswerSchema,
+    AccountApiTokensRevokeActionOutputV1AnswerSchema, formatAccountApiTokenCredentialV1,
     type AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -223,7 +223,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                         const newTokenId = randomUUID();
                         let prepared: Awaited<ReturnType<typeof prepareApiTokenEncryptionAccess>> | null = null;
                         let credential: string;
-                        let created: ReturnType<typeof AccountApiTokensCreateActionOutputV1Schema.parse>;
+                        let created: ReturnType<typeof AccountApiTokensCreateActionOutputV1AnswerSchema.parse>;
                         try {
                             if (token.hasEncryptionAccess) {
                                 if (expectedParentTokenId || !account.serverIdentityId || !encryptionCurrentness) {
@@ -249,7 +249,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                                     throw new MoveStopped('held');
                                 }
                             }
-                            created = AccountApiTokensCreateActionOutputV1Schema.parse(await invoke('account.apiTokens.create', role('token-create', token.tokenId), {
+                            created = AccountApiTokensCreateActionOutputV1AnswerSchema.parse(await invoke('account.apiTokens.create', role('token-create', token.tokenId), {
                                 tokenId: newTokenId,
                                 label: openedLabel,
                                 authorizeUnattendedTeamAccess: true,
@@ -294,7 +294,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     }
                     // The reviewed retirement plan is child-first. Every replacement has been revealed.
                     for (const oldTokenId of inventory.retiringCiTokenIds) {
-                        AccountApiTokensRevokeActionOutputV1Schema.parse(await invoke('account.apiTokens.revoke', role('token-revoke', oldTokenId), {
+                        AccountApiTokensRevokeActionOutputV1AnswerSchema.parse(await invoke('account.apiTokens.revoke', role('token-revoke', oldTokenId), {
                             tokenId: oldTokenId,
                         }));
                     }

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -132,7 +133,7 @@ async function sendFollowRequest(params: Readonly<{
         const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(status, payload);
         if (scopeDenial) return { kind: 'failed', error: scopeDenial.errorCode };
         if (params.ruleTarget) {
-            const error = SessionFollowRuleErrorResponseV1Schema.safeParse(payload);
+            const error = answerReader(SessionFollowRuleErrorResponseV1Schema).safeParse(payload);
             return error.success ? { kind: 'failed', error: error.data.error } : UNAVAILABLE;
         }
         const record = typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : {};
@@ -461,7 +462,7 @@ export async function executeUiSessionFollowAction<TActionId extends SessionFoll
         if (code === 'credential_scope_denied') return { kind: 'failed' as const, error: code };
         const actionInput = SessionFollowActionInputSchemasV1[actionId].safeParse(input);
         if (actionInput.success && 'source' in actionInput.data && actionInput.data.source?.kind === 'rule') {
-            const ruleError = SessionFollowRuleErrorResponseV1Schema.safeParse({ error: code });
+            const ruleError = answerReader(SessionFollowRuleErrorResponseV1Schema).safeParse({ error: code });
             if (ruleError.success) return { kind: 'failed', error: ruleError.data.error };
         }
         if (actionInput.success && 'receiver' in actionInput.data && actionInput.data.receiver.kind === 'session') {

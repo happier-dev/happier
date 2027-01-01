@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from 'zod';
 import { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from './deploymentVersionRefusalsV1.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
@@ -672,6 +673,8 @@ export const DEPLOYMENT_VERSION_ONLY_US_EXCHANGE_HTTP_PATH_V1 = '/v1/deployments
 export const DEPLOYMENT_VERSION_ONLY_US_FRAGMENT_V1 = 'happier-only-us';
 export const DeploymentVersionOnlyUsOpenInputV1Schema = z.object({ url: z.url({ protocol: /^https?$/ }) }).strict();
 export const DeploymentVersionOnlyUsOpenResultV1Schema = DeploymentVersionOnlyUsOpenInputV1Schema;
+export const DeploymentVersionOnlyUsOpenResultV1AnswerSchema: typeof DeploymentVersionOnlyUsOpenResultV1Schema =
+  createAnswerReadSchema(DeploymentVersionOnlyUsOpenResultV1Schema);
 export const DeploymentVersionOnlyUsExchangeInputV1Schema = z.object({ code: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict();
 export const DeploymentVersionOnlyUsExchangeResultV1Schema = z.object({ proof: identifier }).strict();
 export const DeploymentVersionBrowserAnswerInputV1Schema = DeploymentVersionAnswerInputV1Schema.extend({

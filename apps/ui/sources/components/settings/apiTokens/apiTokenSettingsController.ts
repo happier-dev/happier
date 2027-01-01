@@ -2,7 +2,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import type { PendingApiKeyPermissionWithdrawal } from '@/sync/ops/connectedAccounts/connectedAccountComputerPermissions';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
-import { EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionOutputV1Schema, formatAccountApiTokenCredentialV1, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, parseAccountApiTokenBearerV1, type AccountApiTokenSummaryV1, type AccountApiTokensUpdateActionInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateActionOutputV1AnswerSchema, AccountApiTokensListActionOutputV1Schema, formatAccountApiTokenCredentialV1, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, parseAccountApiTokenBearerV1, type AccountApiTokenSummaryV1, type AccountApiTokensUpdateActionInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ApiTokenGrantV1Schema, isApiTokenDeploymentVersionAnswerGrantV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { EmbedConfigV1 } from '@happier-dev/protocol/embed';
@@ -601,7 +601,7 @@ export function createApiTokenSettingsController(
     };
 
     const readCreatedToken = (result: unknown, tokenId: string) => {
-        const parsed = AccountApiTokensCreateActionOutputV1Schema.safeParse(result);
+        const parsed = AccountApiTokensCreateActionOutputV1AnswerSchema.safeParse(result);
         return parsed.success && parsed.data.apiToken.tokenId === tokenId
             && parseAccountApiTokenBearerV1(parsed.data.token)?.tokenId === tokenId
             ? parsed.data : null;
@@ -887,7 +887,7 @@ export function createApiTokenSettingsController(
                         ...(prepared ? { encryption: { access: prepared.encryptionAccess } } : {}),
                         ...(grant ? { grant } : {}),
                         ...(grant && draft.embedConfig ? { embedConfig: draft.embedConfig } : {}) },
-                    parse: parseWith(AccountApiTokensCreateActionOutputV1Schema),
+                    parse: parseWith(AccountApiTokensCreateActionOutputV1AnswerSchema),
                 });
                 if (attempt.cancelled || result.error === 'scope_retired' || retired || !lifetime.isCurrent()) return;
                 if (attempt.dismissed && result.value) {

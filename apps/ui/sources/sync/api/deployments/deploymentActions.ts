@@ -92,8 +92,8 @@ import type { BrokerPersonJobV1 } from '@happier-dev/protocol/broker/brokerPermi
 import { privateDeploymentEnrollmentKey, privateDeploymentEnrollments } from './privateDeploymentEnrollment';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
-import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
-    DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema, type DeploymentBrokerEnrollmentPackageV1,
+import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1AnswerSchema,
+    DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1AnswerSchema, type DeploymentBrokerEnrollmentPackageV1,
     type DeploymentTargetHostedOptionsInputV1, type SignedPrivateBrokerOperationV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 export type HostedDeploymentTargetOptionsInput = Omit<DeploymentTargetHostedOptionsInputV1, 'fields'> & {
@@ -156,7 +156,7 @@ export async function readHostedDeploymentTargetOptions(input: HostedDeploymentT
             () => ({ kind: 'options', selection }));
         const answer = await requestHomeDomain({
             scope: accountLifetime.scope, requestAuthority: account, path: DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1,
-            effect: 'read', schema: DeploymentTargetHostedOptionsResultV1Schema, signal,
+            effect: 'read', schema: DeploymentTargetHostedOptionsResultV1AnswerSchema, signal,
             errorSchema: ActionExecuteFailureSchema.shape.errorCode,
             input: { ...selection, ...(brokerJob ? { brokerJob } : {}) },
         });
@@ -361,7 +361,7 @@ function postDeploymentBrokerCredential(scope: ServerAccountScope, body: SignedP
     signal?: AbortSignal, requestAuthority?: LazyActionAccountContext) {
     return requestHomeDomain({ scope, ...(requestAuthority ? { requestAuthority } : {}),
         path: DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, method: 'POST', effect: 'write', signal,
-        schema: DeploymentBrokerCredentialResultV1Schema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: body });
+        schema: DeploymentBrokerCredentialResultV1AnswerSchema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: body });
 }
 
 export type DeploymentInventoryArtifactDelivery = (artifacts: readonly ArtifactHttpReadV1[]) => void;

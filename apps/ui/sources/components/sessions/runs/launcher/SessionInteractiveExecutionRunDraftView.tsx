@@ -8,7 +8,7 @@ import { ExecutionRunAgentModelPicker } from './ExecutionRunAgentModelPicker';
 import { ExecutionRunEngineRunnerPicker } from './ExecutionRunEngineRunnerPicker';
 import { nameReviewLauncherAgentDefaults, presentReviewLauncherReviewer, readReviewLauncherEstimateReviewer, readReviewLauncherReviewerPickerSelection, readReviewLauncherReviewerReason, reviewLauncherReviewerNeedsSignIn } from './reviewLauncherReviewerPresentation';
 import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
-import { ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStartResponseAnswerSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
@@ -1024,7 +1024,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 startIssued = true;
                 const knownNoRun = started && !started.ok
                     && readExecutionRunStartRunCreation(started.details) === 'noRunCreated';
-                const parsedStart = started?.ok ? ExecutionRunStartResponseSchema.safeParse(started.result) : null;
+                const parsedStart = started?.ok ? ExecutionRunStartResponseAnswerSchema.safeParse(started.result) : null;
                 if (parsedStart?.success) {
                     runId = parsedStart.data.runId;
                 } else if (knownNoRun) {

@@ -4,7 +4,7 @@ import {
 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import type { z } from 'zod/v4';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { AUTOMATION_SHARED_CHART_CHECKS_PATH_V1, AutomationSharedChartChecksResponseV1Schema,
+import { AUTOMATION_SHARED_CHART_CHECKS_PATH_V1, AutomationSharedChartChecksResponseV1AnswerSchema,
     AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema,
     AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema,
     isUnsupportedAutomationRunNowBodyV1, type AutomationRunNowBodyV1, type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
@@ -15,13 +15,13 @@ import {
 import { serverFetch } from '@/sync/http/client';
 import { automationOccurrenceRequest, type AutomationOccurrenceActionId, type AutomationOccurrenceInput } from '@happier-dev/protocol/automations/occurrenceActions';
 import {
-    AutomationTriggerSuccessorRequestSchema, AutomationTriggerSuccessorResponseSchema, type AutomationTriggerReferenceV1,
+    AutomationTriggerSuccessorRequestSchema, AutomationTriggerSuccessorResponseAnswerSchema, type AutomationTriggerReferenceV1,
 } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import {
     sharedChartCheckConsentPathV1,
     SharedChartCheckConsentMutationV1Schema,
     SharedChartCheckConsentRefusalV1Schema,
-    SharedChartCheckConsentSuccessV1Schema,
+    SharedChartCheckConsentSuccessV1AnswerSchema,
     type SharedChartCheckConsentMutationV1,
     type SharedChartCheckConsentResultV1,
 } from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
@@ -34,9 +34,9 @@ import {
     AutomationAssignmentUpdateRequestSchema,
     AutomationV3ClearRunHistoryResponseSchema,
     AutomationDeleteResponseSchema,
-    AutomationDefinitionDetailSchema,
+    AutomationDefinitionDetailAnswerSchema,
     AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS,
-    AutomationDefinitionListItemSchema,
+    AutomationDefinitionListItemAnswerSchema,
     AutomationDefinitionListResponseSchema,
     AutomationDefinitionListRequestSchema,
     AutomationDefinitionDetailsRequestSchema,
@@ -47,10 +47,10 @@ import {
     AutomationTriggerDeleteRequestSchema,
     AutomationTriggerPatchRequestSchema,
     AutomationTriggerWithdrawalResponseSchema,
-    AutomationV3RunDetailSchema,
+    AutomationV3RunDetailAnswerSchema,
     AutomationV3RunMutationResponseSchema,
-    AutomationV3HostedEscrowSettingSchema,
-    AutomationV3SettingsSchema,
+    AutomationV3HostedEscrowSettingAnswerSchema,
+    AutomationV3SettingsAnswerSchema,
     AutomationV3SettingsUpdateRequestSchema,
     type AutomationV3ClearRunHistoryResponse,
     type AutomationDeleteResponse,
@@ -98,7 +98,7 @@ export async function listSharedChartChecks(
     context: AutomationRequestContext,
     signal?: AbortSignal,
 ) {
-    return AutomationSharedChartChecksResponseV1Schema.parse(await readAutomationApiJson(
+    return AutomationSharedChartChecksResponseV1AnswerSchema.parse(await readAutomationApiJson(
         `${AUTOMATION_SHARED_CHART_CHECKS_PATH_V1}?artifactId=${encodeURIComponent(artifactId)}`, {
             headers: getAutomationAuthHeaders(credentials), signal,
         }, { includeAuth: false }, context, context.request, credentials,
@@ -169,7 +169,7 @@ export function updateAutomationSchedulePolicy(
         method: 'PATCH',
         headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
         body: JSON.stringify(body), signal,
-    }), raw => AutomationDefinitionDetailSchema.parse(raw));
+    }), raw => AutomationDefinitionDetailAnswerSchema.parse(raw));
 }
 
 /** Withdraw exactly the addressed peer attachment through the existing V3 route. */
@@ -250,7 +250,7 @@ function parseAutomationDefinitionListResponse(raw: unknown): AutomationDefiniti
     const cached = raw !== null && typeof raw === 'object' ? parsedAutomationListResponses.get(raw) : undefined;
     const parsed = cached ?? parseAutomationRowsPage<AutomationDefinitionListResponse>(raw,
         value => AutomationDefinitionListResponseSchema.safeParse(value),
-        value => AutomationDefinitionListItemSchema.safeParse(value));
+        value => AutomationDefinitionListItemAnswerSchema.safeParse(value));
     if (!cached && raw !== null && typeof raw === 'object') parsedAutomationListResponses.set(raw, parsed);
     return { ...parsed, automations: [...parsed.automations] };
 }
@@ -296,7 +296,7 @@ export async function readAutomationTriggerSuccessor(credentials: AuthCredential
         method: 'POST', headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }), signal,
         body: JSON.stringify(AutomationTriggerSuccessorRequestSchema.parse({ successorTriggerId })),
     }, { includeAuth: false }, context, context.request ?? serverFetch, credentials);
-    return AutomationTriggerSuccessorResponseSchema.parse(raw).triggerId;
+    return AutomationTriggerSuccessorResponseAnswerSchema.parse(raw).triggerId;
 }
 
 export async function listAutomationDefinitionDetails(
@@ -312,7 +312,7 @@ export async function listAutomationDefinitionDetails(
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
     return parseAutomationRowsPage<AutomationDefinitionDetailsResponse>(raw,
         value => AutomationDefinitionDetailsResponseSchema.safeParse(value),
-        value => AutomationDefinitionDetailSchema.safeParse(value));
+        value => AutomationDefinitionDetailAnswerSchema.safeParse(value));
 }
 
 /** Account-scoped settings are read through their strict owner, never inferred from definitions or runs. */
@@ -323,7 +323,7 @@ export async function getAutomationSettings(
     const raw = await readAutomationApiJson('/v3/automations/settings', {
         headers: getAutomationAuthHeaders(credentials),
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
-    return AutomationV3SettingsSchema.parse(raw);
+    return AutomationV3SettingsAnswerSchema.parse(raw);
 }
 
 /** The person's choice to let this Home hold encrypted Workflows. One attempt: a failed read is not a yes. */
@@ -335,7 +335,7 @@ export async function getAutomationHostedEscrowSetting(
     const raw = await readAutomationApiJson('/v3/automations/settings/hosted-escrow', {
         headers: getAutomationAuthHeaders(credentials), ...(signal ? { signal } : {}),
     }, { includeAuth: false, recoveryRead: false }, context, context.request, credentials);
-    return AutomationV3HostedEscrowSettingSchema.parse(raw);
+    return AutomationV3HostedEscrowSettingAnswerSchema.parse(raw);
 }
 
 /** Turning it off also deletes every copy this Home holds. The answer is the stored choice. */
@@ -352,7 +352,7 @@ export async function setAutomationHostedEscrowSetting(
         ...(signal ? { signal } : {}),
     });
     if (!setting.enabled && response.status === 204) return { enabled: false };
-    return AutomationV3HostedEscrowSettingSchema.parse(await readAutomationJsonOrThrow(response));
+    return AutomationV3HostedEscrowSettingAnswerSchema.parse(await readAutomationJsonOrThrow(response));
 }
 
 /** Changes the named Automation settings on the server and returns the whole record. */
@@ -368,7 +368,7 @@ export async function updateAutomationSettings(
         body: JSON.stringify(body),
     });
     const raw = await readAutomationJsonOrThrow(response);
-    return AutomationV3SettingsSchema.parse(raw);
+    return AutomationV3SettingsAnswerSchema.parse(raw);
 }
 
 export type ScheduleSpendingUsageRequest = Readonly<{
@@ -409,7 +409,7 @@ export async function getAutomationDefinition(
     const raw = await readAutomationApiJson(`/v3/automations/${encodeURIComponent(automationId)}${query}`, {
         headers: getAutomationAuthHeaders(credentials),
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
-    return AutomationDefinitionDetailSchema.parse(raw);
+    return AutomationDefinitionDetailAnswerSchema.parse(raw);
 }
 
 export type SharedChartCheckConsentOutcome = SharedChartCheckConsentResultV1
@@ -434,7 +434,7 @@ export async function readSharedChartCheckConsent(
         const raw = await readAutomationApiJson(sharedChartCheckConsentPathV1(checkRef), {
             headers: getAutomationAuthHeaders(credentials), signal,
         }, { includeAuth: false }, context, context.request, credentials);
-        return SharedChartCheckConsentSuccessV1Schema.parse(raw);
+        return SharedChartCheckConsentSuccessV1AnswerSchema.parse(raw);
     } catch (error) {
         return readSharedChartCheckConsentRefusal(error);
     }
@@ -467,7 +467,7 @@ export async function updateSharedChartCheckConsent(
             method: 'POST',
             headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
             body: JSON.stringify(body),
-        }), raw => SharedChartCheckConsentSuccessV1Schema.parse(raw));
+        }), raw => SharedChartCheckConsentSuccessV1AnswerSchema.parse(raw));
     } catch (error) {
         return readSharedChartCheckConsentRefusal(error);
     }
@@ -484,7 +484,7 @@ export async function createAutomationDefinition(
         method: 'POST',
         headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
         body: JSON.stringify(body),
-    }), raw => AutomationDefinitionDetailSchema.parse(raw));
+    }), raw => AutomationDefinitionDetailAnswerSchema.parse(raw));
 }
 
 export async function updateAutomationDefinition(
@@ -498,7 +498,7 @@ export async function updateAutomationDefinition(
         method: 'PATCH',
         headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
         body: JSON.stringify(body),
-    }), raw => AutomationDefinitionDetailSchema.parse(raw));
+    }), raw => AutomationDefinitionDetailAnswerSchema.parse(raw));
 }
 
 /** One visible full-editor Save, committed by the canonical server owner. */
@@ -514,7 +514,7 @@ export async function reconcileAutomationDefinition(
         method: 'PUT',
         headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
         body: JSON.stringify(body),
-    }), raw => AutomationDefinitionDetailSchema.parse(raw));
+    }), raw => AutomationDefinitionDetailAnswerSchema.parse(raw));
 }
 
 export async function replaceAutomationDefinitionAssignments(
@@ -528,7 +528,7 @@ export async function replaceAutomationDefinitionAssignments(
         method: 'POST',
         headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
         body: JSON.stringify(body),
-    }), raw => AutomationDefinitionDetailSchema.parse(raw));
+    }), raw => AutomationDefinitionDetailAnswerSchema.parse(raw));
 }
 
 /**
@@ -584,7 +584,7 @@ export async function getAutomationRunDetail(
         { headers: getAutomationAuthHeaders(credentials) },
         { includeAuth: false }, context, context?.request ?? serverFetch, credentials,
     );
-    return AutomationV3RunDetailSchema.parse(raw);
+    return AutomationV3RunDetailAnswerSchema.parse(raw);
 }
 
 /** Removes only server-eligible terminal Run history for one Automation. */

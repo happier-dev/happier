@@ -2,8 +2,8 @@ import * as React from 'react';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   PluginWebhookEditableRoutingPolicyV1Schema,
-  PluginWebhookEndpointReadResultV1Schema,
-  PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema,
+  pluginWebhookEndpointReadResultV1Answer,
+  pluginWebhookEndpointRoutingPolicyUpdateResultV1Answer,
 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -34,7 +34,7 @@ export type WebhookAllowedSendersState =
 
 /** The read's sender facts, decided by the server: which list this endpoint accepts and what it holds now. */
 export function projectWebhookAllowedSenders(
-  read: ReturnType<typeof PluginWebhookEndpointReadResultV1Schema.parse>,
+  read: ReturnType<typeof pluginWebhookEndpointReadResultV1Answer.parse>,
 ): Extract<WebhookAllowedSendersState, { revision: number }> {
   const policyKind = read.senderPolicyKind;
   if (!policyKind) return { kind: 'unchecked', revision: read.revision };
@@ -177,7 +177,7 @@ export const WebhookAllowedSenders = React.memo(function WebhookAllowedSenders(
     React.useCallback(async (expectedRevision: number): Promise<WebhookAllowedSendersState> => {
       try {
         const next = projectWebhookAllowedSenders(
-          PluginWebhookEndpointReadResultV1Schema.parse(
+          pluginWebhookEndpointReadResultV1Answer.parse(
             await client.executeAction('plugin.webhook.endpoint.read', {
               webhookEndpointId,
             }),
@@ -217,7 +217,7 @@ export const WebhookAllowedSenders = React.memo(function WebhookAllowedSenders(
       setProblem(null);
       try {
         const result =
-          PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema.parse(
+          pluginWebhookEndpointRoutingPolicyUpdateResultV1Answer.parse(
             await client.executeAction(
               'plugin.webhook.endpoint.routingPolicy.update',
               {

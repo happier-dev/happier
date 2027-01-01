@@ -11,7 +11,7 @@ import {
   type PublicEmbedResultV1,
 } from '@happier-dev/protocol/account/publicProfileEmbeds';
 import {
-  PublicProfileOwnerReadV1Schema,
+  PublicProfileOwnerReadV1AnswerSchema,
   type PublicProfileOwnerReadV1,
 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
@@ -254,7 +254,7 @@ function ProfileLinkOutput(
         return projectActionResultForCurrentUiCommand(result);
       }
       if (isDeferredApprovalResult(result)) return projectActionResultForCurrentUiCommand(result);
-      const parsed = PublicProfileOwnerReadV1Schema.safeParse(result.result);
+      const parsed = PublicProfileOwnerReadV1AnswerSchema.safeParse(result.result);
       if (!parsed.success) {
         setState({ kind: 'failed', code: 'public_profile_result_invalid' });
         return refuse('public_profile_result_invalid');

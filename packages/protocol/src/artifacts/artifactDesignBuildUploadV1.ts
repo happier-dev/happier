@@ -19,6 +19,8 @@ export const ArtifactDesignBuildAdmissionResultV1Schema = lazyZodSchema(() => z.
     readers: z.tuple([]),
     savedBuildNumber: z.optional(z.number().check(z.int(), z.positive())),
 }));
+export const ArtifactDesignBuildAdmissionResultV1AnswerSchema: typeof ArtifactDesignBuildAdmissionResultV1Schema =
+  createAnswerReadSchema(ArtifactDesignBuildAdmissionResultV1Schema);
 const DesignBuildAudiencePrincipalSchema = lazyZodSchema(() => z.union([
     PrincipalRefV1Schema,
     z.strictObject({ kind: z.literal('opaque'), key: z.string().check(z.regex(/^[0-9a-f]{64}$/)) }),

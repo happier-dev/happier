@@ -69,7 +69,7 @@ async function response() {
 describe('active Account Package Asset source', () => {
     it('opens only the exact release-descriptor archive through the scoped protected Account route', async () => {
         const fixture = await response();
-        const request = vi.fn(async () => new Response(JSON.stringify(fixture.response), { status: 200 }));
+        const request = vi.fn(async () => new Response(JSON.stringify({ ...fixture.response, linkedAt: 123 }), { status: 200 }));
         const source = createActivePluginAccountPackageAssetSource({
             captureLifetime: createLifetime,
             getServerSnapshot: () => ({ serverId: scope.serverId, serverUrl: 'https://server.example', generation: 7 }),

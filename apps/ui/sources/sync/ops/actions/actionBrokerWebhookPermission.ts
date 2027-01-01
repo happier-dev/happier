@@ -9,7 +9,7 @@ import type { WorkflowWebhookPermissionChange } from '@happier-dev/protocol/acti
 import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, HomeBrokerPermissionEnrollmentSuccessV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { buildSep3415EventSourceIdentityV1, readSep3415ManagedWebhookSourceV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { PluginWebhookActionHttpPathsV1, PluginWebhookEndpointReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { PluginWebhookActionHttpPathsV1, pluginWebhookEndpointReadResultV1Answer } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import { enrollInstalledBrokerWebhookVerifier } from '@/sync/api/plugins/webhooks/brokerVerifier';
 
@@ -59,7 +59,7 @@ export async function reconcileInstalledBrokerWebhookPermissions(
         const response = await account.post(PluginWebhookActionHttpPathsV1['plugin.webhook.endpoint.read'], {
             webhookEndpointId, includeBrokerVerifier: true,
         });
-        const endpoint = PluginWebhookEndpointReadResultV1Schema.parse(response);
+        const endpoint = pluginWebhookEndpointReadResultV1Answer.parse(response);
         const verifier = endpoint.brokerVerifier;
         const active = after.filter(item => item.webhookEndpointId === webhookEndpointId && item.enabled);
         let installed: Awaited<ReturnType<typeof enrollInstalledBrokerWebhookVerifier>> | undefined;

@@ -179,6 +179,8 @@ export const LocalServiceInventorySnapshotV1Schema = lazyZodSchema(() => z.stric
   recordedProgramFailures: z.optional(z.array(DaemonTerminalListEntryV1Schema)),
   diagnostics: z._default(z.array(LocalServiceInventoryDiagnosticV1Schema), []),
 }));
+export const LocalServiceInventorySnapshotV1AnswerSchema: typeof LocalServiceInventorySnapshotV1Schema =
+  createAnswerReadSchema(LocalServiceInventorySnapshotV1Schema);
 export type LocalServiceInventorySnapshotV1 = z.infer<typeof LocalServiceInventorySnapshotV1Schema>;
 
 /** Small presentation projection carried by the existing Machine daemon-state push. */

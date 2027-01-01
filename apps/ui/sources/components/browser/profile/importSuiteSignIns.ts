@@ -1,5 +1,5 @@
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserCommandDispatchResultV1AnswerSchema } from '@happier-dev/protocol/browser/control/v1';
 import { bindBrowserSurfaceSessionIdToAccountV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import type { BrowserPlatformV1 } from '@happier-dev/protocol/browser/view/v1';
@@ -46,7 +46,7 @@ export async function importSuiteSignIns(input: Readonly<{
     const opened = await settleBrowserViewOpen(open.result, { scope, machineId });
     const failure = ActionExecuteFailureSchema.safeParse(opened);
     if (failure.success) return { kind: 'unavailable', failure: failure.data };
-    const dispatch = BrowserCommandDispatchResultV1Schema.safeParse(opened);
+    const dispatch = BrowserCommandDispatchResultV1AnswerSchema.safeParse(opened);
     if (!dispatch.success) return { kind: 'unavailable', failure: browserViewUnavailable() };
     if (dispatch.data.status === 'failed') {
         return { kind: 'unavailable', failure: browserViewDispatchFailure(dispatch.data.error) };
@@ -67,7 +67,7 @@ export async function importSuiteSignIns(input: Readonly<{
         }, context);
         if (!closed.ok) cleanupFailure = closed;
         else {
-            const result = BrowserCommandDispatchResultV1Schema.safeParse(closed.result);
+            const result = BrowserCommandDispatchResultV1AnswerSchema.safeParse(closed.result);
             if (!result.success) cleanupFailure = browserViewUnavailable();
             else if (result.data.status === 'failed') cleanupFailure = browserViewDispatchFailure(result.data.error);
             else if (result.data.cleanupFailure) cleanupFailure = browserViewDispatchFailure(result.data.cleanupFailure.error);

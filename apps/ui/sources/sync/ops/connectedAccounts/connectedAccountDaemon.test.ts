@@ -498,7 +498,7 @@ describe('connected-account daemon machine RPC', () => {
             code: 'RPC_TRANSPORT_UNAVAILABLE', failureCause, requestId: expect.any(String),
         });
     });
-    it('routes strict descriptor/config control through the same exact owner', async () => {
+    it('projects compatible descriptor and configuration replies from the Machine', async () => {
         const described = {
             status: 'described', service,
             descriptor: { id: 'work', title: 'Acme Work', authentication: { defaultModeId: 'manual', modes: [{
@@ -508,7 +508,7 @@ describe('connected-account daemon machine RPC', () => {
             occurrenceId: 'occurrence-1', sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-1', installSource: 'archive' },
             accounts: [],
         } satisfies ConnectedAccountDaemonControlResponse;
-        answers.push(described);
+        answers.push({ ...described, observedAt: 123, descriptor: { ...described.descriptor, categoryLabel: 'Work' } });
         const { runConnectedAccountControlCommand, ConnectedAccountDaemonControlResponseSchema } = await import('./connectedAccountDaemon');
         await expect(runConnectedAccountControlCommand({ serverId, machineId: 'machine-1', command: { operation: 'describeService', service } })).resolves.toEqual(described);
         expect(outgoing.at(-1)).toMatchObject({ method: 'machine-1:daemon.connectedAccounts.control.command',
@@ -517,9 +517,9 @@ describe('connected-account daemon machine RPC', () => {
         answers.push({ status: 'unavailable', code: 'connected_account_configuration_target_unavailable', secretRefs: { token: 'must-not-pass' } });
         await expect(runConnectedAccountControlCommand({ serverId, machineId: 'machine-1', command: {
             operation: 'readConfiguration', target: { kind: 'account', account: { service, accountId: 'account-1' } },
-        } })).rejects.toThrow();
+        } })).resolves.toEqual({ status: 'unavailable', code: 'connected_account_configuration_target_unavailable' });
     });
-    it('routes exact-account revoke through the daemon and accepts only strict settlement responses', async () => {
+    it('routes exact-account revoke and projects the settlement', async () => {
         const account = { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: 'work' };
         answers.push({ status: 'revoked', account, remoteStatus: 'remoteUnsupported' });
         const { runConnectedAccountControlCommand } = await import('./connectedAccountDaemon');
@@ -529,7 +529,7 @@ describe('connected-account daemon machine RPC', () => {
         expect(outgoing.at(-1)).toMatchObject({ params: { command: { operation: 'revokeAccount', account, cleanupGroupReferences: false } } });
         answers.push({ status: 'outcomeUnknown', account, diagnostic: 'must-not-pass' });
         await expect(runConnectedAccountControlCommand({ serverId, machineId: 'machine-1',
-            command: { operation: 'revokeAccount', account, cleanupGroupReferences: true } })).rejects.toThrow();
+            command: { operation: 'revokeAccount', account, cleanupGroupReferences: true } })).resolves.toEqual({ status: 'outcomeUnknown', account });
     });
     it('finishes an approved Slack app on the computer selected when Retry is pressed', async () => {
         const [{ useHomeChannelApps }, { recordHomeChannelAppReturn }, { captureActiveServerAccountScopeLifetime }, { SLACK_HOME_APP_INSTALLATION_V1 }] = await Promise.all([

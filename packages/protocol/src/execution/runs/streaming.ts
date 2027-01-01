@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -160,6 +161,8 @@ export const ExecutionRunTurnStreamReadResponseSchema = lazyZodSchema(() => z.lo
   /** Successful supported prompt delivery for this exact stream, never a start-time claim. */
   preparedInstructionsFor: z.optional(ExecutionRunPreparedInstructionsForSchema),
 }));
+export const ExecutionRunTurnStreamReadResponseAnswerSchema: typeof ExecutionRunTurnStreamReadResponseSchema =
+  createAnswerReadSchema(ExecutionRunTurnStreamReadResponseSchema);
 export type ExecutionRunTurnStreamReadResponse = z.infer<typeof ExecutionRunTurnStreamReadResponseSchema>;
 
 export const ExecutionRunTurnStreamCancelRequestSchema = lazyZodSchema(() => z.looseObject({

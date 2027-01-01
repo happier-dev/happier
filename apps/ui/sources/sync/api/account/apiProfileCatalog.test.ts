@@ -261,7 +261,7 @@ describe('Profile catalog captured Account transport', () => {
             if (new URL(String(url)).pathname === PROFILE_RECORD_READ_ROUTE_V1) {
                 expect(init?.method).toBe('POST');
                 expect(JSON.parse(String(init?.body))).toEqual({ id: profile.id, includeTransferControl: true });
-                return Response.json({ row: { status: 'present', revision: 2, content }, transferControl });
+                return Response.json({ row: { status: 'present', revision: 2, content }, transferControl: { ...transferControl, checkedAt: 12 } });
             }
             return Response.json({ ...page, transferControl, rows: [{ id: saved.id, revision: 2, content }] });
         });

@@ -1,4 +1,4 @@
-import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -32,7 +32,7 @@ export const AutonomousExchangeControlRequestV1Schema = lazyZodSchema(() => z.st
 }));
 export type AutonomousExchangeControlRequestV1 = Readonly<z.infer<typeof AutonomousExchangeControlRequestV1Schema>>;
 export const AutonomousExchangeStatusV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
-  state: exactAnswerPart(AutonomousExchangeStateV1Schema),
+  state: AutonomousExchangeStateV1Schema,
   observedRevision: AutonomousExchangeObservedRevisionV1Schema,
 })));
 

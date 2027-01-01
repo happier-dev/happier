@@ -7,7 +7,7 @@ import {
     GITHUB_WEBHOOK_ACTION_ID,
     GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID,
     GitHubChannelRepositoryCredentialRequestV1Schema,
-    GitHubChannelRepositoryCredentialResponseV1Schema,
+    GitHubChannelRepositoryCredentialResponseV1AnswerSchema,
     GitHubChannelRepositoryCredentialV1Schema,
     type GitHubChannelRepositoryCredentialRefusalV1,
     type GitHubChannelRepositoryCredentialSelectionV1,
@@ -104,7 +104,7 @@ export async function readGitHubChannelRepositoryCredential(input: Readonly<{
         return { ok: false, code: 'github_credential_unavailable' };
     }
     input.signal.throwIfAborted();
-    const parsed = GitHubChannelRepositoryCredentialResponseV1Schema.safeParse(response);
+    const parsed = GitHubChannelRepositoryCredentialResponseV1AnswerSchema.safeParse(response);
     if (!parsed.success) return { ok: false, code: 'github_credential_unavailable' };
     if (!parsed.data.ok) return parsed.data;
     const { sealedCredential } = parsed.data;

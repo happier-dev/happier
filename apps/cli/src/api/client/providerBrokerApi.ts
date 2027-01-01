@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
   ProviderBrokerActionOpenRequestV3Schema, ProviderBrokerActionOpenResponseV3Schema,
   ProviderBrokerWatcherOpenRequestV1Schema, ProviderBrokerWatcherOpenResponseV1Schema,
@@ -60,10 +61,10 @@ export async function openTeamCredentialProviderBroker(input: Readonly<{
         ...(input.signal ? { signal: input.signal } : {}),
       },
     );
-    return responseSchema.parse(response.data);
+    return answerReader(responseSchema).parse(response.data);
   } catch (error) {
     if (axios.isAxiosError(error) && error.response?.status === 403) {
-      const refusal = responseSchema.safeParse(error.response.data);
+      const refusal = answerReader(responseSchema).safeParse(error.response.data);
       if (refusal.success && !refusal.data.ok) return refusal.data;
     }
     throw error;
