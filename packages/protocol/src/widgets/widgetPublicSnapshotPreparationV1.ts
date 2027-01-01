@@ -49,7 +49,8 @@ export async function compileWidgetAreaPublicProfileLayoutV1(raw: WidgetAreaLayo
         const presentation = descriptor && resolveWidgetPublicSnapshotPresentationV1(instance, descriptor, groupBindings);
         const size = item.size ?? descriptor?.sizeDeclaration?.defaultSize;
         if (!presentation || !size) throw new WidgetPublicSnapshotPreparationErrorV1('widget_public_presentation_unavailable', instance.id);
-        const title = instance.displayName ?? definition?.name ?? descriptor?.title;
+        // A built-in's own name is left out: the page says it in the language of its other words.
+        const title = instance.displayName ?? definition?.name ?? (ref.kind === 'builtin' ? undefined : descriptor?.title);
         return { kind: 'widget' as const, id: instance.id,
             // The page stands its blocks open in one column; a card is the owner's explicit choice.
             size, frameStyle: item.frameStyle ?? 'plain' as const,

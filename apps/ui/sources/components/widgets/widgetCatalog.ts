@@ -12,12 +12,13 @@ import { InputPathSchema, LocalizedInputHintsSchema, normalizeInputHintsText, ty
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginLocalizedStringV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { BUILTIN_WIDGET_DESCRIPTORS_V1, readBuiltinWidgetDescriptorV1, readWidgetDefinitionResourcesV1, type BuiltinWidgetDescriptorV1, type WidgetDefinitionV1, type WidgetInstanceV1, type WidgetDefinitionRefV1, type WidgetCandidateIdentityV1 } from '@happier-dev/protocol/widgets';
+import { readPublicProfilePresetTitleKeyV1 } from '@happier-dev/protocol/widgets/publicProfileWidgetPresetsV1';
 import { t } from '@/text';
 import { readUsageBreakdownsInstanceTitle } from '@/components/settings/usage/usageBreakdownTitle';
 import { isUsageBuiltinWidgetId } from '@/components/settings/usage/widgets/usageBuiltinWidgetId';
 
 import { isUsageWidgetCaptionNamed } from '@/components/settings/usage/widgets/usageWidgetCaption';
-import { localizeBuiltinInputHints, localizeBuiltinInputLabel } from '@/text/builtinInputPrompts';
+import { localizeBuiltinInputHints } from '@/text/builtinInputPrompts';
 import { isAtmosphereMomentOn, readAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
 
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -210,7 +211,7 @@ function describeBuiltinWidgetCandidate(descriptor: BuiltinWidgetDescriptorV1): 
  * A built-in placed with its own inputs may be called by what they make it show: two Usage Breakdowns widgets, one
  * ranking Models and one Machines, are not both "Breakdowns". Every other widget keeps its definition's title.
  */
-export function describeBuiltinWidgetInstance(candidate: WidgetCandidate, instance: WidgetInstanceV1): WidgetCandidate {
+export function describeBuiltinWidgetInstance(candidate: WidgetCandidate, instance: Pick<WidgetInstanceV1, 'definition' | 'bindings'>): WidgetCandidate {
     const title = readUsageBreakdownsInstanceTitle(instance);
     return title === null || title === candidate.title ? candidate : Object.freeze({ ...candidate, title });
 }
@@ -253,14 +254,9 @@ export function resolveWidgetInstanceTitle(instance: NamedWidgetInstance | null 
 export function resolveWidgetInstanceTitle(instance: NamedWidgetInstance | null | undefined, candidate: Readonly<{ title: string }> | null | undefined, context: WidgetInstanceTitleContext): string | null;
 export function resolveWidgetInstanceTitle(instance: NamedWidgetInstance | null | undefined, candidate: Readonly<{ title: string }> | null | undefined, context?: WidgetInstanceTitleContext): string | null {
     const definition = instance?.definition;
-    let displayName = instance?.displayName;
-    const style = instance?.bindings?.style;
-    if (displayName !== undefined && definition?.kind === 'builtin' && style?.kind === 'value') {
-        const option = readBuiltinWidgetDescriptorV1(definition)?.inputs?.fields.find(field => field.path === 'style')
-            ?.options?.find(option => option.value === style.value);
-        // Presets retained the declaration's style name; custom names remain the person's own words.
-        if (option?.label === displayName) displayName = localizeBuiltinInputLabel(option.label);
-    }
+    // A name a preset gave is said in the reader's language; any other name is the person's own words.
+    const presetKey = instance ? readPublicProfilePresetTitleKeyV1(instance) : null;
+    const displayName = presetKey ? t(presetKey) : instance?.displayName;
     const name = displayName ?? candidate?.title
         ?? (definition?.kind === 'inline' ? definition.definition.name : undefined);
     if (name !== undefined) return name;

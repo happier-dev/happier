@@ -2,7 +2,7 @@ import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/pro
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { compileWidgetAreaPublicProfileLayoutV1, flattenWidgetLayoutWidgetsV1,
-  WidgetDefinitionActionOutputSchemasV1, type BuiltinUsagePublicPresentationV1, type PublicProfileLayoutV1,
+  WidgetDefinitionActionOutputSchemasV1, type PublicProfileLayoutV1,
   type WidgetAreaLayoutV1 } from '@happier-dev/protocol/widgets';
 import { createPublicProfileWidgetAreaPresetsV1, type PublicProfileLayoutPresetIdV1 } from '@happier-dev/protocol/widgets/publicProfileWidgetPresetsV1';
 
@@ -36,11 +36,10 @@ export type PublicProfileWidgetArea = Readonly<{
 /** Private placement remains an Account Artifact; this is only its inert reviewed-copy adapter. */
 export function usePublicProfileWidgetArea(serverId: string,
   execution: Pick<ReturnType<typeof useMountedActionExecution>, 'executeValue' | 'getSignal'>,
-  title?: (presentation: BuiltinUsagePublicPresentationV1) => string | undefined,
   /** The page's own context (its public period), so placed widgets read what the page covers. */
   context: WidgetSurfaceContext = EMPTY_CONTEXT,
   names?: Readonly<Record<PublicProfileLayoutPresetIdV1, string>>): PublicProfileWidgetArea {
-  const presets = React.useMemo(() => createPublicProfileWidgetAreaPresetsV1({ title, ...(names ? { names } : {}) }), [title, names]);
+  const presets = React.useMemo(() => createPublicProfileWidgetAreaPresetsV1(names ? { names } : undefined), [names]);
   const binding = useCorePageWidgetAreaBinding({ serverId, pageId: 'public-profile', area: 'main', presets, context });
   const area = useWidgetAreaLayout(binding.port ?? UNAVAILABLE_PORT, context);
   const declarations = useAppShellPluginUiDeclarationSources();

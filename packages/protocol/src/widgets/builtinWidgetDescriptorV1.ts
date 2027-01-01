@@ -104,6 +104,12 @@ export const BuiltinPublicPresentationV1Schema = lazyDefinition(() => z.union([
     BuiltinStorePublishedPublicPresentationV1Schema,
 ]));
 export type BuiltinPublicPresentationV1 = z.infer<typeof BuiltinPublicPresentationV1Schema>;
+/** The widget a copied public presentation stands for, as the readers that name a widget take it. */
+export function readBuiltinPublicPresentationInstanceV1({ widgetId, inputs }: BuiltinPublicPresentationV1) {
+    return { definition: { kind: 'builtin' as const, id: widgetId },
+        bindings: Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key, { kind: 'value' as const, value }])),
+    } satisfies Pick<WidgetInstanceV1, 'definition' | 'bindings'>;
+}
 
 /**
  * Missing default Overview only: render without writing, then retain the whole layout on its first edit.

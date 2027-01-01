@@ -134,6 +134,14 @@ describe('public widget snapshot preparation', () => {
         expect(copied.items[0]).toMatchObject({ children: [{ presentation }] });
     });
 
+    it('leaves a built-in without a name of its own for the page to name, and copies the name a person gave', async () => {
+        const named = (id: string, displayName?: string) => ({ kind: 'widget' as const, instance: { v: 1 as const, id,
+            definition: { kind: 'builtin' as const, id: 'usage_daily' }, bindings: {}, ...(displayName ? { displayName } : {}) } });
+        const compiled = await compileWidgetAreaPublicProfileLayoutV1({ ...area(), items: [named('default'), named('own', 'My days')] },
+            { resolveDefinition: () => null, resolveInstalledView: () => null });
+        expect(compiled.items.map(item => item.title)).toEqual([undefined, 'My days']);
+    });
+
     it('copies builtin presentation choices and refuses private pins, group contexts and unsupported bodies', async () => {
         const layout = area();
         const group = layout.items[0];

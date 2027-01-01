@@ -56,6 +56,11 @@ export type HappierPublicProfileLabels = Readonly<{
   inert: InertDeclarativeLabels;
   /** The applied picture's credit or "Your picture · Halftone"; shown on the band. */
   heroCredit?: string;
+  /**
+   * What the page calls a block: the name its owner gave, or the host's own words for a block it knows that carries
+   * none. Without it, a block shows only the name it carries.
+   */
+  blockTitle?: (block: Pick<ViewWidget, 'title' | 'presentation'>) => string | undefined;
 }>;
 
 export type HappierPublicProfileHeroGeometry = Readonly<{ bandHeightPx: number; singleColumn: boolean }>;
@@ -561,6 +566,7 @@ function PublicProfileItem(
     return (
       <PublicProfileBlock
         widget={item}
+        title={blockTitle(props.labels, item)}
         labels={props.labels}
         projection={props.projection}
         usageModels={props.usageModels}
@@ -598,6 +604,7 @@ function PublicProfileItem(
               <PublicProfileBlock
                 key={child.id}
                 widget={child}
+                title={blockTitle(props.labels, child)}
                 labels={props.labels}
                 projection={props.projection}
                 usageModels={props.usageModels}
@@ -632,13 +639,19 @@ export function HappierPublicProfileWidget(props: Readonly<{
   const { models, records } = props.projection;
   const widget = props.view.layout.items.flatMap(item => item.kind === 'widget' ? [item] : item.children)
     .find(item => item.id === props.widgetId);
-  return widget && models ? <PublicProfileBlock widget={widget} projection={props.projection} labels={props.labels} usageModels={models} usageRecords={records}
+  return widget && models ? <PublicProfileBlock widget={widget} title={widget.title} projection={props.projection} labels={props.labels} usageModels={models} usageRecords={records}
     usage={props.usage} storePublished={props.storePublished} owner={props.owner} testID={props.testID} bare /> : null;
+}
+
+/** A block on the page; a single placed block keeps only the name it carries, as its own frame names it. */
+function blockTitle(labels: HappierPublicProfileLabels, widget: ViewWidget): string | undefined {
+  return labels.blockTitle ? labels.blockTitle(widget) : widget.title;
 }
 
 function PublicProfileBlock(
   props: Readonly<{
     widget: ViewWidget;
+    title: string | undefined;
     labels: HappierPublicProfileLabels;
     projection: PublicProfileProjection;
     usageModels: PublicUsageChartModels;
@@ -681,7 +694,7 @@ function PublicProfileBlock(
         testID={`${props.testID}-block-${props.widget.id}`}
         style={styles.bareBlock}
       >
-        {props.widget.title ? <HappierText variant="heading" tone="neutral">{props.widget.title}</HappierText> : null}
+        {props.title ? <HappierText variant="heading" tone="neutral">{props.title}</HappierText> : null}
         {marker}
         {shownBody}
       </View>
@@ -691,7 +704,7 @@ function PublicProfileBlock(
       frameStyle={props.widget.frameStyle}
       placement="home"
       cardStyle={cardStyle}
-      title={props.widget.title ?? null}
+      title={props.title ?? null}
       accessory={marker}
       testID={`${props.testID}-block-${props.widget.id}`}
     >

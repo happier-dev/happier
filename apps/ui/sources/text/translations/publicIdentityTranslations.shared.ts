@@ -1,4 +1,4 @@
-import { PUBLIC_PROFILE_PAGE_COPY_EN, PUBLIC_PROFILE_FIELD_COPY_EN } from '@happier-dev/protocol/account/publicProfilePresentationCopy';
+import { PUBLIC_PROFILE_BLOCK_COPY_EN, PUBLIC_PROFILE_PAGE_COPY_EN, PUBLIC_PROFILE_FIELD_COPY_EN } from '@happier-dev/protocol/account/publicProfilePresentationCopy';
 
 /**
  * Copy for the Account handle (one username shared with Friends and the public page) and the
@@ -7,7 +7,7 @@ import { PUBLIC_PROFILE_PAGE_COPY_EN, PUBLIC_PROFILE_FIELD_COPY_EN } from '@happ
  */
 export const publicIdentityEn = {
   publicIdentity: {
-    blocks: { sky: 'Sky of days', crew: 'Crew', planet: 'Your planet', orbit: 'Orbit', shipped: 'Shipped' , totals: "Totals", parallel: "Peak parallel", hours: "When agents work", tide: "Week tide" },
+    blocks: PUBLIC_PROFILE_BLOCK_COPY_EN,
     page: PUBLIC_PROFILE_PAGE_COPY_EN,
     publicData: {
       consent: {

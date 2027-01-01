@@ -287,13 +287,15 @@ function PromptDeliveryReceipt({ receipt, resend, settledStatus }: Readonly<{
 }>) {
     return (
         <View style={styles.deliveryReceipt}>
-            {settledStatus}
-            <ToolOutcomeStatus testID="approval-prompt-delivery" label={receipt.detail}
-                glyph={receipt.kind === 'sent' ? 'check' : receipt.kind === 'held' ? 'clock' : receipt.kind === 'not_sent' ? 'minus-circle' : 'warning-circle'}
-                tone="quiet" />
-            {receipt.subtitle ? (
-                <Text testID="approval-prompt-delivery-reason" style={styles.previewText}>{receipt.subtitle}</Text>
-            ) : null}
+            <View style={styles.deliveryWords}>
+                {settledStatus}
+                <ToolOutcomeStatus testID="approval-prompt-delivery" label={receipt.detail}
+                    glyph={receipt.kind === 'sent' ? 'check' : receipt.kind === 'held' ? 'clock' : receipt.kind === 'not_sent' ? 'minus-circle' : 'warning-circle'}
+                    tone="quiet" />
+                {receipt.subtitle ? (
+                    <Text testID="approval-prompt-delivery-reason" style={styles.previewText}>{receipt.subtitle}</Text>
+                ) : null}
+            </View>
             {resend.sendAgain ? (
                 <ApprovalDecisionBar layout="inline" size="small" quiet busy={resend.sending}
                     approve={{ label: t('session.pendingMessages.actions.sendAgain'), onPress: resend.sendAgain,
@@ -1020,8 +1022,12 @@ const styles = StyleSheet.create((theme) => ({
     },
     deliveryReceipt: {
         alignItems: 'flex-start',
-        gap: theme.space.s2,
+        gap: theme.space.s8,
         marginBottom: theme.space.s8,
+    },
+    deliveryWords: {
+        alignItems: 'flex-start',
+        gap: theme.space.s2,
     },
     failureGroup: {
         gap: theme.space.s2,

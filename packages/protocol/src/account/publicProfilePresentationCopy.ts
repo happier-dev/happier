@@ -22,6 +22,11 @@ export const PUBLIC_PROFILE_PAGE_COPY_EN = {
   blockUnavailable: 'Not recorded for this period.',
   activityLevel: 'Activity level',
 };
+/** What the page's starting compositions call their blocks. */
+export const PUBLIC_PROFILE_BLOCK_COPY_EN = {
+  sky: 'Sky of days', crew: 'Crew', planet: 'Your planet', orbit: 'Orbit', shipped: 'Shipped', totals: 'Totals',
+  parallel: 'Peak parallel', hours: 'When agents work', tide: 'Week tide',
+};
 export const PUBLIC_PROFILE_FIELD_COPY_EN = {
   name: 'Name', avatar: 'Photo', bio: 'Bio', links: 'Links', since: 'Member since', supporter: 'Supporter',
   tokens: 'Tokens', activeDays: 'Active days', agentTime: 'Agent hours', mergedPrs: 'Linked merged pull requests',

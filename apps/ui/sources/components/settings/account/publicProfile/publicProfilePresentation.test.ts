@@ -3,6 +3,10 @@ import { createAgentDisplayColors, getNeutralAgentIdentityColor } from '@happier
 import { readPublicProfileAgentPopulation, type PublicProfileSnapshotV1 } from '@happier-dev/protocol/account/publicProfile';
 import type { PublicProfileContextV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 
+import { compileWidgetAreaPublicProfileLayoutV1, WidgetAreaLayoutV1Schema } from '@happier-dev/protocol/widgets';
+import { createPublicProfileWidgetAreaPresetsV1 } from '@happier-dev/protocol/widgets/publicProfileWidgetPresetsV1';
+
+import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
 import { createPublicProfileAgentColor, publicProfilePageLabels } from './publicProfilePresentation';
 
@@ -43,6 +47,25 @@ describe('publicProfilePageLabels', () => {
     expect(
       publicProfilePageLabels(context, snapshot, null, 'year').periodTitle,
     ).toBe(formatUsageCalendarPeriod({ relative: 'year' }));
+  });
+
+  it('names the page’s blocks in the reader’s language, whichever language they were placed in, and keeps a person’s own name', async () => {
+    const language = getPreferredLanguage();
+    try {
+      await preloadTranslationsForSettings('de');
+      setPreferredLanguageFromSettings('de');
+      const items = [...createPublicProfileWidgetAreaPresetsV1()[0]!.items,
+        ...[undefined, 'Crew notes'].map((displayName, index) => ({ kind: 'widget' as const, instance: { v: 1 as const, id: `added-${index}`,
+          definition: { kind: 'builtin' as const, id: 'usage_daily' }, bindings: {}, ...(displayName ? { displayName } : {}) } }))];
+      const layout = await compileWidgetAreaPublicProfileLayoutV1(WidgetAreaLayoutV1Schema.parse({ v: 1, items, surface: { serverId: 'home', accountId: 'owner',
+        owner: { kind: 'corePage', pageId: 'public-profile', area: 'main' } } }), { resolveDefinition: () => null, resolveInstalledView: () => null });
+      const { blockTitle } = publicProfilePageLabels(context, snapshot, null, '90days');
+      expect(layout.items.map(item => item.kind === 'widget' ? blockTitle?.(item) : null)).toEqual([t('publicIdentity.blocks.totals'),
+        t('publicIdentity.blocks.sky'), t('publicIdentity.blocks.crew'), t('publicIdentity.blocks.planet'), t('usage.widgets.usage_daily'), 'Crew notes']);
+      expect(t('usage.widgets.usage_daily')).toBe('Nutzung im Zeitverlauf');
+    } finally {
+      setPreferredLanguageFromSettings(language);
+    }
   });
 
   it('says on the period line that the page is still being prepared until its snapshot exists', () => {

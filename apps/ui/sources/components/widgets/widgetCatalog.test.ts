@@ -417,13 +417,11 @@ describe('The title a widget instance wears', () => {
     const instance = (definition: WidgetInstanceV1['definition'], displayName?: string): WidgetInstanceV1 =>
         ({ v: 1, id: 'w', definition, bindings: {}, ...(displayName ? { displayName } : {}) });
 
-    it('localizes a retained preset style title while preserving an authored name and a different selected style', async () => {
+    it('localizes a retained preset title while preserving an authored name and a different selected style', async () => {
         const language = getPreferredLanguage();
         try {
             setPreferredLanguageFromSettings('en');
-            const preset = createPublicProfileWidgetAreaPresetsV1({ title: presentation =>
-                presentation.widgetId === 'usage_rhythm' && presentation.inputs.style === 'sky'
-                    ? t('publicIdentity.blocks.sky') : undefined });
+            const preset = createPublicProfileWidgetAreaPresetsV1();
             const item = preset.find(entry => entry.id === 'minimal')!.items.find(entry => entry.kind === 'widget' && entry.instance.id === 'days');
             if (item?.kind !== 'widget') throw new Error('Missing public profile days preset');
             const saved = WidgetInstanceV1Schema.parse(item.instance);
@@ -431,7 +429,7 @@ describe('The title a widget instance wears', () => {
             await preloadTranslationsForSettings('fr');
             setPreferredLanguageFromSettings('fr');
             const candidate = readWidgetDescriptor(null, saved.definition);
-            const title = t('usage.board.charts.inputSky');
+            const title = t('publicIdentity.blocks.sky');
             expect(title).not.toBe(saved.displayName);
             expect(resolveWidgetInstanceTitle(saved, candidate)).toBe(title);
             expect(resolveWidgetInstanceTitle({ ...saved, displayName: 'Our working days' }, candidate)).toBe('Our working days');
