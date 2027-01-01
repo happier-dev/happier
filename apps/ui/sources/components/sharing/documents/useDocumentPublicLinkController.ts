@@ -10,7 +10,8 @@ import type { CloudDesignPreviewDestinationV1, PublicShareCommentSettingsV1, Pub
 import { createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { publicLinkExpiryDate, type SessionPublicLinkCreateOptions } from '@/components/sessions/collaboration/useSessionPublicLinkController';
+import { publicLinkExpiryDate } from '@/components/sharing/publicLinkExpiry';
+import { type SessionPublicLinkCreateOptions } from '@/components/sessions/collaboration/useSessionPublicLinkController';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -323,7 +324,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
                 throw new HappyError(t('approvals.staleFailure'), true, { code: 'approval_stale' });
             }
         }
-        const settings = { ...(options.expiresInDays ? { expiresAt: publicLinkExpiryDate(options.expiresInDays) } : {}),
+        const expiresAt = publicLinkExpiryDate(options.expiresInDays);
+        const settings = { ...(expiresAt === undefined ? {} : { expiresAt }),
             ...(options.maxUses ? { maxUses: options.maxUses } : {}), isConsentRequired: options.isConsentRequired,
             // A preview frozen just now already carries the choice; a replacement link reuses the preview and must carry it itself.
             ...(options.networkOff && (!subject || active) ? { networkOff: true } : {}),

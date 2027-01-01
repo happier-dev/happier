@@ -1858,6 +1858,11 @@ exchanges the credential.
 
 ## Guest Artifact review in 0.3 development
 
+New anonymous Session, document, Workflow copy, and Design preview links expire
+seven days after issuance by default, with unlimited openings. An explicit
+`expiresAt: null` creates a link with no end. Existing links keep their stored
+expiry when settings are edited without an expiry change.
+
 The Home admits the viewer origin, consent, expiry and first use before recording
 a hash of the browser's guest capability. Later requests carry that capability in
 a header. It is scoped to the current publication and its Discussion. Rotation

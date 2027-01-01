@@ -10,10 +10,12 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { describePublicLinkNetworkChoice, describePublicLinkNetworkConsequence, PublicLinkNetworkSwitch } from './PublicLinkNetworkChoice';
 import type { PublicLinkApprovalReading, PublicLinkApprovalReview } from './publicLinkApprovalPreparation';
+import { describePublicLinkExpiry } from './publicLinkExpiry';
 import { readPublicLinkApprovalRequest } from './publicLinkApprovalRequest';
 import { useScopedSharingRead } from './sharePrincipalNames';
 
 export type PublicLinkApprovalChoice = Readonly<{
+    expiry: string;
     networkOff: boolean;
     setNetworkOff: (off: boolean) => void;
     /** The requester already asked for network access off; an approval never widens a request. */
@@ -44,12 +46,14 @@ export function usePublicLinkApprovalChoice(input: Readonly<{
     const [chosen, setChosen] = React.useState<Readonly<{ artifactId: string; off: boolean }> | null>(null);
     const askedOff = request?.input.networkOff === true;
     const networkOff = askedOff || chosen?.artifactId === artifactId && chosen.off;
-    const applies = request !== null;
-    return React.useMemo(() => applies ? {
+    return React.useMemo(() => request ? {
+        expiry: request.input.expiresAt === undefined
+            ? `${t('session.sharing.expiresIn')} ${t('session.sharing.days7')}`
+            : describePublicLinkExpiry(request.input.expiresAt),
         networkOff, askedOff, reading, resolving, failure, retry,
         setNetworkOff: (off: boolean) => setChosen({ artifactId, off }),
         review: reading && (reading.consequence || networkOff) ? { networkOff, reading, reread: retry } : null,
-    } : null, [applies, artifactId, askedOff, failure, networkOff, reading, resolving, retry]);
+    } : null, [request, artifactId, askedOff, failure, networkOff, reading, resolving, retry]);
 }
 
 /** Why Approve waits, for its hint; the choice itself says it on screen. */
@@ -73,6 +77,7 @@ export function PublicLinkApprovalChoiceField(props: Readonly<{
     const copy = describePublicLinkNetworkChoice(label);
     const field = (
         <View style={styles.field} testID="approvals.public-link-network">
+            <Text variant="body" style={styles.title}>{choice.expiry}</Text>
             {choice.reading?.disclosures.map(line => <Text key={line} variant="body" testID="approvals.public-link-disclosure"
                 style={styles.title}>{line}</Text>)}
             <View style={styles.choice}>

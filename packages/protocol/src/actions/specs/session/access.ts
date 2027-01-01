@@ -1,3 +1,4 @@
+import { PUBLIC_SHARE_CREATE_EXPIRY_DESCRIPTION_V1 } from '../../../sharing/storedContentPublicShareV1.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionAccessEncryptionPrepareInputV1Schema, SessionAccessEncryptionReprepareInputV1Schema, SessionAccessEncryptionPrepareResultV1Schema, SessionAccessLayoutUpdateResultV1Schema } from '../../../sessions/access/sessionAccessActionsV1.js';
@@ -207,6 +208,7 @@ function createSessionAccessActionSpecs() {
     },
     projectObservationOutput: projectPublicLinkCreationObservation,
     title: 'Create Session public link',
+    description: `${createPublicLinkSummary} ${PUBLIC_SHARE_CREATE_EXPIRY_DESCRIPTION_V1}`,
     safety: 'danger',
     requiredAuthority: 'account_automation',
     executionPlacement: 'account',
@@ -218,7 +220,7 @@ function createSessionAccessActionSpecs() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     sideEffectClass: 'danger', changesAccount: true,
     approvalPresentation: { summary: () => createPublicLinkSummary },
-    inputHints: { description: createPublicLinkSummary, fields: [] },
+    inputHints: { description: `${createPublicLinkSummary} ${PUBLIC_SHARE_CREATE_EXPIRY_DESCRIPTION_V1}`, fields: [] },
     inputSchema: SessionPublicLinkCreateActionInputV1Schema,
     outputSchema: SessionPublicLinkCreateActionResultV1Schema,
     serverTransport: { method: 'POST', path: '/v1/public-shares' },

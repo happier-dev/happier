@@ -25,8 +25,8 @@ export function readPublicLinkApprovalRequest(request: ApprovalRequest | null): 
     return input.success && input.data.audience !== 'signed_in' ? { kind: 'artifact', input: input.data } : null;
 }
 
-/** The asked network access is the switch's to say: beside it, the request's own fact would contradict a changed choice. */
-export function withoutPublicLinkNetworkFact(presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
-    return presentation.rows.some(row => row.path === 'networkOff')
-        ? { ...presentation, rows: presentation.rows.filter(row => row.path !== 'networkOff') } : presentation;
+/** The public link approval field presents these facts in human-readable form. */
+export function withoutPublicLinkApprovalFacts(presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
+    const rows = presentation.rows.filter(row => row.path !== 'networkOff' && row.path !== 'expiresAt');
+    return rows.length === presentation.rows.length ? presentation : { ...presentation, rows };
 }

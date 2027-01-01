@@ -4,7 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { PrincipalRefV1Schema } from '../../teams/principal.js';
 import { SessionAccessLevelV1Schema, SessionGrantIntentV1Schema } from './sessionAccessGrantV1.js';
 import { RequiredSessionTeamCredentialV1Schema, SessionAccessGrantsListRequestV1Schema } from './sessionAccessOperationsV1.js';
-import { buildStoredContentPublicShareUrlV1, PublicShareLimitsUpdateV1Schema, StoredContentPublicShareV1Schema } from '../../sharing/storedContentPublicShareV1.js';
+import { buildStoredContentPublicShareUrlV1, PUBLIC_SHARE_CREATE_EXPIRY_DESCRIPTION_V1, PublicShareLimitsUpdateV1Schema, StoredContentPublicShareV1Schema } from '../../sharing/storedContentPublicShareV1.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionDataKeyEnvelopeRecipientAccountIdV1Schema, SessionDataKeyEnvelopeSummaryV1Schema, SessionDataKeyRecipientUnavailableReasonV1Schema } from '../encryption/sessionDataKeyEnvelopes.js';
@@ -44,7 +44,7 @@ export const SessionAccessGrantSetActionInputV1Schema = lazyZodSchema(() => z.st
 
 export const SessionPublicLinkCreateActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...SessionAccessGrantsListRequestV1Schema.shape,
-  expiresAt: z.optional(z.number()),
+  expiresAt: z.optional(z.nullable(z.number())).check(z.describe(PUBLIC_SHARE_CREATE_EXPIRY_DESCRIPTION_V1)),
   maxUses: z.optional(z.number().check(z.int(), z.positive())),
   isConsentRequired: z.optional(z.boolean()),
   networkOff: z.optional(z.boolean()),

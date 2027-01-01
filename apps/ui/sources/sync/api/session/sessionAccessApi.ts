@@ -680,7 +680,7 @@ export function createSessionAccessClient(options: SessionAccessRequestOptions &
             const { readSessionPublicVisualNetworkConsequence } = await import('./sessionPublicVisualNetworkConsequence');
             return readSessionPublicVisualNetworkConsequence(options);
         },
-        createPublicLink: async (input: Readonly<{ expiresAt?: number; maxUses?: number; isConsentRequired: boolean; networkOff?: boolean }>) =>
+        createPublicLink: async (input: Readonly<{ expiresAt?: number | null; maxUses?: number; isConsentRequired: boolean; networkOff?: boolean }>) =>
             SessionPublicLinkCreateActionResultV1Schema.parse(await execute('session.public_link.create', {
                 sessionId: options.sessionId,
                 ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),

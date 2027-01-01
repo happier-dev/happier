@@ -14,7 +14,8 @@ import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import type { ShareSheetCommit, ShareSheetFooterStatus } from '@happier-dev/plugin-ui/components';
 import { ShareSheetButton } from '@/components/sharing/sharePresentationHost';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
-import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
+import { describePublicLinkExpiry, publicLinkExpiryDate } from '@/components/sharing/publicLinkExpiry';
+import { DEFAULT_PUBLIC_SHARE_EXPIRY_DAYS_V1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { describePublicLinkNetworkChoice, PublicLinkNetworkSwitch } from '@/components/sharing/PublicLinkNetworkChoice';
 import { PublicLinkCommentControls } from '@/components/sharing/PublicLinkCommentControls';
@@ -46,7 +47,7 @@ import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import type { ExternalSessionSharingAvailability } from '@/components/sessions/external/sharing/useExternalSessionSharingAvailability';
 import { buildPublicShareApplicationUrl, resolvePublicShareApplicationBaseUrl } from '@/components/sessions/sharing/publicShareApplicationUrl';
-import { publicLinkExpiryDate, useSessionPublicLinkController, type SessionPublicLinkCreateOptions } from './useSessionPublicLinkController';
+import { useSessionPublicLinkController, type SessionPublicLinkCreateOptions } from './useSessionPublicLinkController';
 
 const QR_SIZE_PX = 168;
 /**
@@ -62,12 +63,13 @@ const styles = StyleSheet.create(theme => ({
     settings: { marginTop: theme.space.s8, gap: theme.space.s16 },
 }));
 
-type Expiry = '7' | '30' | 'never';
+const defaultExpiry = `${DEFAULT_PUBLIC_SHARE_EXPIRY_DAYS_V1}` as const;
+type Expiry = typeof defaultExpiry | '30' | 'never';
 type Uses = 'unlimited' | '10' | '50';
 
 /** The choices a link starts with, and the same ones that change it later. */
 const expiryChoices = () => [
-    { id: '7' as const, label: t('session.sharing.days7') },
+    { id: defaultExpiry, label: t('session.sharing.days7') },
     { id: '30' as const, label: t('session.sharing.days30') },
     { id: 'never' as const, label: t('session.sharing.never') },
 ];
@@ -82,7 +84,7 @@ const readUses = (uses: Uses): number | null => uses === 'unlimited' ? null : Nu
 function readOptions(expiry: Expiry, uses: Uses, isConsentRequired: boolean, networkOff: boolean,
     comments: PublicShareCommentSettingsV1 | null): SessionPublicLinkCreateOptions {
     return {
-        ...(expiry === 'never' ? {} : { expiresInDays: Number(expiry) }),
+        ...(expiry === defaultExpiry ? {} : { expiresInDays: expiry === 'never' ? null : Number(expiry) }),
         ...(uses === 'unlimited' ? {} : { maxUses: Number(uses) }),
         isConsentRequired,
         ...(networkOff ? { networkOff: true } : {}),
@@ -93,10 +95,8 @@ function readOptions(expiry: Expiry, uses: Uses, isConsentRequired: boolean, net
 export type PublicLinkCardPublication = Pick<SessionPublicLinkPublication, 'id' | 'expiresAt' | 'maxUses' | 'useCount' | 'isConsentRequired'>
     & Readonly<{ token?: string | null; publicUrl?: string | null; networkOff?: boolean }>;
 
-function describePublicLinkExpiry(publicShare: PublicLinkCardPublication): string {
-    if (publicShare.expiresAt === null) return t('session.collaboration.pane.linkNeverExpires');
-    return publicShare.expiresAt <= Date.now() ? t('approvals.status.expired')
-        : t('session.collaboration.pane.linkExpires', { date: formatCalendarDate(publicShare.expiresAt) });
+function describePublicLinkStatus(expiresAt: number | null): string {
+    return expiresAt !== null && expiresAt <= Date.now() ? t('approvals.status.expired') : describePublicLinkExpiry(expiresAt);
 }
 
 function describePublicLinkUses(publicShare: PublicLinkCardPublication): string {
@@ -107,7 +107,7 @@ function describePublicLinkUses(publicShare: PublicLinkCardPublication): string 
 /** What the link grants, in plain words, then its limits unless their own controls already say them. */
 function describeSessionPublicLink(publicShare: PublicLinkCardPublication, grantsLabel: string, withLimits: boolean): string {
     const limits = [
-        ...(withLimits ? [describePublicLinkExpiry(publicShare), describePublicLinkUses(publicShare)] : []),
+        ...(withLimits ? [describePublicLinkStatus(publicShare.expiresAt), describePublicLinkUses(publicShare)] : []),
         publicShare.isConsentRequired ? t('session.collaboration.pane.linkAsksConsent') : t('session.collaboration.pane.linkNoConsent'),
     ];
     const facts = limits.join(' · ');
@@ -284,7 +284,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     const writeClipboard = useClipboardWrite(props.configurationScope);
     const [configuring, setConfiguring] = React.useState(false);
     const [showQr, setShowQr] = React.useState(false);
-    const [expiry, setExpiry] = React.useState<Expiry>('7');
+    const [expiry, setExpiry] = React.useState<Expiry>(defaultExpiry);
     const [uses, setUses] = React.useState<Uses>('unlimited');
     const [consent, setConsent] = React.useState(false);
     const [networkOff, setNetworkOff] = React.useState(false);
@@ -425,7 +425,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     // Never can stand as the current choice; a limit that isn't one of the choices leaves none selected.
     const limitControls = publicShare && onUpdateSettings ? <>
         <SegmentedChoiceItem<Expiry> testID="session-public-link-expiry" testIDPrefix="session-public-link-expiry"
-            presentation="flow" title={describePublicLinkExpiry(publicShare)} disabled={mutationsDisabled} options={expiryChoices()}
+            presentation="flow" title={describePublicLinkStatus(publicShare.expiresAt)} disabled={mutationsDisabled} options={expiryChoices()}
             value={publicShare.expiresAt === null ? 'never' : null}
             onChange={next => { if (next !== 'never' || publicShare.expiresAt !== null) changeLimits({ expiresAt: readExpiry(next) }); }} />
         <SegmentedChoiceItem<Uses> testID="session-public-link-uses" testIDPrefix="session-public-link-uses"

@@ -298,6 +298,11 @@ export function readWorkflowPublicShareCopyMutationFromArtifactUpdateV1(input: u
   return WorkflowPublicShareCopyMutationFromArtifactUpdateV1Schema.parse(input);
 }
 
+export const DEFAULT_PUBLIC_SHARE_EXPIRY_DAYS_V1 = 7;
+
+export const PUBLIC_SHARE_CREATE_EXPIRY_DESCRIPTION_V1 =
+  `A new public link ends after ${DEFAULT_PUBLIC_SHARE_EXPIRY_DAYS_V1} days unless you name another end. Pass null for no end.`;
+
 const StoredContentPublicShareCreateBaseV1Schema = lazyZodSchema(() => z.strictObject({
   ...PublicShareCommentSettingsV1Schema.shape,
   reviewKeys: z.optional(PublicShareReviewKeyMaterialV1Schema),
@@ -306,7 +311,8 @@ const StoredContentPublicShareCreateBaseV1Schema = lazyZodSchema(() => z.strictO
   lookupId: z.string().check(z.minLength(1)),
   encryptedDataKey: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   keyDerivation: z.literal('fragment_v1'),
-  expiresAt: z.optional(z.number().check(z.int(), z.nonnegative())),
+  expiresAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative())))
+    .check(z.describe(PUBLIC_SHARE_CREATE_EXPIRY_DESCRIPTION_V1)),
   maxUses: z.optional(z.number().check(z.int(), z.positive())),
   isConsentRequired: z.optional(z.boolean()),
   networkOff: z.optional(z.boolean()),

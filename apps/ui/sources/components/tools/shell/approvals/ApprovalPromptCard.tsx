@@ -104,7 +104,7 @@ import { isLeftBehindWithoutCall, runsInApprovingApp, useApprovalExecutorCompute
 import { useServerScopedMachineName } from '@/sync/domains/state/storage';
 import { useApprovalAnswerInFlight } from '@/sync/domains/artifacts/approvalsDecidingHere';
 import { PublicLinkApprovalChoiceField, readPublicLinkApprovalWithheldHint, usePublicLinkApprovalChoice } from '@/components/sharing/PublicLinkApprovalChoice';
-import { withoutPublicLinkNetworkFact } from '@/components/sharing/publicLinkApprovalRequest';
+import { withoutPublicLinkApprovalFacts } from '@/components/sharing/publicLinkApprovalRequest';
 
 
 type ApprovalPromptCardArtifact = Pick<DecryptedArtifact, 'id' | 'header' | 'sourceServerId'>;
@@ -645,7 +645,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const publicLinkWithheld = publicLink !== null && publicLink.review === null;
     const holdsNetworkChoice = publicLink !== null;
     const shownFields = React.useMemo(() => holdsNetworkChoice && actionFields
-        ? withoutPublicLinkNetworkFact(actionFields) : actionFields, [actionFields, holdsNetworkChoice]);
+        ? withoutPublicLinkApprovalFacts(actionFields) : actionFields, [actionFields, holdsNetworkChoice]);
     // A Project command keeps its own words; every other request of the viewer's own is taken back, as on its page.
     const ownDecision = checksDecision?.kind === 'override' || !projectCommand && viewerDecision.decision === 'cancel' ? viewerDecision : null;
     const openChecksRoute = React.useMemo(() => transcriptSource.navigate

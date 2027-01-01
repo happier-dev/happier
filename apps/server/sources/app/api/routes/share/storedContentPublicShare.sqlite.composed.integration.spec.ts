@@ -61,7 +61,7 @@ import { createActionExecutor, createWorkflowActionExecutor, normalizeActionsSet
 import { createArtifactPublicLinkActionsV1, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { bindSessionAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
-import { projectSessionPublicLinkUpdateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
+import { projectSessionPublicLinkActionResultV1, projectSessionPublicLinkUpdateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol/artifacts/idScope';
 
 type KnownAcpBody<T> = T extends { type: infer Kind } ? string extends Kind ? never : T : never;
@@ -180,9 +180,12 @@ describe("stored-content public share owner (real SQLite)", () => {
                 titleContent: { t: 'encrypted', c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, title: 'Review' }, discussionKey)) },
             },
         } as const;
+        const startedAt = Date.now();
         const created = await publishCloudDesignPreview({ ...context, artifactId }, publicationRequest);
         expect(created).toMatchObject({ ok: true });
         if (!created.ok) throw new Error('Cloud publication fixture was refused');
+        expect(created.value.publicShare.expiresAt).toBeGreaterThanOrEqual(startedAt + 7 * 86_400_000);
+        expect(created.value.publicShare.expiresAt).toBeLessThanOrEqual(Date.now() + 7 * 86_400_000);
         await expectSealedDesignHeader(artifactId, key, firstHeader);
         await withAuthenticatedTestApp(app => {
             // Directory sign-in identity is supplied by the authentication boundary in production.
@@ -213,9 +216,10 @@ describe("stored-content public share owner (real SQLite)", () => {
             // The same Design can have several independently published preview artifacts.
             const secondId = crypto.randomUUID();
             const second = await publishCloudDesignPreview({ ...context, artifactId: secondId }, {
-                ...publicationRequest, artifactId: secondId, lookupId: crypto.randomUUID(), ...await sealPackage('Another publication'),
+                ...publicationRequest, artifactId: secondId, lookupId: crypto.randomUUID(), expiresAt: null, ...await sealPackage('Another publication'),
             });
             if (!second.ok) throw new Error(`Second Cloud publication refused: ${second.error}`);
+            expect(second.value.publicShare.expiresAt).toBeNull();
             await db.publicSessionShare.update({ where: { id: created.value.publicShare.id }, data: { createdAt: new Date(1000) } });
             await db.publicSessionShare.update({ where: { id: second.value.publicShare.id }, data: { createdAt: new Date(2000) } });
             const reopenUrl = `${url}?additionalArtifactId=${secondId}`;
@@ -629,12 +633,16 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(storedSource.kind).toBeNull();
             expect(JSON.parse(new TextDecoder().decode(storedSource.header))).toMatchObject({ t: 'sealed_v1' });
             await withAuthenticatedTestApp(publicShareRoutes, async app => {
+                const startedAt = Date.now();
                 const response = await app.inject({ method: 'POST', url: '/v1/public-shares',
                     headers: { 'x-test-user-id': owner.ownerId }, payload: { subject: { kind: 'artifact', id: copyId },
                         lookupId: 'sealed-copy-lookup', keyDerivation: 'fragment_v1',
                         workflowSourceArtifactId: artifactId } });
                 expect(response.statusCode, response.body).toBe(200);
-                expect(StoredContentPublicShareCreateResponseV1Schema.parse(response.json()).publicShare.subject.id).toBe(copyId);
+                const { publicShare } = StoredContentPublicShareCreateResponseV1Schema.parse(response.json());
+                expect(publicShare.subject.id).toBe(copyId);
+                expect(publicShare.expiresAt).toBeGreaterThanOrEqual(startedAt + 7 * 86_400_000);
+                expect(publicShare.expiresAt).toBeLessThanOrEqual(Date.now() + 7 * 86_400_000);
             });
         } finally {
             vi.unstubAllEnvs();
@@ -714,8 +722,10 @@ describe("stored-content public share owner (real SQLite)", () => {
             const now = Date.now();
             const day = 86_400_000;
             const { publicShare } = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(
-                await links({ actionId: 'artifact.public_link.create', input: { artifactId, expiresAt: now + 7 * day, commentMode: 'off' } }));
-            expect(publicShare).toMatchObject({ expiresAt: now + 7 * day, maxUses: null, useCount: 0 });
+                await links({ actionId: 'artifact.public_link.create', input: { artifactId, commentMode: 'off' } }));
+            expect(publicShare).toMatchObject({ maxUses: null, useCount: 0 });
+            expect(publicShare.expiresAt).toBeGreaterThanOrEqual(now + 7 * day);
+            expect(publicShare.expiresAt).toBeLessThanOrEqual(Date.now() + 7 * day);
             const [link] = issued;
             if (!link) throw new Error('Public link was not issued');
             const visitor = () => app.inject({ url: `/v1/public-shares/${link.lookupId}/content`, headers: { host: new URL(link.url).host } });
@@ -747,6 +757,10 @@ describe("stored-content public share owner (real SQLite)", () => {
                 expect(openPublicShareDataKeyV1({ encryptedDataKey: reopened.json().encryptedDataKey, secret: link.secret })).toEqual(key);
             }
             expect(issued).toHaveLength(1);
+            const replacement = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(
+                await links({ actionId: 'artifact.public_link.create', input: { artifactId, expiresAt: null, commentMode: 'off' } }));
+            expect(replacement.publicShare).toMatchObject({ expiresAt: null, useCount: 0 });
+            expect(replacement.publicShare.addressRevision).not.toBe(publicShare.addressRevision);
         });
     });
 
@@ -773,15 +787,19 @@ describe("stored-content public share owner (real SQLite)", () => {
         } });
         const lookupId = crypto.randomUUID();
         const headers = { 'x-test-user-id': owner.id };
-        const expiresAt = Date.now() + 86_400_000;
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const startedAt = Date.now();
             const created = await app.inject({ method: 'POST', url: '/v1/public-shares', headers,
                 payload: { subject: { kind: 'session', id: session.id }, lookupId, keyDerivation: 'fragment_v1',
-                    expiresAt, isConsentRequired: true, networkOff: true,
+                    isConsentRequired: true, networkOff: true,
                     ...(mode === 'e2ee' ? { encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: key, secret,
                         randomBytes: size => crypto.getRandomValues(new Uint8Array(size)) }) } : {}) } });
             expect(created.statusCode, created.body).toBe(200);
             const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
+            const { expiresAt } = publicShare;
+            expect(expiresAt).toBeGreaterThanOrEqual(startedAt + 7 * 86_400_000);
+            expect(expiresAt).toBeLessThanOrEqual(Date.now() + 7 * 86_400_000);
+            expect(publicShare.maxUses).toBeNull();
             const visitor = () => app.inject({ url: `/v1/public-shares/${lookupId}/content?consent=true`,
                 headers: { host: new URL(viewerOrigin).host } });
             const opened = await visitor();
@@ -796,9 +814,20 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(publicShare.addressRevision).toEqual(expect.any(String));
             const identity = { id: publicShare.id, addressRevision: publicShare.addressRevision, useCount: 1,
                 isConsentRequired: true, networkOff: true, updated: true };
+            const ownerPath = `/v1/sessions/${session.id}/public-share`;
+            const legacyUpdate = await app.inject({ method: 'POST', url: ownerPath, headers,
+                payload: { isConsentRequired: true, networkOff: true } });
+            expect(legacyUpdate.statusCode, legacyUpdate.body).toBe(200);
+            expect(projectSessionPublicLinkActionResultV1(legacyUpdate.json())).toMatchObject({
+                id: publicShare.id, addressRevision: publicShare.addressRevision, expiresAt, useCount: 1,
+            });
             expect(await update({ maxUses: 1 })).toMatchObject({ ...identity, expiresAt, maxUses: 1 });
             expect((await visitor()).statusCode).toBe(404);
             expect(await update({ expiresAt: null, maxUses: null })).toMatchObject({ ...identity, expiresAt: null, maxUses: null });
+            const keepNever = await app.inject({ method: 'POST', url: ownerPath, headers,
+                payload: { isConsentRequired: true, networkOff: true } });
+            expect(keepNever.statusCode, keepNever.body).toBe(200);
+            expect(projectSessionPublicLinkActionResultV1(keepNever.json())?.expiresAt).toBeNull();
             const reopened = await visitor();
             expect(reopened.statusCode, reopened.body).toBe(200);
             expect(reopened.json().encryptedDataKey).toEqual(opened.json().encryptedDataKey);
@@ -3006,11 +3035,18 @@ describe("stored-content public share owner (real SQLite)", () => {
             ownerMetadata: JSON.stringify({ t: "encrypted", c: "oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==" }) } });
         const lookupId = crypto.randomUUID();
         const expiresAt = new Date(Date.now() + 60_000);
-        const share = await db.publicSessionShare.create({ data: { sessionId: session.id, createdByUserId: owner.id, tokenHash: createHash("sha256").update(lookupId).digest(), keyDerivation: "legacy_token_v1", maxUses: 1, useCount: 1, expiresAt } });
+        const share = await db.publicSessionShare.create({ data: { sessionId: session.id, createdByUserId: owner.id, tokenHash: createHash("sha256").update(lookupId).digest(), keyDerivation: "legacy_token_v1", maxUses: 3, useCount: 1, expiresAt } });
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
-            const response = await app.inject({ method: "POST", url: `/v1/sessions/${session.id}/public-share`,
-                headers: { "x-test-user-id": owner.id, ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) },
-                payload: { lookupId, keyDerivation: "fragment_v1", maxUses: 1, expiresAt: expiresAt.getTime() } });
+            const url = `/v1/sessions/${session.id}/public-share`;
+            const headers = { "x-test-user-id": owner.id, ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
+            const unchanged = await app.inject({ method: "POST", url, headers, payload: { maxUses: 3 } });
+            expect(unchanged.statusCode, unchanged.body).toBe(200);
+            expect(projectSessionPublicLinkActionResultV1(unchanged.json())).toMatchObject({ expiresAt: expiresAt.getTime() });
+            const extension = await app.inject({ method: "POST", url, headers, payload: { maxUses: 3, expiresAt: null } });
+            expect(extension.statusCode, extension.body).toBe(403);
+            expect(extension.json()).toEqual({ error: "session_access_external_sharing_disabled" });
+            const response = await app.inject({ method: "POST", url, headers,
+                payload: { lookupId, keyDerivation: "fragment_v1", maxUses: 3, expiresAt: expiresAt.getTime() } });
             expect(response.statusCode, response.body).toBe(403);
             expect(response.json()).toEqual({ error: "session_access_external_sharing_disabled" });
             expect(await db.publicSessionShare.findUniqueOrThrow({ where: { id: share.id } })).toMatchObject({ keyDerivation: "legacy_token_v1", useCount: 1 });

@@ -25,7 +25,7 @@ import { isSessionMetadataPrivacyUpgradeRequiredError, projectSessionMetadataFor
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { readPublicPageV1 } from '@happier-dev/protocol/artifacts/publicPageV1';
 import {
-    DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1,
+    DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1, DEFAULT_PUBLIC_SHARE_EXPIRY_DAYS_V1,
     type PublicShareCommentSettingsV1, type PublicShareLimitsUpdateV1, type PublicShareReviewKeyMaterialV1, type WorkflowPublicShareCopyMutationV1,
 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PUBLIC_PAGE_ARTIFACT_KIND_V1,
@@ -101,7 +101,7 @@ export type SessionPublicShareWrite = Readonly<{
     lookupId?: string;
     keyDerivation?: "fragment_v1";
     encryptedDataKey?: string;
-    expiresAt?: number;
+    expiresAt?: number | null;
     maxUses?: number;
     isConsentRequired?: boolean;
     networkOff?: boolean;
@@ -175,24 +175,25 @@ export async function writeSessionPublicShare(input: SessionPublicShareWrite) {
         const existing = await tx.publicSessionShare.findUnique({
             where: { sessionId }
         });
-        const expiresAt = updateSettings === undefined ? input.expiresAt
-            : updateSettings.expiresAt === undefined ? existing?.expiresAt?.getTime() : updateSettings.expiresAt ?? undefined;
         const maxUses = updateSettings === undefined ? input.maxUses
             : updateSettings.maxUses === undefined ? existing?.maxUses ?? undefined : updateSettings.maxUses ?? undefined;
         const isConsentRequired = updateSettings === undefined ? input.isConsentRequired : existing?.isConsentRequired;
         const networkOff = updateSettings === undefined ? input.networkOff : existing?.networkOff;
-        const nextExpiresAt = expiresAt === undefined ? null : new Date(expiresAt);
         const suppliedTokenHash = typeof token === 'string' && token.length > 0
             ? createHash('sha256').update(token, 'utf8').digest()
             : null;
         const nextKeyDerivation = input.lookupId ? "fragment_v1" : existing?.keyDerivation ?? "fragment_v1";
         const shouldRotateToken = publicShareMaterialRotates(existing, suppliedTokenHash, nextKeyDerivation);
+        const expiresAt = resolvePublicShareExpiry(
+            updateSettings === undefined ? input.expiresAt : updateSettings.expiresAt,
+            shouldRotateToken ? null : existing,
+        );
         const policyInput = {
             actorAccountId: userId,
             primaryTeamId: session.primaryTeamId,
             previous: existing,
             next: {
-                expiresAt: nextExpiresAt,
+                expiresAt,
                 maxUses: maxUses ?? null,
                 rotatesToken: shouldRotateToken,
             },
@@ -250,6 +251,12 @@ export async function writeSessionPublicShare(input: SessionPublicShareWrite) {
     return result;
 }
 type ShareRow = NonNullable<Awaited<ReturnType<typeof db.publicSessionShare.findUnique>>>;
+
+function resolvePublicShareExpiry(expiresAt: number | null | undefined, existingLink: Pick<ShareRow, 'expiresAt'> | null): Date | null {
+    if (expiresAt !== undefined) return expiresAt === null ? null : new Date(expiresAt);
+    if (existingLink) return existingLink.expiresAt;
+    return new Date(Date.now() + DEFAULT_PUBLIC_SHARE_EXPIRY_DAYS_V1 * 86_400_000);
+}
 export const STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT = {
     id: true,
     sessionId: true,
@@ -300,7 +307,7 @@ async function persistStoredContentPublicShare(tx: Tx, input: Readonly<{
     material?: string;
     keyDerivation: string;
     encryptedDataKey?: string;
-    expiresAt?: number;
+    expiresAt: Date | null;
     maxUses?: number;
     isConsentRequired?: boolean;
     networkOff?: boolean;
@@ -338,7 +345,7 @@ async function persistStoredContentPublicShare(tx: Tx, input: Readonly<{
         return { type: "error" as const, error: "encryptedDataKey required" as const };
     if (input.mode === "e2ee" && existing && input.keyDerivation !== "fragment_v1" && !equalBytes(encryptedDataKey, existing.encryptedDataKey))
         return { type: "error" as const, error: "lookupId required" as const };
-    const expiresAt = input.expiresAt === undefined ? null : new Date(input.expiresAt);
+    const { expiresAt } = input;
     const maxUses = input.maxUses ?? null;
     const isConsentRequired = input.isConsentRequired ?? false;
     const networkOff = input.networkOff ?? false;
@@ -524,6 +531,7 @@ async function writeAdmittedArtifactPublicShareInTx(tx: Tx, input: ArtifactPubli
         error: input.reviewKeys ? 'public_share_invalid_review_key' as const : 'public_share_review_key_required' as const };
     const result = await persistStoredContentPublicShare(tx, { ...input, subject: { kind: "artifact", id: input.artifactId }, mode,
         existing, material: input.lookupId, keyDerivation: "fragment_v1", cloudDesignSourceHasContentKey, workflowSourceArtifactId,
+        expiresAt: resolvePublicShareExpiry(input.expiresAt, rotates ? null : existing),
         reviewSettings: {
             commentMode,
             commentVisibility: input.commentVisibility
@@ -599,8 +607,7 @@ export async function updateAdmittedArtifactPublicShareInTx(tx: Tx, share: Share
         share = { ...share, reviewDiscussionId, sealedDiscussionKey: review.sealedDiscussionKey };
         discussionDataEncryptionKey = review.dataEncryptionKey;
     }
-    const expiresAt = input.expiresAt === undefined ? share.expiresAt
-        : input.expiresAt === null ? null : new Date(input.expiresAt);
+    const expiresAt = resolvePublicShareExpiry(input.expiresAt, share);
     const maxUses = input.maxUses === undefined ? share.maxUses : input.maxUses;
     const isConsentRequired = input.isConsentRequired ?? share.isConsentRequired;
     const networkOff = input.networkOff ?? share.networkOff;

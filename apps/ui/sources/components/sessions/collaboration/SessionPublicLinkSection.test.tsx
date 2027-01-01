@@ -249,7 +249,7 @@ describe('SessionPublicLinkSection', () => {
 
         await screen.pressByTestIdAsync('session-public-link-options-create');
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-url')).not.toBeNull());
-        expect(publication.createPublicLink.mock.lastCall).toContainEqual(expect.objectContaining({ isConsentRequired: false }));
+        expect(publication.createPublicLink).toHaveBeenCalledWith({ isConsentRequired: false });
         expect(screen.findByTestId('session-public-link-options')).toBeNull();
 
         // Turning the link off returns the tab to its setup.
@@ -281,11 +281,12 @@ describe('SessionPublicLinkSection', () => {
         const screen = await renderScreen(<PublicLink />);
         await vi.waitFor(() => expect(status(screen)).toBe('Off'));
         await screen.pressByTestIdAsync('session-public-link-create');
+        await screen.pressByTestIdAsync('session-public-link-expiry:never');
         const network = screen.findByTestId('session-public-link-network-off');
         expect(network).not.toBeNull();
         await act(async () => { network!.props.onValueChange(true); });
         await screen.pressByTestIdAsync('session-public-link-options-create');
-        expect(publication.createPublicLink).toHaveBeenCalledWith(expect.objectContaining({ networkOff: true }));
+        expect(publication.createPublicLink).toHaveBeenCalledWith({ networkOff: true, isConsentRequired: false, expiresAt: null });
         expect(status(screen)).toBe('On');
     });
 

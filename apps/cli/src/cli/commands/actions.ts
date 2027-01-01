@@ -928,7 +928,10 @@ async function execute(
     ? (await import('@happier-dev/protocol/actions/actionApprovalPresentation')).describeTerminalApprovalReadText(data) : null;
   if (reviewText === null) await writeJsonStdout(data, { pretty: true });
   else console.log(stripVTControlCharacters(reviewText).replace(/[\p{Cc}&&[^\n]]/gv, ' '));
-  await (await import('@/cli/actions/commandPresentation')).printActionCliSuccessWarning(invocation.actionId, data);
+  const { loadActionCliPresentation, printActionCliSuccessDetail, printActionCliSuccessWarning } =
+    await import('@/cli/actions/commandPresentation');
+  printActionCliSuccessDetail(await loadActionCliPresentation(invocation.actionId), data);
+  await printActionCliSuccessWarning(invocation.actionId, data);
 }
 
 export async function handleActionsCommand(

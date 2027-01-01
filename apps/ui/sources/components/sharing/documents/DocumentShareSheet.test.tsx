@@ -502,7 +502,7 @@ async function serveHome(): Promise<void> {
                     if (copy && mutation && workflowCopyRevision) {
                         host.workflowPublications.set(input.subject.id, { ...copy, header: mutation.header, body: mutation.body, ...workflowCopyRevision });
                     }
-                    const created = { id: 'share-1', subject: input.subject, expiresAt: input.expiresAt ?? null,
+                    const created = { id: 'share-1', subject: input.subject, expiresAt: input.expiresAt === undefined ? Date.now() + 7 * 86_400_000 : input.expiresAt,
                         maxUses: input.maxUses ?? null, useCount: 0, isConsentRequired: input.isConsentRequired ?? false,
                         networkOff: input.networkOff ?? false, createdAt: 1, updatedAt: 1, keyDerivation: input.keyDerivation,
                         ...(signed ? { audience: 'signed_in' as const } : host.publicAddressRevision
@@ -3371,7 +3371,7 @@ describe('DocumentShareSheet', () => {
             lookupId = request.lookupId;
             host.cloudPublication = {
                 publicShare: { id: postCount === 1 ? 'committed-cloud-share' : 'replacement-cloud-share',
-                    subject: { kind: 'artifact', id: request.artifactId }, expiresAt: request.expiresAt ?? null,
+                    subject: { kind: 'artifact', id: request.artifactId }, expiresAt: request.expiresAt === undefined ? Date.now() + 7 * 86_400_000 : request.expiresAt,
                     maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false, keyDerivation: 'fragment_v1',
                     commentMode: 'off', createdAt: 1, updatedAt: 1 },
                 viewerOrigin: CLOUD_ENDPOINT, headerVersion: 1, bodyVersion: 1,
@@ -5198,6 +5198,17 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
     });
 
+    it('sends an explicit no-end choice from the document share sheet to the Home', async () => {
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await screen.pressByTestIdAsync('session-public-link-expiry:never');
+        await screen.pressByTestIdAsync('session-public-link-options-create');
+        await waitForHomeGovernance(() => expect(host.publicShare).not.toBeNull());
+        expect(host.publicShare?.expiresAt).toBeNull();
+        expect(host.publicRequests.find(request => request.method === 'POST')?.body).toMatchObject({ expiresAt: null });
+    });
+
     it('keeps publication off and reports missing Home isolation without suggesting a blind retry', async () => {
         host.publicCreateError = 'public_share_isolation_unavailable';
         const hook = await renderHook(() => useDocumentPublicLinkController({ artifactId: 'wf-1',
@@ -5656,6 +5667,8 @@ describe('DocumentShareSheet', () => {
         const artifactId = await createGenericArtifactApproval(true);
         const card = await renderArtifactApprovalCard(artifactId);
         try {
+            expect(card.getTextContent()).toContain(`${t('session.sharing.expiresIn')} ${t('session.sharing.days7')}`);
+            const issuedAfter = Date.now();
             await act(async () => { card.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
             await card.pressByTestIdAsync('approval-prompt-approve');
             await waitForHomeGovernance(async () => expect((await readStoredApproval(artifactId)).status).not.toBe('open'));
@@ -5665,7 +5678,9 @@ describe('DocumentShareSheet', () => {
             expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
             expect(JSON.parse(host.document.body).requestedCapabilities).toEqual({ network: 'open' });
             expect(host.publicShare?.networkOff).toBe(true);
-            expect(host.publicShare).not.toBeNull();
+            expect(host.publicRequests.find(request => request.method === 'POST')?.body).not.toHaveProperty('expiresAt');
+            expect(host.publicShare?.expiresAt).toBeGreaterThanOrEqual(issuedAfter + 7 * 86_400_000);
+            expect(host.publicShare?.expiresAt).toBeLessThanOrEqual(Date.now() + 7 * 86_400_000);
             expect(host.approvalUpdateIds.every(id => id === artifactId)).toBe(true);
             expect(confirmAction).not.toHaveBeenCalled();
         } finally { await card.unmount(); }

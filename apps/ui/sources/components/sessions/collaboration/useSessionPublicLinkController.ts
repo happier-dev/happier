@@ -1,3 +1,4 @@
+import { publicLinkExpiryDate } from '@/components/sharing/publicLinkExpiry';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SharingAuthoritySession } from '@/sync/domains/social/sessionSharingMutationAuthority';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -41,16 +42,9 @@ export type SessionPublicLinkControllerInput = Readonly<{
     authorityCurrent?: boolean;
 }>;
 
-export type SessionPublicLinkCreateOptions = Readonly<{ expiresInDays?: number; maxUses?: number; isConsentRequired: boolean; networkOff?: boolean }>
+export type SessionPublicLinkCreateOptions = Readonly<{ expiresInDays?: number | null; maxUses?: number; isConsentRequired: boolean; networkOff?: boolean }>
     /** Only a document's link takes comments. */
     & PublicShareCommentSettingsV1;
-
-const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000;
-
-/** When a link that lasts this many days from now ends. */
-export function publicLinkExpiryDate(days: number): number {
-    return Date.now() + days * MILLISECONDS_PER_DAY;
-}
 
 export function useSessionPublicLinkController(input: SessionPublicLinkControllerInput) {
     const { scope, sessionId, availability, session, publicLinkEnabled, authorityCurrent = true } = input;
@@ -192,7 +186,7 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
     const create = useCallback(async (options: SessionPublicLinkCreateOptions): Promise<SessionPublicLinkPublication | null> => {
         assertCurrent();
         const desired = {
-            expiresAt: options.expiresInDays ? publicLinkExpiryDate(options.expiresInDays) : null,
+            expiresAt: publicLinkExpiryDate(options.expiresInDays),
             maxUses: options.maxUses ?? null,
             isConsentRequired: options.isConsentRequired,
             ...(options.networkOff !== undefined ? { networkOff: options.networkOff } : {}),
@@ -204,7 +198,7 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
             }
         }
         const input = {
-            ...(desired.expiresAt === null ? {} : { expiresAt: desired.expiresAt }),
+            ...(desired.expiresAt === undefined ? {} : { expiresAt: desired.expiresAt }),
             ...(desired.maxUses === null ? {} : { maxUses: desired.maxUses }),
             isConsentRequired: desired.isConsentRequired,
             ...(desired.networkOff !== undefined ? { networkOff: desired.networkOff } : {}),

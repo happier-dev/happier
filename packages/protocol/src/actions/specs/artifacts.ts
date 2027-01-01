@@ -1,3 +1,4 @@
+import { PUBLIC_SHARE_CREATE_EXPIRY_DESCRIPTION_V1 } from '../../sharing/storedContentPublicShareV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import type { ActionExecutionPlacement, ActionSurfaces } from '../metadata.js';
@@ -191,7 +192,8 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ...(id === 'artifact.public_link.comments.reply' || id === 'artifact.public_link.comments.set_hidden'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
     title: ARTIFACT_ACTION_COPY[id][0], ...ARTIFACT_ACTION_COPY[id][2],
-    description: id === 'artifact.export' ? ARTIFACT_EXPORT_AGENT_DESCRIPTION
+    description: id === 'artifact.public_link.create' ? `${ARTIFACT_ACTION_COPY[id][1]} ${PUBLIC_SHARE_CREATE_EXPIRY_DESCRIPTION_V1}`
+      : id === 'artifact.export' ? ARTIFACT_EXPORT_AGENT_DESCRIPTION
       : id === 'artifact.create' || id === 'artifact.update' || id === 'artifact.publish_from_file'
         ? `${ARTIFACT_ACTION_COPY[id][1]} ${MAKER_CHECKS_AGENT_NOTE}` : ARTIFACT_ACTION_COPY[id][1],
     safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write',
@@ -223,7 +225,8 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
       { path: 'networkOff', title: 'approvals.publicLinkFields.networkOff', widget: 'boolean' },
       { path: 'preserveExisting', title: 'approvals.publicLinkFields.preserveExisting', widget: 'boolean' },
       ] } } : {}) },
-    inputHints: { title: ARTIFACT_ACTION_COPY[id][0], description: ARTIFACT_ACTION_COPY[id][1], fields: id === 'artifact.publish_from_file' ? [
+    inputHints: { title: ARTIFACT_ACTION_COPY[id][0], description: id === 'artifact.public_link.create'
+      ? `${ARTIFACT_ACTION_COPY[id][1]} ${PUBLIC_SHARE_CREATE_EXPIRY_DESCRIPTION_V1}` : ARTIFACT_ACTION_COPY[id][1], fields: id === 'artifact.publish_from_file' ? [
       { path: 'path', title: 'File path', widget: 'text', required: true,
         description: 'File within the source workspace. Without workspace, the admitted caller Session supplies the source.' },
       { path: 'workspace', title: 'Source workspace', widget: 'json',

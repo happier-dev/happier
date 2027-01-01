@@ -46,6 +46,7 @@ import { isWorkflowActionCliCommand, readActionCliExecutionTarget } from './exec
 import {
   actionCliEnvelopeKind,
   loadActionCliPresentation,
+  printActionCliSuccessDetail,
   type ActionCliFailure,
   type ActionCliPresentationContext,
 } from './commandPresentation';
@@ -1124,4 +1125,5 @@ export async function runParsedActionCliCommand(params: Readonly<{
     return;
   }
   await writeJsonStdout(payload, { pretty: true });
+  printActionCliSuccessDetail(presentation, payload);
 }

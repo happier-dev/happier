@@ -22,6 +22,21 @@ import { resolveCompiledActionCliCompletionCandidates } from './commandCompletio
 
 type Execution = Readonly<{ actionId: string; input: unknown }>;
 
+it.each([null, Date.UTC(2029, 0, 8)])('forwards a Session public link end and prints it for people (%s)', async expiresAt => {
+  const { executions, deps } = harness();
+  const command = commandFor(['session', 'public-link', 'create']);
+  const output = captureConsoleText();
+  try {
+    await runCompiledActionCliCommand({
+      command,
+      argv: [...command.path, '--input-json', JSON.stringify({ sessionId: 'session_1', expiresAt })],
+      deps,
+    });
+    expect(executions).toEqual([{ actionId: 'session.public_link.create', input: { sessionId: 'session_1', expiresAt } }]);
+    expect(output.text()).toContain(expiresAt === null ? 'Never expires' : new Date(expiresAt).toISOString());
+  } finally { output.restore(); }
+});
+
 beforeAll(async () => {
   await seedTestServerProfile({ id: 'cloud', homeId: 'srv_action_cloud_fixture', serverUrl: 'https://cloud.example.test' });
   await seedTestServerProfile({ id: 'selected-home-profile', homeId: 'srv_selected_home_server_identity',
@@ -62,6 +77,9 @@ function harness() {
       resolveSessionTarget: async (sessionId: string) => ({ ok: true as const, sessionId }),
       execute: async (actionId: string, input: unknown) => {
         executions.push({ actionId, input });
+        if (actionId === 'session.public_link.create') {
+          return { ok: true as const, result: { id: 'public-share', expiresAt: (input as { expiresAt: number | null }).expiresAt } };
+        }
         if (actionId === 'execution.run.list') {
           return { ok: true as const, result: { runs: [] } };
         }

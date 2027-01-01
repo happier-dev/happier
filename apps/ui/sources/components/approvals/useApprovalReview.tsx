@@ -51,7 +51,7 @@ import { ApprovalSessionContextCard } from './ApprovalSessionContextCard';
 import { readAccountProfiles } from '@/components/account/readAccountProfiles';
 import { useScopedSharingRead } from '@/components/sharing/sharePrincipalNames';
 import { PublicLinkApprovalChoiceField, readPublicLinkApprovalWithheldHint, usePublicLinkApprovalChoice } from '@/components/sharing/PublicLinkApprovalChoice';
-import { withoutPublicLinkNetworkFact } from '@/components/sharing/publicLinkApprovalRequest';
+import { withoutPublicLinkApprovalFacts } from '@/components/sharing/publicLinkApprovalRequest';
 import { ApprovalRequesterConfirmationSection, useApprovalAccountLabel, useApprovalRequesterViewer } from './ApprovalRequesterConfirmationSection';
 import { readApprovalOperationCredentialUses } from './approvalRequesterThreadState';
 import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, isSessionStartForOwnAnswer, readApprovalCausingAccountId, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
@@ -651,7 +651,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   const publicLinkWithheld = publicLink !== null && publicLink.review === null;
   const holdsNetworkChoice = publicLink !== null;
   const decidedFields = React.useMemo(() => holdsNetworkChoice && shownActionFields
-    ? withoutPublicLinkNetworkFact(shownActionFields) : shownActionFields, [holdsNetworkChoice, shownActionFields]);
+    ? withoutPublicLinkApprovalFacts(shownActionFields) : shownActionFields, [holdsNetworkChoice, shownActionFields]);
   // An answer to somebody outside is read, changed and sent as the letter it is.
   const heldAnswer = useHeldChannelAnswer(parsed?.kind === 'target' ? parsed.request : null,
     isDeciding || !viewerMayDecide || approvalRouteUnavailable || computerDeleted);

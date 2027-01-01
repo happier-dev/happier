@@ -31,7 +31,7 @@ export function registerPublicShareOwnerRoutes(app: Fastify): void {
                 lookupId: z.optional(z.string().check(z.minLength(1))), // fragment-link lookup capability (required when creating or rotating)
                 keyDerivation: z.optional(z.literal("fragment_v1")),
                 encryptedDataKey: z.optional(z.string()), // base64 encoded (required when creating or rotating)
-                expiresAt: z.optional(z.number()), // timestamp
+                expiresAt: z.optional(z.nullable(z.number())), // timestamp or no expiry
                 maxUses: z.optional(z.number().check(z.int(), z.positive())),
                 isConsentRequired: z.optional(z.boolean()), // require consent for detailed logging
                 networkOff: z.optional(z.boolean()),

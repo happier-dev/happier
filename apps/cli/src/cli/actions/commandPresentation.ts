@@ -66,6 +66,7 @@ export type ActionCliPresentation = Readonly<{
     failure: ActionCliFailure,
     context: ActionCliPresentationContext,
   ) => Readonly<Record<string, unknown>> | null;
+  describeSuccessDetail?: (payload: unknown) => string | null;
   /** Extra human guidance appended to the failure message. */
   describeFailure?: (
     failure: ActionCliFailure,
@@ -162,6 +163,11 @@ function loadMachineReachabilityPresentation(actionId: ActionId): () => Promise<
   };
 }
 
+function describePublicLinkEnd(expiresAt: unknown): string | null {
+  if (expiresAt === null) return 'Never expires';
+  return typeof expiresAt === 'number' ? `Expires on ${new Date(expiresAt).toISOString()}` : null;
+}
+
 const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPresentation>>> = {
   [MCP_SERVER_TEST_ACTION_ID_V1]: async () => {
     const { McpEventListFailureSchema } = await import('@happier-dev/protocol/mcp/servers/daemonRpcV1');
@@ -238,6 +244,15 @@ const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPres
   'projects.execution.output.copy': async () => (
     await import('./outputPresentation')
   ).PROJECT_EXECUTION_OUTPUT_COPY_PRESENTATION,
+  'session.public_link.create': async () => ({
+    describeSuccessDetail: payload => readRecord(payload).updated === true ? null : describePublicLinkEnd(readRecord(payload).expiresAt),
+  }),
+  'artifact.public_link.create': async () => ({
+    describeSuccessDetail: payload => {
+      const share = readRecord(readRecord(payload).publicShare);
+      return share.audience === 'signed_in' ? null : describePublicLinkEnd(share.expiresAt);
+    },
+  }),
   'session.list': async () => (
     await import('@/cli/commands/session/sessionListPresentation')
   ).SESSION_LIST_PRESENTATION,
@@ -373,4 +388,9 @@ export async function classifyActionCliResult(actionId: ActionId, payload: unkno
 export async function printActionCliSuccessWarning(actionId: ActionId, payload: unknown): Promise<void> {
   const warning = await (await loadActionCliPresentation(actionId))?.describeSuccessWarning?.(payload);
   if (warning) console.error(`Warning: ${warning}`);
+}
+
+export function printActionCliSuccessDetail(presentation: ActionCliPresentation | null, payload: unknown): void {
+  const detail = presentation?.describeSuccessDetail?.(payload);
+  if (detail) console.error(detail);
 }
