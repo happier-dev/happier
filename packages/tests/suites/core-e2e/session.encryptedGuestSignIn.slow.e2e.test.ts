@@ -42,6 +42,8 @@ import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openPr
 import { readReviewStartActionResultV1, readReviewWorkflowStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewNativeNewRoundResultV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, SessionFollowGuestSourceKeyRecipientResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
@@ -53,6 +55,8 @@ import { CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/crews/
 import { SessionForkRpcSuccessSchema } from '@happier-dev/protocol/sessions/fork';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
@@ -2007,12 +2011,28 @@ it.each(['e2ee', 'plain'] as const)('captures the workspace before Workflow admi
     }, { surface: 'coreAction', confirmation: 'direct' });
   }
   await guest.withPersonActionClient(async execute => {
-    // The stepped Review captures its workspace before the separate Workflow admission.
-    expect(await execute('review.start', request)).toMatchObject({
-      ok: false,
-      errorCode: 'access_denied',
-      failureCause: { phase: 'execution_authorization', nativeErrorReason: 'restricted_machine' },
+    const { act } = guestCalls(execute, shared);
+    const started = readReviewWorkflowStartActionResultV1(await execute('review.start', request));
+    if (!started?.reviewRound) throw new Error('Review start did not return an admitted round');
+    const { runId } = started.workflow;
+    const { run } = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId }));
+    expect(run).toMatchObject({ id: runId, ownerAccountId: accountIdOf(guest), machineId: machine.target.machineId });
+
+    const { contentArtifact } = ReviewGetResponseV1Schema.parse(await act('review.get', {
+      ...started.reviewRound, includeContentArtifact: true,
+    }));
+    const store = createCredentialedAccountArtifactStore(guest.credentials, { serverIdentityId: shared.fixture.serverId });
+    const opened = await runWithServerHttpBaseUrl(shared.fixture.server.baseUrl, () => store.openAdmittedContent(contentArtifact));
+    if (!opened) throw new Error('Review did not return the guest’s admitted content');
+    const round = openReviewArtifactV1(opened).rounds.find(item => item.ordinal === started.reviewRound?.roundOrdinal);
+    expect(round).toMatchObject({
+      comparisonId: expect.any(String),
+      comparisonCapture: {
+        target: { kind: 'machine', machineId: machine.target.machineId },
+        input: { cwd: workspaceDir, source: { kind: 'workingTree', area: 'both' }, sessionId },
+      },
     });
+    expect(round?.comparisonCapture?.input.comparisonId).toBe(round?.comparisonId);
   }, { surface: 'coreAction', confirmation: 'direct' });
   expect(await keepsSessionSignIn()).toBe(false);
 }, 480_000);
