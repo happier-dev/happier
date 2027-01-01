@@ -17439,6 +17439,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         requestChangesTo: ({ name }) => `傳給 ${name}，在任務的討論中`,
         requestChangesNobody: '還沒有人負責此任務。',
         requestChangesAsk: ({ name }) => `此任務屬於 ${name}。請複製內容並詢問對方。`,
+        requestChangesPullRequestReaders: '拉取請求：能開啟它的人都可以看到',
         requestChangesShareFirst: ({ name }) => `${name} 還無法開啟此任務。請先分享，再重新傳送。`,
         requestChangesOtherTask: '此審查已不屬於該任務。',
         requestChangesTaskUnread: '無法開啟任務。',

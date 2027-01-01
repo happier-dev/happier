@@ -176,6 +176,16 @@ describe('Where it stands on the triage detail pages', () => {
       .toEqual([{ key: 'merged', state: 'done' }, { key: 'issueClosed', state: 'done', place: '#47' }]);
   });
 
+  it('tells a security alert from an issue by the mark its source declares', () => {
+    const alert = { ...header('issue', 'active'), workflowSubject: 'errorIssue', kindGlyph: 'shield' } as const;
+    const snapshot = testkitSnapshot({ designation: '#1' });
+    expect(projectTriageWhereItStands({ header: alert, snapshot, fixes: fixes(fix('55', 'open')) }))
+      .toEqual([{ key: 'merged', state: 'open' }, { key: 'issueClosed', state: 'open', place: '#1', alert: true }]);
+    // An error group wears no shield and stays an issue.
+    expect(projectTriageWhereItStands({ header: { ...alert, kindGlyph: null }, snapshot }))
+      .toEqual([{ key: 'issueClosed', state: 'open', place: '#1' }]);
+  });
+
   it('uses the selected fix’s own author, opening time and open merge step on an issue', () => {
     const fixLinks = fixes(fix('48', 'open'), fix('49', 'merged'));
     const primaryFixSnapshot = testkitSnapshot({ authorLabel: 'Avery', createdAtMs: 125 });

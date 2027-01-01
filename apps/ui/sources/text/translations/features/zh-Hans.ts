@@ -17418,6 +17418,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         requestChangesTo: ({ name }) => `发给 ${name}，在任务的讨论中`,
         requestChangesNobody: '还没有人负责此任务。',
         requestChangesAsk: ({ name }) => `此任务属于 ${name}。请复制内容并询问对方。`,
+        requestChangesPullRequestReaders: '拉取请求：能打开它的人都可以看到',
         requestChangesShareFirst: ({ name }) => `${name} 还无法打开此任务。请先共享，再重新发送。`,
         requestChangesOtherTask: '此审查已不属于该任务。',
         requestChangesTaskUnread: '无法打开任务。',

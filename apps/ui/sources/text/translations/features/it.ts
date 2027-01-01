@@ -17533,6 +17533,7 @@ const it: ReviewWalkthroughTranslations = {
         requestChangesTo: ({ name }) => `A ${name}, nella discussione dell’attività`,
         requestChangesNobody: 'Nessuno è ancora responsabile di questa attività.',
         requestChangesAsk: ({ name }) => `L’attività è di ${name}. Copia il testo e chiedi lì.`,
+        requestChangesPullRequestReaders: 'Pull request: visibile a chiunque possa aprirla',
         requestChangesShareFirst: ({ name }) => `${name} non può ancora aprire questa attività. Condividila e invia di nuovo.`,
         requestChangesOtherTask: 'Questa revisione non appartiene più all’attività.',
         requestChangesTaskUnread: 'Impossibile aprire l’attività.',

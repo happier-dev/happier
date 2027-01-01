@@ -17478,6 +17478,7 @@ const ja: ReviewWalkthroughTranslations = {
         requestChangesTo: ({ name }) => `${name} 宛て（タスクのディスカッション）`,
         requestChangesNobody: 'このタスクの担当者はまだいません。',
         requestChangesAsk: ({ name }) => `このタスクの所有者は ${name} です。文章をコピーして相談してください。`,
+        requestChangesPullRequestReaders: 'プルリクエスト: 開ける人全員が見られます',
         requestChangesShareFirst: ({ name }) => `${name} はまだこのタスクを開けません。共有してからもう一度送信してください。`,
         requestChangesOtherTask: 'このレビューはもうこのタスクのものではありません。',
         requestChangesTaskUnread: 'タスクを開けませんでした。',

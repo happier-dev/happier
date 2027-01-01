@@ -275,8 +275,8 @@ describe('shared CI status presentation', () => {
         outcome: null,
         nativeLabel: 'waiting',
         outcomeBucket: 'pending',
-      }).kind,
-    ).toBe('waiting');
+      }),
+    ).toMatchObject({ kind: 'waiting', word: 'Waiting' });
   });
 });
 

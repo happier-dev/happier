@@ -101,6 +101,8 @@ export type ForgeCiRunDetailViewProps = Readonly<{
   renderJobAction?: (input: Readonly<{ run: ForgeCiRunV1; job: ForgeCiJobV1 }>) => ReactNode;
   /** The forge plugin's environment review for a run waiting on a deployment approval (lab a4/b3 shared card). */
   deploymentReview?: (run: ForgeCiRunV1) => ReactNode;
+  /** The forge lets this person answer what the run waits for. Absent or false, the page says only that it waits. */
+  waitsForViewer?: boolean;
   /** The host's mounted CI view (bound to its `ui/ci-view-v1` Action), shared by the job log's Find and folds. */
   view?: ForgeCiMountedViewV1 | null;
   onSelectAttempt?: (attemptId: string) => void;
@@ -155,8 +157,9 @@ function factsOf(
   run: ForgeCiRunV1,
   jobs: readonly ForgeCiJobV1[] | null,
   locale: string,
+  waitsForViewer: boolean | undefined,
 ) {
-  const status = presentForgeCiStatusV1(run.state);
+  const status = presentForgeCiStatusV1(run.state, waitsForViewer);
   const elapsed = readForgeCiElapsedMsV1(run, Date.now());
   const counts = { passed: 0, failed: 0, skipped: 0, other: 0, done: 0 };
   for (const job of jobs ?? []) {
@@ -837,7 +840,7 @@ function RunDetailBody(
     );
   }
 
-  const status = presentForgeCiStatusV1(run.state);
+  const status = presentForgeCiStatusV1(run.state, props.waitsForViewer);
   const label = forgeCiRunLabelV1(run, props.workflowName);
   const attempt =
     selection.kind === 'attempt'
@@ -859,7 +862,7 @@ function RunDetailBody(
         ]
       : []),
   ];
-  const facts = factsOf(t, run, jobs, locale);
+  const facts = factsOf(t, run, jobs, locale, props.waitsForViewer);
   const staleFailure =
     runStatus.snapshot?.failure ?? jobsStatus.snapshot?.failure ?? null;
   const compact = presentation === 'pane';

@@ -17424,6 +17424,7 @@ const es: ReviewWalkthroughTranslations = {
         requestChangesTo: ({ name }) => `Para ${name}, en la discusión de la tarea`,
         requestChangesNobody: 'Todavía no hay nadie responsable de esta tarea.',
         requestChangesAsk: ({ name }) => `La tarea es de ${name}. Copia el texto y pregúntale.`,
+        requestChangesPullRequestReaders: 'Pull request: visible para quien pueda abrirla',
         requestChangesShareFirst: ({ name }) => `${name} todavía no puede abrir esta tarea. Compártela y vuelve a enviar.`,
         requestChangesOtherTask: 'Esta revisión ya no pertenece a la tarea.',
         requestChangesTaskUnread: 'No se pudo abrir la tarea.',

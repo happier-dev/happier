@@ -443,6 +443,8 @@ export type ReviewWalkthroughTranslations = {
         requestChangesTo: (params: Readonly<{ name: string }>) => string;
         requestChangesNobody: string;
         requestChangesAsk: (params: Readonly<{ name: string }>) => string;
+        /** Who reads what is published on the pull request instead. */
+        requestChangesPullRequestReaders: string;
         requestChangesShareFirst: (params: Readonly<{ name: string }>) => string;
         requestChangesOtherTask: string;
         requestChangesTaskUnread: string;
@@ -1046,6 +1048,7 @@ export const en: ReviewWalkthroughTranslations = {
         requestChangesTo: ({ name }) => `To ${name}, in the Task’s discussion`,
         requestChangesNobody: 'Nobody is responsible for this Task yet.',
         requestChangesAsk: ({ name }) => `The Task belongs to ${name}. You can copy this and ask them.`,
+        requestChangesPullRequestReaders: 'Pull request: visible to everyone who can open it',
         requestChangesShareFirst: ({ name }) => `${name} can’t open this Task yet. Share it with them, then send again.`,
         requestChangesOtherTask: 'This Review doesn’t belong to the Task any more.',
         requestChangesTaskUnread: 'Couldn’t open the Task.',

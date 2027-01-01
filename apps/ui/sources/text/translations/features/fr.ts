@@ -17561,6 +17561,7 @@ const fr: ReviewWalkthroughTranslations = {
         requestChangesTo: ({ name }) => `À ${name}, dans la discussion de la tâche`,
         requestChangesNobody: 'Personne n’est encore responsable de cette tâche.',
         requestChangesAsk: ({ name }) => `La tâche appartient à ${name}. Copie le texte pour lui demander.`,
+        requestChangesPullRequestReaders: 'Pull request : visible par toute personne pouvant l’ouvrir',
         requestChangesShareFirst: ({ name }) => `${name} ne peut pas encore ouvrir cette tâche. Partage-la, puis renvoie.`,
         requestChangesOtherTask: 'Cette revue n’appartient plus à la tâche.',
         requestChangesTaskUnread: 'Impossible d’ouvrir la tâche.',

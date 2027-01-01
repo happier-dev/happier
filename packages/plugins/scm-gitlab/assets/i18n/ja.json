@@ -409,6 +409,7 @@
   "plugins.triage.publication.rejected.changed": "プルリクエストが変更されたため、今回は公開を見送りました",
   "plugins.triage.publication.result.published": "レビューを公開しました",
   "plugins.triage.publication.result.partial": "レビューは一部だけ公開されました",
+  "plugins.triage.publication.result.none": "レビューは公開されていません",
   "plugins.triage.publication.result.unknown": "公開結果は不明です",
   "plugins.triage.publication.result.unreadable": "公開結果を読み取れません",
   "plugins.triage.publication.result.commentsOne": "{forge} にコメントを 1 件投稿しました。",

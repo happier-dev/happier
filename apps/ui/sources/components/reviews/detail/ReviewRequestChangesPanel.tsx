@@ -112,7 +112,12 @@ export function ReviewRequestChangesForm({ correction, viewerAccountId, chosen, 
                 </View>)}
             </View> : null}
             <View style={styles.foot}>
-                <Text variant="meta" style={styles.note} testID="review-detail:task-correction:audience">{note}</Text>
+                <View style={styles.note}>
+                    <Text variant="meta" style={styles.quiet} testID="review-detail:task-correction:audience">{note}</Text>
+                    {onOpenPullRequest ? <Text variant="meta" style={styles.quiet} testID="review-detail:task-correction:pull-request-audience">
+                        {t('reviewWalkthrough.detail.requestChangesPullRequestReaders')}
+                    </Text> : null}
+                </View>
                 <View style={styles.buttons}>
                     {onOpenPullRequest ? <RoundButton size="small" display="inverted" testID="review-detail:task-correction:pull-request"
                         title={t('sessionsList.library.pullRequest')} onPress={onOpenPullRequest} /> : null}
@@ -137,6 +142,6 @@ const styles = StyleSheet.create((theme) => ({
     words: { flex: 1, minWidth: 0, gap: theme.space.s2 },
     foot: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
     // The line keeps its height while the readers are looked up, so nothing below it moves.
-    note: { flexGrow: 1, flexShrink: 1, flexBasis: 240, minHeight: 18, color: theme.colors.text.secondary },
+    note: { flexGrow: 1, flexShrink: 1, flexBasis: 240, minHeight: 18 },
     buttons: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 'auto', gap: theme.space.s8 },
 }));

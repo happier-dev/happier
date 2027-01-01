@@ -17526,6 +17526,7 @@ const de: ReviewWalkthroughTranslations = {
         requestChangesTo: ({ name }) => `An ${name}, in der Diskussion der Aufgabe`,
         requestChangesNobody: 'Für diese Aufgabe ist noch niemand verantwortlich.',
         requestChangesAsk: ({ name }) => `Die Aufgabe gehört ${name}. Kopiere den Text und frag dort nach.`,
+        requestChangesPullRequestReaders: 'Pull Request: sichtbar für alle, die ihn öffnen können',
         requestChangesShareFirst: ({ name }) => `${name} kann diese Aufgabe noch nicht öffnen. Teile sie zuerst und sende dann noch einmal.`,
         requestChangesOtherTask: 'Dieses Review gehört nicht mehr zur Aufgabe.',
         requestChangesTaskUnread: 'Die Aufgabe konnte nicht geöffnet werden.',

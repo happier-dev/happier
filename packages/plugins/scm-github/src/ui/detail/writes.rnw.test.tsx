@@ -1426,8 +1426,8 @@ describe('the mounted GitHub write controls', () => {
     await act(async () => {
       await actionHost(detail).press('Publish 1 comment');
     });
-    await expect(detail.getByText('Review partially published')).resolves.toMatchObject({
-      content: 'Review partially published',
+    await expect(detail.getByText('Review not published')).resolves.toMatchObject({
+      content: 'Review not published',
     });
     await expect(detail.getByText(
       'Comments not published: 1. Verdict not published. Ask another account to review.',

@@ -17519,6 +17519,7 @@ const pt: ReviewWalkthroughTranslations = {
         requestChangesTo: ({ name }) => `Para ${name}, na discussão da tarefa`,
         requestChangesNobody: 'Ainda não há ninguém responsável por esta tarefa.',
         requestChangesAsk: ({ name }) => `A tarefa é de ${name}. Copie o texto e pergunte.`,
+        requestChangesPullRequestReaders: 'Pull request: visível para quem puder abri-lo',
         requestChangesShareFirst: ({ name }) => `${name} ainda não pode abrir esta tarefa. Compartilhe-a e envie novamente.`,
         requestChangesOtherTask: 'Esta revisão não pertence mais à tarefa.',
         requestChangesTaskUnread: 'Não foi possível abrir a tarefa.',

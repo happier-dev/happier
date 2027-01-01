@@ -258,7 +258,7 @@ function ReviewBody({
           {
             label: t(
               'plugins.github.deploymentReview.reviewers',
-              'Who can approve',
+              'Reviewers',
             ),
             value: approval.reviewers.join(', '),
           },
@@ -376,10 +376,6 @@ function ReviewBody({
             title={t(
               'plugins.github.deploymentReview.notEligible',
               'You can’t approve this environment',
-            )}
-            description={t(
-              'plugins.github.deploymentReview.notEligible.description',
-              'GitHub lets only its named reviewers answer it.',
             )}
             {...(openRun === undefined ? {} : { action: openRun })}
           />

@@ -17525,6 +17525,7 @@ const ca: ReviewWalkthroughTranslations = {
         requestChangesTo: ({ name }) => `Per a ${name}, a la discussió de la tasca`,
         requestChangesNobody: 'Encara no hi ha cap responsable d’aquesta tasca.',
         requestChangesAsk: ({ name }) => `La tasca és de ${name}. Copia el text i pregunta-l’hi.`,
+        requestChangesPullRequestReaders: 'Pull request: visible per a tothom qui la pugui obrir',
         requestChangesShareFirst: ({ name }) => `${name} encara no pot obrir aquesta tasca. Comparteix-la i torna a enviar.`,
         requestChangesOtherTask: 'Aquesta revisió ja no pertany a la tasca.',
         requestChangesTaskUnread: 'No s’ha pogut obrir la tasca.',

@@ -14,6 +14,7 @@ import { GITHUB_CI_ACTION_IDS_V1 } from '../../../actions/actionIds.js';
 import { publishGithubDeploymentReviewNoticesV1 } from '../../../actions/deploymentNotices.js';
 import { decodeGithubDeploymentReviewLocationV1, GITHUB_DEPLOYMENT_REVIEW_TARGET_ACTION_ID } from '../../../actions/deploymentReviewProtocol.js';
 import { renderSurface } from '../renderForgeSurface.js';
+import shippedEnglish from '../../../../assets/i18n/en.json';
 import { GithubRunDeploymentReview } from './GithubRunDeploymentReview.js';
 import { useGithubCiBindingV1 } from '../../actions/useGithubCiBinding.js';
 
@@ -102,6 +103,41 @@ describe('deployment notice to the existing review page', () => {
     await act(async () => { settleTarget?.(projectNativeJsonValueForTransport({ kind: 'ready', repository, location })); });
     expect(await fixture.queryByRole('button', { name: 'Approve and deploy' })).toBeUndefined();
     if (phase === 'target-pending') expect(calls).toEqual([GITHUB_DEPLOYMENT_REVIEW_TARGET_ACTION_ID]);
+  });
+
+  it('tells a named reviewer who may not answer only what is true, in the shipped English words', async () => {
+    const location = { repositoryId: '77', runId: '81', attempt: '2', environmentId: '42' };
+    const vector = createForgeCiConformanceVectorsV1().github;
+    const repository = vector.run.ref.repository;
+    const ref = { ...vector.run.ref, runId: location.runId };
+    const run = { ...vector.run, ref, currentAttempt: { run: ref, attemptId: location.attempt, number: 2 }, attemptCount: 2,
+      state: { phase: 'waiting', outcome: null, outcomeBucket: 'pending', nativeLabel: 'waiting' } as const };
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'review-not-eligible', mountNonce: 'review-not-eligible' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: renderSurface,
+        surfaceContext: createSurfaceContextFixture({ translations: shippedEnglish,
+          mount: { kind: 'destination', destination: { pluginId: GITHUB_PLUGIN_ID, localId: 'deployment-review' }, container: 'appPage' }, target: { kind: 'app' } }),
+        subPath: 'repositories/77/runs/81/attempts/2/environments/42',
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: { watchResource: async () => ({}), executeAction: async ({ action }) => {
+          if (typeof action !== 'object') throw new Error('Expected qualified Action');
+          if (action.localId === GITHUB_DEPLOYMENT_REVIEW_TARGET_ACTION_ID) return projectNativeJsonValueForTransport({ kind: 'ready', repository, location });
+          if (action.localId === GITHUB_CI_ACTION_IDS_V1.readRun) return projectNativeJsonValueForTransport({ kind: 'value', value: run });
+          return projectNativeJsonValueForTransport({ kind: 'value', value: {
+            rows: [{ id: '42', selection: { kind: 'run', run: ref }, environment: { id: '42', name: 'production' }, eligible: false, reviewers: ['octo'] }],
+            omittedRowCount: 0, projectionTruncated: false, continuation: null, incomplete: null,
+          } });
+        } },
+      });
+    });
+    mounted.push(fixture);
+    await fixture.getByText('You can’t approve this environment');
+    // The page doesn't know which GitHub account asks, so it can't say that only others may answer.
+    expect(document.body.textContent).toContain('octo');
+    expect(document.body.textContent).not.toMatch(/named reviewers|Who can approve|\{reviewers\}/u);
   });
 
   it('reviews only the current run-summary attempt and an eligible environment through the same form', async () => {

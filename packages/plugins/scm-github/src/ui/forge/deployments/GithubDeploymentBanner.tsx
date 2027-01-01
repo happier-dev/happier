@@ -2,8 +2,7 @@ import * as React from 'react';
 import type { ForgeCiReadsV1 } from '@happier-dev/forge-ci/runtime';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/plugin-sdk/scm';
 import { Banner, Button } from '@happier-dev/plugin-ui';
-import type { ForgeCiRunV1 } from '@happier-dev/triage-protocol/ci/v1';
-import { useGithubDeploymentBannerV1, type GithubDeploymentBannerEntryV1 } from '../../actions/useGithubDeploymentBanner.js';
+import type { GithubDeploymentBannerEntryV1 } from '../../actions/useGithubDeploymentBanner.js';
 import { GithubRunDeploymentReview } from './GithubRunDeploymentReview.js';
 
 type Translate = (key: string, fallback: string, values?: Readonly<Record<string, string | number>>) => string;
@@ -16,17 +15,14 @@ type Translate = (key: string, fallback: string, values?: Readonly<Record<string
 export function GithubDeploymentBanner({
   reads,
   repository,
-  runs,
-  signal,
+  entries,
   translate,
 }: Readonly<{
   reads: ForgeCiReadsV1 | null;
   repository: ScmHostingRepositoryIdentityV1;
-  runs: readonly ForgeCiRunV1[];
-  signal: AbortSignal;
+  entries: readonly GithubDeploymentBannerEntryV1[];
   translate: Translate;
 }>): React.ReactElement | null {
-  const { entries } = useGithubDeploymentBannerV1({ reads, repository, runs, enabled: true, signal });
   const [reviewing, setReviewing] = React.useState<string | null>(null);
   const first = entries[0];
   if (first === undefined) return null;

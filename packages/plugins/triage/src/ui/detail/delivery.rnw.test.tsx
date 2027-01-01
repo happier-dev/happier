@@ -77,6 +77,14 @@ describe('where a pull request stands', () => {
     } finally { await done.dispose(); }
   });
 
+  it.each([['open', 'Alert open'], ['done', 'Alert closed']] as const)('calls a security alert an alert while it is %s', async (state, label) => {
+    const facts = { attention: null, sourceLabel: null, pullRequestFacts: projectPullRequestStatusFactsV1(null, undefined, { reading: true }) };
+    const kit = await mount(<TriageDetailHeaderFacts header={facts} stands={[
+      { key: 'merged', state }, { key: 'issueClosed', state, place: '#1', alert: true },
+    ]} />);
+    try { expect(words('triage-stands.issueClosed')).toBe(`${label}#1`); } finally { await kit.dispose(); }
+  });
+
   it('gives each pull request of one fix its own card, state and way in', async () => {
     const shop = { entryRef: ref('48'), origins: ['session' as const], status: 'merged' as const, display: { title: 'Postcodes keep their zero', displayPath: 'kiln/shop#48', scopeLabel: 'kiln/shop' } };
     const server = { entryRef: ref('62', 'kiln/server'), origins: ['user' as const], status: 'open' as const, display: { title: 'The server takes postcodes as typed', displayPath: 'kiln/server#62', scopeLabel: 'kiln/server' } };

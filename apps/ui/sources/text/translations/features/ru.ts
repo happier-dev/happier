@@ -17568,6 +17568,7 @@ const ru: ReviewWalkthroughTranslations = {
         requestChangesTo: ({ name }) => `Кому: ${name}, в обсуждении задачи`,
         requestChangesNobody: 'За эту задачу пока никто не отвечает.',
         requestChangesAsk: ({ name }) => `Владелец задачи: ${name}. Скопируйте текст и спросите там.`,
+        requestChangesPullRequestReaders: 'Пул-реквест: видят все, кто может его открыть',
         requestChangesShareFirst: ({ name }) => `${name} пока не может открыть эту задачу. Поделитесь ею и отправьте ещё раз.`,
         requestChangesOtherTask: 'Этот обзор больше не относится к задаче.',
         requestChangesTaskUnread: 'Не удалось открыть задачу.',

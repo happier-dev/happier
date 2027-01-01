@@ -17558,6 +17558,7 @@ const pl: ReviewWalkthroughTranslations = {
         requestChangesTo: ({ name }) => `Do: ${name}, w dyskusji zadania`,
         requestChangesNobody: 'Nikt jeszcze nie odpowiada za to zadanie.',
         requestChangesAsk: ({ name }) => `Właściciel zadania: ${name}. Skopiuj tekst i zapytaj tam.`,
+        requestChangesPullRequestReaders: 'Pull request: widoczny dla każdego, kto może go otworzyć',
         requestChangesShareFirst: ({ name }) => `${name} nie może jeszcze otworzyć tego zadania. Udostępnij je i wyślij ponownie.`,
         requestChangesOtherTask: 'Ten przegląd nie należy już do zadania.',
         requestChangesTaskUnread: 'Nie udało się otworzyć zadania.',

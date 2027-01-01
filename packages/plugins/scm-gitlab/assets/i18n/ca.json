@@ -409,6 +409,7 @@
   "plugins.triage.publication.rejected.changed": "S’ha omès aquest intent perquè la pull request ha canviat",
   "plugins.triage.publication.result.published": "Revisió publicada",
   "plugins.triage.publication.result.partial": "Revisió parcialment publicada",
+  "plugins.triage.publication.result.none": "Revisió no publicada",
   "plugins.triage.publication.result.unknown": "Resultat de la publicació desconegut",
   "plugins.triage.publication.result.unreadable": "El resultat de la publicació és il·legible",
   "plugins.triage.publication.result.commentsOne": "S’ha publicat 1 comentari a {forge}.",

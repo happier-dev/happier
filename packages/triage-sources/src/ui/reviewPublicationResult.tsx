@@ -184,12 +184,13 @@ export function ReviewPublicationOutcome({ reading, requestedVerdict, forgeName,
       if (reading.unrecorded !== undefined) return <Banner tone="warning" {...reading.unrecorded} />;
       const { publication, failure, note } = reading;
       const complete = publishedCompletely(reading);
-      const { mustReload } = triageReviewPublicationEffect(reading);
+      const { mayHaveChanged, mustReload } = triageReviewPublicationEffect(reading);
       return <Banner
         tone={complete ? 'secondary' : 'warning'}
         title={complete ? text(`${KEY}.result.published`, 'Review published')
           : mustReload ? text(`${KEY}.result.unknown`, 'Publication outcome unknown')
-            : text(`${KEY}.result.partial`, 'Review partially published')}
+            : mayHaveChanged ? text(`${KEY}.result.partial`, 'Review partially published')
+              : text(`${KEY}.result.none`, 'Review not published')}
         description={[
           ...settledSentences(publication, requestedVerdict, forgeName, text),
           note ?? '',

@@ -6,7 +6,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginActionExecution } from '@happier-dev/plugin-ui';
 
-import { readTriageReviewPublication, triageReviewPublicationEffect, useTriageReviewPublicationActionV1, type TriageReviewPublicationAnswerV1 } from './reviewPublicationResult.js';
+import { ReviewPublicationOutcome, readTriageReviewPublication, triageReviewPublicationEffect, useTriageReviewPublicationActionV1, type TriageReviewPublicationAnswerV1 } from './reviewPublicationResult.js';
 
 type Settled = Extract<TriageReviewPublicationAnswerV1, { kind: 'settled' }>;
 type Entry = Settled['publication']['entries'][number]['outcome'];
@@ -81,6 +81,26 @@ describe('what a publication answer means for the entry', () => {
       await act(async () => { await host.press('Publish review'); });
       expect.soft(await mounted.queryByText('This attempt was skipped because the pull request changed')).toBeDefined();
       expect(await mounted.queryByText('1 comment was posted to Example.')).toBeDefined();
+    } finally {
+      await mounted.dispose();
+    }
+  });
+
+  it.each([
+    ['nothing arrived', settled([failed], { kind: 'failed', code: 'own_pull_request' }), 'Review not published'],
+    ['a comment arrived', settled([{ kind: 'published' }, failed]), 'Review partially published'],
+    ['only the summary arrived', settled([failed], { kind: 'failed', code: 'vote', externalRef: 'thread:1' }), 'Review partially published'],
+    ['nobody knows', settled([failed, { kind: 'uncertain' }]), 'Publication outcome unknown'],
+  ] as const)('names the result when %s', async (_name, { answer }, title) => {
+    const mounted = await createPluginUiTestkit({
+      identity: { instanceId: 'publication-title', mountNonce: 'publication-title-mount' },
+      authorPlugin: { id: 'example.source', version: '0.0.0' },
+      surface: defineUiSurface(() => createElement(ReviewPublicationOutcome, { reading: answer, requestedVerdict: 'requestChanges', forgeName: 'Example' })),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    });
+    try {
+      expect(await mounted.queryByText(title)).toBeDefined();
     } finally {
       await mounted.dispose();
     }

@@ -48,6 +48,11 @@ function stepLabel(step: TriageDeliveryStep, text: Translate): string {
         : step.state === 'busy' ? text('plugins.triage.stands.deploying', 'Deploying')
           : happened ? text('plugins.triage.stands.deployed', 'Deployed') : text('plugins.triage.stands.deploy', 'Deploy');
     case 'issueClosed':
+      if (step.alert === true) {
+        return happened ? text('plugins.triage.stands.alertClosed', 'Alert closed')
+          : step.suggested === true ? text('plugins.triage.stands.closeAlert', 'Close the alert')
+            : text('plugins.triage.stands.alertOpen', 'Alert open');
+      }
       return happened ? text('plugins.triage.stands.issueClosed', 'Issue closed')
         : step.suggested === true ? text('plugins.triage.stands.closeIssue', 'Close the issue')
           : text('plugins.triage.stands.issueOpen', 'Issue open');

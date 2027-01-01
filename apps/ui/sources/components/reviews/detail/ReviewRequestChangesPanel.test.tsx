@@ -13,11 +13,11 @@ const PREFIX = 'review-detail:task-correction';
 const audience = { status: 'ready', receipt: 'r', cannotOpen: [], preview: { reviewedAudience: 'r', homeReadable: true, hasUnnamedReaders: false,
     includesFutureTeamMembers: false, namedReaders: [{ accountId: 'nora', name: 'Nora Lind' }] } } as unknown as NonNullable<TaskDiscussionCorrection['audience']>;
 
-function draw(over: Partial<TaskDiscussionCorrection>, retry = vi.fn(async () => undefined)) {
+function draw(over: Partial<TaskDiscussionCorrection>, retry = vi.fn(async () => undefined), onOpenPullRequest?: () => void) {
     const correction: TaskDiscussionCorrection = { text: '', setText: () => undefined, canPost: true, responsible: { accountId: 'nora', name: 'Nora Lind' }, audience,
         sender: { accountId: 'sam', name: 'Sam Reyes' }, pullRequestUrl: null, failure: null, isSending: false, hasPendingDelivery: false, pendingText: null,
         send: async () => undefined, retry, ...over };
-    return renderScreen(<ReviewRequestChangesForm correction={correction} viewerAccountId="you" chosen={[FINDING]} onClose={() => undefined} onCopy={() => undefined} />);
+    return renderScreen(<ReviewRequestChangesForm correction={correction} viewerAccountId="you" chosen={[FINDING]} onClose={() => undefined} onCopy={() => undefined} onOpenPullRequest={onOpenPullRequest} />);
 }
 
 describe('ReviewRequestChangesForm', () => {
@@ -26,6 +26,17 @@ describe('ReviewRequestChangesForm', () => {
         expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.requestChangesNobody'));
         expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.requestChangesAsk', { name: 'Sam Reyes' }));
         await screen.unmount();
+    });
+
+    it('says who reads the pull request beside who reads the discussion, only where the pull request is offered', async () => {
+        const readers = t('reviewWalkthrough.detail.requestChangesPullRequestReaders');
+        const withPullRequest = await draw({}, undefined, () => undefined);
+        expect(withPullRequest.getTextContent()).toContain('Nora Lind');
+        expect(withPullRequest.getTextContent()).toContain(readers);
+        await withPullRequest.unmount();
+        const without = await draw({});
+        expect(without.getTextContent()).not.toContain(readers);
+        await without.unmount();
     });
 
     it('names who cannot open the Task when the message is refused, and keeps the words', async () => {

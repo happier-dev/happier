@@ -17,6 +17,8 @@ export type TriageDeliveryStep = {
   at?: number;
   note?: { kind: 'takenBack'; reference: string };
   suggested?: true;
+  /** The entry is a security alert, not an issue. */
+  alert?: true;
 };
 
 export type TriageWhereItStands = readonly TriageDeliveryStep[];
@@ -162,7 +164,8 @@ export function projectTriageWhereItStands(input: DeliveryInput): TriageWhereItS
     const designation = input.snapshot?.designation;
     if (state !== null) {
       steps.push({ key: 'issueClosed', state, ...(designation === undefined ? {} : { place: designation }),
-        ...(shouldSuggestIssueCompletion(input) ? { suggested: true } : {}) });
+        ...(shouldSuggestIssueCompletion(input) ? { suggested: true } : {}),
+        ...(header.kindGlyph === 'shield' ? { alert: true } : {}) });
     }
   }
   return steps;

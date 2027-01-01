@@ -51,7 +51,7 @@ export function GithubRunDeploymentReview({
         })}
         {...(reviewers.length === 0 ? {} : {
           description: t(
-            'plugins.github.deploymentReview.notEligible',
+            'plugins.github.deploymentReview.notEligibleReviewers',
             'GitHub doesn’t let this account approve it. Reviewers: {reviewers}',
             { reviewers: reviewers.join(', ') },
           ),
