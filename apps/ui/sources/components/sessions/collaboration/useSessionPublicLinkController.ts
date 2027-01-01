@@ -19,7 +19,7 @@ import {
     resolvePreferredShareableServerUrl,
     resolveValidatedShareableServerUrl,
 } from '@/sync/domains/server/url/shareableServerUrl';
-import { buildStoredContentPublicShareUrlV1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { buildStoredContentPublicShareUrlV1, type PublicShareCommentSettingsV1, type PublicShareLimitsUpdateV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionPublicVisualNetworkConsequence } from '@/sync/api/session/sessionPublicVisualNetworkConsequence';
 import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkChoice';
@@ -46,6 +46,11 @@ export type SessionPublicLinkCreateOptions = Readonly<{ expiresInDays?: number; 
     & PublicShareCommentSettingsV1;
 
 const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000;
+
+/** When a link that lasts this many days from now ends. */
+export function publicLinkExpiryDate(days: number): number {
+    return Date.now() + days * MILLISECONDS_PER_DAY;
+}
 
 export function useSessionPublicLinkController(input: SessionPublicLinkControllerInput) {
     const { scope, sessionId, availability, session, publicLinkEnabled, authorityCurrent = true } = input;
@@ -187,7 +192,7 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
     const create = useCallback(async (options: SessionPublicLinkCreateOptions): Promise<SessionPublicLinkPublication | null> => {
         assertCurrent();
         const desired = {
-            expiresAt: options.expiresInDays ? Date.now() + options.expiresInDays * MILLISECONDS_PER_DAY : null,
+            expiresAt: options.expiresInDays ? publicLinkExpiryDate(options.expiresInDays) : null,
             maxUses: options.maxUses ?? null,
             isConsentRequired: options.isConsentRequired,
             ...(options.networkOff !== undefined ? { networkOff: options.networkOff } : {}),
@@ -230,6 +235,27 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
         applyAuthoritativePublication(created);
         return created;
     }, [applyAuthoritativePublication, assertCurrent, client, epoch, holdForApproval, isCurrent, presentFailure, reload, sessionId, visuals]);
+
+    const updateSettings = useCallback(async (settings: PublicShareLimitsUpdateV1): Promise<void> => {
+        assertCurrent();
+        try {
+            const updated = await client().updatePublicLinkSettings(settings);
+            assertCurrent();
+            const merged = mergeSessionPublicLinkWithCachedBearer({
+                previousPublication: currentPublication.current,
+                cachedToken: token.current,
+                outcome: { ok: true, publication: updated },
+            });
+            applyAuthoritativePublication(merged.publication);
+        } catch (error) {
+            if (error instanceof SessionAccessApprovalPendingError && isCurrent()) {
+                holdForApproval(error, 'session.public_link.create', { sessionId, updateSettings: settings }, reload);
+                return;
+            }
+            if (!(error instanceof SessionAccessApiError) && !(error instanceof HappyError)) throw error;
+            return presentFailure(error);
+        }
+    }, [applyAuthoritativePublication, assertCurrent, client, holdForApproval, isCurrent, presentFailure, reload, sessionId]);
 
     const remove = useCallback(async (): Promise<void> => {
         assertCurrent();
@@ -310,6 +336,6 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
         openPendingApproval: approval.openPendingApproval,
         shareableServerUrl,
         preparationFailure, networkPolicyLabel, networkConsequenceStatus, prepareNetworkConsequence,
-        reload, create, remove,
+        reload, create, updateSettings, remove,
     };
 }

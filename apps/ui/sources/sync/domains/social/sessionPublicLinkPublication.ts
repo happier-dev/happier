@@ -20,9 +20,8 @@ export type SessionPublicLinkReadOutcome =
 
 /**
  * A failed read preserves the last known publication rather than flashing an
- * empty link. A byte-identical successful settings read may keep the local
- * bearer for UI continuity; this is not bearer authorization, and any
- * observable publication change or absence clears it.
+ * empty link. A successful read keeps the local bearer when the Home still
+ * reports the same address.
  */
 export function mergeSessionPublicLinkWithCachedBearer(params: Readonly<{
     previousPublication: SessionPublicLinkPublication | null;
@@ -37,17 +36,12 @@ export function mergeSessionPublicLinkWithCachedBearer(params: Readonly<{
     }
     const previous = params.previousPublication;
     const refreshed = params.outcome.publication;
-    const settingsAreIdentical = previous !== null
+    if (previous !== null
+        && refreshed.addressRevision !== undefined
         && previous.id === refreshed.id
-        && previous.expiresAt === refreshed.expiresAt
-        && previous.maxUses === refreshed.maxUses
-        && previous.useCount === refreshed.useCount
-        && previous.isConsentRequired === refreshed.isConsentRequired
-        && (previous.networkOff ?? false) === (refreshed.networkOff ?? false)
         && previous.keyDerivation === refreshed.keyDerivation
         && previous.viewerOrigin === refreshed.viewerOrigin
-        && previous.updatedAt === refreshed.updatedAt;
-    if (settingsAreIdentical) {
+        && previous.addressRevision === refreshed.addressRevision) {
         return {
             publication: { ...refreshed, token: params.cachedToken, ...(previous.publicUrl ? { publicUrl: previous.publicUrl } : {}) },
             cachedToken: params.cachedToken,

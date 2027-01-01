@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
+import { collectNodeText } from '@/dev/testkit/harness/toolViewTestHelpers';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { SessionPublicLinkSettingsV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
@@ -28,6 +30,7 @@ type SessionAccessClient = ReturnType<typeof createSessionAccessClient>;
 const publication = {
     getPublicLink: vi.fn<SessionAccessClient['getPublicLink']>(),
     createPublicLink: vi.fn<SessionAccessClient['createPublicLink']>(),
+    updatePublicLinkSettings: vi.fn<SessionAccessClient['updatePublicLinkSettings']>(),
     removePublicLink: vi.fn<SessionAccessClient['removePublicLink']>(),
     clientOptions: [] as Parameters<typeof createSessionAccessClient>[0][],
     /** Every bearer the transport generated, in request order. */
@@ -129,6 +132,11 @@ function PublicLink(props: Readonly<{
 }
 
 const status = (screen: RenderScreenResult, testID = 'session-public-link-status') => screen.findByTestId(testID)?.props.children;
+/** The words of one limit's control: its value now, then its choices. */
+const shownLimit = (screen: RenderScreenResult, limit: 'expiry' | 'uses') => collectNodeText(screen.findHostByTestId(`session-public-link-${limit}`)!.findAllByType('Text')[0]!)[0];
+const shownLimits = (screen: RenderScreenResult) => [shownLimit(screen, 'expiry'), shownLimit(screen, 'uses')];
+const chosen = (screen: RenderScreenResult, limit: 'expiry' | 'uses', choices: readonly string[]) => choices.filter(choice =>
+    screen.findHostByTestId(`session-public-link-${limit}:${choice}`)?.props.accessibilityState?.checked === true);
 const shownUrl = (screen: RenderScreenResult) => screen.findByTestId('session-public-link-url')?.props.children as string | undefined;
 
 /** Make a link through the card: Create public link (or New link…), then Create in the options. */
@@ -153,6 +161,7 @@ describe('SessionPublicLinkSection', () => {
         // would decide the next case's first read instead of its own fixture.
         publication.getPublicLink.mockReset();
         publication.createPublicLink.mockReset();
+        publication.updatePublicLinkSettings.mockReset();
         publication.removePublicLink.mockReset();
         // The hoisted partial mock loaded the controller with the real
         // client. Attach the scripted replies to its resolved module binding.
@@ -181,6 +190,7 @@ describe('SessionPublicLinkSection', () => {
                     });
                     return settings;
                 },
+                updatePublicLinkSettings: async (settings) => withViewerFormat(await publication.updatePublicLinkSettings(settings)),
                 removePublicLink: publication.removePublicLink,
             };
         });
@@ -229,7 +239,7 @@ describe('SessionPublicLinkSection', () => {
         publication.removePublicLink.mockResolvedValue({ changed: true });
         const screen = await renderScreen(<PublicLink presentation="inline" />);
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options')).not.toBeNull());
-        expect(screen.findHostByTestId('session-public-link-consent')?.props.value).toBe(false);
+        expect(screen.findByTestId('session-public-link-consent')?.props.value).toBe(false);
         expect(screen.findByTestId('session-public-link-network-off')).not.toBeNull();
         expect(screen.findByTestId('session-public-link-create')).toBeNull();
         expect(screen.findByTestId('session-public-link-options-cancel')).toBeNull();
@@ -259,7 +269,7 @@ describe('SessionPublicLinkSection', () => {
         await vi.waitFor(() => expect(shownUrl(screen)).toBe(`public-viewer.example.test/s/${publication.issuedTokens[0]}#k=•••••`));
         expect(status(screen)).toBe('On');
         // What it grants, in plain words, then its limits.
-        expect(String(screen.findByTestId('session-public-link-detail')?.props.children)).toContain('0/10');
+        expect(shownLimits(screen)).toEqual([t('session.collaboration.pane.linkNeverExpires'), t('shareSheet.publicLink.usesOfMax', { used: 0, max: 10 })]);
         await screen.pressByTestIdAsync('session-public-link-qr');
         expect(screen.findByTestId('session-public-link-qr-code')).not.toBeNull();
     });
@@ -420,15 +430,16 @@ describe('SessionPublicLinkSection', () => {
         expect(status(screen)).toBe('Off');
     });
 
-    it('retains a bearer only for identical settings as the Home reports changes', async () => {
+    it('retains a bearer across visits and clears it after an address rotation', async () => {
         const created = {
             id: 'p-current', expiresAt: null, useCount: 0, maxUses: null,
-            isConsentRequired: true, updatedAt: 7,
+            isConsentRequired: true, updatedAt: 7, addressRevision: 'initial-address',
         };
-        const rotated = { ...created, useCount: 2, updatedAt: 8 };
+        const visited = { ...created, useCount: 2, updatedAt: 8 };
+        const rotated = { ...visited, addressRevision: 'rotated-address' };
         publication.getPublicLink
             .mockResolvedValueOnce(null)
-            .mockResolvedValueOnce(created)
+            .mockResolvedValueOnce(visited)
             .mockResolvedValueOnce(rotated)
             .mockResolvedValueOnce(null);
         publication.createPublicLink.mockResolvedValue(created);
@@ -441,7 +452,6 @@ describe('SessionPublicLinkSection', () => {
         await vi.waitFor(() => expect(publication.getPublicLink).toHaveBeenCalledTimes(2));
         expect(shownUrl(screen)).toContain(publication.issuedTokens[0]!);
 
-        // Changed settings are a different link state: the old bearer is not claimed for it.
         await act(async () => { notifySessionPublicLinkInvalidated({ serverId: scope.serverId, sessionId: 'session-1' }); });
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-hidden')).not.toBeNull());
         expect(shownUrl(screen)).toBeUndefined();
@@ -643,7 +653,7 @@ describe('SessionPublicLinkSection', () => {
         });
         await vi.waitFor(() => {
             expect(publication.getPublicLink).toHaveBeenCalledTimes(3);
-            expect(String(screen.findByTestId('session-public-link-detail')?.props.children)).toContain('5');
+            expect(shownLimits(screen)[1]).toBe(t('shareSheet.publicLink.usesOfMax', { used: 0, max: 5 }));
         });
 
         await act(async () => {
@@ -651,7 +661,7 @@ describe('SessionPublicLinkSection', () => {
         });
         await vi.waitFor(() => {
             expect(publication.getPublicLink).toHaveBeenCalledTimes(4);
-            expect(String(screen.findByTestId('session-public-link-detail')?.props.children)).not.toContain('5');
+            expect(shownLimits(screen)[1]).toBe(t('session.sharing.usageCountUnlimited', { used: 0 }));
         });
 
         await act(async () => {
@@ -679,9 +689,73 @@ describe('SessionPublicLinkSection', () => {
         expect(shownUrl(screen)).toContain(publication.issuedTokens[0]!);
         expect(screen.findHostByTestId('session-public-link-turn-off')?.props.accessibilityState).toMatchObject({ disabled: true });
         expect(screen.findHostByTestId('session-public-link-new')?.props.accessibilityState).toMatchObject({ disabled: true });
+        expect(screen.findHostByTestId('session-public-link-expiry:7')?.props.accessibilityState).toMatchObject({ disabled: true });
+        expect(screen.findHostByTestId('session-public-link-uses:10')?.props.accessibilityState).toMatchObject({ disabled: true });
         await screen.pressByTestIdAsync('session-public-link-turn-off');
         expect(modal.confirm).not.toHaveBeenCalled();
         expect(publication.removePublicLink).not.toHaveBeenCalled();
+    });
+
+    it.each(['card', 'inline'] as const)('changes the expiry and uses of a link in its %s, keeping its address and a value that is not a choice until then', async (presentation) => {
+        const expiresAt = Date.now() + 12 * 24 * 60 * 60 * 1000;
+        let stored: SessionPublicLinkSettingsV1 = { id: 'p1', expiresAt, useCount: 3, maxUses: 25, isConsentRequired: false,
+            updatedAt: 1, addressRevision: 'address-1' };
+        publication.getPublicLink.mockResolvedValue(null);
+        publication.createPublicLink.mockResolvedValue(stored);
+        publication.updatePublicLinkSettings.mockImplementation(async (settings) => stored = { ...stored, ...settings, updatedAt: stored.updatedAt + 1 });
+        const screen = await renderScreen(<PublicLink presentation={presentation} />);
+        await vi.waitFor(() => expect(screen.findByTestId('session-public-link-create')
+            ?? screen.findByTestId('session-public-link-options-create')).not.toBeNull());
+        if (presentation === 'card') await makeLink(screen);
+        else {
+            await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options-create')?.props.accessibilityState).toMatchObject({ disabled: false }));
+            await screen.pressByTestIdAsync('session-public-link-options-create');
+        }
+        await vi.waitFor(() => expect(shownUrl(screen)).toBeDefined());
+        const address = shownUrl(screen);
+
+        expect(shownLimits(screen)).toEqual([
+            t('session.collaboration.pane.linkExpires', { date: formatCalendarDate(expiresAt) }),
+            t('shareSheet.publicLink.usesOfMax', { used: 3, max: 25 }),
+        ]);
+        expect(chosen(screen, 'expiry', ['7', '30', 'never'])).toEqual([]);
+        expect(chosen(screen, 'uses', ['unlimited', '10', '50'])).toEqual([]);
+        expect(publication.updatePublicLinkSettings).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync('session-public-link-uses:50');
+        await vi.waitFor(() => expect(shownLimits(screen)[1]).toBe(t('shareSheet.publicLink.usesOfMax', { used: 3, max: 50 })));
+        expect(publication.updatePublicLinkSettings).toHaveBeenLastCalledWith({ maxUses: 50 });
+        expect(chosen(screen, 'uses', ['unlimited', '10', '50'])).toEqual(['50']);
+        expect(stored.expiresAt).toBe(expiresAt);
+
+        await screen.pressByTestIdAsync('session-public-link-expiry:never');
+        await vi.waitFor(() => expect(shownLimits(screen)[0]).toBe(t('session.collaboration.pane.linkNeverExpires')));
+        expect(publication.updatePublicLinkSettings).toHaveBeenLastCalledWith({ expiresAt: null });
+        expect(shownUrl(screen)).toBe(address);
+
+        // Choosing what the link already has is no change.
+        await screen.pressByTestIdAsync('session-public-link-expiry:never');
+        await screen.pressByTestIdAsync('session-public-link-uses:50');
+        expect(publication.updatePublicLinkSettings).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the old value while a change is saved and after it is refused, and says why', async () => {
+        const reply = createDeferred<SessionPublicLinkSettingsV1>();
+        publication.getPublicLink.mockResolvedValue({ id: 'p1', expiresAt: null, useCount: 1, maxUses: 10, isConsentRequired: false, updatedAt: 1 });
+        publication.updatePublicLinkSettings.mockImplementationOnce(() => reply.promise);
+        const screen = await renderScreen(<PublicLink presentation="inline" />);
+        await vi.waitFor(() => expect(screen.findByTestId('session-public-link-uses')).not.toBeNull());
+        const before = shownLimits(screen);
+        await screen.pressByTestIdAsync('session-public-link-uses:unlimited');
+        expect(shownLimits(screen)).toEqual(before);
+        expect(screen.findHostByTestId('session-public-link-uses:50')?.props.accessibilityState).toMatchObject({ disabled: true });
+
+        await act(async () => { reply.reject(new SessionAccessApiError('session_access_forbidden')); });
+        await vi.waitFor(() => expect(screen.findByTestId('session-public-link-mutation-error')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('session.access.ownerOrAdminOnly'));
+        expect(shownLimits(screen)).toEqual(before);
+        expect(chosen(screen, 'uses', ['unlimited', '10', '50'])).toEqual(['10']);
+        expect(screen.findHostByTestId('session-public-link-uses:50')?.props.accessibilityState).toMatchObject({ disabled: false });
     });
 
     // The approval-routed publication journey runs on the real approval

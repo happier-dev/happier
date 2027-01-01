@@ -26,7 +26,7 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { readPublicPageV1 } from '@happier-dev/protocol/artifacts/publicPageV1';
 import {
     DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1,
-    type PublicShareCommentSettingsV1, type PublicShareReviewKeyMaterialV1, type WorkflowPublicShareCopyMutationV1,
+    type PublicShareCommentSettingsV1, type PublicShareLimitsUpdateV1, type PublicShareReviewKeyMaterialV1, type WorkflowPublicShareCopyMutationV1,
 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PUBLIC_PAGE_ARTIFACT_KIND_V1,
     decodeArtifactKindV1, deriveArtifactKindV1,
@@ -105,11 +105,12 @@ export type SessionPublicShareWrite = Readonly<{
     maxUses?: number;
     isConsentRequired?: boolean;
     networkOff?: boolean;
+    updateSettings?: PublicShareLimitsUpdateV1;
     /** The operation's effective Home snapshot, also used by its response projection. */
     configEnv?: NodeJS.ProcessEnv;
 }>;
 export async function writeSessionPublicShare(input: SessionPublicShareWrite) {
-    const { userId, sessionId, authentication, encryptedDataKey, expiresAt, maxUses, isConsentRequired, networkOff } = input;
+    const { userId, sessionId, authentication, encryptedDataKey, updateSettings } = input;
     const token = input.lookupId;
     // Only owner can create public shares
     const admission = await resolveSessionAccessForOperation(db, {
@@ -174,6 +175,12 @@ export async function writeSessionPublicShare(input: SessionPublicShareWrite) {
         const existing = await tx.publicSessionShare.findUnique({
             where: { sessionId }
         });
+        const expiresAt = updateSettings === undefined ? input.expiresAt
+            : updateSettings.expiresAt === undefined ? existing?.expiresAt?.getTime() : updateSettings.expiresAt ?? undefined;
+        const maxUses = updateSettings === undefined ? input.maxUses
+            : updateSettings.maxUses === undefined ? existing?.maxUses ?? undefined : updateSettings.maxUses ?? undefined;
+        const isConsentRequired = updateSettings === undefined ? input.isConsentRequired : existing?.isConsentRequired;
+        const networkOff = updateSettings === undefined ? input.networkOff : existing?.networkOff;
         const nextExpiresAt = expiresAt === undefined ? null : new Date(expiresAt);
         const suppliedTokenHash = typeof token === 'string' && token.length > 0
             ? createHash('sha256').update(token, 'utf8').digest()
@@ -276,12 +283,14 @@ export function projectStoredContentPublicShare(row: StoredContentPublicSharePro
         keyDerivation: row.keyDerivation, ...(row.artifactId !== null ? readArtifactPublicReviewSettings(row) : {}) };
 }
 /** The owner can compare addresses without receiving the lookup material. */
+export function projectPublicShareAddressRevision(row: Pick<ShareRow, 'tokenHash'>): string {
+    return createHash('sha256').update('happier-public-link-address-v1\0').update(row.tokenHash).digest('base64url');
+}
+
 export function projectManagedStoredContentPublicShare(row: Prisma.PublicSessionShareGetPayload<{
     select: typeof MANAGED_STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT;
 }>) {
-    return { ...projectStoredContentPublicShare(row), ...(row.artifactId !== null ? {
-        addressRevision: createHash('sha256').update('happier-public-link-address-v1\0').update(row.tokenHash).digest('base64url'),
-    } : {}) };
+    return { ...projectStoredContentPublicShare(row), addressRevision: projectPublicShareAddressRevision(row) };
 }
 async function persistStoredContentPublicShare(tx: Tx, input: Readonly<{
     subject: StoredContentPublicShareSubject;
@@ -375,7 +384,7 @@ export function checkStoredContentPublicShareRateLimit(shareId: string, clientKe
         return "unavailable";
     return checker({ exposure: { exposureId: shareId, rateLimitProfileId: "stored-content" }, clientKey, nowMs: Date.now() }) ? "allowed" : "limited";
 }
-type ArtifactPublicShareWrite = Omit<SessionPublicShareWrite, "sessionId"> & {
+type ArtifactPublicShareWrite = Omit<SessionPublicShareWrite, "sessionId" | "updateSettings"> & {
     artifactId: string; reviewKeys?: PublicShareReviewKeyMaterialV1; useReviewDefaults?: true;
     workflowCopyMutation?: WorkflowPublicShareCopyMutationV1;
     workflowSourceArtifactId?: string;
@@ -552,7 +561,7 @@ export async function markLinkedPublicShareSourceChanged(tx: Tx, accountId: stri
     if (after) await markAccountChanged(tx, { accountId, kind: 'artifact', entityId: after });
 }
 
-type ArtifactPublicShareUpdate = PublicShareCommentSettingsV1 & Readonly<{
+type ArtifactPublicShareUpdate = PublicShareCommentSettingsV1 & PublicShareLimitsUpdateV1 & Readonly<{
     userId: string; artifactId: string;
     authentication: SessionPublicShareWrite['authentication'];
     activation?: Readonly<{ lookupId: string; keys: PublicShareReviewKeyMaterialV1 }>;
@@ -570,7 +579,7 @@ export async function updateArtifactPublicShare(input: ArtifactPublicShareUpdate
 
 export async function updateAdmittedArtifactPublicShareInTx(tx: Tx, share: ShareRow,
     input: ArtifactPublicShareUpdate & Readonly<{
-        expiresAt?: number | null; maxUses?: number | null; isConsentRequired?: boolean; networkOff?: boolean;
+        isConsentRequired?: boolean; networkOff?: boolean;
         artifactChanged?: boolean;
     }>) {
     const previous = readArtifactPublicReviewSettings(share);

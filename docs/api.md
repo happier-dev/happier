@@ -3785,6 +3785,7 @@ exposure or its audit/lifetime policy.
 - `POST /v1/public-shares` takes `{subject:{kind:'session'|'artifact',id},lookupId,keyDerivation:'fragment_v1',encryptedDataKey?,expiresAt?,maxUses?,isConsentRequired?,networkOff?}`.
 - `GET /v1/public-shares?subjectKind=...&subjectId=...` lists the authorized subject's safe publication settings. In 0.3 development, signed-in clients can repeat `subjectId` with `subjectKind=artifact`. The list omits missing and inaccessible Artifacts.
 - In 0.3 development, `GET /v1/account-directory/design-preview-publications/:artifactId` accepts repeated `additionalArtifactId` parameters for publication summaries. It returns the first accessible publication in request order, starting with the path ID, or 404 when none is accessible. The batch cannot request revision bodies.
+- In 0.3 development, send `expiresAt` and `maxUses` to `PATCH /v1/public-shares/:shareId` with the Artifact ID. For a Session, send `{updateSettings:{expiresAt?,maxUses?}}` to `POST /v1/sessions/:sessionId/public-share`. Both edit the existing publication at the same address and preserve the opening count. Omit a field to keep its value or pass `null` to clear it.
 - `DELETE /v1/public-shares/:shareId` revokes the publication.
 - `GET /v1/public-shares/:shareId/access-log` returns owner-authorized visit records.
 - `GET /v1/public-shares/:lookupId/content` reads admitted stored content without Account credentials on the publication's isolated origin. Consent and Session pagination use the existing publication-use/access-grant policy.

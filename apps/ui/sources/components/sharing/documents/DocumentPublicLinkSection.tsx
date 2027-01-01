@@ -50,7 +50,7 @@ const unsplashHost = new URL(UNSPLASH_PHOTO_IMAGE_ORIGIN_V1).host;
 
 const styles = StyleSheet.create(theme => ({
     audit: { marginTop: theme.space.s8, gap: theme.space.s8 },
-    comments: { marginTop: theme.space.s16, gap: theme.space.s16 },
+    comments: { gap: theme.space.s16 },
     visit: { ...Typography.mono(), ...ITEM_SUBTITLE_TEXT_METRICS.compact, color: theme.colors.text.secondary },
     previewAction: { flexDirection: 'row' },
     question: { marginBottom: theme.space.s16 },
@@ -231,7 +231,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
             pendingApproval={link.pendingApproval} onRetry={link.reload} onOpenPendingApproval={link.openPendingApproval}
             networkPolicyLabel={networkPolicyLabel} networkConsequenceStatus={networkConsequenceStatus}
             defaultNetworkOff={draftDesignPhotos ? true : undefined}
-            onCreate={link.create} onDelete={link.remove} onRenew={workflowContentReady ? link.renew : undefined}
+            onCreate={link.create} onDelete={link.remove} onUpdateSettings={link.readOnly || !workflowContentReady ? undefined : link.updateSettings}
             canReplace={!link.cloudHosted && workflowContentReady} canConfigureIsolation={!link.cloudHosted}
             comments={newLinkComments} unpublishedNote={t('shareSheet.publicLink.nothingSharedYet')}
             notice={<>

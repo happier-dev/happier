@@ -333,7 +333,7 @@ describe('SessionCollaborationSurface', () => {
             if (request.path === '/v1/public-shares' && request.method === 'POST') {
                 writes.push('create');
                 publicShare = { id: 'publication', expiresAt: null, maxUses: null, useCount: 0,
-                    isConsentRequired: true, networkOff: true, updatedAt: 1, keyDerivation: 'fragment_v1' };
+                    isConsentRequired: true, networkOff: true, updatedAt: 1, addressRevision: 'address', keyDerivation: 'fragment_v1' };
                 return new Response(JSON.stringify({ publicShare, viewerOrigin: 'https://public-viewer.example.test' }));
             }
             if (request.path.endsWith('/public-share')) {

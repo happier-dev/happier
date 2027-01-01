@@ -6,11 +6,11 @@ import { ArtifactActionOutputSchemasV1, type ArtifactActionInputV1, type DesignP
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readArtifactPublicNetworkPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
-import type { CloudDesignPreviewDestinationV1, PublicShareCommentSettingsV1, StoredContentPublicShareV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import type { CloudDesignPreviewDestinationV1, PublicShareCommentSettingsV1, PublicShareLimitsUpdateV1, StoredContentPublicShareV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
-import type { SessionPublicLinkCreateOptions } from '@/components/sessions/collaboration/useSessionPublicLinkController';
+import { publicLinkExpiryDate, type SessionPublicLinkCreateOptions } from '@/components/sessions/collaboration/useSessionPublicLinkController';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -26,10 +26,6 @@ import { hasSamePublicLinkNetworkPolicy } from '../PublicLinkNetworkChoice';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { openDesignCloudPreviewDestination, readPublishedDesignPreviewOnCloud } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
 import { cloudDesignPreviewFailure } from '@/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient';
-
-function publicLinkExpiryDate(days: number): number {
-    return Date.now() + days * 24 * 60 * 60 * 1000;
-}
 
 type PublicLinkAction = 'artifact.public_link.create' | 'artifact.public_link.list' | 'artifact.public_link.update' | 'artifact.public_link.revoke' | 'artifact.public_link.audit' | 'artifact.get' | 'artifact.update';
 /** The owner's link was turned off or replaced elsewhere: asking about it again cannot succeed, the current list can. */
@@ -397,7 +393,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
     }, [audience, cloudDestination, discardSelectedPublication, isCurrent, reconcileWithdrawnPublication, request, state.error, subject, publishesCopy]);
     /** Settings change in place: the URL, fragment key and issued bearer stay this sheet's. */
-    const updateSettings = React.useCallback(async (settings: PublicShareCommentSettingsV1 | { expiresAt: number | null }) => {
+    const updateSettings = React.useCallback(async (settings: PublicShareCommentSettingsV1 & PublicShareLimitsUpdateV1) => {
         const active = publication.current;
         if (!active) return;
         if (!isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
@@ -419,8 +415,6 @@ export function useDocumentPublicLinkController(input: Readonly<{
             throw error;
         }
     }, [apply, cloudDestination, isCurrent, reconcileWithdrawnPublication, request]);
-    const renew = React.useCallback((days: number | null) =>
-        updateSettings({ expiresAt: days === null ? null : publicLinkExpiryDate(days) }), [updateSettings]);
     const listAccessLog = React.useCallback(async () => {
         const current = publication.current;
         if (!current || !isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
@@ -527,8 +521,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         canChoosePhotoDelivery: subject !== undefined, recordPreviewRefresh, recordPreviewFailure, readPreview,
         selectDesignLink: reload,
         cloudHosted,
-        readOnly: !canManage, pendingApproval: approval.approvalPending, reload, create, remove, updateComments: updateSettings, listAccessLog,
-        renew: cloudHosted ? renew : undefined,
+        readOnly: !canManage, pendingApproval: approval.approvalPending, reload, create, remove, updateSettings, updateComments: updateSettings, listAccessLog,
         refreshWorkflow: publishesCopy ? refreshWorkflow : undefined,
         openPendingApproval: () => { if (approval.approvalId) router.push(`/inbox/approvals/${encodeURIComponent(approval.approvalId)}?serverId=${encodeURIComponent(scope.serverId)}`); } };
 }

@@ -19,7 +19,7 @@ export function readPublicLinkApprovalRequest(request: ApprovalRequest | null): 
     if (!execution.ok) return null;
     if (request.actionId === 'session.public_link.create') {
         const input = SessionPublicLinkCreateActionInputV1Schema.safeParse(execution.input);
-        return input.success ? { kind: 'session', input: input.data } : null;
+        return input.success && input.data.updateSettings === undefined ? { kind: 'session', input: input.data } : null;
     }
     const input = ArtifactPublicLinkCreateInputV1Schema.safeParse(execution.input);
     return input.success && input.data.audience !== 'signed_in' ? { kind: 'artifact', input: input.data } : null;

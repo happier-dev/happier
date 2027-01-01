@@ -97,7 +97,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { MachinePoolErrorV1Schema } from '@happier-dev/protocol/machines/pools/v1';
-import { SessionPublicLinkCreateActionInputV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
+import { SessionPublicLinkCreateActionInputV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1, projectSessionPublicLinkUpdateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import {
   RemoveSessionAccessGrantRequestV1Schema, RemoveSessionAccessGrantResponseV1Schema,
   SessionAccessErrorCodeV1Schema, SetSessionAccessContextRequestV1Schema,
@@ -2570,7 +2570,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       let localPublication: Awaited<ReturnType<typeof materializeSessionPublicLinkCreateBody>> | null = null;
       let retainedEnvelopeFallback = false;
       let repairActionId: 'session.access.layout.update' | undefined;
-      if (actionId === 'session.public_link.create') {
+      if (actionId === 'session.public_link.create' && !publicRequest.updatesSessionPublicLink) {
         if (signal?.aborted) {
           return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
         }
@@ -2722,7 +2722,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         ...(request.body === undefined ? {} : { body: request.body }),
         ...(signal ? { signal } : {}),
         sideEffectClass: spec.sideEffectClass,
-        ...(actionId === 'session.public_link.create' ? { replayAmbiguousOnce: true } : {}),
+        ...(localPublication ? { replayAmbiguousOnce: true } : {}),
       });
       if (!dispatch.ok) return dispatch;
       const response = dispatch.response;
@@ -2765,6 +2765,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           PublicShareDeleteHttpResponseSchema.parse(response.data);
           return spec.outputSchema?.parse({ changed: true }) ?? { changed: true };
         }
+        if (publicRequest.updatesSessionPublicLink) return projectSessionPublicLinkUpdateActionResultV1(response.data);
         if (actionId === 'session.public_link.get' || actionId === 'session.public_link.create') {
           const projected = localPublication
             ? projectSessionPublicLinkCreateActionResultV1(response.data, localPublication,

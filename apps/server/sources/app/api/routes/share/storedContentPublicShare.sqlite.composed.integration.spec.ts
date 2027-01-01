@@ -60,6 +60,8 @@ import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/e
 import { createActionExecutor, createWorkflowActionExecutor, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions';
 import { createArtifactPublicLinkActionsV1, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { bindSessionAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
+import { projectSessionPublicLinkUpdateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol/artifacts/idScope';
 
 type KnownAcpBody<T> = T extends { type: infer Kind } ? string extends Kind ? never : T : never;
@@ -676,6 +678,133 @@ describe("stored-content public share owner (real SQLite)", () => {
             const retained = await db.publicSessionShare.findUniqueOrThrow({ where: { id: publicShare.id } });
             expect(Buffer.from(retained.tokenHash)).toEqual(createHash('sha256').update(lookupId).digest());
             expect(retained.useCount).toBe(1);
+        });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('edits %s Artifact public-link limits through the Action and Home', async mode => {
+        const key = new Uint8Array(32).fill(52);
+        const { ownerId, ...envelope } = await prepareArtifactOwner(mode, key, 52);
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifactId = crypto.randomUUID();
+        const header = { title: 'Public document' };
+        const body = 'Public text';
+        const encode = async (value: unknown) => privacyKit.decodeBase64(mode === 'plain' ? encodePlainArtifactStoredContent(value)
+            : privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key)));
+        expect(await createArtifact({ artifactId, actorUserId: ownerId, kind: tryDeriveArtifactStoredKindV1(header), header: await encode(header),
+            body: await encode({ body }), ...envelope, dataEncryptionKey: privacyKit.decodeBase64(envelope.dataEncryptionKey),
+        })).toMatchObject({ ok: true });
+
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const issued: ArtifactPublicLinkIssuedV1[] = [];
+            const links = createArtifactPublicLinkActionsV1({
+                read: async () => ({ artifactId, ownerAccountId: ownerId, access: 'owner', encryptionMode: mode,
+                    dataKey: mode === 'e2ee' ? key : null, header, body, revision: { headerVersion: 1, bodyVersion: 1 } }),
+                randomBytes: size => crypto.getRandomValues(new Uint8Array(size)),
+                onPublicLinkIssued: value => { issued.push(value); },
+                request: async ({ method, path, body }) => {
+                    const response = await app.inject({ method, url: path, headers: { 'x-test-user-id': ownerId },
+                        ...(body === undefined ? {} : { payload: JSON.stringify(body), headers: {
+                            'x-test-user-id': ownerId, 'content-type': 'application/json',
+                        } }),
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                },
+            });
+            const now = Date.now();
+            const day = 86_400_000;
+            const { publicShare } = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(
+                await links({ actionId: 'artifact.public_link.create', input: { artifactId, expiresAt: now + 7 * day, commentMode: 'off' } }));
+            expect(publicShare).toMatchObject({ expiresAt: now + 7 * day, maxUses: null, useCount: 0 });
+            const [link] = issued;
+            if (!link) throw new Error('Public link was not issued');
+            const visitor = () => app.inject({ url: `/v1/public-shares/${link.lookupId}/content`, headers: { host: new URL(link.url).host } });
+            const original = await visitor();
+            expect(original.statusCode, original.body).toBe(200);
+            const shareId = publicShare.id;
+            const update = async (settings: { expiresAt?: number | null; maxUses?: number | null }) =>
+                ArtifactActionOutputSchemasV1['artifact.public_link.update'].parse(await links({
+                    actionId: 'artifact.public_link.update', input: { artifactId, shareId, ...settings },
+                })).publicShare;
+            const identity = { id: shareId, addressRevision: publicShare.addressRevision, useCount: 1 };
+            expect(await update({ expiresAt: null })).toMatchObject({ ...identity, expiresAt: null, maxUses: null });
+            expect(await update({ maxUses: 10 })).toMatchObject({ ...identity, expiresAt: null, maxUses: 10 });
+            expect(await update({ expiresAt: now + 30 * day })).toMatchObject({ ...identity, expiresAt: now + 30 * day, maxUses: 10 });
+
+            const denied = await app.inject({ method: 'PATCH', url: `/v1/public-shares/${shareId}`,
+                headers: { 'x-test-user-id': outsider.id }, payload: { artifactId, expiresAt: null, maxUses: null } });
+            expect(denied.statusCode).toBe(403);
+            expect(denied.json()).toEqual({ error: 'artifact_access_forbidden' });
+            expect(await update({ maxUses: 1 })).toMatchObject({ ...identity, expiresAt: now + 30 * day, maxUses: 1 });
+            expect((await visitor()).statusCode).toBe(404);
+            expect(await update({ expiresAt: now - 1, maxUses: null })).toMatchObject({ ...identity, expiresAt: now - 1, maxUses: null });
+            expect((await visitor()).statusCode).toBe(404);
+            expect(await update({ expiresAt: now + 30 * day })).toMatchObject({ ...identity, expiresAt: now + 30 * day, maxUses: null });
+            const reopened = await visitor();
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(reopened.json().encryptedDataKey).toEqual(original.json().encryptedDataKey);
+            if (mode === 'e2ee') {
+                expect(openPublicShareDataKeyV1({ encryptedDataKey: reopened.json().encryptedDataKey, secret: link.secret })).toEqual(key);
+            }
+            expect(issued).toHaveLength(1);
+        });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('edits the existing %s Session publication without rotating its address', async mode => {
+        const machineKey = new Uint8Array(32).fill(19);
+        const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+        const material = createAccountScopedCryptoMaterialSnapshotV1({
+            accountEncryptionMode: 'e2ee', material: { type: 'dataKey', machineKey }, dataKeyPublicKey: contentPublicKey,
+        });
+        const owner = await db.account.create({ data: {
+            ...(mode === 'e2ee' ? createSignedAccountContentBinding(contentPublicKey) : {}), encryptionMode: mode,
+        } });
+        const key = new Uint8Array(32).fill(17);
+        const secret = 'A'.repeat(43);
+        const seal = async (value: unknown) => privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key));
+        const ownerMetadata = { v: 1 as const, workspace: {} };
+        const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: mode,
+            metadata: mode === 'plain' ? '{"v":1}' : await seal({ v: 1 }), metadataLayoutVersion: 1,
+            ownerMetadata: JSON.stringify(mode === 'plain' ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
+                : sealSessionOwnerMetadataEnvelopeV1({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    material: material.material, ownerMetadata, randomBytes: length => new Uint8Array(length).fill(7),
+                })),
+        } });
+        const lookupId = crypto.randomUUID();
+        const headers = { 'x-test-user-id': owner.id };
+        const expiresAt = Date.now() + 86_400_000;
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/public-shares', headers,
+                payload: { subject: { kind: 'session', id: session.id }, lookupId, keyDerivation: 'fragment_v1',
+                    expiresAt, isConsentRequired: true, networkOff: true,
+                    ...(mode === 'e2ee' ? { encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: key, secret,
+                        randomBytes: size => crypto.getRandomValues(new Uint8Array(size)) }) } : {}) } });
+            expect(created.statusCode, created.body).toBe(200);
+            const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
+            const visitor = () => app.inject({ url: `/v1/public-shares/${lookupId}/content?consent=true`,
+                headers: { host: new URL(viewerOrigin).host } });
+            const opened = await visitor();
+            expect(opened.statusCode, opened.body).toBe(200);
+            const update = async (updateSettings: { expiresAt?: number | null; maxUses?: number | null }) => {
+                const request = bindSessionAccessActionHttpRequestV1('session.public_link.create', { sessionId: session.id, updateSettings });
+                const response = await app.inject({ method: 'POST', url: request.path,
+                    headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify(request.body) });
+                expect(response.statusCode, response.body).toBe(200);
+                return projectSessionPublicLinkUpdateActionResultV1(response.json());
+            };
+            expect(publicShare.addressRevision).toEqual(expect.any(String));
+            const identity = { id: publicShare.id, addressRevision: publicShare.addressRevision, useCount: 1,
+                isConsentRequired: true, networkOff: true, updated: true };
+            expect(await update({ maxUses: 1 })).toMatchObject({ ...identity, expiresAt, maxUses: 1 });
+            expect((await visitor()).statusCode).toBe(404);
+            expect(await update({ expiresAt: null, maxUses: null })).toMatchObject({ ...identity, expiresAt: null, maxUses: null });
+            const reopened = await visitor();
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(reopened.json().encryptedDataKey).toEqual(opened.json().encryptedDataKey);
+            if (mode === 'e2ee') {
+                expect(openPublicShareDataKeyV1({ encryptedDataKey: reopened.json().encryptedDataKey, secret })).toEqual(key);
+            }
         });
     });
 

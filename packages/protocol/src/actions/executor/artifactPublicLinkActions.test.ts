@@ -231,15 +231,21 @@ describe('keyholding Artifact public-link Actions', () => {
       .rejects.toMatchObject({ code: 'cloud_link_destination_unavailable' });
   });
 
-  it('keeps the native comment settings form while accepting a typed Cloud refresh', () => {
+  it('accepts Cloud limit edits separately from a typed Cloud refresh', () => {
     const action = getActionSpec('artifact.public_link.update');
     const refresh = { artifactId: 'artifact-1', shareId: 'share-1', refreshContent: true,
       cloudDestination: { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_cloud', accountId: 'cloud-account' } };
     expect(action.inputSchema.safeParse(refresh)).toMatchObject({ success: true, data: refresh });
+    const { refreshContent: _refreshContent, ...target } = refresh;
+    const limits = { ...target, expiresAt: null, maxUses: 10 };
+    expect(action.inputSchema.parse(limits)).toEqual(limits);
+    expect(action.inputSchema.safeParse({ ...refresh, maxUses: 10 }).success).toBe(false);
     expect(action.inputHints?.fields.map(({ path, widget }) => [path, widget])).toEqual([
       ['artifactId', 'text'],
       ['commentMode', 'select'],
       ['commentVisibility', 'select'],
+      ['expiresAt', 'json'],
+      ['maxUses', 'json'],
       ['activation', 'json'],
       ['cloudDestination', 'json'],
       ['shareId', 'text'],

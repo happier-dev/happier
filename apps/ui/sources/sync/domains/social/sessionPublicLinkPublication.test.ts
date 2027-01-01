@@ -32,45 +32,30 @@ describe('session public-link cached bearer', () => {
         })).toEqual({ publication: previous, cachedToken: 'cached' });
     });
 
-    it('retains the device-held bearer across a byte-identical settings refresh', () => {
-        const previous = publication({ id: 'publication-current', publicUrl: 'https://public.example/s/lookup#k=secret' });
-        const refreshed = settings({ id: 'publication-current' });
+    it('clears the device-held bearer when matching settings have no address revision', () => {
+        const previous = publication({ publicUrl: 'https://public.example/s/lookup#k=secret' });
+        const refreshed = settings();
         expect(mergeSessionPublicLinkWithCachedBearer({
             previousPublication: previous,
             cachedToken: 'cached',
             outcome: { ok: true, publication: refreshed },
-        })).toEqual({
-            publication: { ...refreshed, token: 'cached', publicUrl: previous.publicUrl },
-            cachedToken: 'cached',
-        });
+        })).toEqual({ publication: { ...refreshed, token: null }, cachedToken: null });
     });
 
-    it('clears the device-held bearer after public consumption changes the settings snapshot', () => {
-        const previous = publication({ id: 'publication-current' });
-        // Only the consumption counter moves, so the bearer is cleared by that
-        // comparison alone (updatedAt is proven by the rotation case below).
-        const refreshed = settings({ id: 'publication-current', useCount: 1 });
+    it('retains the local address when only the limits and visit count change', () => {
+        const previous = publication({ addressRevision: 'same-address', publicUrl: 'https://public.example/s/lookup#k=secret' });
+        const refreshed = settings({ addressRevision: 'same-address', expiresAt: 9000, maxUses: 10, useCount: 1, updatedAt: 2 });
         expect(mergeSessionPublicLinkWithCachedBearer({
-            previousPublication: previous,
-            cachedToken: 'cached',
-            outcome: { ok: true, publication: refreshed },
-        })).toEqual({
-            publication: { ...refreshed, token: null },
-            cachedToken: null,
-        });
+            previousPublication: previous, cachedToken: 'cached', outcome: { ok: true, publication: refreshed },
+        })).toEqual({ publication: { ...refreshed, token: 'cached', publicUrl: previous.publicUrl }, cachedToken: 'cached' });
     });
 
-    it('clears an old bearer when another device rotated the publication', () => {
-        const previous = publication({ id: 'publication-current' });
-        // Rotation keeps the row id, so neither id nor updatedAt can re-prove
-        // this device's bearer after a successful settings read.
-        const remote = settings({ id: 'publication-current', updatedAt: 2 });
-
+    it('clears the local bearer when the address changes with otherwise identical settings', () => {
+        const previous = publication({ addressRevision: 'old-address' });
+        const refreshed = settings({ addressRevision: 'new-address' });
         expect(mergeSessionPublicLinkWithCachedBearer({
-            previousPublication: previous,
-            cachedToken: 'cached',
-            outcome: { ok: true, publication: remote },
-        })).toEqual({ publication: { ...remote, token: null }, cachedToken: null });
+            previousPublication: previous, cachedToken: 'cached', outcome: { ok: true, publication: refreshed },
+        })).toEqual({ publication: { ...refreshed, token: null }, cachedToken: null });
     });
 
     it('does not attach a cached bearer when the publication token identity is unproven', () => {

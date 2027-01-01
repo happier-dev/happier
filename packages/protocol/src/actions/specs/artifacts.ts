@@ -67,10 +67,11 @@ export type PublicLinkCreationObservation = Readonly<{
 export function projectPublicLinkCreationObservation(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const result = value as Record<string, unknown>;
-  if (typeof result.url !== 'string' && !(result.publicShare && typeof result.publicShare === 'object')
+  if (result.updated !== true && typeof result.url !== 'string' && !(result.publicShare && typeof result.publicShare === 'object')
     && !(result.keyDerivation === 'fragment_v1' && typeof result.id === 'string')) return result;
   // Issued capability material stays with the person, never as an agent-openable template.
   const { url: _url, ...rest } = result;
+  if (result.updated === true) return rest;
   return { ...rest, status: 'public_link_created', nextStep: 'artifact_share_sheet',
     message: 'Public link created. Copy or Open it from the Artifact Share sheet.',
   } satisfies PublicLinkCreationObservation;

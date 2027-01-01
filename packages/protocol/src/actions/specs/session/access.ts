@@ -4,7 +4,7 @@ import { SessionAccessEncryptionPrepareInputV1Schema, SessionAccessEncryptionRep
 import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
 import { sameStrictJsonValue } from '../../../json/strictJsonValue.js';
 import { SessionAccessGrantsListRequestV1Schema, SessionAccessGrantsListResponseV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantRequestV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessContextResponseV1Schema } from '../../../sessions/access/sessionAccessOperationsV1.js';
-import { SessionAccessGrantSetActionInputV1Schema, SessionPublicLinkCreateActionInputV1Schema, SessionPublicLinkCreateActionResultV1Schema, SessionPublicLinkGetActionResultV1Schema, SessionPublicLinkRemoveActionResultV1Schema } from '../../../sessions/access/sessionAccessActionsV1.js';
+import { SESSION_PUBLIC_LINK_OWNER_PATH_V1, SessionAccessGrantSetActionInputV1Schema, SessionPublicLinkCreateActionInputV1Schema, SessionPublicLinkCreateActionResultV1Schema, SessionPublicLinkGetActionResultV1Schema, SessionPublicLinkRemoveActionResultV1Schema } from '../../../sessions/access/sessionAccessActionsV1.js';
 import { SetSessionResponsibilityRequestSchema, SetSessionResponsibilityResponseSchema, SessionResponsibilityCandidatesRequestSchema, SessionResponsibilityCandidatesResponseSchema } from '../../../sessions/access/sessionResponsibilityV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { SessionManagerSetActionInputV1Schema, SessionManagerSetResultV1Schema } from '../../../sessions/follow/sessionManagerV1.js';
@@ -191,7 +191,7 @@ function createSessionAccessActionSpecs() {
     inputHints: { description: 'See whether a session has a public link and what the link allows.', fields: [] },
     inputSchema: lazyZodSchema(() => z.strictObject(SessionIdRequiredInputSchema.shape)),
     outputSchema: SessionPublicLinkGetActionResultV1Schema,
-    serverTransport: { method: 'GET', path: '/v1/sessions/:sessionId/public-share' },
+    serverTransport: { method: 'GET', path: SESSION_PUBLIC_LINK_OWNER_PATH_V1 },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.public_link.create', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
@@ -239,7 +239,7 @@ function createSessionAccessActionSpecs() {
     inputHints: { description: removePublicLinkSummary, fields: [] },
     inputSchema: SessionAccessGrantsListRequestV1Schema,
     outputSchema: SessionPublicLinkRemoveActionResultV1Schema,
-    serverTransport: { method: 'DELETE', path: '/v1/sessions/:sessionId/public-share' },
+    serverTransport: { method: 'DELETE', path: SESSION_PUBLIC_LINK_OWNER_PATH_V1 },
   } satisfies PreNormalizedActionSpec,
 ] as const);
 }

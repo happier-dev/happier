@@ -53,6 +53,8 @@ import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/p
 import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
 import { NO_TEAM_CAPABILITIES_V1, resolveTeamAdmissionProjectionV1, TeamsPageV1Schema } from '@happier-dev/protocol/teams';
 import { resetScopedHomeActionExecutorsForTests } from '@/sync/ops/actions/scopedHomeActionExecutor';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
+import { collectNodeText } from '@/dev/testkit/harness/toolViewTestHelpers';
 import { t } from '@/text';
 import { THEME_ARTIFACT_KIND } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
 import { MEMORY_DOC_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/prompts/library/memoryDocV1';
@@ -347,9 +349,10 @@ async function serveHome(): Promise<void> {
                 }
                 const slot = publication === host.cloudPublication ? 'cloudPublication' : 'secondCloudPublication';
                 if (request.method === 'PATCH') {
-                    const { commentMode, expiresAt } = CloudDesignPreviewPublicationUpdateV1Schema.parse(request.body);
+                    const { commentMode, expiresAt, maxUses } = CloudDesignPreviewPublicationUpdateV1Schema.parse(request.body);
                     host[slot] = { ...publication, publicShare: { ...publication.publicShare,
-                        ...(commentMode ? { commentMode } : {}), ...(expiresAt === undefined ? {} : { expiresAt }), updatedAt: publication.publicShare.updatedAt + 1 } };
+                        ...(commentMode ? { commentMode } : {}), ...(expiresAt === undefined ? {} : { expiresAt }),
+                        ...(maxUses === undefined ? {} : { maxUses }), updatedAt: publication.publicShare.updatedAt + 1 } };
                 }
                 if (request.method === 'DELETE') {
                     host[slot] = null;
@@ -701,6 +704,9 @@ function renderedTestIds(screen: Awaited<ReturnType<typeof renderScreen>>, prefi
     return [...new Set(screen.findAll((node) => typeof node.props.testID === 'string' && node.props.testID.startsWith(prefix)
         && typeof node.type === 'string').map((node) => node.props.testID as string))];
 }
+
+/** The words of one limit's control: its value now, then its choices. */
+const shownLimit = (screen: Awaited<ReturnType<typeof renderScreen>>, limit: 'expiry' | 'uses') => collectNodeText(screen.findHostByTestId(`session-public-link-${limit}`)!.findAllByType('Text')[0]!)[0];
 
 async function settle() {
     await flushHookEffects({ runOnlyPendingTimers: true });
@@ -2618,9 +2624,7 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('session-public-link-new')).not.toBeNull();
         expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
         expect(screen.findByTestId('document-share-public-link-update-preview')?.props.disabled).toBe(false);
-        const detail = screen.findByTestId('session-public-link-detail');
-        expect(detail?.props.children).toContain(t('approvals.status.expired'));
-        expect(detail?.props.children).not.toContain(t('session.collaboration.pane.linkExpires', { date: '' }).trim());
+        expect(shownLimit(screen, 'expiry')).toBe(t('approvals.status.expired'));
     });
 
     it('offers the connected Cloud Account only when its source Home enables Cloud links and leaves Home selected without publishing', async () => {
@@ -3238,7 +3242,7 @@ describe('DocumentShareSheet', () => {
         }
     });
 
-    it('renews an expired Cloud preview in place with the selected expiry', async () => {
+    it('renews an expired Cloud preview in place on the choice itself', async () => {
         const disconnect = await connectCloudAccount();
         const publication = {
             publicShare: { id: 'existing-cloud-share', subject: { kind: 'artifact' as const, id: CLOUD_PREVIEW_ID },
@@ -3260,13 +3264,13 @@ describe('DocumentShareSheet', () => {
             expect(screen.getTextContent()).toContain(t('approvals.status.expired'));
             const renewedAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
             await screen.pressByTestIdAsync('session-public-link-expiry:30');
-            await screen.pressByTestIdAsync('session-public-link-renew');
             await settle();
             expect(host.cloudPublication).toEqual({ ...publication, publicShare: {
                 ...publication.publicShare, expiresAt: renewedAt, updatedAt: 2,
             } });
             expect(screen.getTextContent()).not.toContain(t('approvals.status.expired'));
-            expect(screen.findByTestId('session-public-link-renew')).toBeNull();
+            expect(shownLimit(screen, 'expiry'))
+                .toBe(t('session.collaboration.pane.linkExpires', { date: formatCalendarDate(renewedAt) }));
             expect(host.cloudRequests.filter(request => request.method !== 'GET')).toEqual([{
                 path: `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${CLOUD_PREVIEW_ID}/existing-cloud-share`, method: 'PATCH', accountId: CLOUD_ACCOUNT,
             }]);
@@ -3277,7 +3281,7 @@ describe('DocumentShareSheet', () => {
         }
     });
 
-    it('sets comments and revokes the existing Cloud preview with its Cloud Account, surfacing a failed destination request', async () => {
+    it('sets comments and opening limits and revokes the existing Cloud preview with its Cloud Account', async () => {
         const disconnect = await connectCloudAccount();
         host.cloudPublication = {
             publicShare: { id: 'existing-cloud-share', subject: { kind: 'artifact', id: CLOUD_PREVIEW_ID }, expiresAt: null, maxUses: null,
@@ -3298,15 +3302,17 @@ describe('DocumentShareSheet', () => {
             expect(hook.getCurrent().publication?.commentMode).toBe('open');
             expect(hook.getCurrent()).toMatchObject({ publishedVersion: { kind: 'cloud', bodyVersion: 6 } });
             host.cloudUnreachable = false;
-            await act(async () => hook.getCurrent().updateComments({ commentMode: 'view_only' }));
-            expect(hook.getCurrent().publication).toMatchObject({ id: 'existing-cloud-share', commentMode: 'view_only' });
+            await act(async () => hook.getCurrent().updateSettings({ commentMode: 'view_only', maxUses: 10 }));
+            expect(hook.getCurrent().publication).toMatchObject({ id: 'existing-cloud-share', commentMode: 'view_only', maxUses: 10 });
+            await act(async () => hook.getCurrent().updateSettings({ maxUses: null }));
+            expect(hook.getCurrent().publication).toMatchObject({ id: 'existing-cloud-share', commentMode: 'view_only', maxUses: null });
             const revoking = hook.getCurrent().remove();
             await answerNativeReview();
             await act(async () => revoking);
             expect(hook.getCurrent().publication).toBeNull();
             expect(hook.getCurrent().publishedVersion).toBeUndefined();
             expect(host.publicRequests).toEqual([]);
-            expect(host.cloudRequests.filter(request => request.method !== 'GET')).toEqual(['PATCH', 'PATCH', 'DELETE'].map(method => ({
+            expect(host.cloudRequests.filter(request => request.method !== 'GET')).toEqual(['PATCH', 'PATCH', 'PATCH', 'DELETE'].map(method => ({
                 path: `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${CLOUD_PREVIEW_ID}/existing-cloud-share`, method, accountId: CLOUD_ACCOUNT,
             })));
         } finally {
@@ -3676,7 +3682,7 @@ describe('DocumentShareSheet', () => {
     it('shows the live checkout Work link when the newer preview link has expired', async () => {
         await withCheckoutWorkLink({}, {}, async screen => {
             await waitForHomeGovernance(() => {
-                expect(screen.findByTestId('session-public-link-detail')?.props.children).not.toContain(t('approvals.status.expired'));
+                expect(shownLimit(screen, 'expiry')).not.toBe(t('approvals.status.expired'));
                 expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
             });
             await screen.pressByTestIdAsync('session-public-link-turn-off');
@@ -3794,7 +3800,7 @@ describe('DocumentShareSheet', () => {
     it('checks for the oldest of 100 preview links in one request', async () => {
         await withCheckoutWorkLink({}, { expiresAt: Date.now() - 1 }, async screen => {
             await waitForHomeGovernance(() => {
-                expect(screen.findByTestId('session-public-link-detail')?.props.children).toContain(t('approvals.status.expired'));
+                expect(shownLimit(screen, 'expiry')).toBe(t('approvals.status.expired'));
             });
             const counts = {
                 linkChecks: host.publicRequests.length,
@@ -3811,7 +3817,7 @@ describe('DocumentShareSheet', () => {
                 chrome: expect.objectContaining({ title: t('shareSheet.documents.shareTitle', { name }) }),
             }));
             await waitForHomeGovernance(() => {
-                expect(screen.findByTestId('session-public-link-detail')?.props.children).toContain(t('approvals.status.expired'));
+                expect(shownLimit(screen, 'expiry')).toBe(t('approvals.status.expired'));
                 expect(screen.findByTestId('document-share-public-link-update-preview')?.props.disabled).toBe(false);
             });
             expect(host.requests).toEqual([]);
@@ -4224,7 +4230,7 @@ describe('DocumentShareSheet', () => {
         // The link is named for what it opens, and one use is one use.
         const linkText = screen.getTextContent();
         expect(linkText).toContain('Read-only design.');
-        expect(linkText).toContain('1 use ·');
+        expect(linkText).toContain('1 use');
         expect(linkText).not.toContain('Read-only document');
         const toggle = () => screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
         await act(async () => { await toggle().props.onValueChange(true); });
@@ -4961,6 +4967,55 @@ describe('DocumentShareSheet', () => {
         await settle();
         // With comments off, guests see nothing to choose between.
         expect(screen.findByTestId('document-share-public-link-guests-see')).toBeNull();
+    });
+
+    it.each([
+        ['an expired', { expiresAt: 1, maxUses: 50, useCount: 2 }, 'session-public-link-expiry:7'],
+        ['a used-up', { expiresAt: null, maxUses: 10, useCount: 10 }, 'session-public-link-uses:unlimited'],
+    ] as const)('opens %s Workflow link again at the same address, and keeps its value with the reason when refused', async (_name, limits, choice) => {
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' }, ...limits,
+            isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+        const values = () => [shownLimit(screen, 'expiry'), shownLimit(screen, 'uses')];
+        const before = [limits.expiresAt === null ? t('session.collaboration.pane.linkNeverExpires') : t('approvals.status.expired'),
+            t('shareSheet.publicLink.usesOfMax', { used: limits.useCount, max: limits.maxUses })];
+        expect(values()).toEqual(before);
+
+        host.publicUpdateError = 'public_share_unavailable';
+        await screen.pressByTestIdAsync(choice);
+        await settle();
+        expect(screen.findByTestId('session-public-link-mutation-error')).not.toBeNull();
+        expect(values()).toEqual(before);
+
+        host.publicUpdateError = null;
+        await screen.pressByTestIdAsync(choice);
+        await settle();
+        expect(screen.findByTestId('session-public-link-mutation-error')).toBeNull();
+        expect(host.publicShare).toMatchObject({ id: 'existing-share', useCount: limits.useCount,
+            ...(limits.expiresAt === null ? { expiresAt: null, maxUses: null } : { maxUses: 50 }) });
+        if (limits.expiresAt !== null) expect(host.publicShare?.expiresAt).toBeGreaterThan(Date.now() + 6 * 24 * 60 * 60 * 1000);
+        expect(values()).not.toEqual(before);
+        expect(screen.getTextContent()).toContain(t('shareSheet.publicLink.workflowGrants'));
+        expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
+    });
+
+    it('shows the expiry and uses as plain text to somebody who may not manage the link', async () => {
+        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' }, expiresAt: null, maxUses: 25, useCount: 3,
+            isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        function ReadOnlyLink() {
+            const link = useDocumentPublicLinkController({ scope: { serverId: host.serverId, accountId: 'owner' }, artifactId: 'wf-1', enabled: false, canManage: false });
+            return <DocumentPublicLinkSection link={{ ...link, loaded: true, publication: host.publicShare }} idPrefix="" />;
+        }
+        const screen = await renderScreen(<ReadOnlyLink />);
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-public-link-detail')).not.toBeNull());
+        const detail = collectNodeText(screen.findHostByTestId('session-public-link-detail')!).join('');
+        expect(detail).toContain(t('session.collaboration.pane.linkNeverExpires'));
+        expect(detail).toContain(t('shareSheet.publicLink.usesOfMax', { used: 3, max: 25 }));
+        expect(screen.findByTestId('session-public-link-expiry')).toBeNull();
+        expect(screen.findByTestId('session-public-link-uses')).toBeNull();
     });
 
     it('explains that a link made before guest comments needs a new link, and keeps comments off', async () => {
