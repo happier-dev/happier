@@ -62,6 +62,9 @@ const DESKTOP_WORDMARK_TOP_PX = 52;
 /** A computer's wordmark is a size up from a phone's (lab direction A: 26 px against 24). */
 const DESKTOP_WORDMARK_HEIGHT_PX = 26;
 const CORNER_PILL_HEIGHT_PX = 40;
+const CORNER_PILL_TOP_PX = DESKTOP_WORDMARK_TOP_PX + (WORDMARK_HEIGHT_PX - CORNER_PILL_HEIGHT_PX) / 2;
+/** The Welcome column starts below the corner parts, whose lowest edge is the pill's. */
+const DESKTOP_HEADER_BOTTOM_PX = CORNER_PILL_TOP_PX + CORNER_PILL_HEIGHT_PX;
 const DESKTOP_PANE_BOTTOM_PADDING_PX = 28;
 const FOOTER_CONTROL_SIZE_PX = 28;
 /** The retention disclosure's widest measure in a phone's column; its words wrap inside it. */
@@ -228,7 +231,7 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
         : props.isWelcomeStep ? styles.contentDesktopPadding : styles.contentDesktopStepPadding;
     const headerBottom = isMobile
         ? MOBILE_WORDMARK_ROW_BOTTOM_PX + safeAreaInsets.top
-        : DESKTOP_WORDMARK_TOP_PX + DESKTOP_WORDMARK_HEIGHT_PX;
+        : DESKTOP_HEADER_BOTTOM_PX;
     const [headerClearance, setHeaderClearance] = React.useState(0);
     const [welcomeScrollHeight, setWelcomeScrollHeight] = React.useState(0);
     const [welcomeOverflow, setWelcomeOverflow] = React.useState(0);
@@ -300,21 +303,6 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
             style={[styles.paneOuter, { opacity: wordsOpacity }]}
             onLayout={onPaneLayout}
         >
-            {showMobileWordmark ? (
-                <View
-                    testID="welcome-mobile-wordmark"
-                    style={[
-                        styles.mobileWordmark,
-                        isMobile ? {
-                            top: MOBILE_WORDMARK_TOP_PX + safeAreaInsets.top,
-                            left: MOBILE_WORDMARK_INSET_PX + safeAreaInsets.left,
-                        } : styles.desktopWordmark,
-                    ]}
-                    pointerEvents="box-none"
-                >
-                    <BrandWordmark height={isMobile ? WORDMARK_HEIGHT_PX : DESKTOP_WORDMARK_HEIGHT_PX} />
-                </View>
-            ) : null}
             {backSlot && isFullBleed ? (
                 <View
                     style={[
@@ -344,13 +332,6 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
                     <StepRowBackButton onPress={backSlot.onBack} />
                 </View>
             ) : null}
-
-            {cornerDoor ? (
-                <View testID="unauth-shell-corner" style={styles.cornerDoor} pointerEvents="box-none">
-                    <WelcomeHomeDoor testID={cornerDoor.testID} label={cornerDoor.label}
-                        align="end" chevron onPress={cornerDoor.onPress} />
-                </View>
-            ) : null}
             <ShellCornerContext.Provider value={cornerSlot}>
             <ShellCornerNoteContext.Provider value={props.isWelcomeStep ? setCornerNote : null}>
             <ShellHeaderClearanceContext.Provider value={props.isWelcomeStep ? headerClearance : 0}>
@@ -366,6 +347,28 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
                 bounces={false}
                 keyboardShouldPersistTaps="handled"
             >
+                {/* The corner parts belong to the page: in a low window they scroll with it, never over its words. */}
+                {showMobileWordmark ? (
+                    <View
+                        testID="welcome-mobile-wordmark"
+                        style={[
+                            styles.mobileWordmark,
+                            isMobile ? {
+                                top: MOBILE_WORDMARK_TOP_PX + safeAreaInsets.top,
+                                left: MOBILE_WORDMARK_INSET_PX + safeAreaInsets.left,
+                            } : styles.desktopWordmark,
+                        ]}
+                        pointerEvents="box-none"
+                    >
+                        <BrandWordmark height={isMobile ? WORDMARK_HEIGHT_PX : DESKTOP_WORDMARK_HEIGHT_PX} />
+                    </View>
+                ) : null}
+                {cornerDoor ? (
+                    <View testID="unauth-shell-corner" style={styles.cornerDoor} pointerEvents="box-none">
+                        <WelcomeHomeDoor testID={cornerDoor.testID} label={cornerDoor.label}
+                            align="end" chevron onPress={cornerDoor.onPress} />
+                    </View>
+                ) : null}
                 {props.isWelcomeStep ? (
                     // Welcome layout depends on platform:
                     //  - Desktop: content at the top of the pane, spacer in
@@ -534,7 +537,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 0,
     },
     welcomeLeadDesktop: {
-        minHeight: DESKTOP_WORDMARK_TOP_PX + DESKTOP_WORDMARK_HEIGHT_PX - DESKTOP_WELCOME_TOP_PADDING_PX,
+        minHeight: DESKTOP_HEADER_BOTTOM_PX - DESKTOP_WELCOME_TOP_PADDING_PX,
     },
     welcomeTrail: {
         flex: 3,
@@ -603,7 +606,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     cornerDoor: {
         position: 'absolute',
         zIndex: 1,
-        top: DESKTOP_WORDMARK_TOP_PX + (WORDMARK_HEIGHT_PX - CORNER_PILL_HEIGHT_PX) / 2,
+        top: CORNER_PILL_TOP_PX,
         right: 32,
         // A long Home address truncates in its middle inside this width instead of reaching the column.
         maxWidth: 360,
