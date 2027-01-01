@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, { type EntryOrExitLayoutType } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
@@ -32,7 +31,8 @@ export function resolveVoiceOrbContainerWidth(platform: string, showOptions: boo
  * Placement-free frames shared by live containers and static settings specimens. No Voice hooks.
  *
  * The mark has one place whether or not it has a label: at rest it stands alone, and it stays mounted when the pill
- * grows around it, so its dots stream out of the waveform and back into it.
+ * grows around it, so its dots stream out of the waveform and back into it. Its words leave with its surface: the tabs
+ * take that place in the same frame, so nothing may fade there.
  */
 export function VoiceTopBarAnatomy(props: Readonly<{
     anchorRef?: React.RefObject<View | null>; testID?: string;
@@ -40,17 +40,16 @@ export function VoiceTopBarAnatomy(props: Readonly<{
     before?: React.ReactNode;
     mark: React.ReactNode; label?: React.ReactNode; transport?: React.ReactNode;
     showDivider?: boolean;
-    bodyExiting?: EntryOrExitLayoutType;
     style?: StyleProp<ViewStyle>;
 }>) {
     return <View ref={props.anchorRef} collapsable={false} testID={props.testID}
         style={[styles.pill, props.style]}>
         {props.before}{props.mark}
-        {props.label ? <Animated.View exiting={props.bodyExiting} style={styles.pillBody}>
+        {props.label ? <View style={styles.pillBody}>
             <View style={styles.pillLabel}>{props.label}</View>
             {props.showDivider ? <View style={styles.divider} /> : null}
             {props.transport}
-        </Animated.View> : null}
+        </View> : null}
     </View>;
 }
 

@@ -58,6 +58,8 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
     catalog: readonly CompactAppDestination[];
     focused: boolean;
     placement: 'bar' | 'strip';
+    /** The room the caller already knows when the row first stands, so its tab and controls fit in the first frame. */
+    initialWidthPx?: number;
     /**
      * A control the caller adds at the trailing end (the bar's split button). It gives way in a pane too narrow for
      * it beside the open tab: every tab's own menu offers Split right.
@@ -82,7 +84,7 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
     const actionSize = props.placement === 'bar' ? 28 : M.actionSizePx;
     const controlCount = props.trailing ? 3 : 2;
     const pinnedCount = group.tabIds.filter(id => id !== group.activeTabId && workspace.state.tabs[id]?.pinned).length;
-    const rowWidth = React.useRef(0);
+    const rowWidth = React.useRef(props.initialWidthPx ?? 0);
     const [openTabOnlyWidthPx, setOpenTabOnlyWidthPx] = React.useState<number | undefined>(undefined);
     const [actionsFolded, setActionsFolded] = React.useState(false);
     const fitRow = React.useCallback(() => {

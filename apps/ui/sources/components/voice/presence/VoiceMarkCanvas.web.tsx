@@ -35,8 +35,12 @@ export const VoiceMarkCanvas = React.memo(function VoiceMarkCanvas(props: VoiceM
         }, g, l);
     }, [from, height, ratio, to, width]);
 
+    // The reaction below is replaced a frame after a commit, so one started for an earlier look may still run: it
+    // paints the look committed last, or reduced motion, which paints no further frame, would keep the earlier one.
+    const committedPaint = React.useRef(paint);
     // Geometry or theme changed: repaint the current values once.
     React.useLayoutEffect(() => {
+        committedPaint.current = paint;
         paint(morph.value, pose.value, energy.value, flow.value, gather.value, leave.value);
     }, [energy, flow, gather, leave, morph, paint, pose]);
 
@@ -45,9 +49,9 @@ export const VoiceMarkCanvas = React.memo(function VoiceMarkCanvas(props: VoiceM
         (next, previous) => {
             if (previous == null) return;
             if (next.every((value, index) => value === previous[index])) return;
-            paint(next[0], next[1], next[2], next[3], next[4], next[5]);
+            committedPaint.current(next[0], next[1], next[2], next[3], next[4], next[5]);
         },
-        [paint],
+        [energy, flow, gather, leave, morph, pose],
     );
 
     const canvasStyle = React.useMemo(() => ({

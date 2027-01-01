@@ -98,6 +98,8 @@ function WorkspaceTitleBarSegments(props: Readonly<{
                             catalog={props.catalog}
                             focused={workspace.state.focusedGroupId === segment.group.id}
                             placement="bar"
+                            initialWidthPx={endPx === undefined ? undefined
+                                : Math.min(segment.width, endPx - segment.left) - SEGMENT_END_PADDING_PX}
                             trailing={segment.last ? <WorkspaceSplitButton workspace={workspace} geometry={props.geometry} /> : undefined}
                         />
                     </View>

@@ -16,7 +16,30 @@ import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionP
 import { AppShellTitleStrip } from './AppShellTitleStrip';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
-vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
+vi.mock('react-native-reanimated', async () => {
+    const { createReanimatedWebHostsMock } = await import('@/dev/testkit/mocks/reanimated');
+    const react = await import('react');
+    const { View } = await import('react-native');
+    // The animation runtime on the web leaves a view with an exit where it last stood until its animation is over.
+    class ExitingView extends react.Component<React.ComponentProps<typeof View> & { exiting?: unknown }> {
+        private readonly host = react.createRef<HTMLElement>();
+        override componentWillUnmount() {
+            const element = this.host.current;
+            if (!this.props.exiting || !element) return;
+            const box = element.getBoundingClientRect();
+            const ghost = element.cloneNode(true) as HTMLElement;
+            ghost.dataset.testid = 'exiting';
+            Object.assign(ghost.style, { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
+            document.querySelector('[data-testid="app-shell-title-strip-trailing"]')!.appendChild(ghost);
+        }
+        override render() {
+            const { exiting: _exiting, ...props } = this.props;
+            return react.createElement(View as React.ElementType, { ...props, ref: this.host });
+        }
+    }
+    const mock = await createReanimatedWebHostsMock();
+    return { ...mock, default: { ...mock.default, View: ExitingView } };
+});
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/sync/sync', async () => ({ sync: (await import('@/dev/testkit/mocks/sync')).createSessionListHydrationSyncBoundary() }));
@@ -28,18 +51,26 @@ installWebLayoutBridge();
 const COLUMN_END = 320;
 const STRIP_CONTROLS = ['workspace-new-tab-group_1', 'workspace-overflow-group_1', 'workspace-split-right'];
 
-function workspace(): WorkspaceNavigationContextValue {
+function workspace(split = false): WorkspaceNavigationContextValue {
     const tab = (id: string): WorkspaceTab => ({ id, target: { kind: `removed:${id}`, params: {} }, pinned: false, preview: false });
     let state = createWorkspaceState(tab('tab-0'));
     for (let index = 1; index < 9; index += 1) {
         state = reduceWorkspaceState(state, { type: 'openTab', groupId: 'group:1', tab: tab(`tab-${index}`), fallbackTitle: `Nightly release ${index}` });
     }
+    if (split) state = reduceWorkspaceState(state, { type: 'splitTab', tabId: 'tab-8', sourceGroupId: 'group:1', targetGroupId: 'group:1', newGroupId: 'group:2',
+        axis: 'row', placement: 'after', availableSizePx: 1120, minimumFirstSizePx: 100, minimumSecondSizePx: 100 });
     return {
         active: true, state, dispatch: () => {}, phone: null, canvasControlsRef: { current: null as SplitCanvasHostControls | null },
         closeTab: () => {}, closeTabs: () => {}, activateTab: () => {}, canGoBack: false, canGoForward: false, openHref: () => false,
         navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
         registerBackStep: () => () => {}, back: () => {}, forward: () => {},
     };
+}
+
+/** "Voice ended" stands for seconds and then leaves by itself; here it stands until the test says so. */
+function voiceAt(state: VoicePresenceFixtureState) {
+    const voice = buildVoicePresenceFixture(state);
+    return voice.ended ? { ...voice, ended: { ...voice.ended, endedAt: Date.now() + 600_000 } } : voice;
 }
 
 // LIVE-20 row 4b: a call's bar grew at once, while the tabs waited for the browser to report its new size. For 0.1 to
@@ -60,7 +91,7 @@ it.each([
     const show = (state: VoicePresenceFixtureState) => act(async () => root.render(
         <WorkspaceNavigationProvider value={value}><WorkspaceBarGeometryContext.Provider value={geometry}>
             <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} columnEndPx={COLUMN_END}
-                workspaceCatalog={[]} trailing={<VoiceTopBarPresence voice={buildVoicePresenceFixture(state)} />} />
+                workspaceCatalog={[]} trailing={<VoiceTopBarPresence voice={voiceAt(state)} />} />
         </WorkspaceBarGeometryContext.Provider></WorkspaceNavigationProvider>));
     const shots = process.env.HAPPIER_TEST_WEB_LAYOUT_SHOTS;
     const measure = (name: string, settle: boolean) => measureWebLayout(host, { viewport: { width, height: 700 },
@@ -69,11 +100,13 @@ it.each([
     try {
         await show('rest');
         await measure('rest', true);
-        for (const state of ['connecting', 'listening', 'rest'] as const) {
+        for (const state of ['connecting', 'listening', 'ended', 'rest'] as const) {
             await show(state);
             // The frame the browser paints first: nothing has been measured and reported back yet.
             for (const settle of [false, true]) {
                 const layout = await measure(`${state}-${settle ? 'later' : 'first'}`, settle);
+                // What leaves with the bar may not stay behind on the tabs that take its place (LIVE-21).
+                expect(layout.rects.get('exiting') ?? [], `words left behind beside ${state}`).toEqual([]);
                 const voice = layout.rect('app-shell-title-strip-trailing');
                 expect(voice.right).toBeLessThanOrEqual(width);
                 for (const id of STRIP_CONTROLS) {
@@ -91,5 +124,52 @@ it.each([
         spies.forEach(spy => spy.mockRestore());
         window.dispatchEvent(new Event('resize'));
         setReducedMotionPreferenceOverride(null);
+    }
+}, 120_000);
+
+// LIVE-21: a narrow pane came back from under the bar with + New tab, All tabs and Split alone, and only then with its tab.
+it('a pane that Voice covered gets its tab and its controls back together', async () => {
+    const width = 1440;
+    const spies = [vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(width),
+        vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(700)];
+    window.dispatchEvent(new Event('resize'));
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const geometry = createWorkspaceBarGeometry();
+    const rightPane = 288;
+    geometry.setGroupFrame('group:1', { x: COLUMN_END, width: width - COLUMN_END - rightPane });
+    geometry.setGroupFrame('group:2', { x: width - rightPane, width: rightPane });
+    const value = workspace(true);
+    const show = (state: VoicePresenceFixtureState) => act(async () => root.render(
+        <WorkspaceNavigationProvider value={value}><WorkspaceBarGeometryContext.Provider value={geometry}>
+            <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} columnEndPx={COLUMN_END}
+                workspaceCatalog={[]} trailing={<VoiceTopBarPresence voice={voiceAt(state)} />} />
+        </WorkspaceBarGeometryContext.Provider></WorkspaceNavigationProvider>));
+    const row = () => host.querySelector('[data-testid="workspace-tabs-group_2"]');
+    const seen = async () => {
+        const layout = await measureWebLayout(host, { viewport: { width, height: 700 } });
+        const [tab, allTabs] = [layout.rect('workspace-tab-tab-8'), layout.rect('workspace-overflow-group_2')];
+        return { tabPx: Math.round(Math.min(tab.right, layout.rects.get('document-tab-viewport')!.at(-1)!.right) - tab.left), allTabsPx: Math.round(allTabs.left),
+            newTab: layout.rects.has('workspace-new-tab-group_2'), split: layout.rects.has('workspace-split-right') };
+    };
+    let first: Awaited<ReturnType<typeof seen>> | undefined;
+    try {
+        await show('listening');
+        await measureWebLayout(host, { viewport: { width, height: 700 }, settle: (replay) => act(replay) });
+        expect(row()).toBeNull();
+        await show('ended');
+        await measureWebLayout(host, { viewport: { width, height: 700 }, settle: async (replay) => {
+            await act(replay);
+            if (row()) first ??= await seen();
+        } });
+        const settled = await seen();
+        expect(settled.tabPx).toBeGreaterThan(30);
+        expect(first).toEqual(settled);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        spies.forEach(spy => spy.mockRestore());
+        window.dispatchEvent(new Event('resize'));
     }
 }, 120_000);

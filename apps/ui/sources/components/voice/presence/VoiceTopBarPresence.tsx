@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { FadeOut } from 'react-native-reanimated';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -15,7 +14,6 @@ import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { withShortcut } from '@/keyboard/withShortcut';
 import { t } from '@/text';
 import { useLocalSetting } from '@/sync/domains/state/storage';
-import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -30,7 +28,7 @@ import { resolveVoiceMarkPose } from './resolveVoiceMarkPose';
 import { resolveVoicePresenceReadAloud } from './resolveVoicePresenceReadAloud';
 import { registerVoiceGlancePresentation, revealVoiceCompanionSection, useCloseVoiceGlanceWithCall } from './voiceCompanionSectionReveal';
 import { useVoicePresenceContainer } from './useVoicePresenceContainer';
-import { useVoicePresentedCall, VOICE_PRESENCE_EXIT_MS } from './useVoicePresentedCall';
+import { useVoicePresentedCall } from './useVoicePresentedCall';
 
 import { VoiceTopBarAnatomy, VOICE_TOP_BAR_PILL_HEIGHT as PILL_HEIGHT, VOICE_TOP_BAR_TARGET_MAX_WIDTH } from './voicePresenceAnatomy';
 const MARK_SIZE = 20;
@@ -63,7 +61,6 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
     const { readAloud } = props;
     const [open, setOpen] = React.useState(false);
     const voice = useVoicePresentedCall(props.voice, open);
-    const reduced = useReducedMotionPreference();
     const testID = props.testID ?? 'voice-top-bar';
     const shortcutLabel = useKeyboardShortcutLabel('voice.toggle');
     const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
@@ -136,7 +133,6 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
             transport={open && !reading && (voice.recoveryAvailable || voice.canDismissFailedAttempt === true)
                 ? null
                 : <VoiceTransport voice={voice} readAloud={readAloud} size="pill" testID={`${testID}-transport`} />}
-            bodyExiting={reduced ? undefined : FadeOut.duration(VOICE_PRESENCE_EXIT_MS)}
         />
         {section}
     </>;
