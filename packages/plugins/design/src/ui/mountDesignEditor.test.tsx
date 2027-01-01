@@ -9525,9 +9525,13 @@ describe('Studio editing commands', () => {
         expect(drawnImage()?.src).toMatch(/^data:image\/gif;base64,/u);
         await act(async () => { f.key('y', { ctrlKey: true }); });
         expect(f.scene().frames[f.frameId]!.layerTree).toEqual(replaced);
+        f.status.mockClear();
         await select(Uint8Array.of(1, 2, 3));
         expect(f.persist).toHaveBeenCalledTimes(3);
         expect(f.scene().frames[f.frameId]!.layerTree).toEqual(replaced);
+        // The picker stays open for another choice and says why this one was refused.
+        expect(f.host.querySelector('.dci [role=alert]')?.textContent).toBe('The image does not match its file type.');
+        expect(f.status).not.toHaveBeenCalled();
     });
 
     it('replaces a content-only image from a source in one Undo step, swapping its credit and keeping everything else', async () => {

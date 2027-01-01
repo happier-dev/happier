@@ -1234,7 +1234,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       props.onEditError?.(say('plugins.design.ui.openAFrameToInsert', 'Open a frame to insert an image.'));
       return;
     }
-    await placeImage(file, target);
+    await placeImageOnCanvas(file, target);
   };
 
   /**
@@ -1355,6 +1355,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const placeImage = (file: File, dropped?: DesignLayerInsertTarget, continueDrop?: () => Promise<void>) =>
     placeMedia(target => continueDrop ? props.onInsertImage!(file, target, continueDrop) : props.onInsertImage!(file, target),
       { target: dropped, continueDrop });
+  /** A paste or a drop has no panel open, so the Studio's status says why a picture was refused. */
+  const placeImageOnCanvas = async (...args: Parameters<typeof placeImage>) => {
+    try {
+      return await placeImage(...args);
+    } catch (error) {
+      props.onEditError?.(errorMessage(error, say('plugins.design.ui.theImageCouldNotBe', 'The image could not be inserted.')));
+      return false;
+    }
+  };
   /** An all-picture drop beside the frames creates a scene per picture. Other drops use Insert. */
   const dropImages = props.onInsertImage ? async (files: readonly File[], hit: CanvasPress['hit'], start = 0): Promise<void> => {
     const parentId = nodeId ?? framePage;
@@ -1367,7 +1376,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       const file = files[index]!;
       const target = hit ? { frameId: hit.frameId, parentId: null, at: { x: hit.x + index * 16, y: hit.y + index * 16 } } : undefined;
       const continueDrop = index + 1 < files.length ? () => dropImages!(files, hit, index + 1) : undefined;
-      if (!await placeImage(file, target, continueDrop)) return;
+      if (!await placeImageOnCanvas(file, target, continueDrop)) return;
     }
   } : undefined;
   const { onInsertMediaSource, insertSources, library } = props;

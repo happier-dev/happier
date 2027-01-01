@@ -460,8 +460,12 @@ describe('Design Fill', () => {
     const create = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Create design')!;
     const send = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Send to Social')!;
     expect([create.disabled, send.disabled]).toEqual([true, true]);
+    const field = picker.closest('.dcf-pick')!;
+    expect(field.querySelector('[role=status]')?.textContent).toBe('Reading…');
 
     await act(async () => read.resolve(bytes.buffer));
+    expect(field.querySelector('[role=status]')).toBeNull();
+    expect(field.textContent).toContain('replacement.png');
     await kit.press('Send to Social');
     await kit.press('Create design');
     const hero = { kind: 'base64', mime: 'image/png', data: INLINE_HERO };
@@ -1309,6 +1313,9 @@ describe('Design Fill', () => {
     Object.defineProperty(file, 'arrayBuffer', { value: () => read.promise });
     Object.defineProperty(picker!, 'files', { value: [file] });
     await act(async () => picker!.dispatchEvent(new Event('change', { bubbles: true })));
+    // Only the row whose picture is being read says so.
+    expect([...kit.host.querySelectorAll('.dcf-pick [role=status]')].map(status => [status.textContent, status.closest('.dcf-pick')!.contains(picker)]))
+      .toEqual([['Reading…', true]]);
     if (chrome === 'studio') await kit.press('Row 3 headline');
     const titleField = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 3 headline"]')!;
     await kit.type(titleField, 'Edited launch 3');

@@ -310,7 +310,8 @@ export function DesignParameterField(props: {
   value: DesignParameterValue | undefined;
   error?: string;
   fileName?: string;
-  readingImage?: boolean;
+  /** A picture is being read: `here` for this field, `elsewhere` for another one, which holds this one too. */
+  readingImage?: 'here' | 'elsewhere' | undefined;
   resolveAsset?: (assetId: string) => string | null;
   onValue: (value: DesignParameterValue) => void;
   onImage: (file: File) => void;
@@ -525,11 +526,16 @@ export function DesignParameterField(props: {
           : null;
       const thumb =
         inline ?? (assetId ? (props.resolveAsset?.(assetId) ?? null) : null);
+      const reading = props.readingImage === 'here';
       return (
         <div className="dcf-fld">
           <span className="l">{label}{note}</span>
           <div className="dcf-pick">
-            {thumb ? (
+            {reading ? (
+              <span className="ph">
+                <i className="dce-spin" />
+              </span>
+            ) : thumb ? (
               <img src={thumb} alt="" />
             ) : (
               <span className="ph">
@@ -537,8 +543,8 @@ export function DesignParameterField(props: {
               </span>
             )}
             <span className="x">
-              <b>
-                {props.fileName ?? (thumb ? (props.placement ? say('plugins.design.ui.currentImage', 'Current image') : say('plugins.design.ui.templateImage', 'Template image')) : say('plugins.design.ui.noImage', 'No image'))}
+              <b role={reading ? 'status' : undefined}>
+                {reading ? say('plugins.design.ui.reading', 'Reading…') : props.fileName ?? (thumb ? (props.placement ? say('plugins.design.ui.currentImage', 'Current image') : say('plugins.design.ui.templateImage', 'Template image')) : say('plugins.design.ui.noImage', 'No image'))}
               </b>
               <span>
                 {props.placement ? say('plugins.design.ui.thisPlacement', 'This placement') : props.fileName
@@ -549,7 +555,7 @@ export function DesignParameterField(props: {
             <button
               type="button"
               className="dce-btn secondary"
-              disabled={props.readingImage}
+              disabled={Boolean(props.readingImage)}
               onClick={() => fileInput.current?.click()}
             >
               {say('plugins.design.ui.replace', 'Replace')}
@@ -559,7 +565,7 @@ export function DesignParameterField(props: {
               type="file"
               hidden
               accept={DESIGN_RASTER_MIME_TYPES.join(',')}
-              disabled={props.readingImage}
+              disabled={Boolean(props.readingImage)}
               aria-label={say('plugins.design.ui.replace2', 'Replace {label}', { label })}
               onChange={(event) => {
                 const file = event.target.files?.[0];
@@ -1264,14 +1270,14 @@ function BulkPictureCell(props: BulkPictureControls & {
 }) {
   const { index, column, parameter, pictureStatus } = props;
   const label = say('plugins.design.ui.row3', 'Row {value} {column}', { value: index + 1, column });
-  const failed = pictureStatus?.failed && pictureStatus.index === index && pictureStatus.column === column;
+  const own = pictureStatus?.index === index && pictureStatus.column === column ? pictureStatus : undefined;
   return <fieldset className="dcf-row-picture" aria-label={label} disabled={props.disabled || props.readingPicture}>
     <DesignParameterField
       parameter={{ ...parameter, label }}
       work={props.work}
       value={props.value ?? defaultOf(parameter)}
       {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})}
-      {...(failed ? { error: say('plugins.design.ui.couldNotBeRead2', 'Could not be read') } : {})}
+      {...(own ? own.failed ? { error: say('plugins.design.ui.couldNotBeRead2', 'Could not be read') } : { readingImage: 'here' } : {})}
       onValue={() => {}}
       onImage={file => props.replacePicture(index, column, file)}
     />
@@ -1357,9 +1363,13 @@ function BulkTable(props: BulkPictureControls & {
       return parameter ? [{ column, parameter }] : [];
     },
   );
+  // Each column keeps room for its content (a picture beside its button); what doesn't fit scrolls sideways with its header.
+  const widths = [...columns.map(({ parameter }) => parameter.kind === 'image' ? 152 : 120), ...(props.outcomes ? [120] : [])];
   const template = {
-    gridTemplateColumns: `34px repeat(${columns.length + (props.outcomes ? 1 : 0)}, minmax(0, 1fr))`,
+    gridTemplateColumns: `34px ${widths.map(width => `minmax(${width}px, 1fr)`).join(' ')}`,
   };
+  // The sides, the row number, and each column with the gap before it (`.dcf-tr`).
+  const tableWidth = widths.reduce((sum, width) => sum + 12 + width, 32 + 34);
   const end = Math.min(props.length, range.start + range.count);
   useLayoutEffect(() => {
     if (editing && (editing.index < range.start || editing.index >= end || editing.source !== props.bulk.source)) {
@@ -1444,27 +1454,27 @@ function BulkTable(props: BulkPictureControls & {
         <span>{sayCount(props.length, ['plugins.design.ui.1Row', '1 row'], ['plugins.design.ui.rows2', '{count} rows'])}{props.outcomes ? null : say('plugins.design.ui.pressACellToEdit', ' · press a cell to edit')}</span>
         {props.outcomes ? null : <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.addRow', 'Add row')} title={say('plugins.design.ui.addRow', 'Add row')} disabled={props.creating} onClick={props.onAddRow}><DesignIcon name="plus" /></button>}
       </div>
-      <div className="dcf-th" role="row" style={template}>
-        <span role="columnheader" />
-        {columns.map(({ column, parameter }) => (
-          <span key={column} role="columnheader">
-            {column}
-            {'required' in parameter && parameter.required && props.formatParameters.includes(parameter) ? (
-              <i aria-label="required">*</i>
-            ) : null}
-          </span>
-        ))}
-        {props.outcomes ? <span role="columnheader">{say('plugins.design.ui.saveStatus', 'Save status')}</span> : null}
-      </div>
       <div
         ref={scrollRef}
         className="dcf-rows"
         role="rowgroup"
         onScroll={onScroll}
       >
+        <div className="dcf-th" role="row" style={{ ...template, minWidth: tableWidth }}>
+          <span role="columnheader" />
+          {columns.map(({ column, parameter }) => (
+            <span key={column} role="columnheader" title={column}>
+              <span>{column}</span>
+              {'required' in parameter && parameter.required && props.formatParameters.includes(parameter) ? (
+                <i aria-label="required">*</i>
+              ) : null}
+            </span>
+          ))}
+          {props.outcomes ? <span role="columnheader">{say('plugins.design.ui.saveStatus', 'Save status')}</span> : null}
+        </div>
         <div
           className="win"
-          style={{ height: props.length * ROW_HEIGHT }}
+          style={{ height: props.length * ROW_HEIGHT, minWidth: tableWidth }}
         >
           {visibleRows}
         </div>
@@ -1787,7 +1797,7 @@ export function DesignFill(props: {
       parameter={parameter}
       work={work}
       value={values[parameter.key] ?? defaultOf(parameter)}
-      readingImage={readingImage}
+      readingImage={readingImage ? imageRead?.key === parameter.key ? 'here' : 'elsewhere' : undefined}
       {...(imageRead?.key === parameter.key && imageRead.status === 'failed'
         ? { error: say('plugins.design.ui.couldNotBeRead2', 'Could not be read') }
         : !single.ok && single.key === parameter.key ? { error: single.reason } : {})}
@@ -2355,9 +2365,12 @@ ${DESIGN_PARAMETER_FIELD_CSS}
 .dcf-grid .gh b{font-weight:var(--dce-semi)}
 .dcf-grid .gh span{font-size:var(--dce-meta-size);color:var(--dce-text2)}
 .dcf-th,.dcf-tr{display:grid;align-items:center;gap:12px;padding:0 16px}
-.dcf-th{height:30px;border-bottom:1px solid var(--dce-divider);font-size:var(--dce-meta-size);color:var(--dce-text2);font-weight:var(--dce-medium)}
+.dcf-th{position:sticky;top:0;z-index:1;box-sizing:border-box;background:var(--dce-base);height:30px;border-bottom:1px solid var(--dce-divider);font-size:var(--dce-meta-size);color:var(--dce-text2);font-weight:var(--dce-medium)}
+.dcf-th [role=columnheader]{display:flex;min-width:0}
+.dcf-th [role=columnheader] span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dcf-th i{font-style:normal;color:var(--dce-text3);margin-left:3px}
 .dcf-rows{position:relative;flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin}
+.dcf-grid .dcf-rows{overflow-x:auto;scroll-padding-top:30px}
 .dcf-rows .win{position:relative}
 .dcf-tr{position:absolute;left:0;right:0;border-bottom:1px solid var(--dce-divider);font-size:var(--dce-body-size)}
 .dcf-tr .n{color:var(--dce-text3);font-variant-numeric:tabular-nums;text-align:right}

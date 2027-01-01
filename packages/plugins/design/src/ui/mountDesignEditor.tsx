@@ -5298,11 +5298,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return await insertMediaSourceItem({ mime, bytes, label: file.name, svgMode: 'editable' }, target, { originalFile: file, onReopened });
     } catch (error) {
       const message = await refusalText(error, say('plugins.design.ui.theImageCouldNotBe', 'The image could not be inserted.'));
-      if (root && !input.signal.aborted) input.onStatus(message);
+      if (root && !input.signal.aborted) throw new Error(message, { cause: error });
     }
   }
 
-  /** Place local files, media-source items and Store assets through one Work edit. */
+  /**
+   * Place local files, media-source items and Store assets through one Work edit. A refusal before the save is thrown
+   * in words: the Insert panel shows it, and a paste or a drop hands it to the Studio's status.
+   */
   async function insertMediaSourceItem(
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,
@@ -5323,7 +5326,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         ? say('plugins.design.ui.theImageCouldNotBe', 'The image could not be inserted.')
         : say('plugins.design.ui.theAssetCouldNotBe', 'The asset could not be inserted.');
       const message = await refusalText(error, fallback);
-      if (root && !input.signal.aborted) input.onStatus(message);
+      if (root && !input.signal.aborted) throw new Error(message, { cause: error });
     }
   }
 

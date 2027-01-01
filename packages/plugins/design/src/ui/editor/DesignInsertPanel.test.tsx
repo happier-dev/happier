@@ -138,6 +138,18 @@ it('Insert keeps the loaded media page visible when Show more fails and retries 
   expect([...host.querySelectorAll('button')].map(row => row.getAttribute('aria-label')).filter(label => label === 'Sea')).toHaveLength(1);
 });
 
+it.each([
+  ['unsplash_unavailable', 'Unsplash isn’t configured on this Home.', false],
+  ['unsplash_provider_unavailable', 'Unsplash did not answer.', true],
+])('Insert offers Try again for %s only when it can help', async (code, message, retry) => {
+  const host = await mount('photos', { shape() {}, media: async () => true }, { browse: async request => {
+    if (request.op === 'sources') return { kind: 'sources', sources: [{ sourceId: 'happier.unsplash', kind: 'photo', name: 'Unsplash', delivery: 'linked', offline: true }] };
+    return { kind: 'refused', code, message };
+  } });
+  expect(host.querySelector('[role=alert]')?.textContent).toContain(message);
+  expect(Boolean(button(host, 'Try again'))).toBe(retry);
+});
+
 it('Insert shows loading while retrying a failed first media search', async () => {
   let searches = 0;
   let resolveSearch!: (result: { kind: 'results'; items: [] }) => void;

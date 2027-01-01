@@ -152,9 +152,10 @@ function Empty({ title, body, action }: { title: string; body?: ReactNode; actio
   return <div className="dci-empty" role="status"><b>{title}</b>{body ? <p>{body}</p> : null}{action}</div>;
 }
 
-function Failure({ message, retry }: { message: string; retry: () => void }) {
+/** `retry` is absent where trying again can't change the answer. */
+function Failure({ message, retry }: { message: string; retry: (() => void) | undefined }) {
   return <div className="dci-empty" role="alert"><p>{message}</p>
-    <button type="button" className="dce-btn secondary" onClick={retry}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button></div>;
+    {retry ? <button type="button" className="dce-btn secondary" onClick={retry}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button> : null}</div>;
 }
 
 function Waiting({ grid, count }: { grid: 'two' | 'three' | 'icons' | 'pages'; count: number }) {

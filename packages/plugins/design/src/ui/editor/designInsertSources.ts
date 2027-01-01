@@ -26,6 +26,9 @@ function refusalMessage(refusal: Extract<BrowseResult, { kind: 'refused' }>, sou
   return say('plugins.design.ui.didNotAnswer', '{source} did not answer.', { source });
 }
 
+/** The Home has no Unsplash key. Only its operator changes that, so the same search can't succeed on a second try. */
+const SOURCE_NOT_CONFIGURED = 'unsplash_unavailable';
+
 /** The admitted sources for some kinds of media; `sources` is absent until the first answer. */
 export function useDesignMediaSources(browse: DesignBrowseMedia | undefined, kinds: readonly DesignMediaKind[]) {
   const [state, setState] = useState<Readonly<{ sources?: readonly DesignMediaSource[]; error?: string }>>({});
@@ -61,6 +64,8 @@ type SearchState = Readonly<{
   settled: boolean;
   loading: boolean;
   error?: string;
+  /** The code of a refused read, beside the words in `error`. */
+  refusal?: string;
 }>;
 const EMPTY_SEARCH: SearchState = { query: '', items: [], collections: [], settled: false, loading: false };
 
@@ -77,13 +82,13 @@ export function useDesignMediaSearch(browse: DesignBrowseMedia | undefined, sour
   const read = useCallback(async (request: AbortController, cursor?: string) => {
     const target = sourceRef.current;
     if (!browse || !target) return;
-    setState(current => ({ ...(current.sourceKey === sourceKey ? current : EMPTY_SEARCH), sourceKey, settled: current.sourceKey === sourceKey && current.items.length > 0 && current.settled, nextCursor: cursor, loading: true, error: undefined }));
-    const failed = (error: string) => setState(current => ({ ...current, loading: false, settled: true, error }));
+    setState(current => ({ ...(current.sourceKey === sourceKey ? current : EMPTY_SEARCH), sourceKey, settled: current.sourceKey === sourceKey && current.items.length > 0 && current.settled, nextCursor: cursor, loading: true, error: undefined, refusal: undefined }));
+    const failed = (error: string, refusal?: string) => setState(current => ({ ...current, loading: false, settled: true, error, refusal }));
     try {
       const result = await browse({ op: 'search', sourceId: target.sourceId, kind: target.kind, query,
         ...(collection ? { collection } : {}), ...(cursor ? { cursor } : {}) }, { signal: request.signal });
       if (request.signal.aborted) return;
-      if (result.kind === 'refused') return failed(refusalMessage(result, target.name));
+      if (result.kind === 'refused') return failed(refusalMessage(result, target.name), result.code);
       if (result.kind !== 'results') return;
       setState(current => ({
         sourceKey, query, loading: false, settled: true,
@@ -112,7 +117,7 @@ export function useDesignMediaSearch(browse: DesignBrowseMedia | undefined, sour
   const continueSearch = () => {
     if (!shown.loading && active.current && !active.current.signal.aborted) void read(active.current, shown.nextCursor);
   };
-  return { ...shown, more: continueSearch, retry: continueSearch };
+  return { ...shown, more: continueSearch, retry: shown.refusal === SOURCE_NOT_CONFIGURED ? undefined : continueSearch };
 }
 
 /** Acquires one item as the Work's media intake: exact bytes with their credit, or a linked photo with its offline copy. */
