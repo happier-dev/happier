@@ -182,7 +182,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { normalizeWorkflowRunResultPreview } from '../presentation/resultPreview';
-import { isSkippedScheduleDate, readScheduleDate } from '@/components/work/status/workflowWorkStatusFacts';
+import { isSkippedScheduleDate, readScheduleDate, workflowRunEndShowsFailedSteps } from '@/components/work/status/workflowWorkStatusFacts';
 import { useWorkflowRunSourceTitles } from '../presentation/useWorkflowRunSourceTitles';
 import { formatWorkflowUsageLabel } from '../presentation/workflowUsagePresentation';
 import {
@@ -505,7 +505,7 @@ const selectMachineNeedsManagedName = (machine: Machine | null): boolean => read
 const selectMachineRevokedAt = (machine: Machine | null) => machine?.revokedAt;
 const selectMachineHomeDir = (machine: Machine | null): string | null => machine?.metadata?.homeDir ?? null;
 
-function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: WorkflowRunRouteTarget; occurrenceDetails?: (run: WorkflowRunSummaryV1, failureSaid: boolean) => React.ReactNode;
+function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: WorkflowRunRouteTarget; occurrenceDetails?: (run: WorkflowRunSummaryV1, failureSaid: boolean, endedWithFailedSteps: boolean) => React.ReactNode;
     originConversationTrigger?: WorkflowRunContentProps['originConversationTrigger']; onCloseInvocation: () => void; embedded?: boolean; acknowledgeFailure: boolean; workflowsEnabled: boolean }>): React.ReactElement {
     const openExecutionRunDetails = useOpenExecutionRunDetails();
     const { theme } = useUnistyles();
@@ -3177,6 +3177,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     }
 
     const occurrenceTarget = resolveWorkflowRunOccurrenceTarget(summary.id, summary, activeAccountScope?.accountId);
+    const endedWithFailedSteps = invocationCoverage.knownFailure && workflowRunEndShowsFailedSteps(summary.state);
     const pausedReviewFeedback = acceptedReview?.contentIdentity === contentIdentity && acceptedReview.invocationId === selectedInvocationId
         && (summary.state === 'paused' || summary.state === 'pause_requested')
         ? <Text testID="workflow-review-settled" accessibilityLiveRegion="polite" style={styles.notice}>{t('workflows.review.acceptedPaused')}</Text> : null;
@@ -3184,10 +3185,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         run={summary} accountLifetime={accountLifetime} title={runTitle.title} definition={shownDefinition} canAnswer={canStop} fallback={review} /> : review;
     const runPage = <WorkflowRunContent
                 originConversationTrigger={props.originConversationTrigger}
-                occurrenceDetails={props.occurrenceDetails?.(summary, failureIsRepositoryRefusal) ?? (occurrenceTarget
+                occurrenceDetails={props.occurrenceDetails?.(summary, failureIsRepositoryRefusal, endedWithFailedSteps) ?? (occurrenceTarget
                     ? <WorkflowOccurrenceRunDetails target={occurrenceTarget}
                         serverId={activeAccountScope?.serverId ?? null} active={activelyViewed} managedRunState={summary.state}
                         managedRunMachineId={summary.machineId} skippedDate={isSkippedScheduleDate(summary)} failureSaid={failureIsRepositoryRefusal}
+                        endedWithFailedSteps={endedWithFailedSteps}
                         showsPreset={runNamesItsPreset(summary)} />
                     : null)}
                 runAgainStatus={runAgainStatus}

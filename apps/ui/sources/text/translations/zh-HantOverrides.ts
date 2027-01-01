@@ -8909,6 +8909,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             inputStopped: "未傳送：目前輪次已停止",
           },
           startFailure: {
+            agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
+              `代理程式在啟動時結束${exitCode === undefined ? '' : `（結束代碼 ${exitCode}）`}。請在「設定 → 智慧體」中檢查它的命令，然後再試一次。`,
             poolWithoutAccount: ({ pool }: { pool: string }) =>
               `集區「${pool}」中沒有可用的帳號。請在其中新增或重新連接一個帳號，然後重試。`,
             sharedPoolNotLendable: ({ pool }: { pool: string }) =>
@@ -8942,7 +8944,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 workspace_seed_source_missing: "來源工作階段資料夾不存在，無法複製其檔案。",
               connected_service_auth_group_authority_group_missing: "此工作階段使用的帳號集區已遭刪除。請選擇其他帳號。",
               agent_startup_rpc_rejected: "代理程式的原生 API 拒絕了啟動。",
-              agent_startup_transport_failed: "代理程式啟動傳輸失敗。",
               agent_startup_invalid_state: "代理程式啟動時遇到無效的本機執行階段狀態。",
               agent_startup_model_reconciliation_failed: "你選擇的模型無法啟動此工作階段。請檢查後重試。",
               agent_startup_failed: "代理程式啟動失敗。",

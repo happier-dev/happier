@@ -10693,6 +10693,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       inputStopped: "Non inviato: il turno è stato interrotto",
     },
     startFailure: {
+      agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
+        `L’agente si è chiuso durante l’avvio${exitCode === undefined ? '' : ` (codice di uscita ${exitCode})`}. Controlla il suo comando in Impostazioni → Agenti, poi riprova.`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>
         `Il gruppo «${pool}» non ha alcun account utilizzabile. Aggiungi un account o ricollegane uno, poi riprova.`,
       sharedPoolNotLendable: ({ pool }: { pool: string }) =>
@@ -10727,7 +10729,6 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
           workspace_seed_source_missing: "La cartella della sessione di origine non è presente. Non è stato possibile copiarne i file.",
         connected_service_auth_group_authority_group_missing: "Il gruppo di account usato da questa sessione è stato eliminato. Scegli un altro account.",
         agent_startup_rpc_rejected: "L’API nativa dell’agente ha rifiutato l’avvio.",
-        agent_startup_transport_failed: "Il trasporto di avvio dell’agente non è riuscito.",
         agent_startup_invalid_state: "L’avvio dell’agente ha rilevato uno stato di runtime locale non valido.",
         agent_startup_model_reconciliation_failed: "Il modello scelto non è riuscito ad avviare questa sessione. Controllalo, poi riprova.",
         agent_startup_failed: "L’avvio dell’agente non è riuscito.",

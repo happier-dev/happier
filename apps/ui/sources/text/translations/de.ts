@@ -10506,6 +10506,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           inputStopped: "Nicht gesendet: Der Durchgang wurde gestoppt",
         },
         startFailure: {
+          agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
+            `Der Agent wurde beim Starten beendet${exitCode === undefined ? '' : ` (Exit-Code ${exitCode})`}. Prüfe seinen Befehl unter Einstellungen → Agenten und versuche es dann erneut.`,
           poolWithoutAccount: ({ pool }: { pool: string }) =>
             `Im Pool „${pool}“ gibt es kein Konto, das verwendet werden kann. Füge dort ein Konto hinzu oder verbinde eines neu und versuche es dann erneut.`,
           sharedPoolNotLendable: ({ pool }: { pool: string }) =>
@@ -10540,7 +10542,6 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
               workspace_seed_source_missing: "Der ursprüngliche Session-Ordner fehlt. Seine Dateien konnten nicht kopiert werden.",
             connected_service_auth_group_authority_group_missing: "Der Kontopool dieser Session wurde gelöscht. Wähle ein anderes Konto.",
             agent_startup_rpc_rejected: "Die native API des Agents hat den Start abgelehnt.",
-            agent_startup_transport_failed: "Der Start-Transport des Agents ist fehlgeschlagen.",
             agent_startup_invalid_state: "Beim Start des Agents wurde ein ungültiger lokaler Laufzeitzustand festgestellt.",
             agent_startup_model_reconciliation_failed: "Mit dem gewählten Modell konnte diese Session nicht starten. Prüfe es und versuche es erneut.",
             agent_startup_failed: "Der Start des Agents ist fehlgeschlagen.",

@@ -211,6 +211,26 @@ export function presentUnreadableAccountPluginIntent(cause: ActionFailureCauseV1
     return isUnreadableAccountPluginIntentCauseV1(cause) ? t('session.startFailure.cause.unreadableAccountPluginIntent') : null;
 }
 
+/** Happier's own note about a program that ended during its start, with what that program printed last. */
+const ENDED_PROGRAM_NOTE = /process exit: (?:Exit code|Signal): [^;)]+(?:; recent stderr: (.*?))?(?:; stderr artifact: .*)?\)?$/su;
+
+/** The Agent's own sentence about its failed start, never Happier's note. */
+function readAgentStartWords(cause: SessionRuntimeIssueV1['failureCause']): string {
+    const words = cause?.providerErrorMessage?.trim() ?? '';
+    return ENDED_PROGRAM_NOTE.test(words) ? '' : words;
+}
+
+function presentAgentStartTransportFailure(cause: SessionRuntimeIssueV1['failureCause']): string {
+    // The Agent never ran: the computer's read of the Home went unanswered.
+    if (cause?.actionCause?.phase === 'session.home.read') return t('workflows.readState.storageBody');
+    const exitCode = cause?.providerErrorCode;
+    const closed = t('session.startFailure.agentClosedWhileStarting', {
+        exitCode: typeof exitCode === 'number' && exitCode >= 0 ? exitCode : undefined,
+    });
+    const printed = ENDED_PROGRAM_NOTE.exec(redactBugReportSensitiveText(cause?.providerErrorMessage ?? '').trim())?.[1]?.trim();
+    return printed ? `${closed}\n\n${printed}` : closed;
+}
+
 function resolveSessionStartupFailureCause(
     code: unknown,
     issue?: SessionRuntimeIssueV1,
@@ -353,6 +373,7 @@ function resolveSessionStartupFailureCause(
     const startup = readAgentStartupFailureCode(code);
     if (startup === 'role_policy_unenforceable') return t('errors.rolePolicyUnenforceable');
     if (startup === 'codex_continuation_unreachable') return t('workflows.problem.conversationUnavailable');
+    if (startup === 'agent_startup_transport_failed') return presentAgentStartTransportFailure(failureCause);
     if (startup) return t(`session.startFailure.cause.${startup}`);
     const requester = readRequesterSessionRuntimeRefusalCode(code);
     if (requester) return t(`session.startFailure.cause.${requester}`);
@@ -515,15 +536,16 @@ export function presentSessionStartupFailureCauseFromRedactedText(
         nativeStartupAuth ? SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT : code, issue, failureCause);
     if (executionRunMessage !== undefined) {
         const phaseSentence = message ?? (failureCause ? t(`session.startFailure.phase.${failureCause.phase}`) : null);
-        const raw = failureCause?.providerErrorMessage ?? (message ? undefined : executionRunMessage);
+        const transportFailed = code === 'agent_startup_transport_failed' || failureCause?.code === 'agent_startup_transport_failed';
+        const raw = transportFailed ? readAgentStartWords(failureCause)
+            : failureCause?.providerErrorMessage ?? (message ? undefined : executionRunMessage);
         const reason = raw?.trim() ?? '';
-        if (reason && failureCause?.code === 'agent_startup_transport_failed'
-            && failureCause.actionCause?.errorCode === 'plugin_exec_system_tool_unavailable') return reason;
         const generic = !reason || reason === code || reason === failureCause?.code
             || reason === 'Session launch failed' || reason === 'Failed to spawn session'
             || reason === 'Agent native Session construction failed'
             || reason === 'Agent runner exited before native Session startup completed'
             || Object.values(AGENT_STARTUP_FAILURE_PREVIEWS).some(preview => preview === reason);
+        if (transportFailed) return generic ? message ?? presentAgentStartTransportFailure(failureCause) : reason;
         return generic ? phaseSentence : phaseSentence ? `${phaseSentence}: ${reason}` : reason;
     }
     const startupExit = readManagedStartupExit(failureCause);
@@ -541,7 +563,7 @@ export function presentSessionStartupFailureCauseFromRedactedText(
     }
     if ((code === 'agent_startup_transport_failed' || failureCause?.code === 'agent_startup_transport_failed')
         && (failureCause?.phase === 'client_start' || failureCause?.phase === 'thread_open')) {
-        return failureCause.providerErrorMessage?.trim() || message;
+        return readAgentStartWords(failureCause) || (message ?? presentAgentStartTransportFailure(failureCause));
     }
     if (failureCause?.phase === 'client_start'
         && failureCause.actionCause?.phase === 'capabilities.preflight.models'

@@ -29,6 +29,7 @@ import {
 } from '@/components/tools/shell/presentation/resolveToolCallOutcome';
 import { ToolError } from '@/components/tools/shell/presentation/ToolError';
 import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
+import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { resolveToolErrorDetailsDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
 import { readAcpToolResultText } from '@/components/tools/shell/presentation/toolResultDisplayText';
 import type { DeclinedApprovalDisposition } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
@@ -177,6 +178,8 @@ const GenericToolCallDetailsSections = React.memo(
     const decoded = React.useMemo(
       () => {
         if (outcome.kind !== 'status' || tool.state !== 'completed' || tool.result == null) return undefined;
+        // The header says that the Action was stopped; its typed cancellation is no result to read.
+        if (outcome.indicator === 'stopped' && resolveToolActionFailure(tool)) return undefined;
         if (!actionId) {
           const text = typeof tool.result === 'string' ? tool.result : readAcpToolResultText(tool.result);
           if (text !== null) return text;

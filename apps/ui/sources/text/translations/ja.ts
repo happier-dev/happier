@@ -10772,6 +10772,8 @@ localTailscale: {
       inputStopped: "未送信：ターンが停止されました",
     },
     startFailure: {
+      agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
+        `エージェントが起動中に終了しました${exitCode === undefined ? '' : `（終了コード ${exitCode}）`}。「設定 → エージェント」でコマンドを確認してから、もう一度お試しください。`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>
         `プール「${pool}」には使えるアカウントがありません。プールにアカウントを追加するか再接続してから、もう一度お試しください。`,
       sharedPoolNotLendable: ({ pool }: { pool: string }) =>
@@ -10806,7 +10808,6 @@ localTailscale: {
           workspace_seed_source_missing: "コピー元のセッションフォルダーが見つかりません。ファイルをコピーできませんでした。",
         connected_service_auth_group_authority_group_missing: "このセッションで使用していたプールは削除されました。別のアカウントを選んでください。",
         agent_startup_rpc_rejected: "エージェントのネイティブ API が起動を拒否しました。",
-        agent_startup_transport_failed: "エージェントの起動トランスポートが失敗しました。",
         agent_startup_invalid_state: "エージェントの起動中に、無効なローカルランタイム状態が見つかりました。",
         agent_startup_model_reconciliation_failed: "選んだモデルではこのセッションを開始できませんでした。確認してから再試行してください。",
         agent_startup_failed: "エージェントを起動できませんでした。",

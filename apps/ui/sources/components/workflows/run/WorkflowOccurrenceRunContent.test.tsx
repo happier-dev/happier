@@ -825,6 +825,20 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
     });
 
+    it.each([
+        ['run_succeeded', true, 'workflows.runState.completed_with_failures'],
+        ['run_skipped', true, 'workflows.runState.completed_with_failures'],
+        ['run_succeeded', false, 'automations.detail.runMeta.historyEvent.run_succeeded'],
+    ] as const)('ends the history in the words of the Run’s heading (%s, failed steps %s)', async (type, endedWithFailedSteps, title) => {
+        harness.answer(serverId, DETAIL_PATH, { body: detail(run({ state: 'succeeded', updatedAt: 12 }), {
+            events: [{ at: 11, type, machineId: null, errorCode: null, executionAttempt: null, outcome: null, reason: null }],
+            workflowRun: { recipeKind: 'workflow-v2', workflowRunId: 'run-1' } }) });
+        const { WorkflowOccurrenceRunDetails } = await import('./WorkflowOccurrenceRunContent');
+        const screen = await renderScreen(<WorkflowOccurrenceRunDetails target={{ kind: 'occurrence', automationId: 'a1', runId: 'run-1' }}
+            serverId={serverId} active managedRunState={type === 'run_skipped' ? 'skipped' : 'succeeded'} endedWithFailedSteps={endedWithFailedSteps} />);
+        await waitForHomeGovernance(() => expect(screen.findAllByProps({ title }).length).toBeGreaterThan(0));
+    });
+
     it('leads to the preset when it has no room or another member’s computer creates its computers', async () => {
         const { runNamesItsPreset } = await import('./WorkflowOccurrenceRunContent');
         const { WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 } = await import('@happier-dev/protocol/workflows/workflowProgressV1');

@@ -11100,6 +11100,8 @@ const enSession = {
     inputStopped: "Not sent: the turn was stopped",
   },
   startFailure: {
+    agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
+      `The agent closed while it was starting${exitCode === undefined ? '' : ` (exit code ${exitCode})`}. Check its command in Settings → Agents, then try again.`,
     poolWithoutAccount: ({ pool }: { pool: string }) =>
       `The pool “${pool}” has no account that can be used. Add or reconnect an account in it, then try again.`,
     sharedPoolNotLendable: ({ pool }: { pool: string }) =>
@@ -11134,7 +11136,6 @@ const enSession = {
         workspace_seed_source_missing: "The source session folder is missing. Its files could not be copied.",
       connected_service_auth_group_authority_group_missing: "The pool this Session used was deleted. Choose another account.",
       agent_startup_rpc_rejected: 'Agent startup was rejected by its native API.',
-      agent_startup_transport_failed: 'Agent startup transport failed.',
       agent_startup_invalid_state: 'Agent startup encountered invalid local runtime state.',
       agent_startup_model_reconciliation_failed: "The model you picked couldn’t start this session. Check it, then retry.",
       agent_startup_failed: 'Agent startup failed.',

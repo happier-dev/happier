@@ -10459,6 +10459,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       inputStopped: "No enviado: se detuvo el turno",
     },
     startFailure: {
+      agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
+        `El agente se cerró mientras se iniciaba${exitCode === undefined ? '' : ` (código de salida ${exitCode})`}. Revisa su comando en Configuración → Agentes y vuelve a intentarlo.`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>
         `El grupo «${pool}» no tiene ninguna cuenta que se pueda usar. Añade una cuenta o vuelve a conectar una de las que tiene e inténtalo de nuevo.`,
       sharedPoolNotLendable: ({ pool }: { pool: string }) =>
@@ -10493,7 +10495,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
           workspace_seed_source_missing: "Falta la carpeta de la sesión de origen. No se pudieron copiar sus archivos.",
         connected_service_auth_group_authority_group_missing: "Se eliminó el grupo de cuentas que usaba esta sesión. Elige otra cuenta.",
         agent_startup_rpc_rejected: "La API nativa del agente rechazó el inicio.",
-        agent_startup_transport_failed: "Falló el transporte de inicio del agente.",
         agent_startup_invalid_state: "El inicio del agente encontró un estado de ejecución local no válido.",
         agent_startup_model_reconciliation_failed: "El modelo que elegiste no pudo iniciar esta sesión. Revísalo y vuelve a intentarlo.",
         agent_startup_failed: "Falló el inicio del agente.",

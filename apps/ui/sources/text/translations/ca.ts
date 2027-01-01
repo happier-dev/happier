@@ -9779,6 +9779,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           inputStopped: "No s’ha enviat: s’ha aturat el torn",
         },
         startFailure: {
+          agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
+            `L’agent s’ha tancat mentre s’iniciava${exitCode === undefined ? '' : ` (codi de sortida ${exitCode})`}. Revisa’n l’ordre a Configuració → Agents i torna-ho a provar.`,
           poolWithoutAccount: ({ pool }: { pool: string }) =>
             `El grup «${pool}» no té cap compte que es pugui fer servir. Afegeix-hi un compte o torna a connectar-ne un i torna-ho a provar.`,
           sharedPoolNotLendable: ({ pool }: { pool: string }) =>
@@ -9813,7 +9815,6 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
               workspace_seed_source_missing: "Falta la carpeta de la sessió d’origen. No se n’han pogut copiar els fitxers.",
             connected_service_auth_group_authority_group_missing: "S’ha suprimit el grup de comptes que feia servir aquesta sessió. Tria un altre compte.",
             agent_startup_rpc_rejected: "L’API nativa de l’agent ha rebutjat l’inici.",
-            agent_startup_transport_failed: "El transport d’inici de l’agent ha fallat.",
             agent_startup_invalid_state: "L’inici de l’agent ha trobat un estat d’execució local no vàlid.",
             agent_startup_model_reconciliation_failed: "El model que has triat no ha pogut iniciar aquesta sessió. Revisa'l i torna-ho a provar.",
             agent_startup_failed: "L’inici de l’agent ha fallat.",

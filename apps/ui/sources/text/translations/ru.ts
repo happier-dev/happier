@@ -11008,6 +11008,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       inputStopped: "Не отправлено: ход был остановлен",
     },
     startFailure: {
+      agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
+        `Агент завершил работу во время запуска${exitCode === undefined ? '' : ` (код выхода ${exitCode})`}. Проверьте его команду в разделе «Настройки → Агенты» и попробуйте снова.`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>
         `В пуле «${pool}» нет аккаунта, который можно использовать. Добавьте в него аккаунт или подключите один из них заново и повторите попытку.`,
       sharedPoolNotLendable: ({ pool }: { pool: string }) =>
@@ -11042,7 +11044,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           workspace_seed_source_missing: "Исходная папка сессии отсутствует. Не удалось скопировать её файлы.",
         connected_service_auth_group_authority_group_missing: "Пул аккаунтов, который использовал этот сеанс, удалён. Выберите другой аккаунт.",
         agent_startup_rpc_rejected: "Нативный API агента отклонил запуск.",
-        agent_startup_transport_failed: "Сбой транспорта при запуске агента.",
         agent_startup_invalid_state: "При запуске агент обнаружил недопустимое локальное состояние среды выполнения.",
         agent_startup_model_reconciliation_failed: "Выбранная модель не смогла запустить эту сессию. Проверьте её и повторите попытку.",
         agent_startup_failed: "Не удалось запустить агента.",

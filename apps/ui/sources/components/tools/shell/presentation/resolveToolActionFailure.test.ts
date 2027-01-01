@@ -34,6 +34,16 @@ describe('resolveToolActionFailure', () => {
         expect(resolveToolActionFailure(tool)).toMatchObject({ code: 'artifact_source_forbidden', summary: null });
     });
 
+    it.each([SESSION_MESSAGE_SEND_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1])('reads %s as stopped when the person stopped it while it ran', (actionId) => {
+        const stopped = actionCall(actionId, { ok: false, errorCode: 'cancelled', error: 'cancelled' });
+        expect(resolveToolStatusIndicatorKind(stopped)).toBe('stopped');
+        expect(resolveToolStatusIndicatorKind({ ...stopped, state: 'error' })).toBe('stopped');
+        expect(resolveToolStatusIndicatorKind({ ...stopped, state: 'error', result: JSON.stringify({ errorCode: 'cancelled', error: 'cancelled' }) })).toBe('stopped');
+        expect(resolveToolStatusIndicatorKind(actionCall(actionId, { ok: false, errorCode: 'timeout', error: 'timeout' }))).toBe('error');
+        // Another program's tool may use the same word for something else.
+        expect(resolveToolStatusIndicatorKind({ ...stopped, name: 'mcp__other__run', result: { ok: false, errorCode: 'cancelled', error: 'cancelled' } })).not.toBe('stopped');
+    });
+
     it('explains a Home Workflow switch refusal in the Agent’s tool row', () => {
         const tool = actionCall('workflow.run.start', { ok: false, errorCode: 'feature_disabled',
             error: 'Workflows are off on this Home', details: { featureId: 'workflows' } });

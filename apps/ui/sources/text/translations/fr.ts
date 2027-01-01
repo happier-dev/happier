@@ -10302,6 +10302,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       inputStopped: "Non envoyé : le tour a été arrêté",
     },
     startFailure: {
+      agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
+        `L’agent s’est fermé pendant son démarrage${exitCode === undefined ? '' : ` (code de sortie ${exitCode})`}. Vérifie sa commande dans Réglages → Agents, puis réessaie.`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>
         `Le groupe « ${pool} » n’a aucun compte utilisable. Ajoutes-y un compte ou reconnectes-en un, puis réessaie.`,
       sharedPoolNotLendable: ({ pool }: { pool: string }) =>
@@ -10336,7 +10338,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
           workspace_seed_source_missing: "Le dossier de la session source est introuvable. Ses fichiers n’ont pas pu être copiés.",
         connected_service_auth_group_authority_group_missing: "Le groupe de comptes utilisé par cette session a été supprimé. Choisis un autre compte.",
         agent_startup_rpc_rejected: "L’API native de l’agent a rejeté le démarrage.",
-        agent_startup_transport_failed: "Le transport de démarrage de l’agent a échoué.",
         agent_startup_invalid_state: "Le démarrage de l’agent a rencontré un état d’exécution local non valide.",
         agent_startup_model_reconciliation_failed: "Le modèle choisi n’a pas pu démarrer cette session. Vérifiez-le, puis réessayez.",
         agent_startup_failed: "Le démarrage de l’agent a échoué.",

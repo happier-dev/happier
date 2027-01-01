@@ -10297,6 +10297,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       inputStopped: "Nie wysłano: tura została zatrzymana",
     },
     startFailure: {
+      agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
+        `Agent zamknął się podczas uruchamiania${exitCode === undefined ? '' : ` (kod zakończenia ${exitCode})`}. Sprawdź jego polecenie w Ustawienia → Agenci i spróbuj ponownie.`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>
         `Pula „${pool}” nie ma konta, którego można użyć. Dodaj do niej konto lub połącz ponownie jedno z jej kont i spróbuj jeszcze raz.`,
       sharedPoolNotLendable: ({ pool }: { pool: string }) =>
@@ -10331,7 +10333,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
           workspace_seed_source_missing: "Brakuje folderu sesji źródłowej. Nie udało się skopiować jego plików.",
         connected_service_auth_group_authority_group_missing: "Pula kont używana przez tę sesję została usunięta. Wybierz inne konto.",
         agent_startup_rpc_rejected: "Natywne API agenta odrzuciło uruchomienie.",
-        agent_startup_transport_failed: "Transport uruchamiania agenta nie powiódł się.",
         agent_startup_invalid_state: "Podczas uruchamiania agent napotkał nieprawidłowy lokalny stan środowiska uruchomieniowego.",
         agent_startup_model_reconciliation_failed: "Wybrany model nie mógł uruchomić tej sesji. Sprawdź go, a potem spróbuj ponownie.",
         agent_startup_failed: "Nie udało się uruchomić agenta.",

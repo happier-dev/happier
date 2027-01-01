@@ -10150,6 +10150,8 @@ export const zhHans: TranslationStructure = {
       inputStopped: "未发送：当前轮次已停止",
     },
     startFailure: {
+      agentClosedWhileStarting: ({ exitCode }: { exitCode?: number }) =>
+        `智能体在启动时退出${exitCode === undefined ? '' : `（退出代码 ${exitCode}）`}。请在“设置 → 智能体”中检查它的命令，然后重试。`,
       poolWithoutAccount: ({ pool }: { pool: string }) =>
         `池“${pool}”中没有可用的账号。请在其中添加或重新连接一个账号，然后重试。`,
       sharedPoolNotLendable: ({ pool }: { pool: string }) =>
@@ -10184,7 +10186,6 @@ export const zhHans: TranslationStructure = {
           workspace_seed_source_missing: "源会话文件夹不存在，无法复制其文件。",
         connected_service_auth_group_authority_group_missing: "此会话使用的账号池已被删除。请选择其他账号。",
         agent_startup_rpc_rejected: "智能体的原生 API 拒绝了启动。",
-        agent_startup_transport_failed: "智能体启动传输失败。",
         agent_startup_invalid_state: "智能体启动时遇到无效的本地运行时状态。",
         agent_startup_model_reconciliation_failed: "你选择的模型无法启动此会话。请检查后重试。",
         agent_startup_failed: "智能体启动失败。",

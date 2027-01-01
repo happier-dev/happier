@@ -314,6 +314,45 @@ it.each(['details', 'unknown-only'] as const)('shows the actionable missing prog
     expect(result).toBe(reason);
 });
 
+it('says in a Session, a Run and a start that the Agent closed while starting, with its exit code when known', async () => {
+    const code = 'agent_startup_transport_failed';
+    const closed = (facts: object) => issue({ code, source: 'agent_session_error', failureCause: {
+        phase: 'client_start', code, failureReason: 'unclassified_provider_error', ...facts } });
+    const note = 'ACP connection closed (process exit: Exit code: 23)';
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const copy = t('session.startFailure.agentClosedWhileStarting', { exitCode: 23 });
+        expect(copy, language).toContain('23');
+        for (const facts of [{ providerErrorCode: 23 }, { providerErrorCode: 23, providerErrorMessage: note }]) {
+            const failed = closed(facts);
+            expect(presentSessionStartupFailureCause(code, failed), language).toBe(copy);
+            expect(presentSessionRuntimeIssue(failed).summary, language).toBe(copy);
+            expect(presentExecutionRunFailureSummary({ code, runtimeIssueV1: failed }).summary, language).toBe(copy);
+            expect(resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: 'spawn_failed', retryable: false, launchError: {
+                kind: 'launch_error', code, message: 'Agent startup transport failed', failureCause: failed.failureCause,
+            } }, undefined, 'details'), language).toBe(copy);
+        }
+        const printed = closed({ providerErrorCode: 23,
+            providerErrorMessage: 'ACP connection closed (process exit: Exit code: 23; recent stderr: unknown flag --acp (see help); stderr artifact: /tmp/a.log)' });
+        expect(presentSessionStartupFailureCause(code, printed), language).toBe(`${copy}\n\nunknown flag --acp (see help)`);
+        const unknown = t('session.startFailure.agentClosedWhileStarting', {});
+        expect(unknown, language).not.toMatch(/undefined|\d/u);
+        for (const facts of [{}, { providerErrorCode: 'SIGKILL' }]) {
+            expect(presentSessionStartupFailureCause(code, closed(facts)), language).toBe(unknown);
+        }
+        expect(presentSessionStartupFailureCause(code), language).toBe(unknown);
+    }
+});
+
+it('does not blame the Agent when the computer could not read its Home during the start', async () => {
+    await useLanguage('en');
+    const code = 'agent_startup_transport_failed';
+    expect(presentSessionStartupFailureCause(code, issue({ code, source: 'agent_session_error', failureCause: {
+        phase: 'client_start', code, failureReason: 'unknown', retryable: true,
+        actionCause: { phase: 'session.home.read', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null },
+    } }))).toBe(t('workflows.readState.storageBody'));
+});
+
 it('shows the native process reason when an Agent exits during startup', async () => {
     await useLanguage('en');
     const code = 'agent_startup_transport_failed';
