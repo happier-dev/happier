@@ -4905,8 +4905,8 @@ async function mountCheckoutFill(diagnosed = false, configure?: (work: ReturnTyp
   const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
   onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
   const invoke = (id: string, value: JsonValue) => account.invokeAction(id, value, { surface: 'ui', accountScope });
-  const mount = async (path: string = REPO.path, workAction = invoke) => {
-    const studio = await mountStudio({ subPath: `repo-work/ws/desktop/${path}`, width: 1440,
+  const mount = async (path: string = REPO.path, workAction = invoke, replaceTo?: StudioScenario['replaceTo']) => {
+    const studio = await mountStudio({ subPath: `repo-work/ws/desktop/${path}`, width: 1440, replaceTo,
       workAction: (id, value) => workAction(id, value as JsonValue),
     });
     await act(async () => vi.waitFor(() => expect(studio.root.querySelector('#work')?.hasAttribute('data-design-open'),
@@ -4954,6 +4954,39 @@ it('creates slides beside a linked repository design and reopens both', async ()
   await reopened.unmount();
   const source = await fixture.mount();
   expect(await playNext(source.root)).toBe('checkout');
+});
+
+it('retries opening the saved grouped copy when its route was unavailable', async () => {
+  const fixture = await mountCheckoutFill();
+  const original = await fixture.sourceBytes();
+  let refused = false;
+  const studio = await fixture.mount(undefined, undefined, route => {
+    if (!refused) {
+      refused = true;
+      throw new Error('The checkout page is unavailable.');
+    }
+    return route;
+  });
+  await prepareRepoBulk(studio.root, false, 'Hero · Desktop');
+  await act(async () => button(studio.root, 'Create 2 slides').click());
+
+  const status = studio.root.querySelector('#status')!;
+  const retry = studio.root.querySelector<HTMLButtonElement>('#retry')!;
+  await vi.waitFor(() => expect(status.textContent).toBe('The checkout page is unavailable.'));
+  const firstRoute = studio.replacePageLocation.mock.calls[0]?.[0];
+  expect(firstRoute).toMatch(/^repo-work\/ws\/desktop\/\.happier\/designs\/.+\/work\.json$/);
+  expect(retry.hidden).toBe(false);
+  await act(async () => retry.click());
+  await vi.waitFor(() => expect(status.textContent).toBe(''));
+
+  expect(studio.replacePageLocation.mock.calls.map(([route]) => route)).toEqual([firstRoute, firstRoute]);
+  expect(studio.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.templateApply)).toHaveLength(1);
+  const folders = (await readdir(join(fixture.directory, '.happier/designs'))).filter(folder => folder !== 'pricing');
+  expect(folders).toHaveLength(1);
+  expect(await fixture.sourceBytes()).toEqual(original);
+  const output = await fixture.open(`.happier/designs/${folders[0]}/work.json`);
+  expect(Object.values(output.work.frames)).toHaveLength(2);
+  expect(studio.root.querySelector('[data-dce-placement]')?.shadowRoot?.querySelector('h1')?.textContent).toBe('First offer');
 });
 
 it.each(['one input row', 'one usable row of two'] as const)('fills grouped Bulk with %s', async scenario => {

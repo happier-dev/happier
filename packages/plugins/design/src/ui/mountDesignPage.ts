@@ -683,7 +683,18 @@ export async function mountDesignPage(context: RenderContext) {
                 openRepoFile: () => hostApi.openResource({
                     kind: 'workspace_file', workspaceId: ref.workspaceId, machineId: ref.machineId, path: ref.path, viewer: 'text',
                 }, options),
-                onCreatedRepoWork: created => openRepoLocation(created, designStudioRepoWorkPath(ref)),
+                async onCreatedRepoWork(created) {
+                    const recover = () => { showStatus(''); void openCreated(); };
+                    async function openCreated() {
+                        try {
+                            await openRepoLocation(created, designStudioRepoWorkPath(ref), readSignal);
+                        } catch (error) {
+                            if (!readSignal.aborted) unavailable(error, recover,
+                                say('plugins.design.ui.theCopyCouldNotBe', 'The copy could not be opened.'));
+                        }
+                    }
+                    await openCreated();
+                },
                 openWork: artifactId => hostApi.openResource({ kind: 'artifact', artifactId }, options),
                 openRepoShare: (source, anchor) => hostApi.openResource({ kind: 'design_repo_work', presentation: 'share', ...source },
                     anchor ? { ...options, anchor } : options),
