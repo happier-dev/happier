@@ -12,7 +12,7 @@ import type {
     PluginUiNewSessionSeedOriginV1,
 } from '@happier-dev/protocol/plugins/ui';
 
-import { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import { isCurrentUiContextAttachment } from './attachments/currentUiContextAttachmentSeed';
 
 import { DEFAULT_AGENT_ID } from '@/agents/catalog/catalog';
 import { withNewBotDraftFaceSeed } from '@/components/sessions/bots/newBotDraftFace';
@@ -295,7 +295,7 @@ export function seedNewSessionDraftV1(input: Readonly<{
     prefillPromptAsContext?: true;
     reviewHandover?: NewSessionDraft['reviewHandover'];
     recordAssociation?: NewSessionDraft['recordAssociation'];
-    /** Device-local pending Composer requests, retained with the draft across restart. */
+    /** Pending Composer requests retained with the draft until the mounted Composer admits them. */
     attachmentSeeds?: readonly NewSessionComposerAttachmentSeedV1[];
     /** Host-admitted media references and text, never plugin-authored seed data. */
     composerItems?: readonly ComposerAttachmentInsertionItem[];
@@ -318,8 +318,9 @@ export function seedNewSessionDraftV1(input: Readonly<{
     // (Machine, folder, checkout, Project, Agent, copied setup, Bot identity, the page it opened from) is context: the repository keeps it locally
     // until the person writes, and its authored-content rule decides when the draft is kept.
     const seedsContent = (!input.prefillPromptAsContext && normalizedNonEmpty(input.seed.prompt?.text) !== null)
-        || input.attachmentSeeds?.some(seed => seed.pluginId !== CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1.pluginId
-            || seed.attachmentLocalId !== CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1.localId) === true
+        || input.attachmentSeeds?.some(seed => !isCurrentUiContextAttachment({
+            pluginId: seed.pluginId, localId: seed.attachmentLocalId,
+        })) === true
         || hasComposerContent;
     (input.writeDraft ?? writeNewSessionDraftToRepository)({
         scope,

@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getSessionDraftSnapshot, subscribeSessionDraft, type SessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { selectSessionDraftSyncBadgeStatus, type SessionDraftSyncBadgeStatus } from '@/components/sessions/drafts/sessionDraftStatusPresentation';
+import { readNewSessionDraftAttachmentSeeds } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { getSessionDraftDocumentFieldValue } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
 import {
     readNewSessionDraftIdentity,
@@ -33,7 +34,7 @@ function readSubjectLabel(snapshot: SessionDraftSnapshot): string | null {
         if (label) return label;
     }
     // A seed the mounted composer has not admitted yet already names its item.
-    for (const seed of snapshot.localSupplement.newSessionLocalState?.composerAttachmentSeeds ?? []) {
+    for (const seed of readNewSessionDraftAttachmentSeeds(snapshot)) {
         const label = readLabel(seed.value.presentation);
         if (label) return label;
     }

@@ -521,6 +521,10 @@ export const NEW_SESSION_BOT_TEMPLATE_DRAFT_PATH = Object.freeze({
     kind: 'extension' as const, pluginId: 'happier', fieldId: 'botTemplateV1',
 });
 
+export const NEW_SESSION_ATTACHMENT_SEEDS_DRAFT_PATH = Object.freeze({
+    kind: 'extension' as const, pluginId: 'happier', fieldId: 'composerAttachmentSeedsV1',
+});
+
 const FIRST_TURN_REVIEW_COMMENTS_PATH = { kind: 'extension', pluginId: 'happier', fieldId: 'firstTurnReviewCommentsV1' } as const;
 const firstTurnReviewCommentsSchema = createStoredReadSchema(z.array(ReviewCommentDraftMessageV1Schema));
 const firstTurnReviewCommentsByValue = new WeakMap<object, readonly ReviewCommentDraftMessageV1[]>();
@@ -539,6 +543,7 @@ export function readFirstTurnReviewComments(document: unknown): readonly ReviewC
 
 export type NewSessionDraftPatch = Readonly<{
     botTemplate?: StrictJsonValue;
+    attachmentSeeds?: readonly StrictJsonValue[];
     text?: string;
     mentions?: readonly StrictJsonValue[];
     attachments?: readonly StrictJsonValue[];
@@ -2479,10 +2484,14 @@ export class SessionDraftRepository {
         materializationIntent: SessionDraftMaterializationIntent;
         deviceLocal?: true;
     }>): void {
-        const writes: Array<{ path: DraftFieldPathV1; value: StrictJsonValue }> = [];
+        const writes: Array<{ path: DraftFieldPathV1; value: StrictJsonValue | undefined }> = [];
         if (params.patch.text !== undefined) writes.push({ path: { kind: 'composer', field: 'text' }, value: params.patch.text });
         if (params.patch.mentions !== undefined) writes.push({ path: { kind: 'composer', field: 'mentions' }, value: params.patch.mentions });
         if (params.patch.attachments !== undefined) writes.push({ path: { kind: 'composer', field: 'attachments' }, value: params.patch.attachments });
+        if (params.patch.attachmentSeeds !== undefined) writes.push({
+            path: NEW_SESSION_ATTACHMENT_SEEDS_DRAFT_PATH,
+            value: params.patch.attachmentSeeds.length ? params.patch.attachmentSeeds : undefined,
+        });
         if (params.patch.botTemplate !== undefined) writes.push({ path: NEW_SESSION_BOT_TEMPLATE_DRAFT_PATH, value: params.patch.botTemplate });
         for (const [fieldId, value] of Object.entries(params.patch.authoring ?? {})) {
             if (value !== undefined) writes.push({ path: { kind: 'authoring', fieldId: fieldId as keyof SyncedSessionAuthoringValueV2 }, value: value as StrictJsonValue });

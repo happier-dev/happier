@@ -321,6 +321,101 @@ describe('useNewSessionComposerDocument', () => {
             ? [{ value: currentUiContext }] : []);
         await reopened.unmount();
     });
+    it.each(['plain', 'e2ee'] as const)('reopens the Build this chip from Account storage before admission (%s)', async (mode) => {
+        const scope = { serverId: 'design-build-home', accountId: `design-build-${mode}` };
+        const draftId = '00000000-0000-4000-8000-000000000001';
+        const records = new Map<string, SessionDraftRecordV2>();
+        const transport: SessionDraftRepositoryTransport = {
+            read: async (address) => {
+                const record = records.get(canonicalSessionDraftAddressV2(address));
+                return record ? { status: 'present', record } : { status: 'absent' };
+            },
+            list: async () => ({ items: [...records.values()], nextAfter: undefined }),
+            mutate: async ({ address, content }) => {
+                const key = canonicalSessionDraftAddressV2(address);
+                const record = { address, content, revision: (records.get(key)?.revision ?? 0) + 1, createdAt: 1, updatedAt: 1 };
+                records.set(key, record);
+                return { status: 'updated', record };
+            },
+        };
+        const signIn = () => configureSessionDraftRepository({
+            scope, transport, syncEnabled: true,
+            cipher: createSessionDraftCipher({
+                accountStorage: createSessionDraftAccountStorageFixture(mode, { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) }),
+                getSessionContext: () => null, randomBytes: length => new Uint8Array(length),
+            }),
+        });
+        const reopenFromAccount = async () => {
+            await clearPersistence();
+            resetSessionDraftRepositoryForTests();
+            signIn();
+            expect(readNewSessionDraftFromRepository({ scope, draftId })).toBeNull();
+            await ensureSessionDraftRepositoryHydrated(scope);
+            return readNewSessionDraftFromRepository({ scope, draftId });
+        };
+        const prompt = 'Build the attached design in this project’s code. The design is the reference, so leave it as it is.';
+        const designSelection = {
+            key: 'pinned-frame',
+            presentation: { label: 'Design selection' },
+            value: {
+                intent: 'automatic_design_build',
+                destination: {
+                    ref: { serverId: scope.serverId, artifactId: 'work-1' },
+                    revision: { headerVersion: 1, bodyVersion: 3 },
+                    frameId: 'frame-1', frameRevision: 2,
+                },
+                variants: [],
+                views: { viewports: [], modeIds: [] },
+                bundleStatus: 'attachment_limit',
+            },
+        };
+        signIn();
+        await ensureSessionDraftRepositoryHydrated(scope);
+        expect(seedAndOpenNewSession({
+            scope, pluginId: 'happier.design', contributionLocalId: 'design-studio',
+            seed: { prompt, attachments: [{ attachmentLocalId: 'mix-selection', value: designSelection }] },
+            createDraftId: () => draftId, isCurrent: () => true, navigateToNewSession: () => {},
+        }).kind).toBe('opened');
+        expect(readNewSessionDraftFromRepository({ scope, draftId })?.composerAttachmentSeeds)
+            .toMatchObject([{ value: designSelection }]);
+        const address = { kind: 'newSession', draftId } as const;
+        expect(await flushSessionDraft({ scope, address })).toEqual({ status: 'clean' });
+        expect(records.get(canonicalSessionDraftAddressV2(address))?.content?.t)
+            .toBe(mode === 'plain' ? 'plain' : 'encrypted');
+
+        const reopened = await reopenFromAccount();
+        expect(reopened?.input).toBe(prompt);
+        expect(reopened?.composerAttachmentSeeds).toMatchObject([{
+            pluginId: 'happier.design', attachmentLocalId: 'mix-selection', value: designSelection,
+        }]);
+        if (!reopened) throw new Error('Expected the reopened draft');
+        const promptStore = createNewSessionPromptStore(reopened.input);
+        let projection: Parameters<typeof useNewSessionComposerDocument>[0]['composerPluginProjection'];
+        const hook = await renderHook(() => useNewSessionComposerDocument({
+            draftId, draftScope: scope, promptStore,
+            persistedAttachments: reopened.composerAttachments ?? [], persistedAttachmentSeeds: reopened.composerAttachmentSeeds,
+            composerAttachmentEntriesById: {}, composerPluginProjection: projection,
+            scopeKey: `${scope.serverId}/${scope.accountId}`, canSubmitRef: { current: true }, isSubmitting: false,
+        }));
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(hook.getCurrent().attachmentRowItems).toMatchObject([{ label: 'Design selection' }]);
+        expect(hook.getCurrent().captureSubmissionSnapshot()?.state.submittable).toBe(false);
+
+        projection = { machineId: 'machine-1', serverId: scope.serverId, phase: 'ready', inputs: null };
+        await hook.rerender();
+        expect(hook.getCurrent().attachmentReadiness).toEqual({ status: 'unavailable', label: 'Design selection' });
+        expect(hook.getCurrent().captureSubmissionSnapshot()?.attachments).toMatchObject([{
+            presentation: { label: 'Design selection' }, availability: { status: 'unavailable' },
+        }]);
+        expect(hook.getCurrent().captureSubmissionSnapshot()?.state.submittable).toBe(false);
+        await act(async () => { hook.getCurrent().attachmentRowItems[0]?.onRemove?.(); });
+        await hook.unmount();
+        await flushSessionDraft({ scope, address: { kind: 'newSession', draftId } });
+        const afterRemoval = await reopenFromAccount();
+        expect(afterRemoval?.input).toBe(prompt);
+        expect(afterRemoval?.composerAttachmentSeeds ?? []).toEqual([]);
+    });
+
     it('flushes pending mounted-input edits before a handoff and releases the retired input', async () => {
         const promptStore = createNewSessionPromptStore('Submitted');
         const hook = await renderHook(() => useNewSessionComposerDocument({
