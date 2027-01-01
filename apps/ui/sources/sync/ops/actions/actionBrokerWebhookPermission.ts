@@ -3,10 +3,12 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployment
 import { type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowWebhookPermissionChange } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
-import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BrokerPermissionEnrollmentSuccessV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, HomeBrokerPermissionEnrollmentSuccessV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readSep3415ManagedWebhookSourceV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { PluginWebhookActionHttpPathsV1, PluginWebhookEndpointReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+
+import { enrollInstalledBrokerWebhookVerifier } from '@/sync/api/plugins/webhooks/brokerVerifier';
 
 import { withInstalledBrokerJobSigningSeed, type InstalledBrokerJobAuthority, type SelectedBrokerEntry } from './actionAccountAutomationArming';
 import {
@@ -36,7 +38,7 @@ function webhookTriggers(row: WorkflowWebhookPermissionChange['previous']) {
 }
 
 export async function reconcileInstalledBrokerWebhookPermissions(
-    account: BrokerAccount, { previous, next, openEvent, openDeployment, onWithdrawalFailure, webhookEndpointId: onlyEndpoint }: WorkflowWebhookPermissionChange,
+    account: BrokerAccount, { previous, next, openEvent, openDeployment, onWithdrawalFailure, onManagedSep3415Webhook, webhookEndpointId: onlyEndpoint }: WorkflowWebhookPermissionChange,
     readDeploymentTarget?: ReadDeploymentTarget,
 ) {
     const automationId = next?.id ?? previous?.id;
@@ -54,24 +56,40 @@ export async function reconcileInstalledBrokerWebhookPermissions(
         });
         const endpoint = PluginWebhookEndpointReadResultV1Schema.parse(response);
         const verifier = endpoint.brokerVerifier;
+        const active = after.filter(item => item.webhookEndpointId === webhookEndpointId && item.enabled);
+        let installed: Awaited<ReturnType<typeof enrollInstalledBrokerWebhookVerifier>> | undefined;
+        if (next && verifier?.kind === 'standard_webhooks_v1' && !verifier.current && active.length === 1) {
+            const { trigger } = active[0]!;
+            const definition = await openEvent(next, trigger.id);
+            if (definition.sep3415WebhookSigningSecret && readSep3415ManagedWebhookSourceV1(trigger.eventRef, definition.sourceConfig)) {
+                installed = await enrollInstalledBrokerWebhookVerifier(account, {
+                    routeId: verifier.routeId, webhookEndpointId, revision: endpoint.revision,
+                    contribution: endpoint.contribution, kind: verifier.kind, signingSecret: definition.sep3415WebhookSigningSecret,
+                });
+            }
+        }
+        const current = installed ?? verifier?.current;
         const deployment = next?.executionRecipe?.v === 2 && next.executionRecipe.placement === 'hosted_deploy_on_push' ? await openDeployment?.(next) : undefined;
-        if (!verifier?.current || (deployment && !verifier.githubInstallationId)) {
+        if (!verifier || !current || (deployment && !verifier.githubInstallationId)) {
             if (after.some(({ trigger, enabled, webhookEndpointId: id }) => enabled && id === webhookEndpointId
                 && deployment?.deploymentTriggers?.some(row => row.triggerId === trigger.id && row.brokerManaged))) {
                 fail('broker_operation_unavailable');
             }
             continue;
         }
-        const { entryDigest, signedEntry, eventPermissions = [] } = verifier.current;
+        const { entryDigest, signedEntry } = current;
+        const eventPermissions = verifier.current?.eventPermissions ?? [];
         const authority = await account.authority();
         const { brokerId } = account.pin;
         const ownPermissions = eventPermissions.filter(ref => ref.trigger?.automationId === automationId);
-        const active = after.filter(item => item.webhookEndpointId === webhookEndpointId && item.enabled);
         for (const { trigger } of active) {
             const prior = ownPermissions.find(ref => ref.trigger?.triggerId === trigger.id);
             if (!next) continue;
             const deploymentTrigger = deployment?.deploymentTriggers?.find(row => row.triggerId === trigger.id && row.brokerManaged);
-            if (prior?.trigger?.triggerRevision === trigger.revision
+            const retryManagedSubscription = verifier.kind === 'standard_webhooks_v1' && endpoint.readiness !== 'ready'
+                && prior?.trigger?.triggerRevision === trigger.revision
+                && Boolean((await openEvent(next, trigger.id)).sep3415WebhookSigningSecret);
+            if (!retryManagedSubscription && prior?.trigger?.triggerRevision === trigger.revision
                 && (!verifier.githubInstallationId || prior.trigger.automationTemplateVersion === next.templateVersion)
                 && deploymentTrigger === undefined) continue;
             const target = { automationId, triggerId: trigger.id, triggerRevision: trigger.revision,
@@ -113,10 +131,11 @@ export async function reconcileInstalledBrokerWebhookPermissions(
             // Reuse the signed enrollment so the Broker can acknowledge the same decision.
             for (let mayReplay = prior !== undefined; ; mayReplay = false) {
                 try {
-                    const result = BrokerPermissionEnrollmentSuccessV1Schema.safeParse(
+                    const result = HomeBrokerPermissionEnrollmentSuccessV1Schema.safeParse(
                         await account.post(HOME_BROKER_PERMISSIONS_PATH_V1, prepared.enrollment));
                     if (!result.success || result.data.permissionId !== prepared.ref.permissionId
                         || result.data.permissionDigest !== prepared.ref.permissionDigest) fail('broker_operation_outcome_uncertain');
+                    if (result.data.managedSep3415Webhook) onManagedSep3415Webhook?.({ triggerId: trigger.id, result: result.data.managedSep3415Webhook });
                     break;
                 } catch (error) {
                     if (!mayReplay || !authority.isCurrent()

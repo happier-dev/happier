@@ -44,6 +44,18 @@ const definition = {
 } as const;
 
 describe('Automation trigger-definition stored content', () => {
+  it('keeps the encrypted webhook signing secret out of the opened trigger definition', () => {
+    const webhookBinding = { ...binding, eventRef: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: 'mcp/fixture/ready' } };
+    const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      mode: 'e2ee', material, binding: webhookBinding,
+      definition: { ...definition, sep3415WebhookSigningSecret: 'whsec_fixture' },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      randomBytes: length => new Uint8Array(length).fill(8),
+    });
+    expect(openAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material, binding: webhookBinding, envelope }))
+      .toEqual({ kind: 'available', definition });
+  });
+
   it('only declares the opaque routing identity for an explicitly authored encrypted MCP webhook', () => {
     const eventRef = { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: 'mcp/fixture/ready' };
     const sourceConfig = { serverId: 'fixture', eventName: 'ready', input: { team: 'sensitive-test-team' } };

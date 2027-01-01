@@ -18427,6 +18427,7 @@ settingsSession: {
         connectedAccount: '接続済みアカウント',
     },
     encryptionMigrationUnreadableItemWithTitle: ({ kind, title }: { kind: string; title: string }) => `Happier は ${kind}「${title}」を開けないため、暗号化設定は変更されませんでした。削除してから、もう一度お試しください。`,
+    encryptionMigrationPrivateTrigger: ({ name }: { name: string }) => `Happier は暗号化なしではトリガー「${name}」を保持できないため、暗号化設定は変更されませんでした。このトリガーを削除してから、もう一度お試しください。`,
     encryptionMigrationUnreadableItems: ({ kinds }: { kinds: string }) => `Happier は ${kinds} のいずれかを開けないため、暗号化設定は変更されませんでした。開けないものがあれば削除してから、もう一度お試しください。`,
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `${name} の暗号化キーを開けませんでした。このマシンを再ペアリングするか、マシン一覧から削除してから、もう一度お試しください。`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `セッション「${name}」を読み取れるデバイスで開いてから、もう一度暗号化設定を変更してください。`,

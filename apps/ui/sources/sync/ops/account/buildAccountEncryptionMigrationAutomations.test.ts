@@ -502,6 +502,28 @@ describe('Account transition Automation recovery', () => {
         expect(other.stored).not.toHaveProperty('definition.deploymentPreview');
     });
 
+    it('names the trigger that only works with encryption instead of asking to delete its Workflow', async () => {
+        const credentials = { token: 'account', secret: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url') };
+        const turnOff = (definition: Record<string, unknown>) => {
+            const envelope = sealAccountScopedBlobCiphertext({ kind: 'automation_trigger_definition', randomBytes: size => new Uint8Array(size).fill(3),
+                material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(7)) },
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }),
+                payload: { v: 1, binding: { v: 1, automationId: 'automation-old', triggerId: 'trigger-mcp', triggerRevision: 1,
+                    triggerKind: 'pluginEvent', eventRef: { pluginId: 'com.example.events', localId: 'changed' },
+                    sourceSelectorId: '11111111-1111-4111-8111-111111111111' }, definition } });
+            return buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'e2ee', toMode: 'plain',
+                inventory: { templates: [{ ...row(AUTOMATION_TEMPLATE_V02_ENCRYPTED), triggerDefinitionEnvelopes: [{
+                    triggerId: AutomationTriggerIdSchema.parse('trigger-mcp'), triggerRevision: 1,
+                    envelope: JSON.stringify({ t: 'encrypted', c: envelope }) }] }], runs: [] },
+                targetCredentials: null, sourceStorage: createE2eeAccountScopedStorageFixture(credentials),
+                readAutomationTitle: async () => 'Nightly cleanup' });
+        };
+        const definition = { v: 1, sourceInstanceId: 'mcp:issues', displayLabel: 'Issue opened', sourceConfig: {}, filter: null, maximumObservationAgeMs: 60_000 };
+        await expect(turnOff({ ...definition, sep3415WebhookSigningSecret: 'whsec_fixture' }))
+            .rejects.toMatchObject({ item: { kind: 'privateTrigger', title: 'Nightly cleanup · Issue opened' } });
+        await expect(turnOff(definition)).resolves.toMatchObject({ action: 'migrate' });
+    });
+
     it.each([AUTOMATION_TEMPLATE_V02_ENCRYPTED, AUTOMATION_TEMPLATE_V02_RAW_ENCRYPTED,
         AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_EXISTING_RAW_ENCRYPTED])
         ('recovers exact predecessor bytes to canonical plain content and is idempotent', async (templateCiphertext) => {

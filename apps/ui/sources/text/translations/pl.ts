@@ -17965,6 +17965,7 @@ settingsSession: {
         connectedAccount: 'połączonego konta',
     },
     encryptionMigrationUnreadableItemWithTitle: ({ kind, title }: { kind: string; title: string }) => `Happier nie może otworzyć elementu „${title}” (${kind}), więc ustawienie szyfrowania nie zostało zmienione. Usuń ten element i spróbuj ponownie.`,
+    encryptionMigrationPrivateTrigger: ({ name }: { name: string }) => `Happier nie może zachować wyzwalacza „${name}” bez szyfrowania, więc ustawienie szyfrowania nie zostało zmienione. Usuń ten wyzwalacz i spróbuj ponownie.`,
     encryptionMigrationUnreadableItems: ({ kinds }: { kinds: string }) => `Happier nie może otworzyć jednego z Twoich elementów (${kinds}), więc ustawienie szyfrowania nie zostało zmienione. Jeśli znajdziesz element, którego nie można otworzyć, usuń go i spróbuj ponownie.`,
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier nie mógł otworzyć klucza szyfrowania maszyny ${name}. Sparuj tę maszynę ponownie lub usuń ją z listy maszyn i spróbuj jeszcze raz.`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Otwórz sesję „${name}” na urządzeniu, które może ją odczytać, a następnie spróbuj ponownie zmienić szyfrowanie.`,

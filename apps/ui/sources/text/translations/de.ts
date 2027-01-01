@@ -18228,6 +18228,7 @@ settingsSession: {
             connectedAccount: 'verbundenes Konto',
         },
         encryptionMigrationUnreadableItemWithTitle: ({ kind, title }: { kind: string; title: string }) => `Happier kann den Eintrag „${title}“ (${kind}) nicht öffnen. Deine Verschlüsselungseinstellung wurde daher nicht geändert. Lösche den Eintrag und versuche es erneut.`,
+        encryptionMigrationPrivateTrigger: ({ name }: { name: string }) => `Happier kann den Auslöser „${name}“ ohne Verschlüsselung nicht behalten. Deine Verschlüsselungseinstellung wurde daher nicht geändert. Entferne diesen Auslöser und versuche es erneut.`,
         encryptionMigrationUnreadableItems: ({ kinds }: { kinds: string }) => `Happier kann einen deiner Einträge (${kinds}) nicht öffnen. Deine Verschlüsselungseinstellung wurde daher nicht geändert. Wenn du einen Eintrag findest, der sich nicht öffnen lässt, lösche ihn und versuche es erneut.`,
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier konnte den Verschlüsselungsschlüssel für ${name} nicht öffnen. Kopple diesen Computer erneut oder entferne ihn aus der Computerliste und versuche es noch einmal.`,
         encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Öffne die Sitzung „${name}“ auf einem Gerät, das sie lesen kann, und versuche dann erneut, die Verschlüsselung zu ändern.`,

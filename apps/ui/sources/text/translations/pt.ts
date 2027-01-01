@@ -18242,6 +18242,7 @@ settingsSession: {
         connectedAccount: 'conta conectada',
     },
     encryptionMigrationUnreadableItemWithTitle: ({ kind, title }: { kind: string; title: string }) => `O Happier não consegue abrir o item “${title}” (${kind}), por isso sua configuração de criptografia não mudou. Exclua o item e tente novamente.`,
+    encryptionMigrationPrivateTrigger: ({ name }: { name: string }) => `O Happier não consegue manter o gatilho “${name}” sem criptografia, por isso sua configuração de criptografia não mudou. Remova este gatilho e tente novamente.`,
     encryptionMigrationUnreadableItems: ({ kinds }: { kinds: string }) => `O Happier não consegue abrir um dos seus itens (${kinds}), por isso sua configuração de criptografia não mudou. Se encontrar um item que não abre, exclua-o e tente novamente.`,
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `O Happier não conseguiu abrir a chave de criptografia de ${name}. Emparelhe esta máquina novamente ou remova-a da lista de máquinas e tente de novo.`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Abra a sessão “${name}” em um dispositivo que consiga lê-la e tente alterar a criptografia novamente.`,

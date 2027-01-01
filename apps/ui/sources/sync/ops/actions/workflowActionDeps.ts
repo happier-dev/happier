@@ -55,7 +55,7 @@ import { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_AC
 import { projectAccountEncryptionIdentity, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { createAccountScopedCryptoMaterialSnapshotV1, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { withInstalledAccountRecoverySigningSeed } from './actionAccountAutomationArming';
+import { withInstalledAccountRecoverySigningSeed, withInstalledBrokerJobSigningSeed } from './actionAccountAutomationArming';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { selectAdmittedMachinePresetReadProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
@@ -816,6 +816,11 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const triggers: ReturnType<typeof createAccountWorkflowTriggerActions> = createAccountWorkflowTriggerActions({
         refreshServiceDatabaseFinding: async (sources, signal) =>
             (await import('@/sync/api/automations/refreshServiceDatabaseFinding')).refreshServiceDatabaseFinding(account, sources, signal),
+        usesPrivateWebhookVerifier: async () => {
+            const binding = bindUiBrokerAccount(account);
+            return binding.kind === 'bound'
+                && await withInstalledBrokerJobSigningSeed(await binding.broker.authority(), true, async () => true) === true;
+        },
         reconcileWebhookPermissions: async (change, signal) => {
             const binding = bindUiBrokerAccount(account, signal);
             if (binding.kind !== 'bound') {

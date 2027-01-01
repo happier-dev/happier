@@ -1,3 +1,4 @@
+import { ManagedSep3415WebhookSaveResultV1Schema } from '../automations/automationEventSetupResultV1.js';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { AutomationScheduleSchema } from '../automations/automationSchedule.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../automations/automationTriggerIdentity.js';
@@ -219,6 +220,12 @@ export const BrokerPermissionAdmissionV1Schema = lazyZodSchema(() => z.union([
     BrokerMachinePermissionBatchV1Schema,
     z.strictObject({ scopedPermission: BrokerScopedPermissionV1Schema, signature: signature() }),
 ]));
+
+/** The Home can attempt provider registration after publishing a Broker permission. */
+export const HomeBrokerPermissionEnrollmentSuccessV1Schema = lazyZodSchema(() =>
+  z.extend(BrokerPermissionEnrollmentSuccessV1Schema, {
+    managedSep3415Webhook: z.optional(ManagedSep3415WebhookSaveResultV1Schema),
+  }));
 
 export const BrokerPermissionEnrollmentSuccessV1Schema = lazyZodSchema(() =>
     z.extend(BrokerPermissionRefV1Schema, { ok: z.literal(true) }));

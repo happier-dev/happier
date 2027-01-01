@@ -18364,6 +18364,7 @@ settingsSession: {
         connectedAccount: 'account collegato',
     },
     encryptionMigrationUnreadableItemWithTitle: ({ kind, title }: { kind: string; title: string }) => `Happier non può aprire l’elemento “${title}” (${kind}), quindi l’impostazione di crittografia non è cambiata. Elimina l’elemento e riprova.`,
+    encryptionMigrationPrivateTrigger: ({ name }: { name: string }) => `Happier non può conservare il trigger “${name}” senza crittografia, quindi l’impostazione di crittografia non è cambiata. Rimuovi questo trigger e riprova.`,
     encryptionMigrationUnreadableItems: ({ kinds }: { kinds: string }) => `Happier non può aprire uno dei tuoi elementi (${kinds}), quindi l’impostazione di crittografia non è cambiata. Se ne trovi uno che non si apre, eliminalo e riprova.`,
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier non ha potuto aprire la chiave di crittografia di ${name}. Associa nuovamente questa macchina o rimuovila dall’elenco delle macchine, quindi riprova.`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Apri la sessione «${name}» su un dispositivo in grado di leggerla, poi riprova a cambiare la crittografia.`,

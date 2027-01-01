@@ -41,7 +41,8 @@ import { prepareWorkflowAcceptedWorkspaceTarget } from './resolveWorkflowWorkspa
 import type { WorkflowClaimForCoordination } from './worker';
 import type { StoredCredentials } from '@/persistence';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
-import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { openAutomationTriggerDefinitionStoredEnvelopeV1, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { buildMcpEventContributionLocalId, buildSep3415EventSourceInstanceIdV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
 import { githubChecksSourceInstanceId, projectGithubChecksSourceEvents, type GithubChecksSourceV1 } from '../../../../../packages/plugins/scm-github/src/observations/githubChecksSource';
 import { readGithubPullRequestChecks } from '../../../../../packages/plugins/scm-github/src/triage/checks';
@@ -578,11 +579,11 @@ describe('scoped workflow claim admission', () => {
   ] as const;
 
   async function restrictedRouting({ mode, step, spendingLimit = false }: (typeof restrictedRoutingCases[number]
-    | { mode: 'hosted'; step: 'scheduledCheckFirst' }) & { spendingLimit?: boolean },
+    | { mode: 'hosted'; step: 'scheduledCheckFirst' | 'sep3415Webhook' }) & { spendingLimit?: boolean },
     observation?: { tick: number; key?: { triggerId: ReturnType<typeof AutomationTriggerIdSchema.parse>; key: string }; seen: string[]; recoverySecret: Uint8Array }) {
     const runId = observation ? randomUUID() : '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
     const machineId = observation ? randomUUID() : 'machine-1';
-    const refused = { wait: undefined, scheduledCheckFirst: undefined, workflow: undefined, savedWorkflow: undefined,
+    const refused = { wait: undefined, scheduledCheckFirst: undefined, sep3415Webhook: undefined, workflow: undefined, savedWorkflow: undefined,
       savedElsewhere: { reason: 'workflow_trigger_target_save_required' },
       // A push to a branch this trigger doesn't watch isn't a failure.
       otherBranch: { state: 'skipped' as const, reason: 'filtered' },
@@ -603,7 +604,15 @@ describe('scoped workflow claim admission', () => {
     const workflowCopy = step === 'savedWorkflow' || spendingLimit
       ? ArmedWorkflowCopyV1Schema.parse({ target: { ref: savedRef, metadata: { title: 'Nightly check' }, ...savedVersion }, children: {} })
       : step === 'workflow' || step === 'workflowWithPrivatePreset' ? ArmedWorkflowCopyV1Schema.parse({ children: { [savedRef]: savedVersion } }) : undefined;
+    const sourceConfig = { serverId: 'linear', eventName: 'issues.opened', delivery: 'webhook' };
+    const sepEventRef = { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+      localId: buildMcpEventContributionLocalId(sourceConfig.serverId, sourceConfig.eventName) };
+    const signingSecret = 'whsec_restricted_fixture';
     const blocks = {
+      sep3415Webhook: [{ kind: 'code', id: 'check-webhook',
+        input: [{ kind: 'trigger_event', event: sepEventRef, path: ['issue'] }],
+        code: `return { event: trigger.event, values: trigger.values,
+          leaked: JSON.stringify(trigger).includes('whsec_') || 'sep3415WebhookSigningSecret' in trigger };` }],
       wait, scheduledCheckFirst: [{ kind: 'code', id: 'check', input: [], code: 'return { reading: "A" };' }],
       readsSession: [{ kind: 'action', id: 'read-session', actionId: 'session.status.get',
         input: { sessionId: { kind: 'origin_session_id' }, live: { kind: 'literal', value: true } } }],
@@ -618,7 +627,11 @@ describe('scoped workflow claim admission', () => {
     const pushed = step === 'otherBranch' || step === 'missingEventDefinition' ? normalizeGithubWebhookDelivery({ rawBody: new TextEncoder().encode(JSON.stringify({
       ref: 'refs/heads/feature', after: 'b'.repeat(40), before: 'a'.repeat(40), repository: { id: 77, full_name: 'acme/widgets' } })),
     eventType: 'push', providerDeliveryId: 'push-1', receivedAtMs: 1 }).automationEvent! : undefined;
-    const push = pushed ? { v: 1 as const, kind: 'pluginEvent' as const, eventRef: pushed.eventRef,
+    const sepWebhook = step === 'sep3415Webhook';
+    const push = sepWebhook ? { v: 1 as const, kind: 'pluginEvent' as const, eventRef: sepEventRef,
+      sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
+      occurrenceId: 'sep-delivery-1', occurredAt, payload: { issue: 'ENG-41' } }
+      : pushed ? { v: 1 as const, kind: 'pluginEvent' as const, eventRef: pushed.eventRef,
       sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'), occurrenceId: pushed.occurrenceId,
       occurredAt: pushed.occurredAtMs, payload: PluginJsonValueV2Schema.parse(pushed.payload) } : undefined;
     const scheduledCheckFirst = step === 'scheduledCheckFirst';
@@ -636,6 +649,7 @@ describe('scoped workflow claim admission', () => {
     const definition = AutomationStoredWorkflowDefinitionV2Schema.parse({
       ...(savedWorkflow ? { workflowTarget: { workflowDefinitionId: savedRef, owner: { kind: 'account', accountId } } }
         : { inlineDefinition: { version: 1, inputs: push || scheduledCheckFirst ? [] : [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: {}, blocks,
+          ...(sepWebhook ? { finalOutput: { kind: 'result', producer: { blockId: 'check-webhook', scope: { kind: 'current' } }, path: [] } } : {}),
           ...(scheduledCheckFirst ? { observationFingerprint: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['reading'] } } : {}) } }),
       workspace: { directory: tmpdir() }, executionTarget: { kind: 'session' },
       ...(step === 'otherBranch' ? { deploymentTriggers: [{ triggerId, branch: 'release' }] } : {}),
@@ -688,12 +702,36 @@ describe('scoped workflow claim admission', () => {
           accountMlDsa65Pk, recoverySecret, randomBytes: getRandomBytes,
         });
         if (!delegation) throw new Error('Expected the Home arming delegation');
+        const openedEvent = sepWebhook && push ? (() => {
+          const material = { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(recoverySecret) };
+          const binding = { v: 1 as const, automationId, triggerId, triggerRevision: 1,
+            triggerKind: 'pluginEvent' as const, eventRef: push.eventRef, sourceSelectorId: push.sourceSelectorId };
+          const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(sourceConfig);
+          const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+            mode: 'e2ee', material, binding, randomBytes: getRandomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            definition: { sourceConfig, sourceInstanceId, defaultApprovalProfileId: null, sep3415WebhookSigningSecret: signingSecret },
+          });
+          const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material, binding, envelope });
+          expect(opened).toMatchObject({ kind: 'available', definition: { sourceConfig, sourceInstanceId, defaultApprovalProfileId: null } });
+          expect(JSON.stringify(opened).includes(signingSecret)).toBe(false);
+          if (opened.kind !== 'available' || !opened.definition || typeof opened.definition !== 'object'
+            || Array.isArray(opened.definition) || opened.definition.defaultApprovalProfileId !== null) {
+            throw new Error('Expected the saved event approval profile');
+          }
+          return {
+            evidence: AutomationRunPluginEventTriggerEvidenceV1Schema.parse({ ...push, sourceInstanceId,
+              sourceContractVersion: 1, observationReceivedAt: occurredAt, filter: { version: null, result: 'matched' } }),
+            triggerApproval: { defaultApprovalProfileId: opened.definition.defaultApprovalProfileId },
+          };
+        })() : undefined;
         const delivery = await useArmedWorkflowRunClaimV1({
           material: { v: 1, scope: { homeId, accountId, automationId, templateVersion, armingGrantId, presetId: 'preset' }, definition, ...(workflowCopy ? { workflowCopy } : {}),
             runKeySeed: encodeBase64(runKeySeed),
             launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
             runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: witness, ownerWriteRecipient } },
           runId, accountCurrentness: witness, randomBytes: getRandomBytes,
+          ...(openedEvent ? { trigger: openedEvent } : {}),
           ...(scheduledCheckFirst ? { hostedScheduledReceiverMachineId: machineId } : {}),
           use: claim => sealRestrictedWorkflowRunDeliveryV1({ claim: { ...claim,
             ...(observation?.key ? { observationReservation: observation.key } : {}) }, scope: { ...scope, ...installationPublicFacts },
@@ -777,8 +815,8 @@ describe('scoped workflow claim admission', () => {
       }),
       storage: { execute, observeChanges: storage.observeChanges },
     });
-    if (step === 'workflow') {
-      // A child looks at its folder again before its first step.
+    if (step === 'workflow' || sepWebhook) {
+      // The child and event Code step verify their workspace before executing.
       const scm = await pluginReloadController.acquireRuntimeRegistry({
         resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ pluginIds: ['happier.scm.backend.git'] }),
       });
@@ -802,9 +840,17 @@ describe('scoped workflow claim admission', () => {
     const start = { serverId: 'server-1', homeId: scope.homeId, accountId, machineId, installationId: scope.installationId,
       managedEnrollment: { managedId: scope.managedId, requestId: runId },
       leaseDurationMs: 30_000, ...(hostedGrant ? { hostedDelegation: hostedGrant.originProof.delegation, installationPublicFacts } : { readGrant }),
-      loadInstallationXWingSeed, claimRun, coordinate: (claim: Parameters<typeof coordinate>[0]) => coordinate(claim),
+      loadInstallationXWingSeed, claimRun, coordinate: (claim: Parameters<typeof coordinate>[0]) => {
+        if (sepWebhook) {
+          expect(claim.restrictedFirstStart).toMatchObject({
+            triggerDefinition: { defaultApprovalProfileId: null }, triggerEvidence: { payload: { issue: 'ENG-41' } },
+          });
+          expect(JSON.stringify(claim.restrictedFirstStart).includes(signingSecret)).toBe(false);
+        }
+        return coordinate(claim);
+      },
       heartbeatRun: async () => Date.now() + 30_000, failRun };
-    if (scheduledCheckFirst) {
+    if (scheduledCheckFirst || sepWebhook) {
       const result = await runInstalledRestrictedWorkflowFirstStart(start);
       if (spendingLimit) {
         expect(result).toMatchObject({ state: 'skipped', reason: 'work_spending_limit_reached', admission: 'refused' });
@@ -883,6 +929,14 @@ describe('scoped workflow claim admission', () => {
 
   it.each(restrictedRoutingCases)('admits only content-free Restricted routing with its scoped key ($mode, $step)',
     async input => { await restrictedRouting(input); });
+
+  it('keeps a saved SEP-3415 delivery signing secret out of the Restricted first start and Code trigger', async () => {
+    await expect(restrictedRouting({ mode: 'hosted', step: 'sep3415Webhook' })).resolves.toMatchObject({
+      state: 'succeeded', finalOutput: {
+        event: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1 }, values: [{ path: ['issue'], value: 'ENG-41' }], leaked: false,
+      },
+    });
+  });
 
   it('opens the spending limit for a referenced Workflow in the encrypted private grant and settles the exact claim', async () => {
     await restrictedRouting({ mode: 'hosted', step: 'scheduledCheckFirst', spendingLimit: true });

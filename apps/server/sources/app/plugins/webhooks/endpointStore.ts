@@ -57,6 +57,12 @@ export function fingerprintManagedSep3415WebhookWatcher(
     return fingerprint(encryptedSourceInstanceId === undefined ? transport : { transport, encryptedSourceInstanceId });
 }
 
+const MANAGED_SEP3415_OPAQUE_ROUTE_PREFIX = "opaque_sep3415_";
+
+export function isManagedSep3415OpaqueRoute(opaqueRouteId: string | undefined): boolean {
+    return opaqueRouteId?.startsWith(MANAGED_SEP3415_OPAQUE_ROUTE_PREFIX) ?? false;
+}
+
 /** Owns the verification-only endpoint enrolled by the Automation transaction. */
 export async function stageManagedSep3415WebhookEndpointTx(tx: Tx, params: Readonly<{
     accountId: string;
@@ -64,9 +70,10 @@ export async function stageManagedSep3415WebhookEndpointTx(tx: Tx, params: Reado
     triggerRevision: number;
     sourceInstanceId: string;
     saveFingerprint?: string;
+    privateVerifier?: boolean;
     target?: Readonly<{ machineId: string; installationId: string; materializationId: string; pluginVersion?: string }>;
 }>) {
-    const opaqueRouteId = `opaque_sep3415_${randomUUID()}`;
+    const opaqueRouteId = `${MANAGED_SEP3415_OPAQUE_ROUTE_PREFIX}${randomUUID()}`;
     const endpointId = formatPluginWebhookEndpointIdV1(nodeRandomBytes(16));
     const route = await tx.pluginWebhookRoute.create({
         data: { opaqueRouteId, routingKind: "accountEndpoint", verifierKind: "standard_webhooks_v1", policyVersion: 1 },
@@ -92,6 +99,7 @@ export async function stageManagedSep3415WebhookEndpointTx(tx: Tx, params: Reado
         select: { id: true },
     });
     await tx.pluginWebhookRoute.update({ where: { id: route.id }, data: { accountEndpointId: endpointId }, select: { id: true } });
+    if (params.privateVerifier) return { endpointId, routeId: route.id, opaqueRouteId };
     const credential = createGeneratedPluginWebhookCredentialMaterialV1({ verifierKind: "standard_webhooks_v1" });
     await createInitialPluginWebhookCredentialTxV1(tx, { routeId: route.id, ...credential });
     return { endpointId, routeId: route.id, opaqueRouteId, signingSecret: credential.secret };

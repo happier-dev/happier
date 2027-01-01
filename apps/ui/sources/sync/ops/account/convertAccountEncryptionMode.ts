@@ -1457,6 +1457,10 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             });
         }
         if (error instanceof AccountEncryptionMigrationItemReadError) {
+            const { kind, title } = error.item;
+            if (kind === 'privateTrigger') {
+                throw new HappyError(t('settingsAccount.encryptionMigrationPrivateTrigger', { name: title ?? '' }), false, { cause: error });
+            }
             const names = {
                 automation: { singular: 'settingsAccount.encryptionMigrationItemKinds.automation', plural: 'settingsAccount.encryptionMigrationItemKinds.automationPlural' },
                 artifact: { singular: 'settingsAccount.encryptionMigrationItemKinds.artifact', plural: 'artifacts.title' },
@@ -1475,7 +1479,6 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 machinePool: { plural: 'machinePools.title' },
                 apiToken: { plural: 'settingsApiTokens.title' },
             } as const;
-            const { kind, title } = error.item;
             const name = names[kind];
             const message = title && 'singular' in name
                 ? t('settingsAccount.encryptionMigrationUnreadableItemWithTitle', { kind: t(name.singular), title })

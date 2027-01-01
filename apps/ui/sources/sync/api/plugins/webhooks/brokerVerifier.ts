@@ -24,16 +24,19 @@ function brokerVerifierFailure(errorCode: 'broker_signer_unavailable' | 'broker_
     throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
 }
 
-export async function enrollInstalledBrokerWebhookVerifier(account: BrokerVerifierAccount, target: Readonly<{
+export async function enrollInstalledBrokerWebhookVerifier(account: Omit<BrokerVerifierAccount, 'pin'> & {
+    pin: Pick<BrokerVerifierAccount['pin'], 'brokerId' | 'wrappingKey'>;
+}, target: Readonly<{
     routeId: string;
     webhookEndpointId: string;
     revision: number;
     contribution: PluginContributionIdentityV1;
     kind: PluginWebhookSignedVerifierKindV1;
     replaces?: SelectedBrokerEntry;
+    signingSecret?: string;
 }>) {
     const authority = await account.authority();
-    const signingSecret = encodeWebhookSigningSecretV1(target.kind, getRandomBytes(32));
+    const signingSecret = target.signingSecret ?? encodeWebhookSigningSecretV1(target.kind, getRandomBytes(32));
     const endpointRevision = target.revision + (target.replaces ? 1 : 0);
     const previous = target.replaces;
     const prepare = async (replaces?: string, homeEntryDigest?: string) => {

@@ -34,7 +34,7 @@ import {
     HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BrokerJobSubmissionV1Schema,
     BrokerPersonPermissionBatchV1Schema, BrokerPersonPermissionBatchResultV1Schema,
     BrokerMachinePermissionBatchSuccessV1Schema,
-    BrokerPermissionAdmissionV1Schema, BrokerPermissionEnrollmentSuccessV1Schema,
+    BrokerPermissionAdmissionV1Schema, BrokerPermissionEnrollmentSuccessV1Schema, HomeBrokerPermissionEnrollmentSuccessV1Schema,
     BrokerPermissionWithdrawalReceiptV1Schema, SignedBrokerPermissionWithdrawalV1Schema,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerOAuthPendingAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
@@ -80,9 +80,10 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         privatePath: Parameters<typeof submitPrivateBrokerRequestWithStatus>[0];
         body: TBody;
         answer: TAnswer;
+        projectedAnswer?: z.ZodMiniType;
         accountId?: (body: z.output<TBody>) => string | undefined;
         privateBody?: (body: z.output<TBody>) => unknown;
-        project?: (body: z.output<TBody>, response: { status: number; body: unknown }, actorAccountId: string) => Promise<{ status: number; body: unknown }>;
+        project?: (body: z.output<TBody>, response: { status: number; body: unknown }, actorAccountId: string, request: FastifyRequest) => Promise<{ status: number; body: unknown }>;
         admit?: (body: z.output<TBody>, request: FastifyRequest) =>
             Promise<{ status: 403 | 503; body: ReturnType<typeof brokerFailure> } | undefined>;
     },
@@ -93,7 +94,7 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         schema: {
             body: route.body,
             response: {
-                '2xx': route.answer,
+                '2xx': route.projectedAnswer ?? route.answer,
                 403: ActionExecuteFailureSchema,
                 409: ActionExecuteFailureSchema,
                 503: ActionExecuteFailureSchema,
@@ -114,7 +115,7 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
             route.privatePath, route.privateBody ? route.privateBody(body) : body, route.answer, signal,
         );
         if (response.cacheControl) reply.header('Cache-Control', response.cacheControl);
-        const projected = route.project ? await route.project(body, response, request.userId) : response;
+        const projected = route.project ? await route.project(body, response, request.userId, request) : response;
         return reply.code(projected.status).send(projected.body);
     });
 }
@@ -309,6 +310,7 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         privatePath: BROKER_PERMISSIONS_PATH_V1,
         body: z.union([BrokerPermissionAdmissionV1Schema, BrokerPersonPermissionBatchV1Schema]),
         answer: z.union([BrokerPermissionEnrollmentSuccessV1Schema, BrokerPersonPermissionBatchResultV1Schema, BrokerMachinePermissionBatchSuccessV1Schema]),
+        projectedAnswer: z.union([HomeBrokerPermissionEnrollmentSuccessV1Schema, BrokerPersonPermissionBatchResultV1Schema, BrokerMachinePermissionBatchSuccessV1Schema]),
         accountId: body => 'machinePermissions' in body ? body.machinePermissions[0]!.permission.ownerAccountId
             : 'permission' in body ? body.permission.ownerAccountId : undefined,
         async admit(body, request) {
@@ -332,8 +334,10 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
                 }
             }
         },
-        project: (body, response) => 'permission' in body
-            ? completeHomeWebhookEventEnrollment(body, response) : Promise.resolve(response),
+        project: (body, response, _accountId, request) => 'permission' in body
+            ? completeHomeWebhookEventEnrollment(body, response, {
+                request, forward: app.forwardManagedPluginWebhookToMachine,
+            }) : Promise.resolve(response),
     });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,

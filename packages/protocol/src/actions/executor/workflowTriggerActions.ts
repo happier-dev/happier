@@ -2051,7 +2051,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   const writeResult = async (row: WorkflowTriggerWrittenRow, triggerId?: ReturnType<typeof AutomationTriggerIdSchema.parse>, includeEventDefinition = false, prepared?: PreparedTriggerProjection, caller?: Caller): Promise<WorkflowTriggerWriteResult> => {
     const trigger = triggerId ? row.triggers.find((item) => item.id === triggerId) : undefined;
     const managedGithubRepositoryHook = row.managedGithubRepositoryHooks?.find(item => item.triggerId === triggerId)?.result;
-    const managedSep3415Webhook = row.managedSep3415Webhooks?.find(item => item.triggerId === triggerId)?.result;
+    const managedSep3415Webhook = row.managedSep3415Webhooks?.find(item =>
+      triggerId === undefined ? item.result.kind === 'unavailable' : item.triggerId === triggerId)?.result;
     const { brokerPermissionWithdrawal } = row;
     let receipt = withManagedWebhookRemovalWarning({ ...(managedGithubRepositoryHook ? { managedGithubRepositoryHook } : {}),
       ...(brokerPermissionWithdrawal ? { brokerPermissionWithdrawal } : {}),
@@ -2074,7 +2075,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const result = { ...receipt, set };
     if (managedSep3415Webhook?.kind === 'unavailable') {
       return withPostWriteFailure(result,
-        { code: managedSep3415Webhook.code }, 'workflow.trigger.mcp_webhook');
+        { ok: false, errorCode: managedSep3415Webhook.code, error: managedSep3415Webhook.code }, 'workflow.trigger.mcp_webhook');
     }
     if (!readEvent) return result;
     try {

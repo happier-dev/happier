@@ -17993,6 +17993,7 @@ settingsSession: {
         connectedAccount: 'compte connecté',
     },
     encryptionMigrationUnreadableItemWithTitle: ({ kind, title }: { kind: string; title: string }) => `Happier ne peut pas ouvrir l’élément « ${title} » (${kind}). Votre réglage de chiffrement n’a donc pas changé. Supprimez cet élément, puis réessayez.`,
+    encryptionMigrationPrivateTrigger: ({ name }: { name: string }) => `Happier ne peut pas conserver le déclencheur « ${name} » sans chiffrement. Votre réglage de chiffrement n’a donc pas changé. Retirez ce déclencheur, puis réessayez.`,
     encryptionMigrationUnreadableItems: ({ kinds }: { kinds: string }) => `Happier ne peut pas ouvrir l’un de vos éléments (${kinds}). Votre réglage de chiffrement n’a donc pas changé. Si vous en trouvez un qui ne s’ouvre pas, supprimez-le, puis réessayez.`,
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier n’a pas pu ouvrir la clé de chiffrement de ${name}. Associez de nouveau cette machine ou retirez-la de la liste des machines, puis réessayez.`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Ouvrez la session « ${name} » sur un appareil qui peut la lire, puis réessayez de modifier le chiffrement.`,

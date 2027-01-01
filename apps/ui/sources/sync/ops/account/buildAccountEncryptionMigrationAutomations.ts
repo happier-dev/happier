@@ -1,3 +1,4 @@
+import { projectAutomationTriggerDefinitionStoredPayloadForReadV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
 import {
     AccountEncryptionMigrateAutomationsDirectiveSchema,
@@ -312,8 +313,12 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
         return seal(payload, 'automation_template_payload');
     };
     const onUnreadableRun: OnUnreadable = async () => { throw new AccountEncryptionMigrationItemReadError({ kind: 'workflowRun' }); };
-    const convertRunContent = async (serialized: string | null, kind: AccountScopedBlobKind) =>
-        serialized === null ? null : seal(await open(serialized, kind, onUnreadableRun), kind);
+    const convertRunContent = async (serialized: string | null, kind: AccountScopedBlobKind) => {
+        if (serialized === null) return null;
+        const payload = await open(serialized, kind, onUnreadableRun);
+        const readable = kind === 'automation_trigger_definition' ? projectAutomationTriggerDefinitionStoredPayloadForReadV1(payload) : payload;
+        return seal(readable, kind);
+    };
     /** The Run owner reports every Run it can't open as `content_unavailable`; a failed key or file request stays itself. */
     const convertWorkflowRun: typeof convertWorkflowRunAccountEncryptionV1 = async run => {
         let failedRequest: Readonly<{ error: unknown }> | undefined;
@@ -416,6 +421,14 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
             const triggers: typeof templates[number]['triggerDefinitionEnvelopes'] = [];
             for (const trigger of row.triggerDefinitionEnvelopes) {
                 const payload = await open(trigger.envelope, 'automation_trigger_definition', onUnreadable);
+                // A saved private verifier would otherwise be published in clear or lose its ability to renew.
+                const readable = target === undefined ? projectAutomationTriggerDefinitionStoredPayloadForReadV1(payload) : payload;
+                if (readable === null) return await onUnreadable();
+                if (readable !== payload) {
+                    const label = isRecord(readable) && isRecord(readable.definition) ? readable.definition.displayLabel : undefined;
+                    throw new AccountEncryptionMigrationItemReadError({ kind: 'privateTrigger',
+                        title: [await params.readAutomationTitle?.(row.automationId), label].filter(Boolean).join(' · ') || 'MCP' });
+                }
                 triggers.push({ ...trigger, envelope: seal(params.fromMode === 'plain'
                     ? addSavedPreviewEnvironment(row.templateCiphertext, payload) : payload, 'automation_trigger_definition') });
             }

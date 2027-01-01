@@ -1,4 +1,5 @@
 import { automationTriggerSuccessorPrefix } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
 import { activateWorkflowRunFileConversionsInTx, matchWorkflowRunFileConversionsInTx, readWorkflowRunReportFileIdsInTx, type PreparedWorkflowRunFileConversions } from '@/app/workflows/workflowRunFileEncryptionConversion';
@@ -757,6 +758,9 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
             if (sourceInstanceId !== params.input.sourceInstanceId) {
                 throw new AutomationValidationError("mcp_webhook_source_identity_mismatch");
             }
+            if (readPrivateDeploymentBrokerOrigin()) {
+                throw new AutomationValidationError("broker_operation_unavailable");
+            }
             const { endpointId } = await stageManagedSep3415WebhookEndpointTx(params.tx, {
                 accountId: params.accountId, triggerId: params.triggerId, triggerRevision: params.triggerRevision,
                 sourceInstanceId, saveFingerprint: fingerprintManagedSep3415WebhookWatcher(transport),
@@ -903,9 +907,13 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
                 || !readCurrentAutomationEventDurablePushWebhookContributionV1(contribution)) {
                 throw new AutomationValidationError("Automation Event declaration does not support durable push");
             }
+            const privateVerifier = Boolean(readPrivateDeploymentBrokerOrigin());
+            if (privateVerifier && !managedSource.enrollPrivateVerifier) {
+                throw new AutomationValidationError('broker_signer_unavailable');
+            }
             const { endpointId } = await stageManagedSep3415WebhookEndpointTx(params.tx, {
                 accountId: params.accountId, triggerId: params.triggerId, triggerRevision: params.triggerRevision,
-                sourceInstanceId: managedSource.sourceInstanceId,
+                privateVerifier, sourceInstanceId: managedSource.sourceInstanceId,
                 saveFingerprint: fingerprintManagedSep3415WebhookWatcher(transport, managedSource.sourceInstanceId),
                 target: { machineId: watcher.machineId, installationId: machine.installationId,
                     materializationId: watcher.materializationId, pluginVersion: materialization.version },

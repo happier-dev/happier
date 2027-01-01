@@ -700,6 +700,8 @@ export const AutomationEventTriggerDefinitionStoredPayloadV1Schema = lazyZodSche
   maximumObservationAgeMs: zMini.nullable(NONNEGATIVE_SAFE_INTEGER_SCHEMA),
   defaultApprovalProfileId: zMini.optional(zMini.nullable(ApprovalProfileIdV1Schema)),
   strangersCanWrite: PluginEventAutomationSetupResultV1Schema.shape.strangersCanWrite,
+  /** App-owned verifier for an SEP-3415 subscription on a Home with private verification. Encrypted definitions only. */
+  sep3415WebhookSigningSecret: z.optional(z.string().check(z.minLength(1))),
   /** Preview Environment chosen for this Event. The Home's readable copy must name the same one. */
   deploymentPreview: z.optional(DeploymentPreviewTemplateRefV1Schema),
 }));

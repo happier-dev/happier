@@ -272,7 +272,10 @@ export const AutomationPluginEventEncryptedDefinitionTriggerSchema = lazyZodSche
   sourceSelectorId: AutomationSourceSelectorIdV1Schema,
   sourceContractVersion: AutomationEventPositiveSafeIntegerV1Schema,
   observationTransport: AutomationPluginEventObservationTransportInputSchema,
-  managedSep3415Webhook: z.optional(z.strictObject({ sourceInstanceId: Sep3415ManagedWebhookSourceInstanceIdV1Schema })),
+  managedSep3415Webhook: z.optional(z.strictObject({
+    sourceInstanceId: Sep3415ManagedWebhookSourceInstanceIdV1Schema,
+    enrollPrivateVerifier: z.optional(z.literal(true)),
+  })),
   triggerDefinitionEnvelope: AutomationEncryptedTriggerDefinitionEnvelopeV1Schema,
 }).check(z.superRefine(checkAutomationSubjectStructuralV1), z.superRefine((value, ctx) => {
   if (value.managedSep3415Webhook && (value.eventRef.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1

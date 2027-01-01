@@ -3,6 +3,7 @@ import {
   isAvailableE2eeAutomationAccountEncryptionV1,
   type AvailableAutomationAccountEncryptionV1,
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
+import { projectAutomationTriggerDefinitionStoredPayloadForReadV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { readPublicHomeMonitorOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AUTOMATION_TEMPLATE_PLAIN_V1_KIND } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
@@ -35,12 +36,14 @@ export function createAutomationStoredContentReader(encryption: AvailableAutomat
     source?: 'trusted_stored_field'): Promise<unknown> => {
     signal?.throwIfAborted();
     if (!envelope) return null;
-    if (!isAvailableE2eeAutomationAccountEncryptionV1(encryption)) return envelope.t === 'plain' ? envelope.v : null;
+    const project = (payload: unknown) => kind === 'automation_trigger_definition'
+      ? projectAutomationTriggerDefinitionStoredPayloadForReadV1(payload) : payload;
+    if (!isAvailableE2eeAutomationAccountEncryptionV1(encryption)) return envelope.t === 'plain' ? project(envelope.v) : null;
     if (envelope.t !== 'encrypted') return null;
     try {
       const result = await history.open({ kind, material: encryption.material.material, ciphertext: envelope.c, source });
       signal?.throwIfAborted();
-      return result?.value ?? null;
+      return project(result?.value ?? null);
     } catch {
       signal?.throwIfAborted();
       return null;

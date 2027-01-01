@@ -17225,6 +17225,7 @@ settingsSession: {
             connectedAccount: 'compte connectat',
         },
         encryptionMigrationUnreadableItemWithTitle: ({ kind, title }: { kind: string; title: string }) => `Happier no pot obrir l’element «${title}» (${kind}), així que la configuració de xifrat no ha canviat. Elimina’l i torna-ho a provar.`,
+        encryptionMigrationPrivateTrigger: ({ name }: { name: string }) => `Happier no pot conservar l’activador «${name}» sense xifrat, així que la configuració de xifrat no ha canviat. Treu aquest activador i torna-ho a provar.`,
         encryptionMigrationUnreadableItems: ({ kinds }: { kinds: string }) => `Happier no pot obrir un dels teus elements (${kinds}), així que la configuració de xifrat no ha canviat. Si en trobes un que no s’obre, elimina’l i torna-ho a provar.`,
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `El Happier no ha pogut obrir la clau de xifrat de ${name}. Torna a vincular aquesta màquina o elimina-la de Màquines i torna-ho a provar.`,
         encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Obre la sessió «${name}» en un dispositiu que la pugui llegir i torna a provar de canviar el xifrat.`,

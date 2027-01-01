@@ -15233,6 +15233,7 @@ settingsSession: {
             connectedAccount: '已連結的帳戶',
         },
         encryptionMigrationUnreadableItemWithTitle: ({ kind, title }: { kind: string; title: string }) => `Happier 無法開啟${kind}「${title}」，因此沒有變更加密設定。請刪除它，然後再試一次。`,
+        encryptionMigrationPrivateTrigger: ({ name }: { name: string }) => `沒有加密時，Happier 無法保留觸發器「${name}」，因此沒有變更加密設定。請移除此觸發器，然後再試一次。`,
         encryptionMigrationUnreadableItems: ({ kinds }: { kinds: string }) => `Happier 無法開啟你的${kinds}中的一個，因此沒有變更加密設定。如果找到無法開啟的項目，請刪除它，然後再試一次。`,
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier 無法開啟 ${name} 的加密金鑰。請重新配對此機器，或將它從機器清單移除，然後再試一次。`,
         encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `請在能讀取工作階段「${name}」的裝置上開啟該工作階段，再重試變更加密設定。`,

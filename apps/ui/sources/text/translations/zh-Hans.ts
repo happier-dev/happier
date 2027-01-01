@@ -17659,6 +17659,7 @@ settingsSession: {
         connectedAccount: '已连接的账户',
     },
     encryptionMigrationUnreadableItemWithTitle: ({ kind, title }: { kind: string; title: string }) => `Happier 无法打开${kind}“${title}”，因此没有更改加密设置。请删除它，然后重试。`,
+    encryptionMigrationPrivateTrigger: ({ name }: { name: string }) => `没有加密时，Happier 无法保留触发器“${name}”，因此没有更改加密设置。请移除此触发器，然后重试。`,
     encryptionMigrationUnreadableItems: ({ kinds }: { kinds: string }) => `Happier 无法打开你的${kinds}中的一个，因此没有更改加密设置。如果发现某个项目无法打开，请删除它，然后重试。`,
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier 无法打开 ${name} 的加密密钥。请重新配对此机器，或将它从机器列表中移除，然后重试。`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `请在能够读取会话“${name}”的设备上打开该会话，然后重试更改加密设置。`,

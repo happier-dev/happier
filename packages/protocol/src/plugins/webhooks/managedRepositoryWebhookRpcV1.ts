@@ -37,7 +37,8 @@ const webhookCallback = () => ({
 const githubWebhookId = () => z.string().check(z.regex(/^[1-9][0-9]*$/u));
 export const ManagedPluginWebhookRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('register'), ...githubWebhookOperands(), ...webhookCallback() }),
-  z.strictObject({ kind: z.literal('subscribeSep3415'), ...boundWebhookOperands(), ...webhookCallback(),
+  z.strictObject({ kind: z.literal('subscribeSep3415'), ...boundWebhookOperands(),
+    publicUrl: PluginWebhookPublicUrlV1Schema, signingSecret: z.optional(webhookCallback().signingSecret),
     sourceInstanceId: z.optional(Sep3415ManagedWebhookSourceInstanceIdV1Schema),
     cursor: z.optional(z.string()), ttlMs: z.optional(z.number()) }),
   z.strictObject({ kind: z.literal('unsubscribeSep3415'), ...boundWebhookOperands(),

@@ -20,8 +20,14 @@ export function requestsManagedSep3415Webhook(trigger: AutomationTriggerDefiniti
     return readSep3415ManagedWebhookSourceV1(trigger.eventRef, trigger.sourceConfig) !== null;
 }
 
+export const sep3415RegistrationTriggerSelect = {
+    id: true, automationId: true, enabled: true, definitionEnvelope: true, observationTransport: true,
+    webhookEndpointId: true, revision: true, kind: true, eventPluginId: true, eventLocalId: true,
+    sourceSelectorId: true, watcherMachineId: true, watcherMachineInstallationId: true, watcherMaterializationId: true,
+} as const;
+
 /** Reads the committed opt-in and target from the same saved definition admitted by Automation. */
-export function readManagedSep3415WebhookRequest(trigger: AutomationTriggerItem, mode: 'plain' | 'e2ee') {
+export function readManagedSep3415WebhookRequest(trigger: Pick<AutomationTriggerItem, keyof typeof sep3415RegistrationTriggerSelect>, mode: 'plain' | 'e2ee') {
     if (trigger.eventPluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1 || !trigger.enabled || !trigger.definitionEnvelope) return null;
     const existingEndpointId = trigger.observationTransport === 'durablePush' ? trigger.webhookEndpointId : null;
     if (!existingEndpointId && trigger.observationTransport !== 'socket' && trigger.observationTransport !== 'checkpointedPull') return null;
@@ -75,14 +81,15 @@ export async function registerManagedSep3415Webhook(params: Readonly<{
                 : { serverId: request.source.serverId, eventName: request.source.eventName, inputArgs: request.source.input,
                     ...(existingEndpointId ? { existingEndpointId } : {}) }),
             publicBaseUrl, ttlMs: REQUESTED_SUBSCRIPTION_LIFETIME_MS, ...(target ? { target } : {}),
-            subscribe: async ({ endpointId, operationId, callbackUrl, signingSecret, target, sourceInstanceId, ttlMs, cursor }) => {
+            subscribe: async ({ endpointId, operationId, callbackUrl, signingSecret, target, sourceInstanceId, ttlMs, cursor }:
+                Parameters<Extract<Parameters<typeof setupSep3415WebhookSubscriptionV1>[0], { mode: 'e2ee' }>['subscribe']>[0]) => {
                 if (!target) throw new Sep3415WebhookSetupError('target_unavailable');
                 const result = await params.forward({
                     target: { accountId, machineId: target.machineId, installationId: target.installationId },
                     operation: {
                         kind: 'subscribeSep3415', endpointId, operationId,
                         materializationId: target.materializationId, binding, storedDefinitionEnvelope: envelope,
-                        publicUrl: callbackUrl, signingSecret, ttlMs, ...(cursor !== undefined ? { cursor } : {}), ...(request.mode === 'e2ee' ? { sourceInstanceId } : {}),
+                        publicUrl: callbackUrl, ...(signingSecret ? { signingSecret } : {}), ttlMs, ...(cursor !== undefined ? { cursor } : {}), ...(request.mode === 'e2ee' ? { sourceInstanceId } : {}),
                     },
                 });
                 if (result.kind === 'unavailable') throw new Sep3415WebhookSetupError(result.code);

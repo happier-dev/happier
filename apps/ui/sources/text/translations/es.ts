@@ -18138,6 +18138,7 @@ settingsSession: {
         connectedAccount: 'cuenta conectada',
     },
     encryptionMigrationUnreadableItemWithTitle: ({ kind, title }: { kind: string; title: string }) => `Happier no puede abrir el elemento “${title}” (${kind}), así que tu configuración de cifrado no ha cambiado. Elimínalo y vuelve a intentarlo.`,
+    encryptionMigrationPrivateTrigger: ({ name }: { name: string }) => `Happier no puede conservar el disparador “${name}” sin cifrado, así que tu configuración de cifrado no ha cambiado. Quita este disparador y vuelve a intentarlo.`,
     encryptionMigrationUnreadableItems: ({ kinds }: { kinds: string }) => `Happier no puede abrir uno de tus elementos (${kinds}), así que tu configuración de cifrado no ha cambiado. Si encuentras uno que no se abre, elimínalo y vuelve a intentarlo.`,
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier no pudo abrir la clave de cifrado de ${name}. Vuelve a vincular esta máquina o elimínala de la lista de máquinas y vuelve a intentarlo.`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Abre la sesión «${name}» en un dispositivo que pueda leerla y vuelve a intentar cambiar el cifrado.`,

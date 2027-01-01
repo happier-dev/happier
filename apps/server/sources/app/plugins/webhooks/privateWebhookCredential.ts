@@ -1,3 +1,8 @@
+import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
+import { readWebhookAddress } from './settleManagedRepositoryWebhookSaves';
+import { readManagedSep3415WebhookRequest, registerManagedSep3415Webhook, sep3415RegistrationTriggerSelect } from './registerManagedSep3415Webhook';
+import { isManagedSep3415EndpointKey, isManagedSep3415OpaqueRoute } from './endpointStore';
+import { isSep3415WebhookContributionV1 } from './sep3415SubscriptionMetadata';
 import { BrokerPermissionEnrollmentSuccessV1Schema, BrokerPermissionWithdrawalReceiptV1Schema, BrokerPermissionWithdrawalV1Schema,
     computeBrokerPermissionDigestV1,
     isBrokerEventPermissionV1, type BrokerPermissionEnrollmentV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -88,6 +93,7 @@ export async function writePrivateWebhookCredential(accountId: string, signed: z
 }
 
 export function projectBrokerWebhookVerifier(route: Readonly<{
+    opaqueRouteId?: string;
     id: string; verifierKind: string; privateBrokerCredential: unknown;
 }>, providerRepositoryHookId: string | null, sharedEndpoint?: Readonly<{ endpointId: string; installationId: string | null }>) {
     if (sharedEndpoint) {
@@ -97,9 +103,9 @@ export function projectBrokerWebhookVerifier(route: Readonly<{
         return { routeId: route.id, kind: 'github_hmac_sha256_v1' as const, githubInstallationId: sharedEndpoint.installationId,
             current: { entryDigest: stored.reference.entryDigest, ...(eventPermissions ? { eventPermissions } : {}) } };
     }
-    // Managed subscriptions continue to use their existing credential lifecycle until the subscriber can open Broker entries.
-    if (providerRepositoryHookId !== null) return;
     const installed = StoredPrivateWebhookBindingV1Schema.safeParse(route.privateBrokerCredential).data;
+    if (providerRepositoryHookId !== null
+        && (!isManagedSep3415OpaqueRoute(route.opaqueRouteId) || !installed?.active || !('endpoint' in installed.reference))) return;
     if (installed?.active && 'resourceRevision' in installed.reference) return;
     const kind = PluginWebhookSignedVerifierKindV1Schema.safeParse(route.verifierKind);
     if (!kind.success || readPluginWebhookVerificationEvidenceKindV1(kind.data) !== 'signed') return;
@@ -198,6 +204,7 @@ export async function completeHomeWebhookVerifierEnrollment(body: BrokerEntrySub
 /** Publish only the opaque permission reference on the existing verifier route. */
 export async function completeHomeWebhookEventEnrollment(
     { permission }: BrokerPermissionEnrollmentV1, response: Readonly<{ status: number; body: unknown }>,
+    registration?: Readonly<{ request: object; forward: ForwardManagedPluginWebhookOperation }>,
 ) {
     if (!isBrokerEventPermissionV1(permission) || response.status < 200 || response.status >= 300) return response;
     const { permissionId, homeId, brokerId, ownerAccountId, replaces, subject: { endpoint, verifierEntryDigest, githubInstallationId } } = permission;
@@ -239,7 +246,32 @@ export async function completeHomeWebhookEventEnrollment(
         return undefined;
     });
     if (committed === undefined) return { status: 409, body: brokerUncertain() };
-    return committed ? response : rejected;
+    if (!committed) return rejected;
+    const pinned = permission.subject.trigger;
+    if (!registration || !pinned || githubInstallationId !== undefined) return response;
+    const pending = await db.pluginWebhookEndpoint.findFirst({
+        where: { id: endpoint.endpointId, routeId: endpoint.routeId, revision: endpoint.endpointRevision,
+            accountId: ownerAccountId, providerRepositoryHookId: null, enabled: true, revokedAt: null, releasedAt: null },
+        select: { pluginId: true, webhookContributionId: true, ensureIdempotencyKey: true },
+    });
+    if (!pending || !isSep3415WebhookContributionV1(pending.pluginId, pending.webhookContributionId)
+        || !isManagedSep3415EndpointKey(pending.ensureIdempotencyKey)) return response;
+    const trigger = await db.automationTrigger.findFirst({
+        where: {
+            id: pinned.triggerId, automationId: pinned.automationId, revision: pinned.triggerRevision,
+            kind: 'pluginEvent', enabled: true, deletedAt: null, webhookEndpointId: endpoint.endpointId,
+            automation: { accountId: ownerAccountId, enabled: true, deletedAt: null, account: { encryptionMode: 'e2ee' } },
+        },
+        select: sep3415RegistrationTriggerSelect,
+    });
+    if (!trigger) return response;
+    const managedRequest = readManagedSep3415WebhookRequest(trigger, 'e2ee');
+    if (!managedRequest) return response;
+    const { result } = await registerManagedSep3415Webhook({
+        accountId: ownerAccountId, request: managedRequest,
+        publicBaseUrl: await readWebhookAddress(registration.request), forward: registration.forward,
+    });
+    return { ...response, body: { ...accepted.data, managedSep3415Webhook: result } };
 }
 
 /** Drop the exact retired permission from the Home projection after its Broker acknowledgement. */

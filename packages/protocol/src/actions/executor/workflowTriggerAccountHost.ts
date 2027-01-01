@@ -1,5 +1,7 @@
 import { DATABASE_FINDING_EVENT_REF, DatabaseFindingEventSourceV1Schema, databaseFindingEventSourceInstanceId,
   type ServiceDatabaseFindingSourceChange } from '../../automations/serviceDatabaseFindingEvidenceV1.js';
+import { encodeWebhookSigningSecretV1 } from '../../plugins/webhooks/privateWebhookBrokerV1.js';
+import { readSep3415ManagedWebhookSourceV1 } from '../../mcp/protocol2026V1.js';
 import type { AutomationKeptStartGrantRequestV1 } from '../../automations/automationApiV3.js';
 import type { AutomationTriggerId } from '../../automations/automationTriggerIdentity.js';
 import * as z from '../../zodRuntimePolicy.js';
@@ -25,6 +27,7 @@ import { isFolderFileArrivedEventRefV1 } from '../../plugins/events/machineServi
 import { pluginJsonValuesEqual } from '../../plugins/contributions/jsonSchemaValues.js';
 import { arePluginMachineMaterializationRefsEqual } from '../../machines/administration/pluginMachineExecutionOriginV1.js';
 import type { PluginMachineMaterializationRefV1 } from '../../plugins/availability/materializationRefV1.js';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '../../mcp/protocol2026V1.js';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '../../automations/automationEventV1.js';
 import {
   convertLegacyAutomationRecipeToInlineWorkflowV1,
@@ -180,6 +183,7 @@ export type WorkflowWebhookPermissionChange = Readonly<{
   webhookEndpointId?: string;
   caller?: Parameters<WorkflowTriggerAutomationOperations['create']>[3];
   onWithdrawalFailure?: (cause: unknown) => void;
+  onManagedSep3415Webhook?: (result: NonNullable<AutomationDefinitionDetail['managedSep3415Webhooks']>[number]) => void;
   openDeployment?: (row: AutomationDefinitionDetail) => Promise<AutomationStoredWorkflowDefinitionV2 | undefined>;
   openEvent: (row: AutomationDefinitionDetail, triggerId: string) =>
     Promise<ReturnType<typeof readAccountStoredPluginEventTriggerV1>['definition']>;
@@ -191,6 +195,7 @@ type AccountWorkflowTriggerActions = WorkflowTriggerActions & Readonly<{
 
 export type WorkflowTriggerAccountHostParams = Readonly<{
   refreshServiceDatabaseFinding?: (sources: readonly ServiceDatabaseFindingSourceChange[], signal?: AbortSignal) => Promise<boolean>;
+  usesPrivateWebhookVerifier?: () => boolean | Promise<boolean>;
   reconcileWebhookPermissions?: (change: WorkflowWebhookPermissionChange, signal?: AbortSignal) => Promise<void>;
   workflowRequesterCustody?: WorkflowAccountRunActionDeps['workflowRequesterCustody'];
   /** The host's Account Automation HTTP transport; the host adds no trigger semantics. */
@@ -357,32 +362,42 @@ const eventBinding = (automationId: string, triggerId: string, triggerRevision: 
     return binding;
   };
 
+type EventDefinitionSaveAccess = 'appSaveAndEnrollment' | 'saveWithoutSigner' | 'disableAndReseal';
+
 function openBoundAccountTrigger(binding: AutomationTriggerDefinitionBindingV1, envelope: unknown,
-  current: AvailableAutomationAccountEncryptionV1, predecessorHistory?: RecoverySelectedResealHistory) {
-  const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ binding, envelope,
+  current: AvailableAutomationAccountEncryptionV1, predecessorHistory?: RecoverySelectedResealHistory,
+  sep3415WebhookSigningSecretFor?: EventDefinitionSaveAccess) {
+  const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ binding, envelope, sep3415WebhookSigningSecretFor,
     ...(isAvailableE2eeAutomationAccountEncryptionV1(current)
       ? { mode: 'e2ee' as const, material: current.material.material, predecessorHistory } : { mode: 'plain' as const }) });
   if (opened.kind !== 'available') unavailable();
+  if (opened.requiresSep3415WebhookSigner) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' });
+  }
   return opened.definition;
 }
 
 const openEvent = (binding: AutomationTriggerDefinitionBindingV1, envelope: unknown, current: AvailableAutomationAccountEncryptionV1,
-  storedRead = false, predecessorHistory?: RecoverySelectedResealHistory) => {
-    const definition = openBoundAccountTrigger(binding, envelope, current, predecessorHistory);
+  storedRead = false, predecessorHistory?: RecoverySelectedResealHistory, saveAccess?: EventDefinitionSaveAccess) => {
+    const definition = openBoundAccountTrigger(binding, envelope, current, predecessorHistory, saveAccess);
     if (!storedRead) return AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse(definition);
     const parsed = createStoredReadSchema(AutomationEventTriggerDefinitionStoredPayloadV1Schema).safeParse(definition);
     if (!parsed.success) unavailable();
     return parsed.data;
   };
-export const readAccountStoredPluginEventTriggerV1 = (row: AutomationDefinitionDetail, triggerId: string,
-  current: AvailableAutomationAccountEncryptionV1, predecessorHistory?: RecoverySelectedResealHistory) => {
+const openStoredEvent = (row: AutomationDefinitionDetail, triggerId: string,
+  current: AvailableAutomationAccountEncryptionV1, predecessorHistory?: RecoverySelectedResealHistory,
+  saveAccess?: EventDefinitionSaveAccess) => {
     const trigger = row.triggers.find((item) => item.id === triggerId);
     if (!trigger || trigger.kind !== 'pluginEvent') unavailable();
     let envelope: unknown;
     try { envelope = JSON.parse(trigger.triggerDefinitionEnvelope); } catch { unavailable(); }
     const binding = eventBinding(row.id, trigger.id, trigger.revision, trigger.eventRef, trigger.sourceSelectorId);
-    return { trigger, binding, definition: openEvent(binding, envelope, current, true, predecessorHistory) };
+    return { trigger, binding, definition: openEvent(binding, envelope, current, true, predecessorHistory, saveAccess) };
   };
+export const readAccountStoredPluginEventTriggerV1 = (row: AutomationDefinitionDetail, triggerId: string,
+  current: AvailableAutomationAccountEncryptionV1, predecessorHistory?: RecoverySelectedResealHistory) =>
+    openStoredEvent(row, triggerId, current, predecessorHistory);
 
 function assertStoredActionDefinitionMatches(definition: AutomationActionTrigger,
   trigger: Pick<ReturnType<typeof projectAutomationActionTriggerStructuralV1>,
@@ -426,7 +441,7 @@ function createAccountWorkflowTriggerActionOwner(
   const openRetained = <T>(current: AvailableAutomationAccountEncryptionV1,
     open: (history?: RecoverySelectedResealHistory) => T) => openRetainedAccountDefinition(readHistory, current, open);
   const storedEvent = (row: AutomationDefinitionDetail, triggerId: string, current: AvailableAutomationAccountEncryptionV1) =>
-    openRetained(current, history => readAccountStoredPluginEventTriggerV1(row, triggerId, current, history));
+    openRetained(current, history => openStoredEvent(row, triggerId, current, history));
   const recordServiceDatabaseFindingChanges = (previous: AutomationDefinitionDetail | null,
     next: AutomationDefinitionDetail | null, signal?: AbortSignal) => {
     if (!onDatabaseFindingChanged) return;
@@ -456,15 +471,37 @@ function createAccountWorkflowTriggerActionOwner(
       return [...sources.values()];
     }, affected.some(change => change.warnOnFailure), signal);
   };
+  const storedEventForSave = async (row: AutomationDefinitionDetail, triggerId: string,
+    current: AvailableAutomationAccountEncryptionV1, disabling = false) => {
+    if (!isAvailableE2eeAutomationAccountEncryptionV1(current) || !row.triggers.some(trigger =>
+      trigger.id === triggerId && trigger.kind === 'pluginEvent' && trigger.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1)) {
+      return storedEvent(row, triggerId, current);
+    }
+    const mayEnroll = !disabling && await params.usesPrivateWebhookVerifier?.();
+    const access = disabling ? 'disableAndReseal' : mayEnroll ? 'appSaveAndEnrollment' : 'saveWithoutSigner';
+    return openRetained(current, history => openStoredEvent(row, triggerId, current, history, access));
+  };
   const reconcileWebhookPermissions = (previous: WorkflowWebhookPermissionChange['previous'], next: AutomationDefinitionDetail | null,
     signal?: AbortSignal, webhookEndpointId?: string, caller?: WorkflowWebhookPermissionChange['caller'],
-    onWithdrawalFailure?: WorkflowWebhookPermissionChange['onWithdrawalFailure']) =>
+    onWithdrawalFailure?: WorkflowWebhookPermissionChange['onWithdrawalFailure'],
+    onManagedSep3415Webhook?: WorkflowWebhookPermissionChange['onManagedSep3415Webhook']) =>
     params.reconcileWebhookPermissions?.({
-      previous, next, webhookEndpointId, caller, onWithdrawalFailure,
-      openEvent: async (row, triggerId) => (await storedEvent(row, triggerId, await resolveReadEncryption())).definition,
+      previous, next, webhookEndpointId, caller, onWithdrawalFailure, onManagedSep3415Webhook,
+      openEvent: async (row, triggerId) => (await storedEventForSave(row, triggerId, await resolveReadEncryption())).definition,
       openDeployment: async row => row.deploymentEnvironment && row.executionRecipe?.v === 2
         ? (await openWorkflowDefinition(row.executionRecipe)).context : undefined,
     }, signal);
+  const finishWebhookSave = async (previous: WorkflowWebhookPermissionChange['previous'],
+    committed: Awaited<ReturnType<WorkflowTriggerAutomationOperations['reconcile']>>,
+    signal?: AbortSignal, caller?: WorkflowWebhookPermissionChange['caller']) => {
+    const managedSep3415Webhooks = [...committed.managedSep3415Webhooks ?? []];
+    let webhookPermissionWithdrawalFailure: { cause: unknown } | undefined;
+    await reconcileWebhookPermissions(previous, committed, signal, undefined, caller, cause => {
+      webhookPermissionWithdrawalFailure ??= { cause };
+    }, result => managedSep3415Webhooks.push(result));
+    return { ...await materializePrivateDetail(committed), brokerPermissionWithdrawal: committed.brokerPermissionWithdrawal,
+      webhookPermissionWithdrawalFailure, ...(managedSep3415Webhooks.length ? { managedSep3415Webhooks } : {}) };
+  };
   const storedAccountAction = (row: AutomationDefinitionDetail, triggerId: string, current: AvailableAutomationAccountEncryptionV1) =>
     openRetained(current, history => readAccountStoredActionTriggerV1(row, triggerId, current, history));
   const workflowContent = async (workflowId: string) => {
@@ -909,10 +946,10 @@ function createAccountWorkflowTriggerActionOwner(
     const { deploymentPreview } = await openRetained(current, history => openWorkflowEnvelope(recipe.workflow, current, history));
     return deploymentPreview && { serverId: deploymentPreview.serverId, environmentId: deploymentPreview.environmentId };
   };
-  const prepareEvent = (automationId: string, triggerId: string, triggerRevision: number,
+  const prepareEvent = async (automationId: string, triggerId: string, triggerRevision: number,
     trigger: AutomationTriggerDefinitionInput, current: AdmittedAutomationAccountEncryptionV1,
     previous?: ReturnType<typeof readAccountStoredPluginEventTriggerV1>,
-    deploymentPreview?: Awaited<ReturnType<typeof savedPreview>>): AutomationTriggerDefinitionInput => {
+    deploymentPreview?: Awaited<ReturnType<typeof savedPreview>>): Promise<AutomationTriggerDefinitionInput> => {
     if (trigger.kind !== 'pluginEvent' || 'homeViewCheck' in trigger) return trigger;
     if ('triggerDefinitionEnvelope' in trigger) {
       openEvent(eventBinding(automationId, triggerId, triggerRevision, trigger.eventRef, trigger.sourceSelectorId),
@@ -922,11 +959,19 @@ function createAccountWorkflowTriggerActionOwner(
     if (!isAvailableE2eeAutomationAccountEncryptionV1(current)) return trigger;
     const sourceSelectorId = previous?.definition.sourceInstanceId === trigger.sourceInstanceId
       ? previous.trigger.sourceSelectorId : AutomationSourceSelectorIdV1Schema.parse(params.newId());
-    return sealAutomationPluginEventTriggerInputV1({ trigger, ...(deploymentPreview === undefined ? {} : { deploymentPreview }),
+    const managedPrivate = Boolean(readSep3415ManagedWebhookSourceV1(trigger.eventRef, trigger.sourceConfig)
+      && await params.usesPrivateWebhookVerifier?.());
+    const retainedSecret = previous?.definition.sourceInstanceId === trigger.sourceInstanceId
+      ? previous.definition.sep3415WebhookSigningSecret : undefined;
+    const sep3415WebhookSigningSecret = managedPrivate
+      ? retainedSecret ?? encodeWebhookSigningSecretV1('standard_webhooks_v1', params.randomBytes(32)) : undefined;
+    return sealAutomationPluginEventTriggerInputV1({ trigger, enrollPrivateVerifier: managedPrivate, ...(deploymentPreview === undefined ? {} : { deploymentPreview }),
       binding: eventBinding(automationId, triggerId, triggerRevision, trigger.eventRef, sourceSelectorId),
       seal: ({ binding, definition }) => AutomationEncryptedTriggerDefinitionEnvelopeV1Schema.parse(
         sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: current.material.material, writePolicy: current.writePolicy,
-          randomBytes: params.randomBytes, binding, definition })),
+          randomBytes: params.randomBytes, binding, definition: {
+            ...definition, ...(sep3415WebhookSigningSecret ? { sep3415WebhookSigningSecret } : {}),
+          } })),
     });
   };
   /** Health observations follow both phases; labels remain with their private source facts. */
@@ -957,7 +1002,7 @@ function createAccountWorkflowTriggerActionOwner(
     trigger: Extract<AutomationDefinitionDetail['triggers'][number], { kind: 'pluginEvent' }>,
     enabled: boolean, display: AutomationDefinitionDisplayV1,
     current: AdmittedAutomationAccountEncryptionV1): Promise<AutomationTriggerReconcileExistingItem> => {
-    const previous = await storedEvent(row, trigger.id, current);
+    const previous = await storedEventForSave(row, trigger.id, current, !enabled);
     const binding = { ...previous.binding, triggerRevision: trigger.revision + 1 };
     const definition = AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse({
       ...previous.definition,
@@ -1087,8 +1132,10 @@ if (trigger.kind === 'sessionLifecycle') {
       const watcher = retainedWatcher(retained);
       if (!watcher || !arePluginMachineMaterializationRefsEqual(watcher, transport.watcherMaterializationRef)) return false;
     }
-    return pluginJsonValuesEqual((await storedEvent(row, retained.id, current)).definition,
-      createAutomationPluginEventTriggerDefinitionV1(requested, deploymentPreview));
+    if (retained.observation.kind !== 'durablePush'
+      && readSep3415ManagedWebhookSourceV1(requested.eventRef, requested.sourceConfig)) return false;
+    const { definition } = await storedEvent(row, retained.id, current);
+    return pluginJsonValuesEqual(definition, createAutomationPluginEventTriggerDefinitionV1(requested, deploymentPreview));
   };
   const requesterScopes = (row: Pick<AutomationDefinitionListItem, 'id' | 'enabled' | 'observationOnly' | 'assignments' | 'triggers'>) => projectWorkflowRequesterScopeTargets({ ...row,
     triggers: row.triggers.map(definition => ({ id: definition.id, enabled: definition.enabled, definition })),
@@ -1322,14 +1369,12 @@ if (trigger.kind === 'sessionLifecycle') {
         }
         if (existing && (existing.enabled || requested?.enabled === false)) {
           if (!existing.enabled || !savedHealthCheck || !environment) {
-            await reconcileWebhookPermissions(null, existing, signal, undefined, caller);
-            return existing;
+            return finishWebhookSave(null, existing, signal, caller);
           }
           const scopes = requesterScopes(existing);
           const committed = await commitRequesterScopes(scopes, scopes, async () => existing, undefined, signal);
           recordServiceDatabaseFindingChanges(null, committed, signal);
-          await reconcileWebhookPermissions(null, committed, signal, undefined, caller);
-          return committed;
+          return finishWebhookSave(null, committed, signal, caller);
         }
         if (existing) {
           const nextScopes = requesterScopes({ ...existing, enabled: true });
@@ -1343,8 +1388,7 @@ if (trigger.kind === 'sessionLifecycle') {
             }, existing, false, armedWorkflow), existing, undefined, signal, caller), beforeWrite, signal, { ...existing, recipe: existing.executionRecipe,
             templateVersion: existing.templateVersion + 1, triggers: existing.triggers.map(definition => ({ id: definition.id, enabled: definition.enabled, definition })) });
           recordServiceDatabaseFindingChanges(existing, committed, signal);
-          await reconcileWebhookPermissions(existing, committed, signal, undefined, caller);
-          return materializePrivateDetail(committed);
+          return finishWebhookSave(existing, committed, signal, caller);
         }
         const nextTriggers = triggers.map(({ triggerId, trigger }) => ({ id: triggerId, enabled: trigger.enabled, definition: trigger }));
         const nextScopes = projectWorkflowRequesterScopeTargets({ ...input, id: input.automationId, triggers: nextTriggers });
@@ -1382,8 +1426,7 @@ if (trigger.kind === 'sessionLifecycle') {
           workflowDefinitionId: input.workflowDefinitionId ?? null, scopeSessionId: input.scopeSessionId ?? null,
           fixedMachineId: fixedMachine(input.assignments ?? []) });
         recordServiceDatabaseFindingChanges(null, committed, signal);
-        await reconcileWebhookPermissions(null, committed, signal, undefined, caller);
-        return materializePrivateDetail(committed);
+        return finishWebhookSave(null, committed, signal, caller);
       },
       reconcile: async (automationId, request, row, beforeWrite, signal, caller, preserveExistingCustody) => {
         if (!row || row.id !== automationId || row.templateVersion !== request.expectedTemplateVersion) unavailable('currentness_conflict');
@@ -1476,7 +1519,7 @@ if (trigger.kind === 'sessionLifecycle') {
           }
           if (requested !== undefined) {
             const previous = retained.kind === 'pluginEvent' && !isHomeViewCheckReachedEventV1(retained.eventRef)
-              ? await storedEvent(row, item.triggerId, current) : undefined;
+              ? await storedEventForSave(row, item.triggerId, current) : undefined;
             const { enabled: _enabled, ...trigger } = await preparePrivateTrigger(automationId, item.triggerId, item.expectedRevision + 1,
               requested, current, previous, row.workflowDefinitionId, deploymentPreview);
             return { ...item, trigger: AutomationTriggerDefinitionSchema.parse(trigger) };
@@ -1507,7 +1550,8 @@ if (trigger.kind === 'sessionLifecycle') {
               { ...previous.binding, triggerRevision: item.expectedRevision + 1 }, previous.definition) };
           }
           if (!isAvailableE2eeAutomationAccountEncryptionV1(current)) return item;
-          const previous = retained.kind === 'pluginEvent' ? await storedEvent(row, item.triggerId, current)
+          const previous = retained.kind === 'pluginEvent'
+            ? await storedEventForSave(row, item.triggerId, current, item.enabled === false)
             : retained.kind === 'action' ? await storedAccountAction(row, item.triggerId, current) : await storedPullRequest(row, item.triggerId, current);
           return { ...item, triggerDefinitionEnvelope: AutomationEncryptedTriggerDefinitionEnvelopeV1Schema.parse(
             sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: current.material.material, writePolicy: current.writePolicy,
@@ -1537,13 +1581,7 @@ if (trigger.kind === 'sessionLifecycle') {
           workflowDefinitionId: input.workflowDefinitionId === undefined ? row.workflowDefinitionId : input.workflowDefinitionId,
           scopeSessionId, fixedMachineId, conversationScope }, preserveExistingCustody);
         recordServiceDatabaseFindingChanges(row, committed, signal);
-        let webhookPermissionWithdrawalFailure: { cause: unknown } | undefined;
-        await reconcileWebhookPermissions(row, committed, signal, undefined, caller, cause => {
-          webhookPermissionWithdrawalFailure ??= { cause };
-        });
-        const detail = await materializePrivateDetail(committed);
-        const { brokerPermissionWithdrawal } = committed;
-        return { ...detail, brokerPermissionWithdrawal, webhookPermissionWithdrawalFailure };
+        return finishWebhookSave(row, committed, signal, caller);
       },
       delete: async (automationId, current, signal) => {
         if (!params.workflowRequesterCustody && !params.reconcileWebhookPermissions && !onDatabaseFindingChanged) return params.automations.delete(automationId, current, signal);

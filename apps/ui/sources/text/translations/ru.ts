@@ -17981,6 +17981,7 @@ settingsSession: {
         connectedAccount: 'подключённый аккаунт',
     },
     encryptionMigrationUnreadableItemWithTitle: ({ kind, title }: { kind: string; title: string }) => `Happier не может открыть элемент «${title}» (${kind}), поэтому настройка шифрования не изменилась. Удалите этот элемент и повторите попытку.`,
+    encryptionMigrationPrivateTrigger: ({ name }: { name: string }) => `Happier не может сохранить триггер «${name}» без шифрования, поэтому настройка шифрования не изменилась. Удалите этот триггер и повторите попытку.`,
     encryptionMigrationUnreadableItems: ({ kinds }: { kinds: string }) => `Happier не может открыть один из ваших элементов (${kinds}), поэтому настройка шифрования не изменилась. Если найдёте элемент, который не открывается, удалите его и повторите попытку.`,
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier не удалось открыть ключ шифрования для ${name}. Подключите эту машину заново или удалите её из списка машин, затем повторите попытку.`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Откройте сеанс «${name}» на устройстве, которое может его прочитать, и повторите попытку изменить шифрование.`,

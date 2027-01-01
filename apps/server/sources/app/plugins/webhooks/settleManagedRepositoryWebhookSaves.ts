@@ -1,3 +1,5 @@
+import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { AutomationTriggerDefinition } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { readManagedGithubRepositoryEventV1, readManagedGithubWebhookHomeUrlV1 } from '@happier-dev/protocol/automations/event-setup-result';
 
@@ -7,11 +9,13 @@ import { AutomationValidationError } from '@/app/automations/automationValidatio
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { projectHomeIngressReachability } from '@/app/home/reachability/homeReachability';
 import { resolveInferredPublicServerAccess } from '@/app/integrations/publicUrl/publicServerUrlInference';
+import { db } from '@/storage/db';
 
+import { removeUnusedManagedRepositoryWebhook } from './removeUnusedManagedRepositoryWebhook';
 import { registerManagedPluginWebhookForEndpoint } from './registerManagedPluginWebhookForEndpoint';
 import { readManagedSep3415WebhookRequest, registerManagedSep3415Webhook, requestsManagedSep3415Webhook } from './registerManagedSep3415Webhook';
 
-async function readWebhookAddress(request: object) {
+export async function readWebhookAddress(request: object) {
     const access = await resolveInferredPublicServerAccess(await readRequestHomeEnv(request)).catch(() => null);
     const env = await readRequestHomeEnv(request, {
         inferred: access?.inferred ? { HAPPIER_PUBLIC_SERVER_URL: access.inferred.url } : {},
@@ -61,10 +65,17 @@ export async function settleManagedWebhookSaves(params: Readonly<{
         return trigger ? [{ trigger, repositoryId: mutation.managedGithubRepositoryId }] : [];
     });
     const github = saved.flatMap(({ trigger, repositoryId }) => repositoryId === undefined ? [] : [{ trigger, repositoryId }]);
-    const sep3415 = saved.flatMap(({ trigger }) => {
+    const sep3415Requests = saved.flatMap(({ trigger }) => {
         const request = readManagedSep3415WebhookRequest(trigger, params.accountMode);
         return request ? [request] : [];
     });
+    const encryptedEndpointIds = sep3415Requests.flatMap(request => request.mode === 'e2ee' ? [request.existingEndpointId] : []);
+    // The App's signed permission registers an encrypted endpoint staged without a Home credential.
+    const homeOwnedEndpoints = new Set(encryptedEndpointIds.length === 0 ? [] : (await db.pluginWebhookEndpoint.findMany({
+        where: { accountId, id: { in: encryptedEndpointIds }, route: { currentCredentialId: { not: null } } },
+        select: { id: true },
+    })).map(endpoint => endpoint.id));
+    const sep3415 = sep3415Requests.filter(request => request.mode === 'plain' || homeOwnedEndpoints.has(request.existingEndpointId));
     const publicBaseUrl = params.publicBaseUrl ?? (sep3415.length > 0 ? await readWebhookAddress(params.request) : null);
     const githubSaves = await Promise.all(github.map(async ({ trigger, repositoryId }) => {
         const { observation, ...result } = await registerManagedPluginWebhookForEndpoint({
@@ -74,6 +85,18 @@ export async function settleManagedWebhookSaves(params: Readonly<{
         return { triggerId: trigger.id, result, observation };
     }));
     const subscriptions = await Promise.all(sep3415.map(request => registerManagedSep3415Webhook({ accountId, request, publicBaseUrl, forward })));
+    const privateHome = params.accountMode === 'e2ee' && Boolean(readPrivateDeploymentBrokerOrigin());
+    const disabled = privateHome ? (automation.enabled ? saved.map(({ trigger }) => trigger) : automation.triggers)
+        .filter(trigger => (!automation.enabled || !trigger.enabled) && trigger.webhookEndpointId
+            && trigger.eventPluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1) : [];
+    const suspensions = await Promise.all(disabled.map(async trigger => {
+        const result = await removeUnusedManagedRepositoryWebhook({ accountId, consumer: trigger, forward, suspend: true });
+        return result.kind === 'unavailable' ? [{ triggerId: trigger.id, result }] : [];
+    }));
+    const managedSep3415Webhooks = [
+        ...subscriptions.map(({ triggerId, result }) => ({ triggerId, result })),
+        ...suspensions.flat(),
+    ];
     const changed = new Map([...githubSaves, ...subscriptions].flatMap(result => {
         const triggerId: string = result.triggerId;
         return 'observation' in result && result.observation ? [[triggerId, result.observation] as const] : [];
@@ -88,7 +111,7 @@ export async function settleManagedWebhookSaves(params: Readonly<{
         },
         webhookSaves: {
             ...(githubSaves.length > 0 ? { managedGithubRepositoryHooks: githubSaves.map(({ triggerId, result }) => ({ triggerId, result })) } : {}),
-            ...(subscriptions.length > 0 ? { managedSep3415Webhooks: subscriptions.map(({ triggerId, result }) => ({ triggerId, result })) } : {}),
+            ...(managedSep3415Webhooks.length > 0 ? { managedSep3415Webhooks } : {}),
         },
     };
 }
