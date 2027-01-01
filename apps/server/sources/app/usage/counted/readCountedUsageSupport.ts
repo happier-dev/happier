@@ -57,9 +57,9 @@ export async function readCountedUsageCoverage(tx: Tx, accountId: string, query:
     const reasonRows = await tx.$queryRaw<{ reasons: string }[]>(sql.sql`
         SELECT DISTINCT CAST(${field('coverageReasons')} AS ${textType}) AS reasons
         FROM ${fromFacts} WHERE ${selection.contributions} AND ${field('coverageReasons')} IS NOT NULL`);
-    const partial = await readPartialNativeUsageSources(tx, accountId);
+    const evidence = createUsageCoverageEvidence(query.dateRange, { accountId, completeKeys: new Set() }, query.filters);
+    const partial = evidence.includesUnreadSources ? await readPartialNativeUsageSources(tx, accountId) : undefined;
     assertUsageReaderOpen(isReaderClosed);
-    const evidence = createUsageCoverageEvidence(query.dateRange, { accountId, completeKeys: new Set(), partial }, query.filters);
     for (const row of rows) {
         const first = readText(row.firstWitness);
         const observedAt = new Date(Number(first.slice(0, 17)) - 8640000000000000);
@@ -86,7 +86,7 @@ export async function readCountedUsageCoverage(tx: Tx, accountId: string, query:
         for (const reason of JSON.parse(row.reasons) as UsageAccountingCoverageReason[] | null ?? []) coverageReasons.add(reason);
     }
     if (!complete) coverageReasons.add('incomplete_history');
-    return { coverageReasons: [...coverageReasons].sort(), coverageEvidence: evidence.value() };
+    return { coverageReasons: [...coverageReasons].sort(), coverageEvidence: evidence.value(partial) };
 }
 
 export async function readCountedUsageMembership(tx: Tx, selection: CountedSelection, includeTurns: boolean, isReaderClosed?: () => boolean) {

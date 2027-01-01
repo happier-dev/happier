@@ -1,6 +1,6 @@
 import type { UsageAccountingCoverageReason, UsageAnalyticsCoverage, UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { nativeUsageCoverageKey, type PartialNativeUsageSource } from '../nativeUsageSourceCoverage';
-import { canHoldUnreadUsage } from './usageQueryFilters';
+import { createUnreadUsageSourceFilter } from './usageQueryFilters';
 import type { ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
 import { usageRowRecordCount } from '../usageSum';
@@ -65,7 +65,7 @@ export function* projectUsageCoverageEvidenceSteps(rows: readonly CoverageWitnes
         if (shouldYield()) yield;
         evidence.add(row);
     }
-    return evidence.value();
+    return evidence.value(native?.partial);
 }
 
 type OrderedWitness = Readonly<{ observedAtMs: number; createdAtMs: number; id: string } | { index: number }>;
@@ -81,7 +81,8 @@ function compareWitnesses(left: OrderedWitness, right: OrderedWitness): number {
 
 /** One row at a time, in any order when the rows carry theirs. Only producer groups are kept. */
 export function createUsageCoverageEvidence(dateRange: UsageAnalyticsQueryRequest['dateRange'],
-    native: NativeUsageCoverageFacts | undefined, filters: UsageAnalyticsQueryRequest['filters']) {
+    native: Omit<NativeUsageCoverageFacts, 'partial'> | undefined, filters: UsageAnalyticsQueryRequest['filters']) {
+    const matchesUnreadSource = createUnreadUsageSourceFilter(filters);
     const completeBySource = new Map<string, boolean>();
     const bounded = dateRange?.startMs !== undefined;
     const boundedEnd = bounded ? dateRange.endMs : undefined;
@@ -138,7 +139,8 @@ export function createUsageCoverageEvidence(dateRange: UsageAnalyticsQueryReques
         if ((historyComplete !== true || status !== 'available') && isBefore(order, firstIncompleteHistory)) firstIncompleteHistory = order;
     };
 
-    return { add, value(): UsageCoverageEvidence {
+    return { add, includesUnreadSources: matchesUnreadSource !== undefined,
+        value(partial?: readonly PartialNativeUsageSource[]): UsageCoverageEvidence {
         const reasons: UsageAccountingCoverageReason[] = [];
         // A witness that supplies both reasons has always supplied unknown_source first.
         if (firstUnknownSource !== undefined && firstIncompleteHistory !== undefined
@@ -148,7 +150,7 @@ export function createUsageCoverageEvidence(dateRange: UsageAnalyticsQueryReques
             if (firstUnknownSource !== undefined) reasons.push('unknown_source');
             if (firstIncompleteHistory !== undefined) reasons.push('incomplete_history');
         }
-        if (firstIncompleteHistory === undefined && native?.partial.some(source => canHoldUnreadUsage(filters, source))) {
+        if (firstIncompleteHistory === undefined && matchesUnreadSource && partial?.some(matchesUnreadSource)) {
             reasons.push('incomplete_history');
         }
         return {

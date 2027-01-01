@@ -1,3 +1,6 @@
+import { discoverFirstUsageCountPage, initializeUsageCount } from '../counted/usageCountProgress';
+import { saveNativeUsageSourceCoverage } from '../nativeUsageSourceCoverage';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { settleUsageCount } from '../counted/usageCount';
 import { noteUsageWritten } from '../counted/noteUsageWritten';
 import { usageCountEventIdentitySelect } from '../counted/usageCountedSubject';
@@ -21,6 +24,47 @@ describe('SQLite usage accounting batch capture', () => {
     });
 
     it('keeps narrow publication reads scoped per range and preserves broad results', () => assertUsageMessageCountReadCost('sqlite'));
+
+    it('does not read Account-wide partial native coverage in a three-Session summary', async () => {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { id: machineId } = await db.machine.create({ data: { id: accountId + '-native-root-machine', accountId, metadata: '{}' } });
+        const sessions = await db.session.createManyAndReturn({ data: ['parent', 'helper-a', 'helper-b'].map(tag => ({
+            accountId, tag, encryptionMode: 'plain', metadata: '{}',
+        })) });
+        await initializeUsageCount();
+        while (await discoverFirstUsageCountPage()) { /* Drain discovery. */ }
+        const broad = UsageAnalyticsQueryRequestSchema.parse({ includeSeries: false });
+        const narrow = UsageAnalyticsQueryRequestSchema.parse({ ...broad, filters: { sessionIds: sessions.map(session => session.id) } });
+        const read = async (query: typeof broad) => {
+            const snapshot = await db.$transaction(tx => captureUsageAnalyticsBatchInTx(tx, accountId, [query]));
+            const { results: [result] } = await projectUsageAnalyticsBatch(snapshot, [query], false, true);
+            if (!result || !('value' in result)) throw new Error('Expected a Usage summary');
+            return result.value;
+        };
+        let partialRows = 0;
+        const stop = observeSqliteRequests({ after(request, rows) {
+            if (request.model === 'UsageAccountingProjection' && request.action === 'findMany' && Array.isArray(rows)) {
+                partialRows += rows.length;
+            }
+        } });
+        try {
+            const before = await read(narrow);
+            await db.$transaction(tx => saveNativeUsageSourceCoverage(tx, accountId, {
+                machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                sourceRootKey: 'unread-root', status: 'partial', sequence: 1,
+            }));
+            expect(await read(narrow)).toEqual(before);
+            expect.soft(partialRows, 'Named Sessions must not load other native roots').toBe(0);
+            partialRows = 0;
+            expect((await read(broad)).coverage?.reasons).toContain('incomplete_history');
+            expect(partialRows).toBe(1);
+        } finally {
+            stop();
+            await db.session.deleteMany({ where: { accountId } });
+            await db.machine.delete({ where: { id: machineId } });
+            await db.account.delete({ where: { id: accountId } });
+        }
+    });
 
     it('keeps the number of captured lines flat when the same 90-day usage is split into ten times as many rows', async () => {
         const observedAt = new Date('2026-09-10T12:06:00Z');

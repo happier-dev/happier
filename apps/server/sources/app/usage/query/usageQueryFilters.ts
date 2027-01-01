@@ -58,10 +58,11 @@ export function matchesUsageFilters(row: UsageFilterRow, filters: UsageAnalytics
  * Only the Machine and Agent of unread usage are known. It can still belong to any Project, model or workspace.
  * A query for named Sessions or accounting ids makes no claim about it.
  */
-export function canHoldUnreadUsage(filters: UsageAnalyticsQueryRequest['filters'], source: PartialNativeUsageSource): boolean {
+export function createUnreadUsageSourceFilter(filters: UsageAnalyticsQueryRequest['filters']):
+    ((source: PartialNativeUsageSource) => boolean) | undefined {
     const { machineIds, agentIds, sessionIds, sources } = filters ?? {};
-    return !sessionIds?.length && !sources?.length
-        && (!machineIds?.length || machineIds.includes(source.machineId))
+    if (sessionIds?.length || sources?.length) return undefined;
+    return source => (!machineIds?.length || machineIds.includes(source.machineId))
         && (!agentIds?.length || agentIds.some(id => normalizeBundledAgentRoutingId(id) === source.agentId));
 }
 
