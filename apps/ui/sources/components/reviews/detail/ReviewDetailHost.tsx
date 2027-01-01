@@ -751,15 +751,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     && (canEdit || human.needsYou.canSubmitVerdict);
   const [changesReviewer, setChangesReviewer] = React.useState<Readonly<{ key: string; engineId: string | null }>>({ key: selectionKey, engineId: null });
   const selectedChangesReviewer = changesReviewer.key === selectionKey ? changesReviewer.engineId : null;
-  // Request changes carries the chosen findings, so whoever may ask for them may choose; deciding them stays with Can edit.
-  const canSelect = !embedded && (canEdit || correctionKey !== null);
-  const selectionStore = useListMultiSelectionController({ scopeKey: selectionKey, rows: 'collection', enabled: canSelect });
-  useListSelectionBarPresence(canEdit && !embedded ? selectionStore : null);
-  // Selection is a mode behind Select (lab `detail-bulk`): rows show only their status glyph until it starts.
-  const selecting = React.useSyncExternalStore(selectionStore.subscribe, () => {
-    const selection = selectionStore.getSnapshot();
-    return selection.scopeKey === selectionKey && selection.isSelectionMode;
-  });
   const requester = reviewRequesterPrincipal(record?.requestedBy, scope?.serverId);
   const requesterAccountId = requester?.accountId ?? null;
   const principals = React.useMemo(() => humanPrincipals(human, requesterAccountId, scope?.accountId ?? null), [human, requesterAccountId, scope?.accountId]);
@@ -837,8 +828,18 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     return { ...reviewer, displayName: identity.named ? identity.name : reviewer.displayName ?? identity.name };
   }) : roundQuality.reviewers, [roster, round, roundQuality.reviewers]);
   const capture = round?.comparisonCapture ?? null;
+  const asksOnPullRequest = !task && !embedded && Boolean(detail.lifetime) && capture?.input.source.kind === 'pullRequest';
+  // Request changes carries the chosen findings, so whoever may ask for them may choose; deciding them stays with Can edit.
+  const canSelect = !embedded && (canEdit || correctionKey !== null || asksOnPullRequest);
+  const selectionStore = useListMultiSelectionController({ scopeKey: selectionKey, rows: 'collection', enabled: canSelect });
+  useListSelectionBarPresence(canEdit && !embedded ? selectionStore : null);
+  // Selection is a mode behind Select (lab `detail-bulk`): rows show only their status glyph until it starts.
+  const selecting = React.useSyncExternalStore(selectionStore.subscribe, () => {
+    const selection = selectionStore.getSnapshot();
+    return selection.scopeKey === selectionKey && selection.isSelectionMode;
+  });
   const { openResource } = useOpenResource({ serverId: scope?.serverId, expectedAccountId: scope?.accountId });
-  const openPullRequestPublication = !props.task && !embedded && detail.lifetime && capture?.input.source.kind === 'pullRequest'
+  const openPullRequestPublication = asksOnPullRequest && capture
     ? async () => {
       const lifetime = detail.lifetime;
       if (!lifetime?.isCurrent()) return;

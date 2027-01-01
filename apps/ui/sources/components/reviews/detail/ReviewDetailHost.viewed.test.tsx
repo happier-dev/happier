@@ -6,6 +6,9 @@ import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import type { ScmComparisonCaptureOutput } from '@happier-dev/protocol/scm/diffSummary';
 import type { ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { standardCleanup } from '@/dev/testkit';
+import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import {
   createSessionFilesViewFixture,
@@ -38,6 +41,11 @@ const VIEWED_ACTIONS = {
 };
 const COMPARISON_ID = 'e'.repeat(64);
 const PULL_REQUEST_URL = 'https://forge.example/example/repo/pull/2481';
+const REVIEW_ID = 'review-quality-viewed';
+const FINDINGS = [
+  { id: 'chosen-finding', title: 'Jitter is never clamped', filePath: 'src/jitter.ts' },
+  { id: 'other-finding', title: 'Reconnect skips the backoff', filePath: 'src/reconnectPolicy.ts' },
+] as const;
 const SOURCE = {
   kind: 'pullRequest',
   locator: {
@@ -48,7 +56,7 @@ const SOURCE = {
   },
 } as const;
 
-function reviewArtifact(serverId: string): DecryptedArtifact {
+function reviewArtifact(serverId: string, ownerAccountId: string, access: DecryptedArtifact['access']): DecryptedArtifact {
   const capture = {
     target: { kind: 'machine', machineId: 'm1' },
     input: { cwd: '/repo', comparisonId: COMPARISON_ID, source: SOURCE },
@@ -86,19 +94,19 @@ function reviewArtifact(serverId: string): DecryptedArtifact {
     },
   ];
   return {
-    id: 'review-quality-viewed',
+    id: REVIEW_ID,
     sourceServerId: serverId,
     title: 'Retry reconnect with backoff',
     isDecrypted: true,
     header: {
       kind: 'review.v1',
       v: 1,
-      reviewId: 'review-quality-viewed',
+      reviewId: REVIEW_ID,
       title: 'Retry reconnect with backoff',
     },
     body: JSON.stringify({ v: 1, rounds }),
-    ownerAccountId: 'alice',
-    access: 'owner',
+    ownerAccountId,
+    access,
     storageMode: 'plain',
     headerVersion: 1,
     bodyVersion: 1,
@@ -112,8 +120,20 @@ async function renderReview(
   settings?: Readonly<{ reviewQualityAggregation: 'lowest' | 'median' }>,
   viewedStates: readonly string[] = ['unviewed', 'viewed', 'viewed'],
   navigation?: import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation').PluginSurfaceDestinationNavigationBinding,
+  access: DecryptedArtifact['access'] = 'owner',
 ) {
   const serverUrl = 'https://review-viewed.test';
+  const ownerAccountId = access === 'owner' ? 'alice' : 'review-owner';
+  const storedFindings = FINDINGS.map(({ id, title, filePath }, index) =>
+    storePlainReviewCommentFixture(buildReviewCommentFixture({
+      id, accountId: ownerAccountId, reviewId: REVIEW_ID, roundOrdinal: 1,
+      findingId: id, findingIdentity: String(index).repeat(64), findingSeverity: 'high',
+      author: { kind: 'workflow', runId: 'review-workflow' },
+      appearances: [{ roundOrdinal: 1, reviewerId: 'step-1-reviewer-1', runId: 'review-workflow' }],
+      anchor: { kind: 'file', filePath },
+      finding: { id, title, summary: title, severity: 'high', category: 'correctness', filePath },
+    })),
+  );
   const viewed = new Map<string, string>(PATHS.map((path, index) => [path, viewedStates[index]!]));
   const comparison = ScmComparisonSchema.parse({
     id: COMPARISON_ID,
@@ -144,6 +164,23 @@ async function renderReview(
     serverUrl,
     rootPath: '/repo',
     settings,
+    request: async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/reviews/comments') return Response.json({ items: storedFindings, cursor: null });
+      if (path === '/v1/reviews/get') return Response.json({
+        review: {
+          reviewId: REVIEW_ID, projectSourceId: null, workflowId: null, subjectKind: 'pull_request', sourceKind: 'direct',
+          state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
+          counts: { total: storedFindings.length, needsDecision: storedFindings.length },
+        },
+        human: {
+          reviewId: REVIEW_ID, roundOrdinal: 1, requests: [], verdicts: [],
+          needsYou: { reviewId: REVIEW_ID, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+            requestedVerdict: false, pendingDecisions: access === 'owner', canSubmitVerdict: false },
+        },
+      });
+      return null;
+    },
     rpc: (request) =>
       request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE
         ? ({
@@ -169,8 +206,11 @@ async function renderReview(
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
   const { PluginSurfaceDestinationNavigationBindingProvider } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
   const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+  const artifact = reviewArtifact(fixture.scope.serverId, ownerAccountId, access);
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, ownerAccountId));
+  if (access === 'view') fixture.artifacts.seedAccountGrant(REVIEW_ID, 'alice', access);
   const content = <PluginSurfaceFocusEligibilityProvider active currentUiContextActive><ReviewDetailHost
-      artifact={reviewArtifact(fixture.scope.serverId)}
+      artifact={artifact}
       bodyState="ready"
       onRetry={() => {}}
     /></PluginSurfaceFocusEligibilityProvider>;
@@ -297,15 +337,21 @@ function textOf(screen: Awaited<ReturnType<typeof renderReview>>, testID: string
     .filter((child): child is string => typeof child === 'string').join('') : '';
 }
 
-it('opens publication for the captured pull request when the Review has no Task', async () => {
+it.each(['owner', 'view'] as const)('opens publication with the chosen finding for the captured pull request when the Review has no Task (%s)', async (access) => {
   const { ReviewDetailView } = await import('./ReviewDetailView');
   const { createPluginUiResourceProjection } = await import('@/dev/testkit/fixtures/pluginUiResourceProjection');
   const openSurface = vi.fn<import('@/components/plugins/surfaces/openPluginSurface').PluginSurfaceOpenHandler>(async () => ({ ok: true }));
   const screen = await renderReview(undefined, undefined, {
     targetKind: 'app', projection: createPluginUiResourceProjection(true, 'app', 'destination'), openSurface,
     registerOwner: () => () => {},
-  });
+  }, access);
   try {
+    await waitForHomeGovernance(() => {
+      for (const { title } of FINDINGS) expect(screen.getTextContent()).toContain(title);
+    });
+    expect(screen.findByTestId('review-findings:select-mode')).not.toBeNull();
+    await screen.pressByTestIdAsync('review-findings:select-mode');
+    await screen.pressByTestIdAsync(`review-findings:select:${FINDINGS[0].id}`);
     const requestChanges = screen.findByType(ReviewDetailView).props.menu.find(
       (action: { testID?: string }) => action.testID === 'review-detail:request-changes',
     );
@@ -313,7 +359,7 @@ it('opens publication for the captured pull request when the Review has no Task'
     await act(async () => { await requestChanges.onSelect(); });
     expect(openSurface.mock.calls.map(([request, scope]) => ({ input: request.input, scope }))).toEqual([{
       input: { resource: { kind: 'pullRequest', url: PULL_REQUEST_URL,
-        publishReview: { reviewId: 'review-quality-viewed', commentIds: [] } } },
+        publishReview: { reviewId: REVIEW_ID, commentIds: [FINDINGS[0].id] } } },
       scope: { serverId: fixture?.scope.serverId, accountId: 'alice' },
     }]);
   } finally {
