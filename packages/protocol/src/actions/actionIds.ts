@@ -1744,7 +1744,7 @@ export function isExecutionRunPreflightActionIdV1(actionId: string): boolean {
     || actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || isIntentRunStartActionIdV1(actionId)
     || ((ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId)
       && !isExecutionRunObservationActionIdV1(actionId)
-      && actionId !== EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 && actionId !== 'execution.run.action');
+      && actionId !== EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1);
 }
 
 type ActionFamilyId = (typeof ACTION_ID_FAMILIES_V1)[keyof typeof ACTION_ID_FAMILIES_V1][number];
