@@ -7,7 +7,7 @@ import { InboxContentList } from '@/components/inbox/InboxContent';
 import { InboxCauseDetail } from '@/components/inbox/sharedCause/InboxCauseDetail';
 import { buildInboxItems, type InboxItem } from '@/components/inbox/inboxItems';
 import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
-import { resolveInboxItemPageRoute } from '@/components/inbox/inboxItemFocus';
+import { resolveInboxItemPageRoute, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { createInboxAttentionFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -328,7 +328,12 @@ function useHelperQuestionRuns(enabled: boolean): boolean {
 }
 
 export function InboxStatesSpecimen(
-  props: Readonly<{ scene: InboxStatesSpecimenScene; /** A shared cause's own detail instead of the list it stands in. */ detail?: boolean }>,
+  props: Readonly<{
+    scene: InboxStatesSpecimenScene;
+    /** A shared cause's own detail instead of the list it stands in. */
+    detail?: boolean;
+    focusedItem?: InboxItemFocus;
+  }>,
 ) {
   const accountCause = props.scene === 'accountCause' || props.scene === 'accountCauseSignedIn';
   const accountCauses = useAccountCauseFixture(accountCause ? props.scene === 'accountCause' ? 'signedOut' : 'signedIn' : null);
@@ -349,7 +354,7 @@ export function InboxStatesSpecimen(
   }
   // The question scenes are read as the Inbox page draws them: its rows in the page's own sheets.
   if (machineCause || accountCause || helpers || props.scene === 'questions' || props.scene === 'questionsOldest') {
-    return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view="needs_you" header={null} />;
+    return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view="needs_you" header={null} focusedItem={props.focusedItem} />;
   }
-  return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view={props.scene === 'managedComputer' || props.scene === 'failedStep' || props.scene === 'numberBack' ? 'updates' : needsYou ? 'needs_you' : 'mentions'} header={null} />;
+  return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view={props.scene === 'managedComputer' || props.scene === 'failedStep' || props.scene === 'numberBack' ? 'updates' : needsYou ? 'needs_you' : 'mentions'} header={null} focusedItem={props.focusedItem} />;
 }

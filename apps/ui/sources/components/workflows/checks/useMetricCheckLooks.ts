@@ -39,7 +39,7 @@ function useCrossingLooks(crossings: readonly MetricCheckCrossing[], lifetime: S
     const workflowTitle = useWorkflowReferenceTitles(ownRefs, enabled && ownRefs.length > 0, lifetime);
     return React.useMemo(() => {
         if (crossings.length === 0 || !lifetime) return NO_LOOKS;
-        return new Map(crossings.flatMap(({ metric, runId, run: started }) => {
+        return new Map(crossings.flatMap<readonly [string, MetricCheckLook]>(({ metric, runId, run: started }) => {
             const { looksInto, key } = metric;
             const run = { kind: 'occurrence', automationId: looksInto?.automationId ?? metric.automationId, runId } as const;
             const failed = started !== undefined && isTerminalWorkflowRunState(started.state) && started.state !== 'succeeded';

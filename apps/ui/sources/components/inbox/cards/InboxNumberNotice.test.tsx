@@ -154,8 +154,7 @@ it('draws a number’s notice on the numbers it was written with, and lets the p
 
 it('reads just the opened Inbox notice’s investigation and opens that report', async () => {
   const requests: unknown[] = [];
-  await home('original', request => requests.push(request));
-  const { InboxContentList } = await import('../InboxContent');
+  const { serverId } = await home('original', request => requests.push(request));
   const screen = await renderScreen(<ListPresentationProvider value="page"><InboxStatesSpecimen scene="number" /></ListPresentationProvider>);
   disposals.push(() => screen.unmount());
   await waitForHomeGovernance(() => {
@@ -165,10 +164,10 @@ it('reads just the opened Inbox notice’s investigation and opens that report',
   });
   expect(requests).toEqual([]);
 
-  const listProps: React.ComponentProps<typeof InboxContentList> = screen.root.find(node => node.props.testID === 'inbox-states.list' && 'model' in node.props).props;
-  const item = listProps.model.items.find(({ source }) => source.id === 'specimen-baskets');
-  if (!item) throw new Error('Expected the baskets notice');
-  await screen.update(<ListPresentationProvider value="page"><InboxContentList {...listProps} focusedItem={item.focus} /></ListPresentationProvider>);
+  if (!serverId) throw new Error('Expected an active Home');
+  await screen.update(<ListPresentationProvider value="page">
+    <InboxStatesSpecimen scene="number" focusedItem={{ kind: 'notice', id: 'specimen-baskets', serverId }} />
+  </ListPresentationProvider>);
   await waitForHomeGovernance(() => expect(noticeButtons(screen, 'see')).toEqual([expect.stringContaining('specimen-baskets')]));
   const [see] = noticeButtons(screen, 'see');
   if (!see) throw new Error('Expected the investigation report');

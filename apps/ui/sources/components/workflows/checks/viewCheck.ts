@@ -161,7 +161,7 @@ export function readCheckSavedResponse(block: WorkflowStep | WorkflowActionLeafV
 type CheckExperimentWorkflow = CheckWorkflowInputs & Readonly<{ project?: WorkflowProjectTargetV1; crossingInputs?: undefined }>;
 export type ViewCheckInvestigation = Readonly<{ name: string }>
     & (Readonly<{ step: CheckLookStep }> | CheckExperimentWorkflow | CheckOwnWorkflow | Readonly<{ savedResponse: CheckSavedResponse }>);
-export function readCheckImproveInvestigation(look: ViewCheckInvestigation | undefined): CheckExperimentWorkflow | undefined {
+export function readCheckImproveInvestigation(look: ViewCheckInvestigation | undefined): Extract<ViewCheckInvestigation, CheckExperimentWorkflow> | undefined {
     return look && 'workflowRef' in look && !look.crossingInputs ? look : undefined;
 }
 

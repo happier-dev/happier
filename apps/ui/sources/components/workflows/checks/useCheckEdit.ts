@@ -19,7 +19,7 @@ import type { CheckThen } from './CheckLookInto';
 import type { CheckPreviewRead } from './useCheckPreview';
 import { readHomeCheckChange, useHomeCheckSave } from './useHomeCheck';
 import { AT_ONCE, CHECK_LOOK_STEP_ID, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, readCheckImproveInvestigation, readHomeCheckImproveSetup, renderCheckMessage, suggestCheckLimit, suggestCheckSide,
-    type CheckLookStep, type CheckOwnWorkflow, type CheckSavedResponse, type CheckPeriod, type CheckSide, type HomeCheckTelegramDelivery, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
+    type CheckLookStep, type CheckOwnWorkflow, type CheckSavedResponse, type CheckPeriod, type CheckSide, type HomeCheckTelegramDelivery, type ViewCheckInvestigation, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
 
 /** The one further place the Home writes to itself. */
 export const HOME_CHANNEL = buildQualifiedPluginContributionKey(HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1);
@@ -96,7 +96,7 @@ export function useCheckEdit(props: Readonly<{
     const { artifactId, name, record, lifetime, accountLifetime, read, periods, homeLook, canApprove } = props;
     const stored = record?.value ?? null;
     const [notifyOnMissingUpdates, setNotifyOnMissingUpdates] = React.useState(stored?.notifyOnMissingUpdates === true);
-    const storedLook = record?.looker === 'computer' ? record.value.investigation
+    const storedLook: ViewCheckInvestigation | undefined = record?.looker === 'computer' ? record.value.investigation
         : homeLook?.savedResponse ? { name, savedResponse: homeLook.savedResponse }
         : homeLook?.ownWorkflow ? { name, ...homeLook.ownWorkflow }
             : homeLook?.step ? { name, step: homeLook.step } : undefined;
@@ -186,7 +186,7 @@ export function useCheckEdit(props: Readonly<{
         return true;
     };
     const storedLookName = storedLook?.name;
-    const investigation = React.useMemo(() => {
+    const investigation = React.useMemo<ViewCheckInvestigation | undefined>(() => {
         if (then === 'tell' || !canLookInto) return undefined;
         if (then === 'run_own') return savedResponse ? { name, savedResponse } : ownWorkflow ? { ...ownWorkflow, name } : undefined;
         if (keepsExperiment) return home ? undefined : storedWorkflow;

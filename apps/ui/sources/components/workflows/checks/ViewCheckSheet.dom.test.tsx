@@ -21,6 +21,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ReviewArtifactBodyV1Schema, ReviewArtifactHeaderV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { WorkflowRunsOnTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { WorkflowRunReadingsRequestV1Schema, WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -58,6 +59,7 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ModalProvider } = await import('@/modal/ModalProvider');
 const { CheckForm, showExistingViewCheckSheet, showViewCheckSheet, VIEW_CHECK_SHEET } = await import('./ViewCheckSheet');
 const { HOME_CHANNEL } = await import('./useCheckEdit');
+const { useCheckRunOwn } = await import('./CheckRunOwn');
 const { AT_ONCE, defaultCheckSchedule } = await import('./viewCheck');
 const { Modal } = await import('@/modal');
 const { ViewCheckSpecimen } = await import('@/components/dev/viewCheck/ViewCheckSpecimen');
@@ -954,6 +956,26 @@ it('runs a script of a Project at a crossing, shows it again, takes another one,
     await open();
     await app.until(() => said() === 'This script isn\u2019t in the Project any more.');
     expect(blocked()).toBe(true);
+});
+
+it('asks for a script Project when the check runs on a Machine Pool', async () => {
+    await restoreOrders([60, 47]);
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected an active Account');
+    const project = WorkflowRunsOnTargetV1Schema.parse({ directory: '~', sessionPlacement: {
+        kind: 'pool', homeId: lifetime.scope.serverId, poolId: '8f1c2d34-5a6b-4c7d-8e9f-0a1b2c3d4e5e',
+    } });
+    const picker = await renderHook(() => useCheckRunOwn({
+        own: null, saved: null, enabled: true, lifetime, onConfigure: () => false, onSaved: () => false,
+        checkId: undefined, name: 'Orders', home: false, project,
+    }));
+    try {
+        await act(async () => { picker.getCurrent().choose('script'); });
+        expect(picker.getCurrent().script?.workspace).toBeNull();
+        expect(picker.getCurrent().problem).toBe('Choose the Project of the script');
+    } finally {
+        await picker.unmount();
+    }
 });
 
 it('starts a script from the Project the check already has', async () => {

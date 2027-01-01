@@ -1122,7 +1122,7 @@ it.each([
                     } else {
                         const result = await addWorkflowTrigger({ target: { kind: 'inline', definition: { version: 1,
                             defaults: { agentTarget }, inputs: [],
-                            blocks: [{ id: 'digest', kind: 'step', document: { text: 'Write the digest.', references: [] }, input: [], result: { kind: 'text' } }],
+                            blocks: [{ id: 'digest', kind: 'step', document: { text: 'Write the digest.', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
                         } }, project: { machineId: experimentMachine, directory }, executionTarget: { kind: 'session' },
                         trigger: { kind: 'schedule', schedule, enabled: true }, display: deriveAutomationDefinitionDisplayV1({ title: automationTitle }) }, { accountLifetime });
                         savedAutomationId = result.set.automationId;

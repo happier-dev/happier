@@ -87,9 +87,10 @@ const NOTHING_LEFT_OUT = [] as const;
 const HANDED_OVER: WorkflowMetricCrossingInputsV1 = Object.fromEntries(SOURCES.map(source => [source, source]));
 
 /** The check's own project, if the Account knows it as one. */
-function readOwnProject(project: Readonly<{ machineId: string; directory: string }> | null, lifetime: ServerAccountScopeLifetime | null): WorkspaceAddressV1 | null {
-    const rows = project && lifetime ? readCurrentProjectAccountRows(storage.getState()) : null;
-    if (!project || !lifetime || !rows || !areServerAccountScopesEqual(rows.scope, lifetime.scope)) return null;
+function readOwnProject(project: WorkflowTriggerSetV1['project'] | null, lifetime: ServerAccountScopeLifetime | null): WorkspaceAddressV1 | null {
+    if (project?.machineId === undefined || !lifetime) return null;
+    const rows = readCurrentProjectAccountRows(storage.getState());
+    if (!rows || !areServerAccountScopesEqual(rows.scope, lifetime.scope)) return null;
     const id = resolveWorkflowProjectWorkspaceRefId({ machineId: project.machineId, directory: project.directory, serverId: rows.scope.serverId, workspaceRefs: rows.workspaceRefs });
     const ref = rows.workspaceRefs.find(candidate => candidate.id === id);
     return ref && !isManagedWorkspaceRefV2(ref) ? workspaceAddressFromRefV1(ref) : null;
@@ -158,7 +159,7 @@ export function useCheckRunOwn(props: Readonly<{
     name: string;
     home: boolean;
     /** The project the check already has, which a script starts from. */
-    project: Readonly<{ machineId: string; directory: string }> | null;
+    project: WorkflowTriggerSetV1['project'] | null;
     /** Answered instead of the Account's own Workflows, to look at each state. */
     reads?: CheckOwnReads;
 }>) {

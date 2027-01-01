@@ -109,7 +109,7 @@ const ownReads = (gone: boolean): CheckOwnReads => ({
     ] } });
 
 /** One of a computer that runs a Workflow of the person's own. */
-const ownRecord = (scene: string, name: string): ViewCheckRecord => {
+const ownRecord = (scene: string, name: string): ReturnType<typeof lookRecord> => {
     const record = lookRecord(name);
     if (isResponse(scene)) return { ...record, value: { ...record.value, investigation: { name, savedResponse: ownResponse(scene, name) } } };
     return { ...record, value: { ...record.value, investigation: { name, workflowRef: OWN_REF, inputs: scene === 'own-missing' ? {} : { heading: 'Orders this week' },
