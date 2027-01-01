@@ -29,6 +29,7 @@ vi.mock('@/text', async () => {
         key === 'machineAgents.blockNotInstalled' ? `${params?.agent} is not installed on ${params?.machine}`
             : key === 'workflows.problem.preExecution.settingUnreadable' ? `${key}: ${params?.place}`
             : key === 'workflows.recovery.ownAgentUnavailable' ? `${key}: ${params?.agent}`
+            : key === 'workflows.issue.conversationAgentDiffers' ? `${key}: ${params?.step}`
             : key === 'workflows.start.accountOnlyStep' ? `Localized remedy for ${params?.step}` : key) });
 });
 
@@ -65,6 +66,17 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
             message: failure.error, rawCode: failure.errorCode, failure,
         }))).toMatchObject({ code: errorCode, message: 'errors.computerOwnerEncryptionDisabled', repair: 'none' });
+    });
+
+    it('names the step whose Agent cannot join the conversation it shares', () => {
+        const issue = { code: 'conversation_workspace_mismatch', path: '/blocks/1/execution/agentTarget', blockId: 'step-2',
+            message: 'refused', severity: 'error' };
+        const failure = WorkflowActionFailureV1Schema.parse(normalizeWorkflowActionThrownError(createActionExecuteFailureError({ ok: false,
+            effectAttempted: false, errorCode: 'invalid_input', error: 'refused',
+            details: { blockId: 'step-2', blockTitle: 'Review', issues: [issue] } }), undefined, true, 'workflow.run.start'));
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure,
+        }), 'start')).toMatchObject({ message: 'workflows.issue.conversationAgentDiffers: Review', repair: 'none' });
     });
 
     it('names the shared pool that stopped a new step', () => {

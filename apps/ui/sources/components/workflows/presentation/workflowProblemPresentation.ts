@@ -51,7 +51,7 @@ import { t } from '@/text';
 import { formatWorkflowFieldLabel } from './workflowValuePresentation';
 import { describeSavedContentAuthorshipRefusal, readMachineAvailabilityReason, resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
-import { WorkflowValidationIssueV1Schema, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
+import { isWorkflowConversationAgentIssueV1, WorkflowValidationIssueV1Schema, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { formatExactTurnAutomationError, readWorkflowAuthorizationProblemCopy } from '@/components/automations/automationErrorFormatting';
@@ -682,6 +682,11 @@ function resolveWorkflowProblemCopy(
         }
     }
     if (failure?.errorCode === 'invalid_input') {
+        const conversationAgent = failure.details?.issues?.find(isWorkflowConversationAgentIssueV1);
+        if (conversationAgent) {
+            return { ...present(code, { ...workflowProblemShape('invalid_input'), repair: 'none' }),
+                message: t('workflows.issue.conversationAgentDiffers', { step: failure.details?.blockTitle ?? failure.details?.blockId ?? '' }) };
+        }
         for (const issue of failure.details?.issues ?? []) {
             if (issue.code !== 'invalid_input' && issue.code !== 'missing_reference') continue;
             const name = typeof issue.path === 'string' ? /^\/inputs\/([^/]+)$/.exec(issue.path)?.[1] : undefined;

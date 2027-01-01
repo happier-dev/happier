@@ -1682,7 +1682,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (runReviewDraft === null || retainedDefinition !== null) return null;
         const startedDraft = testStepPath === undefined ? runReviewDraft
             : draftForWorkflowTestStep(runReviewDraft, { fromOccurrencePath: testStepPath, seed: testStepSeed });
-        const validation = validateWorkflowEditorDraft(startedDraft);
+        const validation = validateWorkflowEditorDraft(startedDraft, testStepPath === undefined ? { forStart: true } : {});
         const issue = firstBlockingWorkflowIssue(validation);
         return {
             definition: validation.normalizedDefinition,

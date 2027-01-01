@@ -525,11 +525,13 @@ export function WorkflowRunComposer(
   const notice = props.notice ?? (props.testRun ? t('workflows.testRun.notice') : undefined);
   const acceptedRepeat = props.materializedLeaves !== undefined;
   // Replay admission validates the immutable accepted bindings, not today's authored defaults or catalog.
+  const wholeNewStart = props.testStep === undefined && props.retainedRequest == null;
   const definitionIssue = React.useMemo(() => {
     if (acceptedRepeat) return null;
     if (props.draftIssue !== undefined) return props.draftIssue?.issue ?? null;
-    return props.definition ? firstBlockingWorkflowIssue(validateWorkflowDefinition(props.definition)) : null;
-  }, [acceptedRepeat, props.definition, props.draftIssue]);
+    return props.definition ? firstBlockingWorkflowIssue(validateWorkflowDefinition(props.definition,
+      wholeNewStart ? { forStart: true } : {})) : null;
+  }, [acceptedRepeat, props.definition, props.draftIssue, wholeNewStart]);
   const roleIds = React.useMemo(
     () => (props.definition ? workflowUsedRoleIds(props.definition) : []),
     [props.definition],

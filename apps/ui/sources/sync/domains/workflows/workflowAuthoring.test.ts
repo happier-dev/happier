@@ -26,6 +26,8 @@ import {
   workflowIssuesForBlock,
   workflowStepWritesIntoExistingSession,
 } from './workflowAuthoring';
+import { formatWorkflowIssueText } from '@/components/workflows/editor/workflowIssueText';
+import { t } from '@/text';
 import { createWorkflowEditorDraft, insertWorkflowStarterExample, type WorkflowEditorDraft } from './workflowEditorDraft';
 import { collectWorkflowBlockIds, createWorkflowBlock, setWorkflowDefaultField, setWorkflowFinalOutput, setWorkflowInputs, setWorkflowStepExecutionField, setWorkflowStepText } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
@@ -506,6 +508,17 @@ describe('command eligibility', () => {
     expect(resolveWorkflowRunBlockedReason({ draft, validation, targetResolved: true })).toBe('definition_invalid');
     expect(resolveWorkflowSaveBlockedReason({ draft, validation })).toBe('definition_invalid');
     expect(resolveWorkflowExportBlockedReason({ validation })).toBe('definition_invalid');
+  });
+});
+
+describe('steps with different Agents in one conversation', () => {
+  it('still saves, and Start names the step in the words of the editor', () => {
+    const draft = draftWith([step('plan'), step('review', 'Review it', { name: 'Review', execution: {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } })]);
+    expect(resolveWorkflowSaveBlockedReason({ draft, validation: validateWorkflowEditorDraft(draft) })).toBeNull();
+    const issue = firstBlockingWorkflowIssue(validateWorkflowEditorDraft(draft, { forStart: true }));
+    expect(issue?.blockId).toBe('review');
+    expect(formatWorkflowIssueText(issue!, draft)).toBe(t('workflows.issue.conversationAgentDiffers', { step: 'Review' }));
   });
 });
 

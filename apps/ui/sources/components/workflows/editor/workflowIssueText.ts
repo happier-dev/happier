@@ -1,6 +1,7 @@
 import type { WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isWorkflowConversationAgentIssueV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { findWorkflowBlock, findWorkflowBlockListRef, workflowListOwnerId } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { resolveWorkflowIssueBlockId, workflowDefaultsChooseAgent } from '@/sync/domains/workflows/workflowAuthoring';
@@ -54,6 +55,11 @@ export function formatWorkflowIssueText(
         if (blockId !== null && findWorkflowBlock(draft, blockId)?.kind === 'action') {
             return t('workflows.problem.preExecution.actionUnavailable');
         }
+    }
+    if (isWorkflowConversationAgentIssueV1(issue)) {
+        const blockId = draft === undefined ? issue.blockId : resolveWorkflowIssueBlockId(draft, issue);
+        const block = draft === undefined || blockId == null ? null : findWorkflowBlock(draft, blockId);
+        return t('workflows.issue.conversationAgentDiffers', { step: block === null ? blockId ?? '' : workflowBlockCardName(block) });
     }
     // The whole list is refused only while it is empty: a workflow has at least one step.
     if (issue.code === 'invalid_input' && segments.length === 1 && last === 'blocks') return t('workflows.editor.stepsRequired');

@@ -224,6 +224,25 @@ it('retains validation field paths when admission storage throws a schema error'
     context: { surface: 'cli', authority: 'present_user', serverId: 'home', externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } },
   })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_input', details: { issues: [{ path: '/actionContract/inputSchema' }] } });
 });
+it.each([['codex', 'happier.agent.codex'], ['claude', 'happier.agent.claude']])('names a step with %s before a Start that shares a Claude conversation', async (localId, pluginId) => {
+  const agent = (local: string, plugin: string) => ({ agentTarget: { kind: 'agent', identity: { pluginId: plugin, localId: local } } });
+  const work = (id: string, extra: object) => ({ kind: 'step', id, document: { text: id }, ...extra });
+  const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+    if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+    if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+    return { ...runSnapshot(), kind: 'created' };
+  } }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+  });
+  const started = owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline',
+    definition: { version: 1, defaults: agent('claude', 'happier.agent.claude'), blocks: [
+      work('plan', {}), work('review', { name: 'Review', execution: agent(localId, pluginId) }),
+    ] } } }), context: { surface: 'cli', authority: 'present_user', callerPermissionMode: 'default', serverId: 'home',
+    externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } });
+  if (localId === 'claude') await expect(started).resolves.toMatchObject({ admission: 'created' });
+  else await expect(started).rejects.toMatchObject({ code: 'invalid_input', details: { blockId: 'review', blockTitle: 'Review' } });
+});
 it.each([false, true])('keeps what the parent Workflow asks for in the admitted child (replay: %s)', async (replay) => {
   const childRunId = replay ? '22222222-2222-4222-8222-222222222222' : runId;
   let acceptedEnvelope = '';

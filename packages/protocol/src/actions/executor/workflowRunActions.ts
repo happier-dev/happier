@@ -95,7 +95,7 @@ import { RPC_METHODS } from '../../rpc/methods.js';
 import { WorkflowRunReadingsRequestV1Schema, WorkflowRunReadingsResultV1Schema } from '../../workflows/workflowRunReadingsV1.js';
 import type { WorkflowCheckReadingV1 } from '../../workflows/workflowReadingV1.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowInvocationFilmStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowResultRecipientStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, openWorkflowRunRevisionRangeV1, openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
-import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
+import { readWorkflowStartIssuesV1, validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
 import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
 import { projectRecordedWorkflowTriggerEventValuesV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundAddressV1.js';
@@ -3042,6 +3042,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const personAdmittedShellCommand = readApprovingAccountId(args.context, combined?.parent ?? args) === accountId
         || !combined && !reviewedRoot && directPersonSurface && args.context.authority === 'present_user'
           && !args.context.externalActionCredential && authenticatedStarter?.requester.accountId === accountId;
+      // A replay, a tested step and selected tests run only part of these steps, so nothing here is sure to be refused.
+      const startIssues = replaySource || reviewedSnapshot || executionSeed || testSelection ? [] : readWorkflowStartIssuesV1(definition);
+      const refusedStepId = startIssues[0]?.blockId;
+      if (refusedStepId !== undefined) {
+        const blockTitle = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
+          .find(block => block.id === refusedStepId)?.name?.trim();
+        throw createActionExecuteFailureError({ ok: false, effectAttempted: false, errorCode: 'invalid_input', error: startIssues[0]!.message,
+          details: { blockId: refusedStepId, ...(blockTitle ? { blockTitle } : {}), issues: startIssues } });
+      }
       // Profile bodies remain in the held Artifact catalog, never frozen Run rules.
       const materialized = await measureActionStartPhaseV1(args.context, 'workflow_materialization',
         () => materializeWorkflowAcceptedSnapshotV1({

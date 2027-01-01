@@ -53,6 +53,11 @@ export type WorkflowValidationIssue = Readonly<{
   severity: 'error' | 'warning';
 }>;
 
+/** Names the step whose Agent differs from the one that already has the conversation they share. */
+export function isWorkflowConversationAgentIssueV1(issue: Readonly<{ code: string; path: unknown }>): boolean {
+  return issue.code === 'conversation_workspace_mismatch' && typeof issue.path === 'string' && issue.path.endsWith('/execution/agentTarget');
+}
+
 /** Project field names from validation pointers without retaining their values. */
 export function listWorkflowActionInputIssueFieldsV1(pointers: readonly string[], scope: 'workflow' | 'action'): string[] {
   const fieldPath = scope === 'workflow' ? /^\/blocks\/[^/]+\/input\/([^/]+)/ : /^\/([^/]+)/;

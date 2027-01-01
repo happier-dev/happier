@@ -57,6 +57,7 @@ import {
   type WorkflowReferenceScope,
   type WorkflowValueReference,
 } from './workflowReferenceV1.js';
+import { workflowBodyOwnsConversation } from './workflowInvocationStructureV1.js';
 import { readWorkflowWorkspaceProducerRef } from './workflowWorkspaceV1.js';
 import {
   createWorkflowResultFieldLocator, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex,
@@ -64,6 +65,8 @@ import {
   resolveWorkflowItemsReferenceInScope, walkWorkflowBlocks,
 } from './workflowDefinitionEditV1.js';
 import { findInvalidWorkflowCodeResultDeclaration, projectWorkflowBlockResultFields, readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
+import { areSameAgentRoutingIdentityV1, buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
+import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowRoleV1Schema } from '../prompts/roles/rolesV1.js';
 import { MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
@@ -799,6 +802,19 @@ function validateCondition(
   }
 }
 
+/**
+ * Value-only: validation reads the merged selection fields, never the admission baseline, which
+ * would rebuild and re-parse the shared Agent target key once per step.
+ */
+function readMergedStepSelection(defaults: WorkflowStepSelectionV1, execution: WorkflowStepSelectionV1 | undefined) {
+  const withoutEngine = (selection: WorkflowStepSelectionV1) => {
+    const { engine: _engine, roleId: _roleId, participant: _participant, executionTarget: _target, ...fields } = selection;
+    return fields;
+  };
+  return resolveWorkflowStepSelectionV1({ defaults: withoutEngine(defaults),
+    step: execution === undefined ? undefined : withoutEngine(execution), purpose: 'authoring' }).selection;
+}
+
 function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, { kind: 'finish' }>, path: string): void {
   const execution = step.execution;
   // Roles are resolved at admission. Static validation recognizes the chosen Role
@@ -832,14 +848,7 @@ function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, {
     if (step.kind === 'action') state.issues.push(issue('invalid_input', joinPath(path, 'execution', 'engine'),
       'Bind the Action inputs directly, or use an Agent step for an engine binding.', step.id));
   }
-  const withoutEngine = (selection: WorkflowStepSelectionV1) => {
-    const { engine: _engine, roleId: _roleId, participant: _participant, executionTarget: _target, ...fields } = selection;
-    return fields;
-  };
-  // Value-only: validation reads the merged selection fields, never the admission baseline, which
-  // would rebuild and re-parse the shared Agent target key once per step.
-  const effective = resolveWorkflowStepSelectionV1({ defaults: withoutEngine(state.workflowDefaults),
-    step: execution === undefined ? undefined : withoutEngine(execution), purpose: 'authoring' }).selection;
+  const effective = readMergedStepSelection(state.workflowDefaults, execution);
   const boundConversation = effective.conversation?.kind === 'origin_session' || effective.conversation?.kind === 'existing_session'
     || effective.conversation?.kind === 'input';
   if (effective.conversation?.kind === 'input') {
@@ -1603,7 +1612,102 @@ function validateFinalOutput(state: WalkState, definition: WorkflowDefinitionV1)
   validateClosedResultField(state, finalOutput, path, undefined, true);
 }
 
+const ROOT_CONVERSATION = '$root';
+
+function isSameAgent(left: AgentExecutionTargetV1, right: AgentExecutionTargetV1): boolean {
+  return left.definitionId === right.definitionId && areSameAgentRoutingIdentityV1(
+    buildQualifiedPluginContributionKey(left.identity), buildQualifiedPluginContributionKey(right.identity));
+}
+
+/**
+ * Steps whose Agent the executor is sure to refuse: an earlier step has certainly started the
+ * conversation they share with another Agent. Only Start asks. Saved Workflows with such steps stay
+ * readable and editable. A Role, Preset, participant or binding chooses its Agent at the start, and a
+ * step that may be skipped or may fail without stopping the Run proves no conversation, so neither counts.
+ */
+export function readWorkflowStartIssuesV1(definition: WorkflowDefinitionV1): WorkflowValidationIssue[] {
+  const { defaults } = definition;
+  const issues: WorkflowValidationIssue[] = [];
+  type Started = Map<string, AgentExecutionTargetV1>;
+
+  const visitStep = (step: WorkflowStep, path: string, conversationOwner: string, started: Started, certain: boolean) => {
+    const { execution } = step;
+    const conversation = execution?.conversation ?? defaults.conversation;
+    if ((conversation && conversation.kind !== 'shared_run') || step.metricReaction
+      || readWorkflowEngineChoiceV1(defaults, execution) || (execution?.participant ?? defaults.participant)) return;
+    const { agentTarget, profileId } = readMergedStepSelection(defaults, execution);
+    if (!agentTarget || profileId != null) return;
+    // Only the step's own choice of the Run conversation leaves the parallel work around it.
+    const owner = execution?.conversation?.kind === 'shared_run' ? ROOT_CONVERSATION : conversationOwner;
+    // Sessions and background runs keep separate conversations; without a choice the Run decides for all alike.
+    const key = `${owner}:${execution?.executionTarget?.kind ?? 'run'}`;
+    const first = started.get(key);
+    if (first === undefined) {
+      if (certain && step.onFailure?.then !== 'continue') started.set(key, agentTarget);
+    } else if (!isSameAgent(first, agentTarget)) {
+      issues.push(issue('conversation_workspace_mismatch', joinPath(path, 'execution', 'agentTarget'),
+        `"${step.name ?? step.id}" uses a different Agent than an earlier step in the same conversation. Choose the same Agent, or a separate conversation.`,
+        step.id));
+    }
+  };
+
+  const visit = (blocks: readonly WorkflowBlock[], path: string, owner: string, started: Started): void => {
+    for (const [index, block] of blocks.entries()) {
+      const at = joinPath(path, index);
+      if ('runWhen' in block && block.runWhen === 'failure') continue;
+      const certain = !('onlyWhen' in block && block.onlyWhen !== undefined);
+      if (block.kind === 'finish' && certain) return;
+      // What skippable work starts is unknown to the steps after it.
+      const reached = certain ? started : new Map(started);
+      if ('onFailure' in block && block.onFailure?.steps) {
+        visit(block.onFailure.steps, joinPath(at, 'onFailure', 'steps'), owner, new Map(started));
+      }
+      switch (block.kind) {
+        case 'step':
+          visitStep(block, at, owner, started, certain);
+          break;
+        case 'group': {
+          const before = new Map(started);
+          visit(block.body, joinPath(at, 'body'), owner, reached);
+          if (block.always) visit(block.always, joinPath(at, 'always'), owner, before);
+          break;
+        }
+        case 'if':
+          visit(block.then, joinPath(at, 'then'), owner, new Map(started));
+          visit(block.otherwise, joinPath(at, 'otherwise'), owner, new Map(started));
+          break;
+        case 'parallel':
+          block.branches.forEach((branch, branchIndex) => visit(branch.blocks, joinPath(at, 'branches', branchIndex, 'blocks'),
+            workflowBodyOwnsConversation(block) ? at + branchIndex : owner, new Map(started)));
+          break;
+        case 'loop': {
+          const { repetition } = block;
+          // A list or a count can be empty; the other loops run their first round.
+          const round = repetition.kind === 'until' || repetition.kind === 'evaluate' ? reached : new Map(started);
+          const bodyOwner = workflowBodyOwnsConversation(block) ? at : owner;
+          visit(block.body, joinPath(at, 'body'), bodyOwner, round);
+          if (repetition.kind === 'evaluate') {
+            const { evaluator } = repetition;
+            if (evaluator.kind === 'step') {
+              visitStep(evaluator, joinPath(at, 'repetition', 'evaluator'), bodyOwner, round, evaluator.onlyWhen === undefined);
+            }
+          }
+          break;
+        }
+      }
+    }
+  };
+  visit(definition.blocks, '/blocks', ROOT_CONVERSATION, new Map());
+  // Handlers also run when the steps before them never started.
+  for (const key of ['onRunFailure', 'alwaysAtEnd'] as const) {
+    if (definition[key]) visit(definition[key], `/${key}`, ROOT_CONVERSATION, new Map());
+  }
+  return issues;
+}
+
 export type ValidateWorkflowDefinitionOptions = Readonly<{
+  /** Also report what only a whole new start refuses; saving and reading never ask. */
+  forStart?: true;
   allowOutsideServiceRecording?: boolean;
   triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[];
   /** Trusted host context; used only when the definition supplies no effective value. */
@@ -1662,7 +1766,8 @@ export function validateWorkflowDefinition(
   }
 
   const definition = normalized.definition;
-  const issues = [...collectSemanticIssues(definition, options), ...targetIssues];
+  const issues = [...collectSemanticIssues(definition, options),
+    ...(options.forStart ? readWorkflowStartIssuesV1(definition) : []), ...targetIssues];
   const valid = issues.every((entry) => entry.severity !== 'error');
   return { valid, normalizedDefinition: definition, issues, targetValidation };
 }
