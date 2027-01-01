@@ -1430,7 +1430,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     nextProposal?: { label: string; open: () => void };
     /** Takes the person's words back to the agent that drew this; its next proposal comes back here. */
     onAskForAnotherChange?: (text: string) => Promise<DesignCommentSubmissionResult | undefined>;
-    askDraft?: Readonly<{ text: string; change: (text: string) => void }>;
+    askDraft?: Readonly<{ text: string; change: (text: string, submitted?: string) => boolean }>;
     onRefineLatest?: () => Promise<boolean>;
     /** Unlocks the part that refused the change. */
     onUnlock?: (nodeId: string) => void;
@@ -1459,9 +1459,10 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     const [asking, setAsking] = useState(false);
     const [localAsk, setLocalAsk] = useState<string>();
     const ask = localAsk ?? props.askDraft?.text ?? '';
-    const setAsk = (text: string) => {
+    const setAsk = (text: string, submitted?: string) => {
+        if (props.askDraft?.change(text, submitted) === false) return false;
         setLocalAsk(text);
-        props.askDraft?.change(text);
+        return true;
     };
     const [asked, setAsked] = useState<DesignTellStatus | null>(null);
     const askField = useRef<HTMLTextAreaElement>(null);
@@ -1482,8 +1483,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
         const result = await onAskForAnotherChange(ask).catch(() => undefined);
         const status = designTellStatus(result, true, true);
         if (!result?.accepted) return setAsked(status);
-        setAsk('');
-        closeAsk(status);
+        if (setAsk('', ask)) closeAsk(status);
     };
     const pageRef = useRef<HTMLElement>(null);
     const bodyRef = useRef<HTMLDivElement>(null);

@@ -829,8 +829,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       proposal.ref.discussion.discussionId === initialDiscussionId && restoredAsks[proposal.id]);
     if (original) setReviewId(current => current === initialProposalId ? original.id : current);
   }, [initialDiscussionId, initialProposalId, props.proposals, restoredAsks]);
-  const changeAskDraft = (proposalId: string, text: string) => {
-    if (!text && !askDrafts.current?.[proposalId]) return;
+  const changeAskDraft = (proposalId: string, text: string, submitted?: string) => {
+    const currentText = askDrafts.current?.[proposalId] ?? '';
+    if (submitted !== undefined && submitted !== currentText) return false;
+    if (text === currentText) return true;
     const drafts = { ...askDrafts.current };
     if (text) drafts[proposalId] = text;
     else delete drafts[proposalId];
@@ -840,6 +842,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         onEditError?.(say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'));
       });
     }
+    return true;
   };
   const { from: continuedFrom, to: continuedTo } = props.continuedProposal ?? {};
   useEffect(() => {
@@ -2171,7 +2174,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       {...(props.onAskForAnotherChange ? {
         askDraft: {
           text: askDrafts.current?.[reviewing.id] ?? '',
-          change: (text: string) => changeAskDraft(reviewing.id, text),
+          change: (text: string, submitted?: string) => changeAskDraft(reviewing.id, text, submitted),
         },
         onAskForAnotherChange: (text: string) => props.onAskForAnotherChange!(reviewing, text),
       } : proposalThread && props.onComment ? { onRequestTweak: () => {

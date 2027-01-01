@@ -883,6 +883,55 @@ it('advances the reviewed proposal when its requested adjustment arrives', async
     expect(JSON.parse(secondDelivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: result.message.messageRef });
 });
 
+it('keeps the next unsent Ask when an earlier request finishes on the same proposal', async () => {
+    const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
+    onTestFinished(home.dispose);
+    const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
+    const deviceState = deviceDraftHost();
+    const sideChat = Promise.withResolvers<void>();
+    const openSideChat = vi.fn(() => sideChat.promise);
+    onTestFinished(() => sideChat.resolve());
+
+    async function open() {
+        const view = surface();
+        await act(async () => { view.detach = mountDesignEditor({
+            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+            executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+            initialProposalRef: first.firstMessage.messageRef, refinement: true,
+            hostApi: { publishCurrentUiContext: vi.fn(), openSideChat, deviceState },
+        }); });
+        return view;
+    }
+    const field = (view: Awaited<ReturnType<typeof open>>) =>
+        view.element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]');
+
+    const view = await open();
+    await view.askAgain('Make it shorter.');
+    expect(openSideChat).toHaveBeenCalledOnce();
+    await act(async () => field(view)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    await view.press('Ask for another change');
+    const next = 'Keep this second instruction.';
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(view), next);
+        field(view)!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(field(view)?.value).toBe(next);
+
+    await act(async () => sideChat.resolve());
+    expect(home.sends.map(send => send.input.text)).toEqual(['Make it shorter.']);
+    await view.close();
+    const reopened = await open();
+    await reopened.press('Ask for another change');
+    expect(field(reopened)?.value).toBe(next);
+    await reopened.press('Send');
+    expect(home.sends.map(send => send.input.text)).toEqual(['Make it shorter.', next]);
+    await reopened.close();
+
+    const cleared = await open();
+    await cleared.press('Ask for another change');
+    expect(field(cleared)?.value).toBe('');
+});
+
 it.each(['send the original Ask', 'cancel in the original proposal', 'cancel in the reply'] as const)('preserves proposal-specific Ask drafts through a reply and reopening to %s', async outcome => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
     onTestFinished(home.dispose);
