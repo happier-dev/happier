@@ -2,7 +2,7 @@ import { createReducer, normalizeRawMessage, reducer, type Message } from '@happ
 import { resolveMessageActionSnapshotFromCurrentMessageV1 } from '@happier-dev/session-core/messages';
 import type { SessionEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
-import { MessageActionDurableResolutionV1Schema, type MessageActionReferenceV1, type MessageActionResolutionV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
+import { MessageActionDurableResolutionAnswerV1Schema, type MessageActionReferenceV1, type MessageActionResolutionV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
@@ -70,7 +70,7 @@ export async function resolveAccountMessageActionReference(input: ScopedMessageA
                 { method: 'POST', body: JSON.stringify(reference), headers: { 'Content-Type': 'application/json' }, signal: guard.signal }, { retry: 'none' });
             guard.check();
             if (!response.ok) return unavailable;
-            const durable = MessageActionDurableResolutionV1Schema.safeParse(await response.json());
+            const durable = MessageActionDurableResolutionAnswerV1Schema.safeParse(await response.json());
             if (!durable.success) return unavailable;
             if (durable.data.status !== 'available') return durable.data;
             const { session } = await readSessionSnapshotForAuthority({ authority, sessionId: reference.sessionId,

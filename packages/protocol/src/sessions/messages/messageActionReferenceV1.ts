@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '../../plugins/actions/protocolComposableSchema.js';
@@ -158,4 +159,5 @@ export const MessageActionDurableResolutionV1Schema = lazyZodSchema(() => z.disc
   z.strictObject({ status: z.literal('compacted') }),
   z.strictObject({ status: z.literal('unavailable') }),
 ]));
+export const MessageActionDurableResolutionAnswerV1Schema = createAnswerReadSchema(MessageActionDurableResolutionV1Schema);
 export type MessageActionDurableResolutionV1 = z.infer<typeof MessageActionDurableResolutionV1Schema>;

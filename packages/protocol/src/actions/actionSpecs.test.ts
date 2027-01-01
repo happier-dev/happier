@@ -2419,12 +2419,12 @@ describe('Action Spec Registry', () => {
         error: 'agent_unavailable',
         retryable: true,
       }).success, actionId).toBe(acceptsRetryable);
-      expect(spec.outputSchema?.safeParse({
-        ok: false,
-        errorCode: 'agent_unavailable',
-        error: 'agent_unavailable',
-        providerMessage: 'private provider detail',
-      }).success, actionId).toBe(false);
+      const extended = { ok: false, errorCode: 'agent_unavailable', error: 'agent_unavailable', providerMessage: 'private provider detail' };
+      if (acceptsRetryable) {
+        expect(spec.outputSchema?.parse(extended), actionId).toEqual({ ok: false, errorCode: 'agent_unavailable', error: 'agent_unavailable' });
+      } else {
+        expect(spec.outputSchema?.safeParse(extended).success, actionId).toBe(false);
+      }
     }
 
     // Low-level ephemeral lease Actions retain their domain/RPC schemas but

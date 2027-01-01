@@ -64,12 +64,12 @@ export const DaemonTerminalShellAvailabilityV1Schema = lazyZodSchema(() => z.uni
 ]));
 export type DaemonTerminalShellAvailabilityV1 = z.infer<typeof DaemonTerminalShellAvailabilityV1Schema>;
 
-export const DaemonTerminalListResponseV1Schema = lazyZodSchema(() => z.union([
+export const DaemonTerminalListResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), terminals: z.array(DaemonTerminalListEntryV1Schema),
     machineShell: z.optional(DaemonTerminalShellAvailabilityV1Schema) }),
   z.strictObject(DaemonNativeTerminalErrorSchema.shape),
   ActionExecuteFailureSchema,
-]));
+])));
 export type DaemonTerminalListResponseV1 = z.infer<typeof DaemonTerminalListResponseV1Schema>;
 
 export const DaemonTerminalLaunchIntentSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [

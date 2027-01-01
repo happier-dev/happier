@@ -328,14 +328,17 @@ describe('workspace sync UI operations', () => {
         ]);
     });
 
-    it.each([
-        { changed: true, snapshot: { revision: 42, statuses: [{ ...status, controllerMachineId: 'another-machine' }] } },
-        { changed: true, snapshot: { revision: 42, statuses: [status], privateData: 'unexpected' } },
-        { changed: false, statuses: [status] },
-    ])('rejects a watch reply outside its strict controller-scoped envelope', async reply => {
-        machineRpcWithServerScope.mockResolvedValueOnce(reply);
-        await expect(watchWorkspaceSyncStatuses({ controllerMachineId: 'machine-controller', serverId: actionServerId })).rejects.toThrow();
-        expect(machineRpcWithServerScope).toHaveBeenCalledOnce();
+    it('projects additive watch fields and refuses a different controller', async () => {
+        const scope = { controllerMachineId: 'machine-controller', serverId: actionServerId };
+        const snapshot = { revision: 42, statuses: [status] };
+        machineRpcWithServerScope.mockResolvedValueOnce({ changed: true, snapshot: { ...snapshot, privateData: 'unexpected' } });
+        await expect(watchWorkspaceSyncStatuses(scope)).resolves.toEqual({ changed: true, snapshot });
+        machineRpcWithServerScope.mockResolvedValueOnce({ changed: false, statuses: [status] });
+        await expect(watchWorkspaceSyncStatuses(scope)).resolves.toEqual({ changed: false });
+        machineRpcWithServerScope.mockResolvedValueOnce({
+            changed: true, snapshot: { ...snapshot, statuses: [{ ...status, controllerMachineId: 'another-machine' }] },
+        });
+        await expect(watchWorkspaceSyncStatuses(scope)).rejects.toThrow();
     });
 
     it('confirms an explicitly Ask-configured conflict resolution on the spot and runs the daemon effect', async () => {

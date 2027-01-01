@@ -98,6 +98,8 @@ describe('storage V1 contract', () => {
     expect(PileItemRefStoredV1Schema.parse({ ...ref, futureDisplay: true })).toEqual(ref);
     expect(storage.PileReviewV1Schema.safeParse({ ...review, items: [{ ...checked,
       ref: { ...ref, identity: { ...ref.identity, authority: 'override' } } }] }).success).toBe(false);
+    expect(storage.PileReviewAnswerV1Schema.parse({ ...review, trashVolumes: [{ volumeId: "disk", trashAvailable: true, futureLabel: "Disk" }] }))
+      .toEqual({ ...review, trashVolumes: [{ volumeId: "disk", trashAvailable: true }] });
     expect(storage.PileReviewV1Schema.safeParse({ ...review, items: [{ ...checked, title: 1 }] }).success).toBe(false);
     const { title: _title, ...titlelessRef } = ref;
     const { title: _checkTitle, ...titlelessCheck } = checked;
@@ -150,7 +152,7 @@ describe('storage V1 contract', () => {
     const result = { revision: 1, sizedAt: 1, categoryId: 'trash', items: [], trashEntries: [entry] };
     expect(MachineStorageCategoryListResultV1Schema.parse(result)).toEqual(result);
     expect(MachineStorageCategoryListResultV1Schema.safeParse({ ...result, trashEntries: [{ ...entry, entryId: '' }] }).success).toBe(false);
-    expect(MachineStorageCategoryListResultV1Schema.safeParse({ ...result, trashEntries: [{ ...entry, restoreAuthority: 'override' }] }).success).toBe(false);
+    expect(MachineStorageCategoryListResultV1Schema.parse({ ...result, trashEntries: [{ ...entry, restoreAuthority: 'override' }] })).toEqual(result);
     expect(MachineStorageCategoryListResultV1Schema.parse({ revision: 1, sizedAt: 1, categoryId: 'logs', items: [item] }).items).toEqual([item]);
   });
   it('accepts v1 retained pile and Trash data while dropping additions without accepting invalid known identities', () => {
@@ -174,7 +176,7 @@ describe('storage V1 contract', () => {
   });
   it('closes item identities and removal facts while dropping safe size projection additions', () => {
     expect(StorageItemV1Schema.safeParse({ ...item, authorization: 'override' }).success).toBe(false);
-    expect(HappierStorageSummaryV1Schema.safeParse({ ...summary, categories: [{ ...summary.categories[0], categoryAlias: 'ownData' }] }).success).toBe(false);
+    expect(HappierStorageSummaryV1Schema.parse({ ...summary, categories: [{ ...summary.categories[0], categoryAlias: 'ownData' }] })).toEqual(summary);
     expect(StorageItemV1Schema.parse({ ...item, size: { ...size, futureMeasurement: true } })).toEqual(item);
     expect(StorageItemV1Schema.safeParse({ ...item, verdict: 'protected' }).success).toBe(false);
     expect(StorageItemV1Schema.safeParse({ ...item, size: { ...size, allocatedBytes: '4096' } }).success).toBe(false);
@@ -185,16 +187,19 @@ describe('storage V1 contract', () => {
     expect(HappierStorageSummaryV1Schema.parse({ ...summary, futurePresentation: true,
       volumes: [{ ...summary.volumes[0], futureCapacity: true }], pile: { ...summary.pile, futureDisplay: true },
     })).toEqual(summary);
-    expect(HappierStorageSummaryV1Schema.safeParse({ ...summary,
+    expect(HappierStorageSummaryV1Schema.parse({ ...summary,
       volumes: [{ ...summary.volumes[0], volume: { ...summary.volumes[0]!.volume, authority: 'other' } }],
-    }).success).toBe(false);
+    })).toEqual(summary);
     expect(HappierStorageSummaryV1Schema.safeParse({ ...summary, sizedAt: undefined }).success).toBe(false);
   });
 
   it('reads suggestion preview coverage while accepting older complete summaries without a total', () => {
     const preview = { ...summary, suggestionsTotalCount: 1200, suggestionsSafeTop: [item],
       suggestionsSafeTotalCount: 1100, suggestionsSafeFreesBytes: 2048 };
-    expect(HappierStorageSummaryV1Schema.parse(preview)).toEqual(preview);
+    expect(HappierStorageSummaryV1Schema.parse({
+      ...preview,
+      categories: preview.categories.map(category => ({ ...category, futureField: true })),
+    })).toEqual(preview);
     const older = { ...summary, suggestionsTop: Array.from({ length: 20 }, () => item) };
     expect(HappierStorageSummaryV1Schema.parse(older)).toEqual(older);
     expect(HappierStorageSummaryV1Schema.parse({ ...summary, suggestionsTop: [], suggestionsTotalCount: 0 }).suggestionsTotalCount).toBe(0);
@@ -222,7 +227,7 @@ describe('storage V1 contract', () => {
     expect(MachineStorageCategoryListInputV1Schema.safeParse({ machineId: 'machine', categoryId: 'logs', cursor: '' }).success).toBe(false);
     expect(MachineStorageWatchInputV1Schema.safeParse({ machineId: 'machine', sinceRevision: 0.5 }).success).toBe(false);
     expect(MachineStorageWatchResultV1Schema.parse({ changed: true, summary })).toEqual({ changed: true, summary });
-    expect(MachineStorageWatchResultV1Schema.safeParse({ changed: false, summary }).success).toBe(false);
+    expect(MachineStorageWatchResultV1Schema.parse({ changed: false, summary })).toEqual({ changed: false });
   });
 
   it('classifies read, parked watch and explicit remeasurement routes with Action governance', () => {

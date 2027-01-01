@@ -26,6 +26,7 @@ import {
   WORKSPACE_SYNC_CONFLICT_PAGE_MAX_ITEMS,
   WorkspaceSyncEntryExpectationV1Schema,
   WorkspaceSyncLegacyStateInspectionV1Schema,
+  WorkspaceSyncStatusWatchResultV1Schema,
   WorkspaceSyncRelationshipV1Schema,
   WorkspaceSyncTargetBootstrapPrepareResultV1Schema,
   WorkspaceSyncTargetBootstrapPrepareV1Schema,
@@ -64,7 +65,7 @@ describe('workspace sync protocol schemas', () => {
   it('carries a nonblocking preserved-state diagnostic without implying a quarantine', () => {
     const preserved = { status: 'preserved', path: '/home/example/workspace-replication' };
     expect(WorkspaceSyncLegacyStateInspectionV1Schema.parse(preserved)).toEqual(preserved);
-    expect(WorkspaceSyncLegacyStateInspectionV1Schema.safeParse({ ...preserved, quarantinePath: '/elsewhere' }).success).toBe(false);
+    expect(WorkspaceSyncLegacyStateInspectionV1Schema.parse({ ...preserved, quarantinePath: '/elsewhere' })).toEqual(preserved);
   });
 
   it('preserves coincident cross-owner copy locators until target qualification while relationships stay graph-local', () => {
@@ -241,7 +242,8 @@ describe('workspace sync protocol schemas', () => {
       path: '/private/state/workspace-replication',
       reason: 'unrecognized_entries',
     })).toMatchObject({ status: 'legacy_workspace_sync_state_unknown' });
-    expect(WorkspaceSyncLegacyStateInspectionV1Schema.safeParse({ status: 'absent', cleanup: true }).success).toBe(false);
+    expect(WorkspaceSyncLegacyStateInspectionV1Schema.parse({ status: 'absent', cleanup: true })).toEqual({ status: 'absent' });
+    expect(WorkspaceSyncStatusWatchResultV1Schema.parse({ changed: false, snapshot: {} })).toEqual({ changed: false });
   });
 
   it('defines relationship runtime identity without mutable settings metadata', () => {
@@ -981,6 +983,8 @@ describe('workspace sync protocol schemas', () => {
       machineId: 'chosen-target-child', canonicalRoot: '/child/project', rootFingerprint: 'b'.repeat(64),
       operationId: 'target-workspace-operation' };
     for (const result of [{ type: 'not_required' }, { type: 'approval_required', approval }]) {
+      expect(HandoffTargetReplacementPreflightResultV1Schema.parse({ type: 'not_required', approval }))
+        .toEqual({ type: 'not_required' });
       // Ordinary preflight responses remain unchanged. The optional witness
       // addresses cleanup if a later preparation acknowledgement is lost.
       expect(HandoffTargetReplacementPreflightResultV1Schema.parse(result)).toEqual(result);

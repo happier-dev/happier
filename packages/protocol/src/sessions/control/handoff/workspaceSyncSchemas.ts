@@ -7,7 +7,7 @@ import { HandoffTargetReplacementApprovalV1Schema } from './handoffTargetReplace
 import { MachineInstallationPublicIdentityV1Schema, MachineInstallationRecipientPublicationV1Schema } from '../../../machines/identity/installationKeySchemas.js';
 import { WorkspaceRefV1Schema } from '../../../workspaces/workspaceRefV1.js';
 import { readWorkspacePathSpellingV1, WorkspacePathSpellingV1Schema } from '../../../workspaces/workspacePathSpellingV1.js';
-import { createAnswerReadSchema, createStoredReadSchema, defineStoredReadProjection } from '../../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../../json/storedReadSchema.js';
 import { ActionFailureCauseV1Schema } from '../../../actions/actionExecutionResult.js';
 import { OpenProjectRefusalV1Schema } from '../../../projects/openProjectRefusalV1.js';
 import { WorkspaceManifestSchema, WorkspaceManifestRelativePathSchema } from '../../../workspaces/manifestSchema.js';
@@ -695,16 +695,16 @@ export const WorkspaceSyncPhysicalEndpointV1Schema = lazyZodSchema(() => z.stric
 }));
 export type WorkspaceSyncPhysicalEndpointV1 = Readonly<z.infer<typeof WorkspaceSyncPhysicalEndpointV1Schema>>;
 
-export const HandoffTargetReplacementPreflightResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('not_required'), physicalEndpoint: z.optional(WorkspaceSyncPhysicalEndpointV1Schema),
+export const HandoffTargetReplacementPreflightResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('not_required'), physicalEndpoint: z.optional(exactAnswerPart(WorkspaceSyncPhysicalEndpointV1Schema)),
     targetWorkspace: z.optional(WorkspaceRefV1Schema) }),
   z.strictObject({
     type: z.literal('approval_required'),
-    approval: HandoffTargetReplacementApprovalV1Schema,
-    physicalEndpoint: z.optional(WorkspaceSyncPhysicalEndpointV1Schema),
+    approval: exactAnswerPart(HandoffTargetReplacementApprovalV1Schema),
+    physicalEndpoint: z.optional(exactAnswerPart(WorkspaceSyncPhysicalEndpointV1Schema)),
     targetWorkspace: z.optional(WorkspaceRefV1Schema),
   }),
-]));
+])));
 export type HandoffTargetReplacementPreflightResultV1 = z.infer<typeof HandoffTargetReplacementPreflightResultV1Schema>;
 
 /**
@@ -1145,10 +1145,10 @@ export const WorkspaceSyncStatusWatchSnapshotV1Schema = lazyZodSchema(() => z.st
   statuses: z.readonly(z.array(WorkspaceSyncStatusV1Schema)),
 }));
 export type WorkspaceSyncStatusWatchSnapshotV1 = z.infer<typeof WorkspaceSyncStatusWatchSnapshotV1Schema>;
-export const WorkspaceSyncStatusWatchResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
+export const WorkspaceSyncStatusWatchResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('changed', [
   z.strictObject({ changed: z.literal(false) }),
   z.strictObject({ changed: z.literal(true), snapshot: WorkspaceSyncStatusWatchSnapshotV1Schema }),
-]));
+])));
 export type WorkspaceSyncStatusWatchResultV1 = z.infer<typeof WorkspaceSyncStatusWatchResultV1Schema>;
 
 /**
@@ -1523,7 +1523,7 @@ export const WorkspaceSyncCleanupWarningV1Schema = lazyZodSchema(() => z.strictO
 }));
 export type WorkspaceSyncCleanupWarningV1 = z.infer<typeof WorkspaceSyncCleanupWarningV1Schema>;
 
-export const WorkspaceSyncLegacyStateInspectionV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const WorkspaceSyncLegacyStateInspectionV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('absent') }),
   z.strictObject({
     status: z.literal('preserved'),
@@ -1541,7 +1541,7 @@ export const WorkspaceSyncLegacyStateInspectionV1Schema = lazyZodSchema(() => z.
     path: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
     reason: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_ERROR_CODE_LENGTH)),
   }),
-]));
+])));
 export type WorkspaceSyncLegacyStateInspectionV1 = z.infer<typeof WorkspaceSyncLegacyStateInspectionV1Schema>;
 
 /**

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { fromByteArray, toByteArray } from 'base64-js';
 import { z } from '../zodRuntimePolicy.js';
@@ -224,10 +225,10 @@ export const TerminalStreamUnavailableResponseSchema = lazyZodSchema(() => z.str
   message: z.string().check(z.minLength(1), z.maxLength(2000)),
 }));
 
-export const TerminalStreamReadResponseSchema = lazyZodSchema(() => z.union([
+export const TerminalStreamReadResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   TerminalStreamReadOkResponseSchema,
   TerminalStreamUnavailableResponseSchema,
-]));
+])));
 export type TerminalStreamReadResponse = z.infer<typeof TerminalStreamReadResponseSchema>;
 
 export const TerminalStreamAckRequestSchema = lazyZodSchema(() => z.strictObject({

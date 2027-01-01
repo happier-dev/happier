@@ -265,21 +265,38 @@ function unionForms(options: readonly z.core.$ZodType[], policy: ReadPolicy): re
   });
 }
 
-/** A field that a fuller form of the same answer declares is known: a smaller form refuses it instead of leaving it out. */
+/** Keeps a compatible fuller form's fields out of a smaller form's projection. */
 function refuseFullerForms(option: z.core.$ZodType, read: z.core.$ZodType, options: readonly z.core.$ZodType[]): z.core.$ZodType {
   const ownDef = objectDefinition(option);
   // An open form keeps the fields it doesn't declare.
   if (!ownDef || ownDef.catchall?._zod.def.type !== 'never') return read;
   const own = ownDef.shape;
-  const refused: Record<string, z.core.$ZodType> = {};
-  for (const other of options) {
+  const fullerForms = options.flatMap(other => {
     const shape = other === option ? undefined : objectDefinition(other)?.shape;
-    if (!shape || Object.keys(own).some(key => key in shape && haveDifferentTags(own[key], shape[key]))) continue;
-    for (const key of Object.keys(shape)) if (!(key in own)) refused[key] = z.optional(z.never());
-  }
-  const reader = read as z.core.$ZodObject;
-  const { def } = reader._zod;
-  return Object.keys(refused).length === 0 ? read : z.core.clone(reader, { ...def, shape: { ...def.shape, ...refused } });
+    if (!shape || Object.keys(own).some(key => key in shape && haveDifferentTags(own[key], shape[key]))) return [];
+    const foreign = Object.keys(shape).filter(key => !(key in own));
+    if (foreign.length === 0) return [];
+    // Some forms use different discriminator keys. A declared tag on the
+    // selected form can rule out a fuller form whose own tag is absent.
+    const ownTags = Object.entries(own).filter(([, schema]) => tagValues(schema));
+    const hasDistinctTag = ownTags.some(([key, schema]) => !(key in shape)
+      && tagValues(schema)?.some(value => value !== undefined))
+      && !ownTags.some(([key]) => key in shape && tagValues(shape[key]));
+    const tags = Object.entries(shape).flatMap(([key, schema]) => {
+      const values = key in own || hasDistinctTag ? tagValues(schema) : undefined;
+      return values ? [{ key, values }] : [];
+    });
+    return [{ foreign, tags }];
+  });
+  if (fullerForms.length === 0) return read;
+  return z.pipe(z.custom(value => {
+    if (value === null || typeof value !== 'object') return true;
+    const input = value as Record<string, unknown>;
+    return !fullerForms.some(({ foreign, tags }) =>
+      foreign.some(key => Object.hasOwn(input, key) && input[key] !== undefined)
+        && tags.every(({ key, values }) => values.includes(input[key])),
+    );
+  }), read);
 }
 
 function objectDefinition(schema: z.core.$ZodType): z.core.$ZodObjectDef | undefined {
@@ -295,5 +312,6 @@ function haveDifferentTags(left: z.core.$ZodType, right: z.core.$ZodType): boole
 
 function tagValues(schema: z.core.$ZodType): readonly unknown[] | undefined {
   const { def } = (schema as unknown as z.core.$ZodTypes)._zod;
+  if (def.type === 'optional' && def.innerType._zod.def.type === 'never') return [undefined];
   return def.type === 'literal' ? def.values : def.type === 'enum' ? Object.values(def.entries) : undefined;
 }

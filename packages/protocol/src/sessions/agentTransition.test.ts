@@ -564,9 +564,13 @@ describe('fork strategy and request identity', () => {
     expectAllReject(SessionForkRpcParamsSchema, V.fork.invalid);
   });
 
-  it('accepts only declared mutation-result fields', () => {
+  it('retains the fork result while projecting additive fields', () => {
     expectAllParse(SessionForkRpcResultSchema, V.fork.result.valid);
-    expectAllReject(SessionForkRpcResultSchema, V.fork.result.invalid);
+    const { successUnknownKey, failureUnknownKey } = V.fork.result.invalid;
+    expect(SessionForkRpcResultSchema.parse({ ...successUnknownKey, errorMessage: 'other arm' }))
+      .toEqual(V.fork.result.valid.success);
+    expect(SessionForkRpcResultSchema.parse({ ...failureUnknownKey, childSessionId: 'other-arm' }))
+      .toEqual(V.fork.result.valid.failure);
   });
 });
 

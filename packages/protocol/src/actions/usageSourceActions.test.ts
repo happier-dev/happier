@@ -170,7 +170,7 @@ describe('Usage source Action admission', () => {
     expect(project({ success: true, deletedEventCount: 3 })).toEqual({ success: true, deletedEventCount: 3 });
     // Deletions approved earlier were kept without their count.
     expect(project({})).toEqual({});
-    expect(project({ success: true, deletedEventCount: 3, root: '/private/source' })).toEqual({});
+    expect(project({ success: true, deletedEventCount: 3, root: '/private/source' })).toEqual({ success: true, deletedEventCount: 3 });
   });
 
   it.each(['usage.sources.root.set', 'usage.sources.discover', 'usage.sources.get'] as const)(

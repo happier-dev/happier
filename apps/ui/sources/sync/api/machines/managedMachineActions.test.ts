@@ -49,12 +49,12 @@ describe('managed Machine public Action transport', () => {
             Response.json({ code: 'native_intent_unsupported' }, { status: 409 })) });
         await expect(client.execute('machines.managed.setup.skip', { homeId: 'home', managedId: 'attached', expectedIntentRevision: 4 })).rejects.toMatchObject({ code: 'native_intent_unsupported', status: 409 });
     });
-    it('rejects forged or malformed fields without disclosing protected payloads', async () => {
+    it('rejects a forged request and omits private answer fields', async () => {
         const request = vi.fn<ServerFetch>(async () => Response.json({ machines: [], secret: 'private material' }));
         const client = createManagedMachineActionClient({ request });
         await expect(client.execute('machines.managed.list', { homeId: 'home', ...{ custodianAccountId: 'forged' } })).rejects.toThrow();
         expect(request).not.toHaveBeenCalled();
         await expect(client.execute('machines.managed.list', { homeId: 'home' }))
-            .rejects.toMatchObject({ code: 'managed_response_invalid' });
+            .resolves.toEqual({ machines: [] });
     });
 });

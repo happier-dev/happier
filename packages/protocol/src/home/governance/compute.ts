@@ -133,7 +133,7 @@ export const HomeComputeProviderRemoveInputV1Schema = lazyZodSchema(() => z.stri
 export type HomeComputeProviderRemoveInputV1 = z.infer<typeof HomeComputeProviderRemoveInputV1Schema>;
 
 const teamScope = () => ({ teamId: TeamRefInputV1Schema.shape.teamId });
-export const TeamComputeErrorV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([TeamErrorV1Schema, HomeGovernanceErrorV1Schema])));
+export const TeamComputeErrorV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([HomeGovernanceErrorV1Schema, TeamErrorV1Schema])));
 const teamProviderPolicyRead = () => ({ ...providerPolicyRead(), includeMemberOverrides: z.optional(z.literal(true)) });
 export const TeamComputeGetInputV1Schema = lazyZodSchema(() => z.strictObject({ ...teamScope(), ...teamProviderPolicyRead() }));
 const standardHoursPerMemberPerMonth = () => z.nullable(z.number().check(z.minimum(0)));

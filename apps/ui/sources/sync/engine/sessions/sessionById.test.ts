@@ -1452,7 +1452,7 @@ describe('fetchAndApplySessionById', () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
-  it('does not claim not_found when a current-text session-by-id 404 carries route metadata', async () => {
+  it('recognizes a current-text session-by-id 404 with additive route metadata', async () => {
     const applySessions = vi.fn();
     const request = vi.fn(async (path: string) => {
       if (path === '/v2/sessions/s_current_text_extra_404') {
@@ -1487,7 +1487,7 @@ describe('fetchAndApplySessionById', () => {
     expect(result).toEqual({
       ok: false,
       session: null,
-      errorCode: 'invalid_response',
+      errorCode: 'not_found',
       httpStatus: 404,
     });
     expect(applySessions).not.toHaveBeenCalled();

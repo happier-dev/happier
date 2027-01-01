@@ -701,9 +701,10 @@ export const V2SessionStatusByIdResponseSchema = createAnswerReadSchema(lazyZodS
     restrictedRuntimeAdmission: z.optional(z.strictObject({ v: z.literal(1) })),
 })));
 
-export const V2SessionByIdNotFoundSchema = lazyZodSchema(() => z.strictObject({
+export const V2SessionByIdNotFoundExactSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal('Session not found'),
 }));
+export const V2SessionByIdNotFoundSchema = createAnswerReadSchema(V2SessionByIdNotFoundExactSchema);
 export type V2SessionByIdNotFound = z.infer<typeof V2SessionByIdNotFoundSchema>;
 
 export const V2SessionMessageResponseSchema = lazyZodSchema(() => z.looseObject({

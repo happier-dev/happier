@@ -397,8 +397,9 @@ describe('Session envelope exact Account transport', () => {
 
     it.each([
         { payload: { error: 'credential_scope_denied' }, code: 'credential_scope_denied' },
-        { payload: { error: 'credential_scope_denied', unknownTransitFact: true }, code: 'session_data_key_envelope_request_failed' },
-    ])('preserves only a strict scope refusal: $code', async ({ payload, code }) => {
+        { payload: { error: 'credential_scope_denied', unknownTransitFact: true }, code: 'credential_scope_denied' },
+        { payload: { error: 'credential_scope_denied', requestId: 42 }, code: 'session_data_key_envelope_request_failed' },
+    ])('preserves the typed scope refusal: $code', async ({ payload, code }) => {
         const env = await setup();
         const { createSessionDataKeyEnvelopeClient } = await import('./sessionDataKeyEnvelopesApi');
         env.request.mockImplementation(async () => Response.json(payload, { status: 403 }));

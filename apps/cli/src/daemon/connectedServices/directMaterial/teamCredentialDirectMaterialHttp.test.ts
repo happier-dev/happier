@@ -181,8 +181,8 @@ describe('fetchTeamCredentialDirectMaterial', () => {
   it.each([
     [403, 'team_authentication_required'],
     [503, 'team_authentication_policy_unavailable'],
-  ] as const)('strictly preserves a canonical HTTP %s operation error', async (status, error) => {
-    vi.mocked(axios.post).mockResolvedValue({ status, data: { error } });
+  ] as const)('projects a canonical HTTP %s operation error', async (status, error) => {
+    vi.mocked(axios.post).mockResolvedValue({ status, data: { error, secret: 'must-not-cross-the-boundary' } });
 
     await expect(fetchTeamCredentialDirectMaterial({
       token: 'token', teamId: 'team', resourceId: 'resource',
@@ -200,11 +200,8 @@ describe('fetchTeamCredentialDirectMaterial', () => {
     });
   });
 
-  it.each([
-    { error: 'not_a_team_error' },
-    { error: 'team_authentication_required', secret: 'must-not-cross-the-boundary' },
-  ])('rejects a malformed non-success response instead of inventing or leaking a domain error', async (body) => {
-    vi.mocked(axios.post).mockResolvedValue({ status: 503, data: body });
+  it('rejects an unknown non-success response instead of inventing a domain error', async () => {
+    vi.mocked(axios.post).mockResolvedValue({ status: 503, data: { error: 'not_a_team_error' } });
 
     await expect(fetchTeamCredentialDirectMaterial({
       token: 'token', teamId: 'team', resourceId: 'resource',

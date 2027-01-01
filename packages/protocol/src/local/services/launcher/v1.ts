@@ -343,7 +343,7 @@ export const LocalServiceStartFailureDetailsV1Schema = lazyZodSchema(() => z.str
 }).check(z.refine(details => details.establishmentFailure !== undefined || details.packageManagerVersion !== undefined
   || details.requirementNames !== undefined)));
 
-export const DaemonLocalServiceLauncherStartResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonLocalServiceLauncherStartResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     failureCause: z.optional(ActionFailureCauseV1Schema),
     protocolVersion: z.literal(1),
     machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
@@ -387,7 +387,7 @@ export const DaemonLocalServiceLauncherStartResponseV1Schema = lazyZodSchema(() 
         message: 'Succeeded launcher start responses must not include a reasonCode.',
       });
     }
-  })));
+  }))));
 export type DaemonLocalServiceLauncherStartResponseV1 = z.infer<
   typeof DaemonLocalServiceLauncherStartResponseV1Schema
 >;

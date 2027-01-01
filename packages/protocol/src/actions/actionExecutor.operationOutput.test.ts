@@ -151,7 +151,7 @@ describe('operation and retained output Actions', () => {
     }));
   });
 
-  it('shares strict terminal projection, pending custody and credential facts with native Action hosts', () => {
+  it('projects extra terminal fields and preserves pending custody and credential facts in native Action hosts', () => {
     const operationCredentialUses = [{ v: 1, kind: 'connected_account', label: null,
       owner: { kind: 'account', accountId: 'owner' }, service: { pluginId: 'example.service', localId: 'git' },
       why: { kind: 'purpose_binding', purpose: { consumer: { pluginId: 'example.worker', localId: 'publish' }, purpose: 'repository-write' }, target: 'account' },
@@ -159,7 +159,7 @@ describe('operation and retained output Actions', () => {
     expect(settleActionOutput('action.operations.get', { ok: true, result: { kind: 'not_found' }, operationCredentialUses }))
       .toEqual({ ok: true, result: { kind: 'not_found' }, operationCredentialUses });
     expect(settleActionOutput('action.operations.get', completeActionResult({ kind: 'not_found', privateTransport: 'not public' })))
-      .toEqual({ ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
+      .toEqual({ ok: true, result: { kind: 'not_found' } });
     const pending = { ok: true as const, result: {
       kind: 'approval_request_created', artifactId: 'update-approval', actionId: 'artifact.update',
     }, operationCredentialUses };

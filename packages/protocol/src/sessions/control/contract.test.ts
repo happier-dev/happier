@@ -114,17 +114,17 @@ describe('sessionControl contract exports', () => {
     }
     expect(() => V2SessionResourceAccessResponseSchema.parse({})).toThrow(z.core.$ZodError);
   });
-  it('accepts only the exact v2 session-by-id not-found body', () => {
+  it('recognizes the v2 session-by-id not-found literal in an additive body', () => {
     expect(protocol.V2SessionByIdNotFoundSchema).toBe(V2SessionByIdNotFoundSchema);
 
     expect(V2SessionByIdNotFoundSchema.safeParse({
       error: 'Session not found',
     }).success).toBe(true);
-    expect(V2SessionByIdNotFoundSchema.safeParse({
+    expect(V2SessionByIdNotFoundSchema.parse({
       error: 'Session not found',
       path: '/v2/sessions/s_current_text_extra_404',
       method: 'GET',
-    }).success).toBe(false);
+    })).toEqual({ error: 'Session not found' });
   });
 
   it('validates the strict exact Session Resource access proof', () => {

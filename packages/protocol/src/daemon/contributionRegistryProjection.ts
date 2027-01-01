@@ -673,11 +673,11 @@ export type DaemonPluginSettingsWatchRequest = z.infer<
   typeof DaemonPluginSettingsWatchRequestSchema
 >;
 
-export const DaemonPluginSettingsWatchResponseSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const DaemonPluginSettingsWatchResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ready'), revision: z.string().check(z.trim(), z.minLength(1)) }),
   z.strictObject({ status: z.literal('changed'), revision: z.string().check(z.trim(), z.minLength(1)) }),
   z.strictObject({ status: z.literal('idle'), revision: z.string().check(z.trim(), z.minLength(1)) }),
-]));
+])));
 export type DaemonPluginSettingsWatchResponse = z.infer<
   typeof DaemonPluginSettingsWatchResponseSchema
 >;
@@ -735,10 +735,10 @@ function isCanonicalBase64(value: string): boolean {
   return readCanonicalPaddedBase64DecodedLength(value) !== null;
 }
 
-export const DaemonPluginStructuredMessageActionExecuteResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonPluginStructuredMessageActionExecuteResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), result: PluginJsonValueV2Schema }),
   PluginActionFailureResponseV1Schema,
-]));
+])));
 export type DaemonPluginStructuredMessageActionExecuteResponse = z.infer<
   typeof DaemonPluginStructuredMessageActionExecuteResponseSchema
 >;
@@ -772,7 +772,7 @@ export type DaemonPluginActionFormConnectedAccountOption = z.infer<
   typeof DaemonPluginActionFormConnectedAccountOptionSchema
 >;
 
-export const DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({
     ok: z.literal(true),
     options: z.array(DaemonPluginActionFormConnectedAccountOptionSchema).check(z.maxLength(256)),
@@ -786,7 +786,7 @@ export const DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema 
     ok: z.literal(false),
     code: z.string().check(z.trim(), z.minLength(1)),
   }),
-]));
+])));
 export type DaemonPluginActionFormConnectedAccountOptionsResolveResponse = z.infer<
   typeof DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema
 >;

@@ -231,9 +231,9 @@ export const ProjectAccountRowReadResponseV1Schema = lazyDefinition(() => z.unio
     z.strictObject({ status: z.literal('deleted'), revision: RevisionSchema }), ProjectAccountRowFailureV1Schema,
 ]));
 export type ProjectAccountRowReadResponseV1 = z.infer<typeof ProjectAccountRowReadResponseV1Schema>;
-export const ProjectAccountRowListResponseV1Schema = lazyDefinition(() => z.union([
+export const ProjectAccountRowListResponseV1Schema = createAnswerReadSchema(lazyDefinition(() => z.union([
     z.strictObject({ status: z.literal('listed'), rows: z.array(ProjectAccountRowStoredReadV1Schema), coverage: z.literal('complete') }), ProjectAccountRowFailureV1Schema,
-]));
+])));
 export type ProjectAccountRowListResponseV1 = z.infer<typeof ProjectAccountRowListResponseV1Schema>;
 export const ProjectAccountRowMutationResponseV1Schema = createAnswerReadSchema(lazyDefinition(() => z.union([
     z.strictObject({ status: z.literal('updated'), rows: z.array(ProjectAccountRowV1Schema), cursor: RevisionSchema }), ProjectAccountRowFailureV1Schema,

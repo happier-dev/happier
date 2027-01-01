@@ -132,7 +132,7 @@ describe('session handoff UI request client', () => {
             machineRpc.mockRejectedValueOnce(new Error('Request cancelled'));
         } else if (failure === 'unsupported') {
             machineRpc.mockRejectedValueOnce(Object.assign(new Error('Method not found'), { rpcErrorCode: 'RPC_METHOD_NOT_FOUND' }));
-        } else machineRpc.mockResolvedValueOnce({ type: 'not_required', unexpected: true });
+        } else machineRpc.mockResolvedValueOnce({ type: 'unrecognized', unexpected: true });
         await expect(preflightWorkspaceDestinationReplacement({ serverId: 'srv_fx14_owned', targetMachineId: 'target-1',
             targetPath: '/worker/project', operationId: 'create-worker', workspaceAction: { kind: 'none' },
             destinationIntent: 'materialize_from_source_workspace', signal: abort.signal })).resolves.toMatchObject({

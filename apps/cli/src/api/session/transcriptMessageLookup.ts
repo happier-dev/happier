@@ -17,7 +17,7 @@ import { TranscriptRecoveryCoordinator } from './recovery/TranscriptRecoveryCoor
 import { openSessionEventSource } from '@/session/transport/socket/sessionSocketAgentState';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionTurnV1Schema, type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import { SessionInputRefusalDispositionV1Schema, type SessionInputRefusalDispositionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionInputRefusalDispositionAnswerV1Schema, type SessionInputRefusalDispositionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputResultV1';
 
 import { parseTranscriptLookupMessageFromUnknown, type TranscriptMessageLookupResult } from '@happier-dev/session-core/transcript';
 export type { TranscriptMessageLookupResult } from '@happier-dev/session-core/transcript';
@@ -187,7 +187,7 @@ async function readTranscriptMessageByLocalIdV2<T>(
         if (isV2MessageNotFoundError(error)) {
             const rawDisposition = asRecord(error.response?.data)?.inputDisposition;
             if (rawDisposition === undefined) return { type: 'not_found', error };
-            const disposition = SessionInputRefusalDispositionV1Schema.safeParse(rawDisposition);
+            const disposition = SessionInputRefusalDispositionAnswerV1Schema.safeParse(rawDisposition);
             if (!disposition.success || disposition.data.localId !== params.localId) {
                 return { type: 'protocol_error', error: createMalformedTranscriptLookupResponseError() };
             }

@@ -338,11 +338,13 @@ it('preserves producer effect evidence through the closed public refusal envelop
     expect(projectActionExecuteFailure(execution)).toEqual(execution);
     expect(externalActionApi.projectExternalActionExecutionResultV1({ ...execution, bridgePrivate: true })).toEqual(execution);
   }
-  for (const execution of [{ ...failure, effectAttempted: 'false' }, { ...failure, undisclosedTransitFact: true }]) {
-    expect(() => externalActionApi.prepareExternalActionResponseEnvelopeV1({
-      v: 1, actionId: 'session.spawn_new', execution,
-    })).toThrow(TypeError);
-  }
+  expect(() => externalActionApi.prepareExternalActionResponseEnvelopeV1({
+    v: 1, actionId: 'session.spawn_new', execution: { ...failure, effectAttempted: 'false' },
+  })).toThrow(TypeError);
+  const prepared = externalActionApi.prepareExternalActionResponseEnvelopeV1({
+    v: 1, actionId: 'session.spawn_new', execution: { ...failure, undisclosedTransitFact: true },
+  });
+  expect(JSON.parse(prepared.body)).toEqual({ v: 1, actionId: 'session.spawn_new', execution: failure });
 });
 
 it('binds a signed Workflow Role invocation to its genuine Run and exact Session without a source Session', () => {
@@ -643,8 +645,10 @@ it('admits only closed transport causes on an uncertain Action acknowledgement',
   expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse(payload).success).toBe(true);
   expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload,
     diagnostic: { reason: 'managed_wake_unconfirmed' } }).success).toBe(true);
-  for (const diagnostic of [{ ...payload.diagnostic, message: 'private' },
-    { ...payload.diagnostic, errorCode: 'private' }, { reason: 'private' }]) {
+  expect(externalActionApi.ExternalActionHttpErrorSchema.parse({
+    ...payload, diagnostic: { ...payload.diagnostic, message: 'private' },
+  })).toEqual(payload);
+  for (const diagnostic of [{ ...payload.diagnostic, errorCode: 'private' }, { reason: 'private' }]) {
     expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload, diagnostic }).success).toBe(false);
   }
   expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload, code: 'target_unavailable' }).success).toBe(false);
@@ -665,15 +669,23 @@ it('preserves only closed Machine availability causes and matching remedies on t
       undefined, undefined, diagnostic)).toEqual({ statusCode: 409, payload });
     expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload,
       managedAdmission: { managedId: 'waiting-row' } }).success).toBe(true);
-    expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({
-      ...payload, diagnostic: { ...diagnostic, machineId: 'selected-machine' },
-    }).success).toBe(diagnostic.reason === 'machine_offline');
-    for (const invalid of [{ ...diagnostic, message: 'private' }, { ...diagnostic, machineId: '' },
-      { ...diagnostic, requiredFact: 'arbitrary' }, { ...diagnostic, remedy: 'arbitrary' },
+    const machineDiagnostic = { ...diagnostic, machineId: 'selected-machine' };
+    expect(externalActionApi.ExternalActionHttpErrorSchema.parse({
+      ...payload, diagnostic: machineDiagnostic,
+    })).toEqual(diagnostic.reason === 'machine_offline' ? { ...payload, diagnostic: machineDiagnostic } : payload);
+    if (diagnostic.reason === 'machine_offline') {
+      expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({
+        ...payload, diagnostic: { ...diagnostic, machineId: '' },
+      }).success).toBe(false);
+    }
+    expect(externalActionApi.ExternalActionHttpErrorSchema.parse({
+      ...payload, diagnostic: { ...diagnostic, message: 'private' },
+    })).toEqual(payload);
+    for (const invalid of [{ ...diagnostic, requiredFact: 'arbitrary' }, { ...diagnostic, remedy: 'arbitrary' },
       { ...diagnostic, reason: 'arbitrary' }, { ...diagnostic, remedy: 'reconnect_machine', requiredFact: 'current_machine' }]) {
       expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload, diagnostic: invalid }).success).toBe(false);
     }
-    expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload, code: 'invalid_envelope' }).success).toBe(false);
+    expect(externalActionApi.ExternalActionHttpErrorSchema.parse({ ...payload, code: 'invalid_envelope' })).toEqual({ error: 'invalid_request', code: 'invalid_envelope', requestId: 'request' });
     expect(() => externalActionApi.projectExternalActionHttpError('invalid_envelope', 'request', undefined,
       undefined, undefined, diagnostic)).toThrow();
   }
@@ -690,11 +702,16 @@ it('carries an offline admitted row receipt only on target unavailability, never
     statusCode: 409, payload: { error: 'invalid_request', code: 'target_unavailable', requestId: 'request', managedAdmission: receipt },
   });
   for (const payload of [
-    { error: 'invalid_request', code: 'invalid_encrypted_envelope', managedAdmission: receipt },
-    { error: 'invalid_token', managedAdmission: receipt },
     { error: 'invalid_request', code: 'target_unavailable', managedAdmission: { managedId: '' } },
-    { error: 'invalid_request', code: 'target_unavailable', managedAdmission: { ...receipt, operationId: 'fabricated' } },
   ]) expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse(payload).success).toBe(false);
+  expect(externalActionApi.ExternalActionHttpErrorSchema.parse({
+    error: 'invalid_request', code: 'invalid_encrypted_envelope', managedAdmission: receipt,
+  })).toEqual({ error: 'invalid_request', code: 'invalid_encrypted_envelope' });
+  expect(externalActionApi.ExternalActionHttpErrorSchema.parse({ error: 'invalid_token', managedAdmission: receipt }))
+    .toEqual({ error: 'invalid_token' });
+  expect(externalActionApi.ExternalActionHttpErrorSchema.parse({
+    error: 'invalid_request', code: 'target_unavailable', managedAdmission: { ...receipt, operationId: 'fabricated' },
+  })).toEqual({ error: 'invalid_request', code: 'target_unavailable', managedAdmission: receipt });
   expect(() => externalActionApi.projectExternalActionHttpError('invalid_envelope', 'request', receipt)).toThrow();
 });
 
@@ -845,7 +862,8 @@ describe('External Action API envelope v1', () => {
       expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...http, phase }).success).toBe(false);
     }
     expect(externalActionApi.parseExternalActionDaemonDispatchResult({ ...relay, errorCode: 'invalid_encrypted_envelope' })).toBeNull();
-    expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...http, code: 'invalid_encrypted_envelope' }).success).toBe(false);
+    expect(externalActionApi.ExternalActionHttpErrorSchema.parse({ ...http, code: 'invalid_encrypted_envelope' }))
+      .toEqual({ error: http.error, code: 'invalid_encrypted_envelope', requestId: http.requestId });
     expect(externalActionApi.parseExternalActionDaemonDispatchResult({ ...relay, input: 'private-input' })).toBeNull();
     expect(parseExternalActionDaemonDispatchResultV1(relay)).toBeNull();
   });
@@ -1115,7 +1133,10 @@ describe('External Action API envelope v1', () => {
           actionHandlerInvocation: 'notStarted',
         },
       })),
-    })).toBeNull();
+    })).toEqual({
+      kind: 'response',
+      prepared: prepareExternalActionResponseEnvelopeV1(response),
+    });
     expect(ExternalActionDaemonDispatchResultV1Schema.safeParse({
       kind: 'invalid_request',
       errorCode: 'request_too_large',
@@ -1184,7 +1205,7 @@ describe('External Action API envelope v1', () => {
     const authority = projectExternalActionHttpError('present_user_required', 'request-not-disclosed');
     expect(authority).toEqual({ statusCode: 403, payload: { error: 'present_user_required' } });
     expect(ExternalActionHttpErrorSchema.parse(authority.payload)).toEqual(authority.payload);
-    expect(ExternalActionHttpErrorSchema.safeParse({ ...authority.payload, authority: 'present_user' }).success).toBe(false);
+    expect(ExternalActionHttpErrorSchema.parse({ ...authority.payload, authority: 'present_user' })).toEqual(authority.payload);
     const scope = projectExternalActionHttpError('credential_scope_denied', 'request-correlated');
     expect(scope).toEqual({ statusCode: 403, payload: { error: 'credential_scope_denied', requestId: 'request-correlated' } });
     expect(ExternalActionHttpErrorSchema.parse(scope.payload)).toEqual(scope.payload);
@@ -1192,7 +1213,9 @@ describe('External Action API envelope v1', () => {
       .toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', requestId: 'request-correlated' });
     expect(externalActionApi.readActionCredentialScopeDeniedHttpFailureV1(403, { ...scope.payload, details: {} }))
       .toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', requestId: 'request-correlated', details: {} });
-    for (const payload of [{ ...scope.payload, unknownTransitFact: true }, { error: 'unknown_denial' }, null, []]) {
+    expect(externalActionApi.readActionCredentialScopeDeniedHttpFailureV1(403, { ...scope.payload, unknownTransitFact: true }))
+      .toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', requestId: 'request-correlated' });
+    for (const payload of [{ error: 'unknown_denial' }, null, []]) {
       expect(externalActionApi.readActionCredentialScopeDeniedHttpFailureV1(403, payload)).toBeNull();
     }
     for (const status of [200, 400, 401, 404, 500]) {
@@ -1205,10 +1228,10 @@ describe('External Action API envelope v1', () => {
       error: 'credential_scope_denied',
       diagnostic: { admissionStage: 'execution_authorization', grantReason: 'create_not_granted' },
     });
-    expect(ExternalActionHttpErrorSchema.safeParse({
+    expect(ExternalActionHttpErrorSchema.parse({
       ...placement.payload,
       details: { target: 'must-not-cross' },
-    }).success).toBe(false);
+    })).toEqual(placement.payload);
   });
 
   it('carries a safe Home authorization cause through the protected Action outer refusal', () => {
@@ -1219,8 +1242,8 @@ describe('External Action API envelope v1', () => {
       error: 'invalid_request', code: 'action_not_admitted', requestId: 'mint-request', failureCause,
     } });
     expect(ExternalActionHttpErrorSchema.parse(projected.payload)).toEqual(projected.payload);
-    expect(ExternalActionHttpErrorSchema.safeParse({ ...projected.payload,
-      failureCause: { ...failureCause, message: 'PRIVATE_MINT_CAUSE' } }).success).toBe(false);
+    expect(ExternalActionHttpErrorSchema.parse({ ...projected.payload,
+      failureCause: { ...failureCause, message: 'PRIVATE_MINT_CAUSE' } })).toEqual(projected.payload);
   });
 
   it('owns separate request and response relay carrier byte ceilings', () => {
@@ -1326,7 +1349,7 @@ describe('External Action API envelope v1', () => {
     expect(serialized.byteLength).toBe(new TextEncoder().encode(serialized.body).byteLength);
   });
 
-  it('keeps the external Action response envelope closed while preserving an admitted domain failure', () => {
+  it('projects additive external Action response fields while preserving an admitted domain failure', () => {
     const response = {
       v: 1,
       actionId: 'session.spawn_new',
@@ -1340,24 +1363,25 @@ describe('External Action API envelope v1', () => {
 
     expect(ExternalActionResponseEnvelopeV1Schema.parse(response)).toEqual(response);
     expect(parseExternalActionResponseEnvelopeV1(response)).toEqual(response);
-    expect(ExternalActionResponseEnvelopeV1Schema.safeParse({
+    expect(parseExternalActionResponseEnvelopeV1({
       ...response,
       daemonOnlyDiagnostic: 'must not cross the public boundary',
-    }).success).toBe(false);
-    expect(ExternalActionResponseEnvelopeV1Schema.safeParse({
+    })).toEqual(response);
+    expect(ExternalActionResponseEnvelopeV1Schema.parse({
       ...response,
       execution: {
         ...response.execution,
         actionHandlerInvocation: 'notStarted',
       },
-    }).success).toBe(false);
+    })).toEqual(response);
     expect(parseExternalActionResponseEnvelopeV1({
       ...response,
       execution: {
         ...response.execution,
         actionHandlerInvocation: 'notStarted',
+        result: { private: true },
       },
-    })).toBeNull();
+    })).toEqual(response);
   });
 
   it('projects daemon-private execution metadata before a response reaches the strict public envelope', () => {
@@ -1373,7 +1397,7 @@ describe('External Action API envelope v1', () => {
       },
     };
 
-    expect(projectExternalActionResponseEnvelopeV1(rawResponse)).toEqual({
+    const publicResponse = {
       v: 1,
       actionId: 'action.invoke',
       execution: {
@@ -1382,11 +1406,12 @@ describe('External Action API envelope v1', () => {
         error: 'Target rejected this request',
         details: { reason: 'policy' },
       },
-    });
+    };
+    expect(projectExternalActionResponseEnvelopeV1(rawResponse)).toEqual(publicResponse);
     expect(projectExternalActionResponseEnvelopeV1({
       ...rawResponse,
       daemonOnlyDiagnostic: 'must not cross the relay envelope',
-    })).toBeNull();
+    })).toEqual(publicResponse);
   });
 
   it('projects internal execution metadata off both external Action result arms', () => {

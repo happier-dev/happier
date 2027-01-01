@@ -1,5 +1,6 @@
 import { TaskResourceAddressV1Schema } from '../todos/taskResourceAddressV1.js';
 import { REVIEW_APPLY_ACTION_ID_V1 } from './actionIds.js';
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { RoleWorkspaceWritesV1Schema } from '../prompts/roles/roleWorkspaceWritesV1.js';
@@ -335,21 +336,21 @@ export function createExternalActionResultTooLargeExecutionV1(): ExternalActionR
 }
 
 /**
- * Strict public external Action response. Both HTTP origins and the SDK use
+ * Public external Action response. Both HTTP origins and the SDK use
  * this one envelope; Action-domain failures stay inside `execution`.
  */
-export const ExternalActionResponseEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
+const ExternalActionResponseEnvelopeV1WireSchema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   actionId: ExternalActionActionIdV1Schema,
   requestId: z.optional(ExternalActionRequestIdV1Schema),
   execution: ExternalActionExecutionResultV1Schema,
 }));
+export const ExternalActionResponseEnvelopeV1Schema = createAnswerReadSchema(ExternalActionResponseEnvelopeV1WireSchema);
 
 /**
- * Strict outer relay framing. The relay may receive a daemon execution result
- * with private metadata, but never gains a second public response envelope.
+ * Relay framing for a daemon answer before the public execution projection.
  */
-const ExternalActionResponseEnvelopeV1ProjectionInputSchema = lazyZodSchema(() => z.strictObject({
+const ExternalActionResponseEnvelopeV1ProjectionInputSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   actionId: ExternalActionActionIdV1Schema,
   requestId: z.optional(ExternalActionRequestIdV1Schema),
@@ -362,7 +363,7 @@ const ExternalActionResponseEnvelopeV1ProjectionInputSchema = lazyZodSchema(() =
       message: 'execution is required',
     });
   }
-})));
+}))));
 
 /** Stable finite response envelope shared by the daemon and server adapters. */
 export type ExternalActionResponseEnvelopeV1 = Readonly<{
@@ -384,9 +385,8 @@ export type PreparedExternalActionResponseEnvelopeV1 = Readonly<{
 }>;
 
 /**
- * Projects an exact-daemon relay result onto the one strict public response
- * union. Only execution metadata is normalized; relay envelope fields remain
- * closed and are never rewritten by a transport adapter.
+ * Projects a daemon relay answer onto the public response union, leaving out
+ * undeclared relay fields and internal execution metadata.
  */
 export function projectExternalActionResponseEnvelopeV1(
   value: unknown,
@@ -404,7 +404,7 @@ export function projectExternalActionResponseEnvelopeV1(
 }
 
 /**
- * Reads the strict public response shape and returns the canonical Action
+ * Reads the public response shape and returns the canonical Action
  * execution projection. Consumers never need a hand-written response parser.
  */
 export function parseExternalActionResponseEnvelopeV1(
@@ -473,7 +473,7 @@ export type ExternalActionDaemonDispatchResultV1 = Readonly<
   }
 >;
 
-/** Parsed relay result; the prepared body is never re-projected or remeasured. */
+/** Parsed relay result; exact prepared bytes are forwarded unchanged. */
 export type ParsedExternalActionDaemonDispatchResultV1 = Readonly<
   | {
     kind: 'invalid_request';
@@ -516,10 +516,13 @@ function parsePreparedExternalActionResponseBodyV1(
   } catch {
     return null;
   }
+  const exact = ExternalActionResponseEnvelopeV1WireSchema.safeParse(raw);
+  if (exact.success) {
+    const execution = projectExternalActionExecutionResultV1(exact.data.execution);
+    return execution ? { response: { ...exact.data, execution }, body, byteLength: value.byteLength } : null;
+  }
   const response = parseExternalActionResponseEnvelopeV1(raw);
-  return response
-    ? { response, body, byteLength: value.byteLength }
-    : null;
+  return response ? prepareExternalActionResponseEnvelopeV1(response) : null;
 }
 
 /** Reads a strict reserved relay result without retaining daemon-private fields. */

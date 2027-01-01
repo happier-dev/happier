@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { DeploymentActionFailureV1Schema } from './deploymentActionsV1.js';
 import { DeploymentDomainPlacementV1Schema } from './deploymentDomainV1.js';
@@ -69,13 +70,13 @@ export const EnvironmentSecretBindingPreparationV1Schema = z.strictObject({
     /** The admitted copy restore recipient: the person's own current destination installation. */
     copyRestoreInstallation: z.optional(installation),
 });
-export const EnvironmentSecretLaunchAdmissionResultV1Schema = z.union([
-    z.strictObject({ ok: z.literal(true), grants: z.array(MachineSecretGrantStoredReadV1Schema),
-        bindingPreparation: z.optional(EnvironmentSecretBindingPreparationV1Schema),
-        domainAdmission: z.optional(EnvironmentDomainSecretLaunchAdmissionV1Schema) }),
+export const EnvironmentSecretLaunchAdmissionResultV1Schema = createAnswerReadSchema(z.union([
+    z.strictObject({ ok: z.literal(true), grants: exactAnswerPart(z.array(MachineSecretGrantStoredReadV1Schema)),
+        bindingPreparation: z.optional(exactAnswerPart(EnvironmentSecretBindingPreparationV1Schema)),
+        domainAdmission: z.optional(exactAnswerPart(EnvironmentDomainSecretLaunchAdmissionV1Schema)) }),
     DeploymentActionFailureV1Schema,
     z.strictObject({ ok: z.literal(false), error: z.enum(['secret_missing', 'backup_repository_reseal_required']) }),
-]);
+]));
 export type EnvironmentSecretLaunchAdmissionResultV1 = z.infer<typeof EnvironmentSecretLaunchAdmissionResultV1Schema>;
 
 const machineConnectorRequest = { serverId: id, hostMachineId: id, hostInstallationId: id,
@@ -92,11 +93,11 @@ export const MachineConnectorSecretGrantInputV1Schema = z.discriminatedUnion('op
     z.extend(connectorRemove, { proof: MachineInstallationProofV1Schema }),
 ]);
 export type MachineConnectorSecretGrantInputV1 = z.infer<typeof MachineConnectorSecretGrantInputV1Schema>;
-export const MachineConnectorSecretGrantResultV1Schema = z.union([
-    z.strictObject({ ok: z.literal(true), grant: z.optional(MachineSecretGrantV1Schema) }),
+export const MachineConnectorSecretGrantResultV1Schema = createAnswerReadSchema(z.union([
+    z.strictObject({ ok: z.literal(true), grant: z.optional(exactAnswerPart(MachineSecretGrantV1Schema)) }),
     DeploymentActionFailureV1Schema,
     z.strictObject({ ok: z.literal(false), error: z.literal('secret_missing') }),
-]);
+]));
 export type MachineConnectorSecretGrantResultV1 = z.infer<typeof MachineConnectorSecretGrantResultV1Schema>;
 
 export function computeEnvironmentSecretLaunchAdmissionDigestV1(body: EnvironmentSecretLaunchAdmissionBodyV1 | MachineConnectorSecretGrantBodyV1): string {

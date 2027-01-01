@@ -480,7 +480,7 @@ describe('daemon contribution registry projection (wire)', () => {
     });
   });
 
-  it('keeps exact daemon Settings watches content-free and revision-scoped', () => {
+  it('keeps daemon Settings watches content-free and revision-scoped', () => {
     const request = {
       serverIdentityId: 'srv_settings',
       machineId: 'machine-settings',
@@ -514,11 +514,11 @@ describe('daemon contribution registry projection (wire)', () => {
       status: 'idle',
       revision: 'settings-r2',
     })).toEqual({ status: 'idle', revision: 'settings-r2' });
-    expect(DaemonPluginSettingsWatchResponseSchema.safeParse({
+    expect(DaemonPluginSettingsWatchResponseSchema.parse({
       status: 'changed',
       revision: 'settings-r2',
       values: { endpoint: 'must-not-cross-the-watch' },
-    }).success).toBe(false);
+    })).toEqual({ status: 'changed', revision: 'settings-r2' });
   });
 
   it('keeps daemon-selected composer renderer facts occurrenceId-bound without accepting UI-selected candidates', () => {
@@ -1591,9 +1591,9 @@ describe('daemon contribution registry projection (wire)', () => {
     expect(DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.safeParse({
       ok: true, options: [nativeOption],
     }).success).toBe(true);
-    expect(DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.safeParse({
+    expect(DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({
       ok: true, options: [{ ...nativeOption, value: { ...nativeOption.value, accountId: 'forged' } }],
-    }).success).toBe(false);
+    })).toEqual({ ok: true, options: [nativeOption] });
     const request = DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema.parse({
       machineId: 'm1',
       expectedOccurrenceId: 'action-occurrence-7',
@@ -1634,7 +1634,7 @@ describe('daemon contribution registry projection (wire)', () => {
         label: 'Work account',
       }],
     });
-    expect(DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.safeParse({
+    expect(DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({
       ok: true,
       options: [{
         value: {
@@ -1644,7 +1644,16 @@ describe('daemon contribution registry projection (wire)', () => {
         label: 'Work account',
         credential: 'must-not-leak',
       }],
-    }).success).toBe(false);
+    })).toEqual({
+      ok: true,
+      options: [{
+        value: {
+          service: { pluginId: 'acme.accounts', localId: 'service' },
+          accountId: 'account-1',
+        },
+        label: 'Work account',
+      }],
+    });
   });
 
   it('carries a mounted binding only in the daemon-validated mounted invocation arm', () => {
@@ -1964,11 +1973,11 @@ describe('daemon contribution registry projection (wire)', () => {
       retryable: false,
       remediation: { kind: 'openSettings', path: '/settings/channels' },
     });
-    expect(DaemonPluginStructuredMessageActionExecuteResponseSchema.safeParse({
+    expect(DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({
       ok: false,
       code: 'channels_connection_required',
       data: { privateProviderFact: true },
-    }).success).toBe(false);
+    })).toEqual({ ok: false, code: 'channels_connection_required' });
   });
 
   it('parses a minimal describe request and accepts only the V2 projection', () => {

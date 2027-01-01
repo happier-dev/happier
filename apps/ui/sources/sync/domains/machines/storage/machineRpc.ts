@@ -5,7 +5,7 @@ import { PileApplyResultV1AnswerSchema, DiskScanStateV1AnswerSchema,
     HappierStorageSummaryV1Schema, MachineStorageCategoryListResultV1Schema,
     MachineStorageWatchInputV1Schema, MachineStorageWatchResultV1Schema,
     type HappierStorageCategoryIdV1, type HappierStorageSummaryV1, type MachineStorageCategoryListResultV1, type MachineStorageWatchResultV1,
-    MachineStoragePileResultV1Schema, PileReviewV1Schema, TrashEmptyResultV1Schema, TrashRestoreResultV1Schema,
+    MachineStoragePileResultV1Schema, PileReviewAnswerV1Schema, PileApplyResultV1Schema, TrashEmptyResultV1Schema, TrashRestoreResultV1Schema,
     MachineStorageItemsListResultV1Schema, MachineStorageSuggestionsDeclineResultV1Schema,
     type MachineStoragePileResultV1, type MachineStoragePileSetInputV1, type MachineStorageItemsCheckInputV1,
     type MachineStorageTrashMoveInputV1, type MachineStorageDeleteNowInputV1, type MachineStorageTrashEmptyInputV1,
@@ -166,7 +166,7 @@ export function setMachineStoragePileViaAction(input: MachineStoragePileSetInput
     return result(input, () => execute(input, 'machines.storage.pile.set', fields(input)), raw => MachineStoragePileResultV1Schema.safeParse(raw));
 }
 export function checkMachineStorageItemsViaAction(input: ScopedInput<MachineStorageItemsCheckInputV1>) {
-    return result(input, () => execute(input, 'machines.storage.items.check', fields(input)), raw => PileReviewV1Schema.safeParse(raw));
+    return result(input, () => execute(input, 'machines.storage.items.check', fields(input)), raw => PileReviewAnswerV1Schema.safeParse(raw));
 }
 export function moveMachineStorageToTrashViaAction(input: ScopedInput<MachineStorageTrashMoveInputV1>) {
     return result(input, () => execute(input, 'machines.storage.trash.move', fields(input)), raw => PileApplyResultV1AnswerSchema.safeParse(raw));

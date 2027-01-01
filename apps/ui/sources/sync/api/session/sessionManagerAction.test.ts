@@ -101,9 +101,9 @@ describe('manager captured Home Action transport', () => {
 
     it.each([
         { payload: { error: 'credential_scope_denied' }, errorCode: 'credential_scope_denied' },
-        { payload: { error: 'credential_scope_denied', sessionId: 'private' }, errorCode: 'invalid_action_output' },
+        { payload: { error: 'credential_scope_denied', sessionId: 'private' }, errorCode: 'credential_scope_denied' },
         { payload: { error: 'unknown_denial' }, errorCode: 'invalid_action_output' },
-    ])('classifies only the strict scope denial: $errorCode', async ({ payload, errorCode }) => {
+    ])('preserves the typed scope refusal: $errorCode', async ({ payload, errorCode }) => {
         const env = await setup();
         try {
             env.request.mockResolvedValue(Response.json(payload, { status: 403 }));

@@ -60,8 +60,8 @@ it.each(['full', 'self'] as const)('preserves a validated profile upgrade requir
     let refusal: unknown;
     try { await fetchAccountProfile(opts); } catch (error) { refusal = error; }
     expect(refusal).toMatchObject({ response: { status: 426 } });
-    // Unknown response fields cannot make the closed upgrade contract valid.
-    expect(readCliClientUpgradeRequired(refusal)).toBeNull();
+    expect(readCliClientUpgradeRequired(refusal)).toEqual(upgrade);
+    expect(JSON.stringify(refusal)).not.toMatch(/never-record/u);
 
     get.mockResolvedValue({ status: 426, data: upgrade });
     try { await fetchAccountProfile(opts); } catch (error) { refusal = error; }

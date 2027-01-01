@@ -21,7 +21,6 @@ describe('MachineWorkSummaryV1 privacy contract', () => {
       { ...result, tasks: 0 },
       { ...result, operationId: 'private-held-operation' },
       { ...result, finiteLoad: { ...finiteLoad, workspaceRefId: 'private-checkout' } },
-      { kind: 'refused', code: 'access_denied', finiteLoad },
     ]) expect(MachineWorkSummaryGetResultV1Schema.safeParse(forbidden).success).toBe(false);
   });
 
@@ -41,7 +40,8 @@ describe('MachineWorkSummaryV1 privacy contract', () => {
       { ...finiteLoad, workspaceRefId: 'private-checkout' },
       { kind: 'unknown', running: 0 },
     ]) expect(MachineWorkSummaryGetResultV1Schema.safeParse({ ...result, finiteLoad: invalid }).success).toBe(false);
-    expect(MachineWorkSummaryGetResultV1Schema.safeParse({ kind: 'refused', code: 'access_denied', finiteLoad }).success).toBe(false);
+    expect(MachineWorkSummaryGetResultV1Schema.parse({ kind: 'refused', code: 'access_denied', finiteLoad }))
+      .toEqual({ kind: 'refused', code: 'access_denied' });
   });
 
   it('composes its Action result through the neutral schema contract without weakening privacy', () => {
@@ -56,7 +56,9 @@ describe('MachineWorkSummaryV1 privacy contract', () => {
       expect(composed.parse({ result })).toEqual({ result });
       expect(schema.parse(result)).toEqual(result);
       expect(schema.nullable().parse(null)).toBeNull();
-      expect(schema.safeParse({ ...result, token: 'private' }).success).toBe(false);
+      const extended = { ...result, token: 'private' };
+      if (result.kind === 'refused') expect(schema.parse(extended)).toEqual(result);
+      else expect(schema.safeParse(extended).success).toBe(false);
     }
     expect(composed.jsonSchema).toMatchObject({
       type: 'object', additionalProperties: false,

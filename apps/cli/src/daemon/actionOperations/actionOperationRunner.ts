@@ -39,7 +39,7 @@ import { MachineServiceControlResultV1Schema } from '@happier-dev/protocol/actio
 import { MACHINE_SERVICE_EXEC_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { MachineServiceCommandOutcomeV1Schema, MachineServiceExecResultV1Schema,
   projectMachineServiceCommandObservation } from '@happier-dev/protocol/local/services/serviceExecV1';
-import { MachineStorageDockerPruneResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
+import { MachineStorageDockerPruneReceiptV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MachineAdminAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineRebootResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/reboot';
 import { MachineAgentIsolationSetResultV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
@@ -524,7 +524,7 @@ export function createActionOperationRunner(deps: Readonly<{
               ? MachineServiceExecResultV1Schema.safeParse(handlerResult.result) : null;
             if (command?.success && 'kind' in command.data && command.data.kind === 'outcome_unknown') return handlerResult;
             const pruneReceipt = action.actionId === 'machines.storage.docker.prune' && handlerResult.ok
-              ? MachineStorageDockerPruneResultV1Schema.safeParse(handlerResult.result) : null;
+              ? MachineStorageDockerPruneReceiptV1Schema.safeParse(handlerResult.result) : null;
             if (pruneReceipt?.success && pruneReceipt.data.kind === 'outcome_unknown') return handlerResult;
             const rebootReceipt = action.actionId === 'machines.reboot' && handlerResult.ok
               ? MachineRebootResultV1Schema.safeParse(handlerResult.result) : null;

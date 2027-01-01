@@ -23,6 +23,10 @@ describe('Project Account row cipher admission', () => {
         const content = cipher.seal(payload);
         expect(content).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
         expect(cipher.open(key, content)).toEqual(payload);
+        expect(ProjectAccountRowListResponseV1Schema.safeParse({
+            status: 'listed', coverage: 'complete',
+            rows: [{ key, revision: 1, content: { ...content, futureEnvelope: true } }],
+        }).success).toBe(false);
     });
 
     it('opens retained unknown copy provenance as ordinary Sync through closed row read responses without admitting new writes', () => {
@@ -37,7 +41,12 @@ describe('Project Account row cipher admission', () => {
         const row = { key, revision: 3, content: { t: 'plain' as const, v: payload } };
         const listed = { status: 'listed' as const, coverage: 'complete' as const, rows: [row] };
         const read = ProjectAccountRowReadResponseV1Schema.parse({ status: 'present', row });
-        const list = ProjectAccountRowListResponseV1Schema.parse(listed);
+        const list = ProjectAccountRowListResponseV1Schema.parse({
+            ...listed, futureResponse: true, rows: [{ ...row, futureRow: true }],
+        });
+        expect(list).toEqual(ProjectAccountRowListResponseV1Schema.parse(listed));
+        expect(ProjectAccountRowListResponseV1Schema.parse({ status: 'invalid-request', rows: listed.rows }))
+            .toEqual({ status: 'invalid-request' });
         expect(read.status).toBe('present');
         expect(list.status).toBe('listed');
         if (read.status !== 'present' || list.status !== 'listed') throw new Error('The retained row must be available');
@@ -60,9 +69,8 @@ describe('Project Account row cipher admission', () => {
             mutations: [{ key, expectedRevision: 3, content: row.content }], expectedRefs: [], topologyChange: true,
         }).success).toBe(false);
         for (const invalid of [
-            { ...listed, futureResponse: true },
             { ...listed, coverage: 'partial' },
-            { ...listed, rows: [{ ...row, futureRow: true }] },
+            { ...listed, rows: [{ ...row, authoringSession: { serverId: 'home', sessionId: 'author', future: true } }] },
             { ...listed, rows: [{ ...row, key: { ...key, futureKey: true } }] },
             { ...listed, rows: [{ ...row, revision: -1 }] },
             { ...listed, rows: [{ ...row, content: { ...row.content, futureEnvelope: true } }] },

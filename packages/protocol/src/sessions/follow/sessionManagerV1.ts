@@ -75,7 +75,7 @@ export const SessionManagerRefusalCodeV1Schema = lazyZodSchema(() => z.union([
   SessionManagerRefusalV1Schema._zod.def.options[2].shape.error,
 ]));
 
-export const SessionManagerSetResultV1Schema = lazyZodSchema(() => z.union([
+export const SessionManagerSetResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   (<T extends zMini.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(z.strictObject({
     ok: z.literal(true), sessionId: SessionIdV1Schema,
     managerSessionId: SessionIdV1Schema,
@@ -88,7 +88,7 @@ export const SessionManagerSetResultV1Schema = lazyZodSchema(() => z.union([
     sourceKeyPreparation: zMini.optional(SessionFollowSourceKeyPreparationResultV1Schema),
   }),
   SessionManagerRefusalV1Schema,
-]));
+])));
 export type SessionManagerSetResultV1 = z.infer<typeof SessionManagerSetResultV1Schema>;
 
 /** Key readiness is retryable delivery state, never a refusal of an already committed relation. */

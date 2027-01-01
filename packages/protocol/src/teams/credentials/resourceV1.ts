@@ -808,11 +808,11 @@ export const TeamCredentialResourceDiscoveryPageV1Schema = lazyZodSchema(() => z
 }));
 export type TeamCredentialResourceDiscoveryPageV1 = z.infer<typeof TeamCredentialResourceDiscoveryPageV1Schema>;
 
-export const TeamCredentialResourceErrorV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamCredentialResourceErrorV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: TeamCredentialErrorCodeV1Schema,
   message: z.optional(z.string()),
   externalApiUnavailableReason: z.optional(TeamCredentialExternalApiUnavailableReasonV1Schema),
-}));
+})));
 
 /**
  * The status each refusal is served with, owned beside the vocabulary so the

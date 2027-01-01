@@ -134,8 +134,9 @@ describe('Session access exact Account transport', () => {
 
     it.each([
         { payload: { error: 'credential_scope_denied' }, code: 'credential_scope_denied' },
-        { payload: { error: 'credential_scope_denied', unexpected: true }, code: 'session_access_request_failed' },
-    ])('preserves only the strict scope refusal across access and responsibility: $code', async ({ payload, code }) => {
+        { payload: { error: 'credential_scope_denied', unexpected: true }, code: 'credential_scope_denied' },
+        { payload: { error: 'credential_scope_denied', requestId: 42 }, code: 'session_access_request_failed' },
+    ])('preserves the typed scope refusal across access and responsibility: $code', async ({ payload, code }) => {
         const env = await setup();
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
         env.request.mockImplementation(async () => Response.json(payload, { status: 403 }));
@@ -1680,20 +1681,20 @@ describe('Session access exact Account transport', () => {
         });
     });
 
-    it('refuses private output fields and treats an issued removal as uncertain after credentials change', async () => {
+    it('omits private output fields and treats an issued removal as uncertain after credentials change', async () => {
         const env = await setup();
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
         const args = { scope: { serverId: env.target.id, accountId: 'target-account' },
             availability: 'available' as const, actionId: 'session.access.grant.remove' as const,
             input: { sessionId: 'same', subject: { kind: 'account', accountId: 'recipient' } } };
         env.request.mockImplementation(async () => new Response(JSON.stringify({ changed: true, subject: args.input.subject, encryptedDataKey: 'private' })));
-        await expect(executeSessionAccessHttpAction(args)).rejects.toThrow();
+        await expect(executeSessionAccessHttpAction(args)).resolves.toEqual({ changed: true, subject: args.input.subject });
         env.request.mockImplementation(async () => {
             await env.TokenStorage.setCredentialsForServerUrl(env.targetUrl, { serverId: env.target.id }, { token: env.token('next-account') });
             return new Response(JSON.stringify({ changed: true, subject: args.input.subject }));
         });
         await expect(executeSessionAccessHttpAction(args)).rejects.toMatchObject({ code: 'outcome_unknown' });
-        expect(env.request).toHaveBeenCalledTimes(2);
+        expect(env.request.mock.calls.filter(([url]) => url.endsWith('/access-grants/remove'))).toHaveLength(2);
     });
 
 });

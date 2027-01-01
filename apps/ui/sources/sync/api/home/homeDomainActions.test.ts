@@ -690,7 +690,7 @@ describe('Home domain contributed-family failure decoding', () => {
         expect(homeDomainFailureFromActionFailure({ errorCode: 'admission_unavailable', details }))
             .toEqual({ kind: 'unknown', retryable: false, code: 'admission_unavailable' });
         expect(homeDomainFailureFromActionFailure({ errorCode: 'target_unavailable', details: { ...details, secret: 'untrusted' } }))
-            .toEqual({ kind: 'unknown', retryable: false, code: 'target_unavailable' });
+            .toEqual({ kind: 'unknown', retryable: false, code: 'target_unavailable', details });
     });
 
     it('preserves a pre-dispatch managed admission refusal without inventing a Home outage', () => {

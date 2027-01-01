@@ -500,6 +500,6 @@ describe('Team error contract', () => {
       details: { reason: 'unknown_reason' },
     }).success).toBe(false);
     expect(TeamErrorV1Schema.safeParse({ error: 'nope' }).success).toBe(false);
-    expect(TeamErrorV1Schema.safeParse({ error: 'team_forbidden', detail: 'x' }).success).toBe(false);
+    expect(TeamErrorV1Schema.parse({ error: 'team_forbidden', detail: 'x' })).toEqual({ error: 'team_forbidden' });
   });
 });

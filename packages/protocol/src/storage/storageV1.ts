@@ -64,7 +64,7 @@ export const MachineStorageDockerPruneInputV1Schema = lazyZodSchema(() => z.read
     selection: z.readonly(z.strictObject({ kind: z.literal(MACHINE_STORAGE_DOCKER_PRUNE_UNUSED_SELECTION) })) }),
 ])));
 export type MachineStorageDockerPruneInputV1 = z.infer<typeof MachineStorageDockerPruneInputV1Schema>;
-export const MachineStorageDockerPruneResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => {
+export const MachineStorageDockerPruneReceiptV1Schema = lazyZodSchema(() => {
   const result = { removed: z.readonly(z.array(z.string())), kept: z.readonly(z.array(z.string())) };
   return z.readonly(z.union([
     z.strictObject({ ...result, kind: z.literal('completed'), buildCache: z.literal('unsupported') }),
@@ -76,7 +76,8 @@ export const MachineStorageDockerPruneResultV1Schema = createAnswerReadSchema(la
     z.strictObject({ ...result, kind: z.literal('unsupported'), reason: z.enum(['build_cache_custody_unavailable', 'image_custody_unavailable', 'native_runtime_unavailable']) }),
     z.strictObject({ ...result, kind: z.literal('effect_in_progress'), actionOperationId: z.string().check(z.minLength(1)) }),
   ]));
-}));
+});
+export const MachineStorageDockerPruneResultV1Schema = createAnswerReadSchema(MachineStorageDockerPruneReceiptV1Schema);
 export type MachineStorageDockerPruneResultV1 = z.infer<typeof MachineStorageDockerPruneResultV1Schema>;
 
 export const HappierStorageCategoryIdV1Schema = lazyZodSchema(() => z.enum([
@@ -250,7 +251,7 @@ export const StorageVolumeCleanupV1Schema = lazyZodSchema(() => z.discriminatedU
 ]));
 export type StorageVolumeCleanupV1 = z.infer<typeof StorageVolumeCleanupV1Schema>;
 
-export const HappierStorageSummaryV1Schema = lazyZodSchema(() => z.object({
+export const HappierStorageSummaryV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.object({
   revision: revision(), sizedAt: time(),
   // Missing on older producers. A cold measuring result contains no measured rows;
   // with hasMeasured=true the last figures remain usable while sizing settles.
@@ -289,7 +290,7 @@ export const HappierStorageSummaryV1Schema = lazyZodSchema(() => z.object({
   suggestionsTotalCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   pile: PileSummaryV1Schema, trash: TrashSummaryV1Schema,
   wholeDisk: z.object({ enabled: z.boolean(), scans: z.array(DiskScanStateV1Schema) }),
-}));
+})));
 export type HappierStorageSummaryV1 = z.infer<typeof HappierStorageSummaryV1Schema>;
 
 export const MachineStorageSummaryGetInputV1Schema = lazyZodSchema(() => z.strictObject(target()));
@@ -307,12 +308,12 @@ export const StorageCategoryGroupV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.enum(STORAGE_CATEGORY_GROUP_ORDER), itemIds: z.array(z.string().check(z.minLength(1))), olderThanDays: z.optional(z.number().check(z.int(), z.positive())),
 }));
 export type StorageCategoryGroupV1 = z.infer<typeof StorageCategoryGroupV1Schema>;
-export const MachineStorageCategoryListResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineStorageCategoryListResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   revision: revision(), sizedAt: time(), categoryId: HappierStorageCategoryIdV1Schema,
   incomplete: z.optional(z.array(StorageReadIssueV1Schema)),
   items: z.array(StorageItemV1Schema), trashEntries: z.optional(z.array(TrashEntryV1Schema)), nextCursor: z.optional(z.string().check(z.minLength(1))),
   groups: z.optional(z.array(StorageCategoryGroupV1Schema)),
-}));
+})));
 export type MachineStorageCategoryListResultV1 = z.infer<typeof MachineStorageCategoryListResultV1Schema>;
 export const MachineStorageSizeRefreshInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...target(), categoryId: z.optional(HappierStorageCategoryIdV1Schema),
@@ -322,10 +323,10 @@ export const MachineStorageWatchInputV1Schema = lazyZodSchema(() => z.strictObje
   ...target(), sinceRevision: z.optional(revision()), agentSessions: z.optional(z.literal(true)), storageOpen: z.optional(z.literal(true)),
 }));
 export type MachineStorageWatchInputV1 = z.infer<typeof MachineStorageWatchInputV1Schema>;
-export const MachineStorageWatchResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
+export const MachineStorageWatchResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('changed', [
   z.strictObject({ changed: z.literal(true), summary: HappierStorageSummaryV1Schema }),
   z.strictObject({ changed: z.literal(false) }),
-]));
+])));
 export type MachineStorageWatchResultV1 = z.infer<typeof MachineStorageWatchResultV1Schema>;
 
 // Mutation and identity envelopes are closed at every request depth. Persisted
@@ -364,6 +365,7 @@ export const PileReviewV1Schema = lazyZodSchema(() => z.object({
   countedOnceBytes: bytes(), totalFreesBytes: bytes(),
   trashVolumes: z.array(z.strictObject({ volumeId: z.string().check(z.minLength(1)), trashAvailable: z.boolean(), reason: z.optional(StorageReasonV1Schema) })),
 }));
+export const PileReviewAnswerV1Schema = createAnswerReadSchema(PileReviewV1Schema);
 export type PileReviewV1 = z.infer<typeof PileReviewV1Schema>;
 export const PileApplyResultV1Schema = lazyZodSchema(() => z.strictObject({
   batchId: z.string().check(z.minLength(1)), mode: z.enum(['trash', 'delete']),

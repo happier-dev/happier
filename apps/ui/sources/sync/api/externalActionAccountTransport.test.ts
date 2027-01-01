@@ -8178,7 +8178,7 @@ describe('captured Account Action response decoding', () => {
             return { status: 409, body: { error: 'invalid_request', code: 'target_unavailable',
                 requestId: reply === 'mismatched' ? 'another-request' : request.envelope.requestId,
                 ...(reply === 'receipt' ? { managedAdmission: { managedId: 'managed-machine' } } : {}),
-                diagnostic: reply === 'malformed' ? { ...diagnostic, machineId: 'private-identifier' } : diagnostic } };
+                diagnostic: reply === 'malformed' ? { ...diagnostic, reason: 'unrecognized_reason' } : diagnostic } };
         } });
         const result = await executeOriginalAccountMachineAction({ account, actionId, input,
             requestId: 'ui-machine-availability-mint', machineId: input.machineId,

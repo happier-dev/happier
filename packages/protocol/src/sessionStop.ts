@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from './json/storedReadSchema.js';
 import { ActionFailureCauseV1Schema } from './actions/actionExecutionResult.js';
 import { lazyZodSchema } from './lazyZodSchema.js';
 import { z } from './zodRuntimePolicy.js';
@@ -30,7 +31,7 @@ export const SessionStopProcessFailureSchema = lazyZodSchema(() => z.strictObjec
 }));
 export type SessionStopProcessFailure = z.infer<typeof SessionStopProcessFailureSchema>;
 
-export const StopSessionResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const StopSessionResultSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('stopped') }),
   z.strictObject({ status: z.literal('requested') }),
   z.strictObject({ status: z.literal('not_found') }),
@@ -41,6 +42,6 @@ export const StopSessionResultSchema = lazyZodSchema(() => z.discriminatedUnion(
     failureCause: z.optional(ActionFailureCauseV1Schema),
     effectAttempted: z.optional(z.boolean()),
   }),
-]));
+])));
 
 export type StopSessionResult = z.infer<typeof StopSessionResultSchema>;

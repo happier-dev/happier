@@ -105,9 +105,9 @@ describe('session.manager.set', () => {
     if (!result.ok) throw new Error('Committed relation was reported failed');
     expect(SessionManagerSetResultV1Schema.parse(result.result)).toEqual(committed);
     expect(getActionSpec('session.manager.set').outputSchema!.parse(result.result)).toEqual(committed);
-    expect(SessionManagerSetResultV1Schema.safeParse({ ...committed,
+    expect(SessionManagerSetResultV1Schema.parse({ ...committed,
       sourceKeyPreparation: { ...committed.sourceKeyPreparation, secret: 'invalid' },
-    }).success).toBe(false);
+    })).toEqual(committed);
   });
 
   it.each([true, false])('edits an exact server-proved child (active=%s) and refuses an unapproved outside-subtree mutation', async active => {

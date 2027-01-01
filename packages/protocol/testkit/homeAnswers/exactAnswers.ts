@@ -12,11 +12,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         reason: 'The returned public Task excludes private saved-work markers.',
         parts: ['$.todo'],
     },
-    MemorySearchResultV1Schema: {
-        file: 'packages/protocol/src/memory/memorySearch.ts',
-        reason: 'Document hits carry qualified navigation and Project coverage excludes its authority identity.',
-        parts: ['$.project'],
-    },
     PluginWebhookAccountSafeStatusResultV1Schema: {
         file: 'packages/protocol/src/plugins/webhooks/statusV1.ts',
         reason: 'The App status contract rejects raw delivery payloads and private metadata.',
@@ -24,10 +19,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
     SessionSystemRecordStoredUpsertResponseSchema: {
         file: 'packages/protocol/src/sessions/system/records/sessionSystemRecordRoutes.ts',
         reason: 'V1 record writes return a closed routing envelope with a separately opened stored payload.',
-    },
-    UsageSourceDeleteResultV1Schema: {
-        file: 'packages/protocol/src/usage/usageSources.ts',
-        reason: 'The durable observation admits only a count and refuses a reply carrying a private source root.',
     },
     AccountApiTokenEncryptionAccessResponseV1Schema: {
         file: 'packages/protocol/src/auth/accountApiTokens.ts',
@@ -174,10 +165,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/actions/actionFailureCauseV1.ts',
         reason: "The other-computer sign-in refusal supplies the typed failure ending requester credential acquisition.",
     },
-    ActionOperationGetV1ResponseSchema: {
-        file: 'packages/protocol/src/actions/operations/v1.ts',
-        reason: "The Action host enforces the closed operation settlement and its admitted credential facts.",
-    },
     AdmittedSessionBrowserPolicyV1Schema: {
         file: 'packages/protocol/src/sessions/access/sessionBrowserAccessV1.ts',
         reason: 'Browser access restrictions enforced by the computer.',
@@ -189,10 +176,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
     AgentSignInStatusResponseSchema: {
         file: 'packages/protocol/src/daemon/agentSignIn.ts',
         reason: 'Agent sign-in state and credential handoff.',
-    },
-    AnyClientUpgradeRequiredV1Schema: {
-        file: 'packages/protocol/src/clientCompatibility/upgradeRequiredV1.ts',
-        reason: "The client uses the requirement to block unsupported Account or Session organization operations.",
     },
     ArtifactAccountEncryptionMigrationInventoryV1Schema: {
         file: 'packages/protocol/src/artifacts/artifactAccountEncryptionMigrationV1.ts',
@@ -227,41 +210,9 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/connect/connectedAccountDaemonRpcV1.ts',
         reason: "The response settles authenticated configuration CAS and exposes admitted credential custody.",
     },
-    DaemonLocalServiceLauncherStartResponseV1Schema: {
-        file: 'packages/protocol/src/local/services/launcher/v1.ts',
-        reason: "The original launch review is re-used by process Start Again. An unknown process claim must fail the result boundary.",
-    },
-    DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema: {
-        file: 'packages/protocol/src/daemon/contributionRegistryProjection.ts',
-        reason: "The option value is a host-derived credential and Action field binding.",
-    },
-    DaemonPluginSettingsWatchResponseSchema: {
-        file: 'packages/protocol/src/daemon/contributionRegistryProjection.ts',
-        reason: "Content-free revision watch consumes a closed event envelope.",
-    },
-    DaemonPluginStructuredMessageActionExecuteResponseSchema: {
-        file: 'packages/protocol/src/daemon/contributionRegistryProjection.ts',
-        reason: "The closed Action refusal omits private provider-specific data and the caller classifies its result.",
-    },
     DaemonProviderModelProjectionResponseV1Schema: {
         file: 'packages/protocol/src/rpc/providers.ts',
         reason: "The Machine reads source authority, authorization and request policy from this projection.",
-    },
-    DaemonTerminalListResponseV1Schema: {
-        file: 'packages/protocol/src/daemon/terminal.ts',
-        reason: "The scoped Machine Terminal list rejects frames carrying undeclared private attribution.",
-    },
-    DaemonWorkspaceFileSearchResponseSchema: {
-        file: 'packages/protocol/src/machines/workspaceFiles.ts',
-        reason: 'The Machine receiver requires the file-grouped search shape and refuses a competing flat matches field.',
-    },
-    DeploymentActionFailureV1Schema: {
-        file: 'packages/protocol/src/deployments/deploymentActionsV1.ts',
-        reason: "The nested failure is used by exact approval receipt readers. An opaque field makes a Machine placement diagnostic ineligible for persisted approval history.",
-    },
-    DeploymentEnvironmentCreateResultV1Schema: {
-        file: 'packages/protocol/src/deployments/deploymentActionsV1.ts',
-        reason: 'The same creation receipt supplies copy-restore and native binding inputs and is read from stored approval results.',
     },
     DeploymentPublishPrepareResultV1Schema: {
         file: 'packages/protocol/src/deployments/deploymentPublishPreparationV1.ts',
@@ -280,14 +231,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/actions/externalActionApi.ts',
         reason: 'Execution authorization for an external caller.',
     },
-    ExternalActionHttpErrorSchema: {
-        file: 'packages/protocol/src/actions/externalActionHttpError.ts',
-        reason: "The protected HTTP read carries authentication, authorization, scope and typed remedies.",
-    },
-    ExternalActionResponseEnvelopeV1Schema: {
-        file: 'packages/protocol/src/actions/externalActionApi.ts',
-        reason: "HTTP and relay preparation enforce public execution/refusal framing before admitting a response.",
-    },
     ExternalOAuthFinalizeAuthSuccessResponseSchema: {
         file: 'packages/protocol/src/auth/externalOAuth.ts',
         reason: 'Sign-in credentials issued by OAuth finalization.',
@@ -299,18 +242,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
     ExternalOAuthParamsResponseSchema: {
         file: 'packages/protocol/src/auth/externalOAuth.ts',
         reason: "Account-service and Team sign-in read purpose-bound endpoint and admission data; the old catch-all URL must not accept a broken qualified response.",
-    },
-    ExternalSessionBackgroundFollowActionResultV1Schema: {
-        file: 'packages/protocol/src/sessions/external/daemonRpcV1.ts',
-        reason: "The existing public plugin Action projection rejects out-of-contract private provider details.",
-    },
-    ExternalSessionMaterializeStartResponseV1Schema: {
-        file: 'packages/protocol/src/sessions/external/operationActionSchemasV1.ts',
-        reason: "The same plugin boundary settles native-import custody or reports validated operation progress.",
-    },
-    ExternalSessionOperationActionResponseV1Schema: {
-        file: 'packages/protocol/src/sessions/external/operationActionSchemasV1.ts',
-        reason: "The plugin projection uses rejection to enforce private-field and owner-progress validity.",
     },
     ExternalSessionStatusGetResponseSchema: {
         file: 'packages/protocol/src/sessions/external/daemonRpcV1.ts',
@@ -329,10 +260,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
     GuestCliIdentityV1Schema: {
         file: 'packages/protocol/src/features/payload/capabilities/guestCliIdentityV1.ts',
         reason: "Selects the trusted guest CLI identity and installation payload.",
-    },
-    HandoffTargetReplacementPreflightResultV1Schema: {
-        file: 'packages/protocol/src/sessions/control/handoff/workspaceSyncSchemas.ts',
-        reason: "The result provides an installation identity and admitted endpoint for handoff preparation.",
     },
     HomeDeviceApprovalListV1Schema: {
         file: 'packages/protocol/src/auth/accountDirectory.ts',
@@ -367,10 +294,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
     LocalServiceTemporaryPreviewAdmissionV1Schema: {
         file: 'packages/protocol/src/local/services/public/v1.ts',
         reason: "Binds temporary access to the admitted preview owner and destination.",
-    },
-    MachineAccessRefusalV1Schema: {
-        file: 'packages/protocol/src/machines/machineAccessV1.ts',
-        reason: "Machine access refusal must not admit requester load or private custody fields in the composed summary.",
     },
     MachineAdmissionVerifyResponseV1Schema: {
         file: 'packages/protocol/src/machines/machineAccessV1.ts',
@@ -407,18 +330,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/machines/identity/machineReplacement.ts',
         reason: "The installed Machine uses the result to reconcile a previous Machine identity.",
     },
-    MachineStorageCategoryListResultV1Schema: {
-        file: 'packages/protocol/src/storage/storageV1.ts',
-        reason: "Trash restoration metadata is consumed as a recovery identity.",
-    },
-    MachineStorageWatchResultV1Schema: {
-        file: 'packages/protocol/src/storage/storageV1.ts',
-        reason: "The watch envelopes retain the storage revision and validated scan identity.",
-    },
-    ManagedListOutputV1Schema: {
-        file: 'packages/protocol/src/machines/managed/actionsV1.ts',
-        reason: "The managed Machine transport rejects malformed inventory that carries undeclared private data.",
-    },
     ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema: {
         file: 'packages/protocol/src/machines/managed/managedMachinePresetV1.ts',
         reason: 'Encryption migration inventory includes encrypted records and their binding data.',
@@ -434,11 +345,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
     ManagedMachineSignInOccurrencesV1Schema: {
         file: 'packages/protocol/src/machines/managed/actionsV1.ts',
         reason: 'Sign-in grant bindings for a managed Machine.',
-    },
-    MemoryWindowV1Schema: {
-        file: 'packages/protocol/src/memory/memoryWindow.ts',
-        reason: 'The external snippet identifies its source, item and cursor for the follow-up transcript request.',
-        parts: ['$.externalSnippets[]'],
     },
     MessageActionDurableResolutionV1Schema: {
         file: 'packages/protocol/src/sessions/messages/messageActionReferenceV1.ts',
@@ -484,11 +390,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/machines/peer/mediation/tunnel/relay.ts',
         reason: "The relay validates the submitted tunnel envelope before forwarding it.",
     },
-    PileReviewV1Schema: {
-        file: 'packages/protocol/src/storage/storageV1.ts',
-        reason: 'The review supplies file identity and operation readiness for the reviewed storage cleanup.',
-        parts: ['$.items[].ref', '$.staying[].item', '$.trashVolumes[]'],
-    },
     PlainPasswordResetSubmitResponseV1Schema: {
         file: 'packages/protocol/src/auth/accountSecurity.ts',
         reason: "The sign-in recovery endpoint reports password reset completion under its exact contract.",
@@ -520,10 +421,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/plugins/availability/actions.ts',
         reason: "Immutable release lookup excludes intent and Marketplace authority.",
         additiveParts: ['$.facts.normalizedManifest.contributes'],
-    },
-    PluginCollectionCandidatePreparationRetireResultV1Schema: {
-        file: 'packages/protocol/src/plugins/data/collectionsV1.ts',
-        reason: "The callback-free retirement contract carries the trusted candidate preparation handoff.",
     },
     PluginPermissionGrantListActionOutputV1Schema: {
         file: 'packages/protocol/src/plugins/permissions/grants.ts',
@@ -565,10 +462,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/profiles/profileRecordSchemaV1.ts',
         reason: "The transfer control includes the envelope and inventory used in Profile transfer.",
         parts: ['$.transferControl'],
-    },
-    ProjectAccountRowListResponseV1Schema: {
-        file: 'packages/protocol/src/projects/projectAccountRowsV1.ts',
-        reason: "The response enforces exact Account row and encryption custody while a separate stored reader opens retained provenance.",
     },
     ProjectAccountRowAuthoringSessionResponseV1Schema: {
         file: 'packages/protocol/src/projects/projectAccountRowsV1.ts',
@@ -630,17 +523,9 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/connect/qualifiedConnectedAccountsV4.ts',
         reason: "The requester uses the lease owner, expiry and credential revision to determine refresh authority.",
     },
-    RemoveSessionAccessGrantResponseV1Schema: {
-        file: 'packages/protocol/src/sessions/access/sessionAccessOperationsV1.ts',
-        reason: "The Session Access client requires an exact grant removal result before treating the operation as settled.",
-    },
     RequesterSignInRenewalsResponseV1Schema: {
         file: 'packages/protocol/src/deployments/machineSessionSecretGrantV1.ts',
         reason: 'Renewal results for requester sign-in grants.',
-    },
-    RestartSessionRunnerResultV1Schema: {
-        file: 'packages/protocol/src/sessions/control/sessionRunnerRestartV1.ts',
-        reason: "The CLI control server and client settle lifecycle and endpoint identity across process restart.",
     },
     ReviewCommentAccountEncryptionMigrationInventoryResponseV1Schema: {
         file: 'packages/protocol/src/reviews/comments/content.ts',
@@ -666,10 +551,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/scm/index.ts',
         reason: "Commit identity and range authority are consumed for deployment triggers, pull requests and review evidence.",
     },
-    SessionAccessGrantsListResponseV1Schema: {
-        file: 'packages/protocol/src/sessions/access/sessionAccessOperationsV1.ts',
-        reason: "The roster/inspection split enforces the access topology disclosure boundary.",
-    },
     SessionDataKeyEnvelopePageV1Schema: {
         file: 'packages/protocol/src/sessions/encryption/sessionDataKeyEnvelopes.ts',
         reason: 'Session data key envelopes and recipient bindings.',
@@ -686,17 +567,9 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/sessions/follow/sessionFollowRuleV1.ts',
         reason: "Account encryption migration uses the refusal to distinguish its inventory and Account-mode errors.",
     },
-    SessionForkRpcResultSchema: {
-        file: 'packages/protocol/src/sessions/fork.ts',
-        reason: "The caller adopts the mutation result's created Session identity, using the existing closed fork receipt.",
-    },
     SessionInputRefusalDispositionV1Schema: {
         file: 'packages/protocol/src/sessions/messages/sessionInputResultV1.ts',
         reason: 'The disposition settles a proven pre-effect refusal for the exact Pending input.',
-    },
-    SessionManagerSetResultV1Schema: {
-        file: 'packages/protocol/src/sessions/follow/sessionManagerV1.ts',
-        reason: "Attachment CAS results carry the committed graph and source-key preparation custody and are enforced by the Action and API.",
     },
     SessionMessageV1Schema: {
         file: 'packages/protocol/src/sessions/messages/sessionMessagesPageV1.ts',
@@ -725,21 +598,9 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/sessions/control/sessionRunnerRuntimeV1.ts',
         reason: "Runner lifecycle settles process ownership and a planned restart through this state.",
     },
-    SessionRunnerRuntimeStatusV2Schema: {
-        file: 'packages/protocol/src/sessions/control/sessionRunnerRuntimeV2.ts',
-        reason: "The settled runtime generation and exact process witness drive runner lifecycle decisions.",
-    },
     SessionSecretGrantResultV1Schema: {
         file: 'packages/protocol/src/deployments/machineSessionSecretGrantV1.ts',
         reason: 'Admission and grant material for Session secrets.',
-    },
-    SessionStopOutcomeSchema: {
-        file: 'packages/protocol/src/sessions/control/commandResults.ts',
-        reason: "The Session stop receipt distinguishes request, failure and settled lifecycle outcomes.",
-    },
-    SessionToolsCallOutputV1Schema: {
-        file: 'packages/protocol/src/actions/specs/sessionTools.ts',
-        reason: "The Action executor preserves the typed tool refusal through a closed public boundary.",
     },
     SessionViewerProjectionV1AnswerSchema: {
         file: 'packages/protocol/src/sessions/personal/viewer.ts',
@@ -754,10 +615,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
     SharedSavedSecretPromoteOutputV1Schema: {
         file: 'packages/protocol/src/account/settings/savedSecretResourceActionsV1.ts',
         reason: "The approval executor requires an exact promotion receipt before settling it as executed, including when malformed bytes carry plaintext.",
-    },
-    StopSessionResultSchema: {
-        file: 'packages/protocol/src/sessionStop.ts',
-        reason: "The Machine RPC Stop reply is authoritative for shutdown and must reject fields from a different result variant.",
     },
     TeamArtifactCreateRecipientsResponseV1Schema: {
         file: 'packages/protocol/src/artifacts/artifactAccessV1.ts',
@@ -775,14 +632,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/teams/credentials/directMaterialV1.ts',
         reason: "Returns the recipients and source binding used to seal a Team credential.",
     },
-    TeamCredentialResourceErrorV1Schema: {
-        file: 'packages/protocol/src/teams/credentials/resourceV1.ts',
-        reason: "Team credential error decides scope and HTTP error mapping.",
-    },
-    TeamErrorV1Schema: {
-        file: 'packages/protocol/src/teams/errors.ts',
-        reason: "The shared Team error distinguishes admission, seat and authentication restrictions.",
-    },
     TeamInvitationPostAuthContinuationV1Schema: {
         file: 'packages/protocol/src/teams/invitation.ts',
         reason: "The invitation continuation is shared with the exact accept input and is used during sign-in.",
@@ -795,10 +644,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/teams/projections.ts',
         reason: "Restricted Machine Workflow startup consumes this Team identity, which is also a batch input.",
     },
-    TerminalStreamReadResponseSchema: {
-        file: 'packages/protocol/src/terminal/stream.ts',
-        reason: "The transport uses exact byte/control frames together with the byte cursor to settle stream reads.",
-    },
     UsageSessionEvidenceResponseSchema: {
         file: 'packages/protocol/src/usage/usageSessionEvidence.ts',
         reason: "The Follow relation is part of the input admission receipt on question corrections.",
@@ -809,39 +654,16 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         reason: 'Readiness controls whether the reader can obtain recipient envelope material.',
         parts: ['$.user.recipientEnvelopeReadiness'],
     },
-    V2SessionByIdNotFoundSchema: {
+    V2SessionByIdNotFoundExactSchema: {
         file: 'packages/protocol/src/sessions/control/contract.ts',
-        reason: "Only the exact classified absence may trigger CLI transcript and App Session compatibility fallback.",
+        reason: "The App must confirm a transcript write against an exact absence before reconciling local transcript state.",
     },
     WorkspaceExecutionConfigListResponseV1Schema: {
         file: 'packages/protocol/src/workspaces/workspaceExecutionConfigRowV1.ts',
         reason: "The Account encryption migration reader must distinguish a complete empty census from an incomplete result.",
     },
-    WorkspaceSyncLegacyStateInspectionV1Schema: {
-        file: 'packages/protocol/src/sessions/control/handoff/workspaceSyncSchemas.ts',
-        reason: "Strict read refuses quarantine identity on the preserved arm, preserving the meaning of diagnostics before sender and UI consume them.",
-    },
-    WorkspaceSyncStatusWatchResultV1Schema: {
-        file: 'packages/protocol/src/sessions/control/handoff/workspaceSyncSchemas.ts',
-        reason: "The controller-scoped watch envelope must reject a status payload on the no-change arm and opaque data on the snapshot arm. The UI watch guard treats acceptance as a settled controller result.",
-    },
     WorkspaceSyncTargetBootstrapPrepareResultV1Schema: {
         file: 'packages/protocol/src/sessions/control/handoff/workspaceSyncSchemas.ts',
         reason: "The target preparation receipt carries owner bindings and policy and baseline digests.",
-    },
-    MemoryStatusV1Schema: {
-        file: 'packages/protocol/src/memory/memoryStatus.ts',
-        reason: 'Source readiness describes the configured source and excludes conversation-level identity.',
-        parts: ['$.sources[].source'],
-    },
-    AgentsAcpBackendsUpsertOutputV1Schema: {
-        file: 'packages/protocol/src/acp/catalog/catalogMutationsV1.ts',
-        reason: 'The returned backend carries executable configuration and the cleanup outcome excludes private diagnostics.',
-        parts: ['$.backend', '$.cleanup'],
-    },
-    AgentsAcpBackendsDeleteOutputV1Schema: {
-        file: 'packages/protocol/src/acp/catalog/catalogMutationsV1.ts',
-        reason: 'The cleanup outcome excludes private diagnostics.',
-        parts: ['$.cleanup'],
     },
 };

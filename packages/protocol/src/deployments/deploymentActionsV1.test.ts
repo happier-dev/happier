@@ -1,3 +1,28 @@
+import { DeploymentActionFailureV1Schema,
+  DeploymentEnvironmentCreateActionResultV1Schema,
+  DeploymentEnvironmentAccessResultV1Schema,
+  DeploymentEnvironmentDeleteResultV1Schema,
+  DeploymentEnvironmentGetWithArtifactsResultV1Schema,
+  DeploymentEnvironmentListWithArtifactsResultV1Schema,
+  DeploymentBindingsSetResultV1Schema,
+  DeploymentTargetUnlinkResultV1Schema,
+  DeploymentDomainRemoveResultV1Schema,
+  DeploymentDomainAttachedVerifyResultV1Schema,
+  DeploymentDomainListResultV1Schema,
+  DeploymentDomainPageResultV1Schema,
+  DeploymentDataPageResultV1Schema,
+  DeploymentObservationGetResultV1Schema,
+  DeploymentReceiptGetResultV1Schema,
+  DeploymentReceiptListResultV1Schema,
+  DeploymentReceiptReadBatchResultV1Schema,
+  DeploymentHealthCurrentResultV1Schema,
+  DeploymentHealthReadResultV1Schema,
+  DeploymentDriftReadResultV1Schema,
+  DeploymentLogsReadResultV1Schema,
+  DeploymentDataSizeResultV1Schema,
+  DeploymentActionOutputSchemasV1 } from './deploymentActionsV1.js';
+import { DeploymentApprovalEnvironmentResultV1Schema } from './deploymentApprovalScopeV1.js';
+import { EnvironmentSecretLaunchAdmissionResultV1Schema, MachineConnectorSecretGrantResultV1Schema } from './environmentSecretLaunchAdmissionV1.js';
 import { DeploymentDomainContentV1Schema } from './deploymentDomainContentV1.js';
 import { DeploymentBackupRestoreResultV1Schema } from './deploymentBackupRestoreV1.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
@@ -1441,7 +1466,7 @@ describe('deployment target link identity and readable-scope transport', () => {
     const existing = { ok: false, error: 'provider_scope_already_linked',
       environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'existing' }, targetLinkId: 'existing-link' };
     expect(DeploymentTargetLinkResultV1Schema.parse(existing)).toEqual(existing);
-    expect(DeploymentTargetLinkResultV1Schema.safeParse({ ...existing, providerResourceId: 'private-resource' }).success).toBe(false);
+    expect(DeploymentTargetLinkResultV1Schema.parse({ ...existing, providerResourceId: 'private-resource' })).toEqual(existing);
     expect(DeploymentTargetLinkResultV1Schema.safeParse({ ...existing, environment: { environmentId: 'existing' } }).success).toBe(false);
   });
 
@@ -1920,5 +1945,53 @@ describe('deployments.environments.list previewHead projection (W97B-7)', () => 
     expect(query.get('includeDeleted')).toBe('true');
     expect(query.getAll('previewPullRequestIds')).toEqual(['41', '42']);
     expect(JSON.parse(query.get('findPreview')!)).toEqual(findPreview);
+  });
+});
+
+
+describe('Deployment failure answers with fields from another form', () => {
+  const failure = { ok: false, error: 'deployment_unavailable' } as const;
+
+  it.each([
+    ['DeploymentActionFailureV1Schema', DeploymentActionFailureV1Schema, { deploymentId: 'other' }],
+    ['DeploymentEnvironmentCreateResultV1Schema', DeploymentEnvironmentCreateResultV1Schema, { runtimeTargetLinkId: 'other' }],
+    ['DeploymentEnvironmentCreateActionResultV1Schema', DeploymentEnvironmentCreateActionResultV1Schema, { input: {} }],
+    ['DeploymentEnvironmentAccessResultV1Schema', DeploymentEnvironmentAccessResultV1Schema, { items: [] }],
+    ['DeploymentEnvironmentDeleteResultV1Schema', DeploymentEnvironmentDeleteResultV1Schema, { detached: true }],
+    ['DeploymentEnvironmentGetWithArtifactsResultV1Schema', DeploymentEnvironmentGetWithArtifactsResultV1Schema, { artifacts: [] }],
+    ['DeploymentEnvironmentListWithArtifactsResultV1Schema', DeploymentEnvironmentListWithArtifactsResultV1Schema, { artifacts: [] }],
+    ['DeploymentBindingsSetResultV1Schema', DeploymentBindingsSetResultV1Schema, { preparedArtifact: {} }],
+    ['DeploymentTargetLinkResultV1Schema', DeploymentTargetLinkResultV1Schema, { targetLinkRevision: 2 }],
+    ['DeploymentTargetUnlinkResultV1Schema', DeploymentTargetUnlinkResultV1Schema, { detached: true }],
+    ['DeploymentDomainRemoveResultV1Schema', DeploymentDomainRemoveResultV1Schema, { nativeCleanupWarnings: [] }],
+    ['DeploymentDomainAttachedVerifyResultV1Schema', DeploymentDomainAttachedVerifyResultV1Schema, { dnsComparison: {} }],
+    ['DeploymentDomainListResultV1Schema', DeploymentDomainListResultV1Schema, { domains: [] }],
+    ['DeploymentDomainPageResultV1Schema', DeploymentDomainPageResultV1Schema, { items: [] }],
+    ['DeploymentDataPageResultV1Schema', DeploymentDataPageResultV1Schema, { artifacts: [] }],
+    ['DeploymentObservationGetResultV1Schema', DeploymentObservationGetResultV1Schema, { environment: {} }],
+    ['DeploymentReceiptGetResultV1Schema', DeploymentReceiptGetResultV1Schema, { cancellable: true }],
+    ['DeploymentReceiptListResultV1Schema', DeploymentReceiptListResultV1Schema, { items: [] }],
+    ['DeploymentReceiptReadBatchResultV1Schema', DeploymentReceiptReadBatchResultV1Schema, { results: [] }],
+    ['DeploymentHealthCurrentResultV1Schema', DeploymentHealthCurrentResultV1Schema, { observation: null }],
+    ['DeploymentHealthReadResultV1Schema', DeploymentHealthReadResultV1Schema, { evidence: [] }],
+    ['DeploymentDriftReadResultV1Schema', DeploymentDriftReadResultV1Schema, { differingFields: [] }],
+    ['DeploymentLogsReadResultV1Schema', DeploymentLogsReadResultV1Schema, { kind: 'runtime' }],
+    ['DeploymentDataSizeResultV1Schema', DeploymentDataSizeResultV1Schema, { size: {} }],
+    ['add domain', DeploymentActionOutputSchemasV1['deployments.domains.add'], { healthCoverage: {} }],
+    ['set telemetry', DeploymentActionOutputSchemasV1['deployments.environments.telemetry.set'], { state: 'enabled' }],
+    ['approval scope', DeploymentApprovalEnvironmentResultV1Schema, { environment: {} }],
+    ['launch secret admission', EnvironmentSecretLaunchAdmissionResultV1Schema, { grants: [] }],
+    ['connector secret', MachineConnectorSecretGrantResultV1Schema, { grant: {} }],
+  ] as const)('retains the failure from %s', (_name, schema, foreign) => {
+    expect(schema.parse({ ...failure, ...foreign })).toEqual(failure);
+  });
+
+  it('keeps the permissions enforced by the consumer exact', () => {
+    const item = { environmentId: 'environment', read: true, deploy: false };
+    const access = { ok: true, items: [item] };
+    expect(DeploymentEnvironmentAccessResultV1Schema.parse({ ...access, requestDuration: 10 })).toEqual(access);
+    expect(DeploymentEnvironmentAccessResultV1Schema.safeParse({
+      ...access, items: [{ ...item, canPublish: true }],
+    }).success).toBe(false);
   });
 });

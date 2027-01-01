@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -92,7 +93,7 @@ export const SessionForkRpcSuccessSchema = lazyZodSchema(() => z.strictObject({
   childSessionId: z.string().check(z.minLength(1)),
 }));
 
-export const SessionForkRpcResultSchema = lazyZodSchema(() => z.union([
+export const SessionForkRpcResultSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   SessionForkRpcSuccessSchema,
   z.strictObject({ ok: z.literal(false), errorCode: z.string().check(z.minLength(1)), errorMessage: z.string().check(z.minLength(1)),
     /** A settled pre-effect refusal can safely skip child reconciliation. */
@@ -100,5 +101,5 @@ export const SessionForkRpcResultSchema = lazyZodSchema(() => z.union([
     failureCause: z.optional(ActionFailureCauseV1Schema),
     /** The creator's typed refusal (for example Home's Team credential reason), as a spawn carries it. */
     errorDetail: z.optional(SpawnSessionErrorDetailSchema) }),
-]));
+])));
 export type SessionForkRpcResult = z.infer<typeof SessionForkRpcResultSchema>;

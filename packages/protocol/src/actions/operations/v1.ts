@@ -976,10 +976,10 @@ export const ActionOperationGetV1ResponseSchema: z.ZodMiniUnion<readonly [
         operation: typeof ActionOperationSnapshotV1Schema;
     }, z.core.$strict>,
     typeof ActionOperationNotFoundV1Schema,
-]> = lazyZodSchema(() => z.union([
+]> = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('found'), operation: ActionOperationSnapshotV1Schema }),
   ActionOperationNotFoundV1Schema,
-]));
+])));
 export type ActionOperationGetV1Response = z.infer<typeof ActionOperationGetV1ResponseSchema>;
 export const ActionOperationGetV1ResponseProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(ActionOperationGetV1ResponseSchema));
 

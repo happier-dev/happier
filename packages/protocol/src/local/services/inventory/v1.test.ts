@@ -20,8 +20,8 @@ it('admits a scalar inventory read without changing the ordinary snapshot reques
   for (const runningCount of [-1, 0.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
     expect(LocalServiceInventoryCountResponseV1Schema.safeParse({ summary: { v: 1, state: 'ready', runningCount } }).success).toBe(false);
   }
-  expect(LocalServiceInventoryCountResponseV1Schema.safeParse({ summary: { v: 1, state: 'error', runningCount: 0 } }).success).toBe(false);
-  expect(LocalServiceInventoryCountResponseV1Schema.safeParse({ summary: { v: 1, state: 'ready', runningCount: 1 }, snapshot: {} }).success).toBe(false);
+  expect(LocalServiceInventoryCountResponseV1Schema.parse({ summary: { v: 1, state: 'error', runningCount: 0 } })).toEqual({ summary: { v: 1, state: 'error' } });
+  expect(LocalServiceInventoryCountResponseV1Schema.parse({ summary: { v: 1, state: 'ready', runningCount: 1 }, snapshot: {} })).toEqual({ summary: { v: 1, state: 'ready', runningCount: 1 } });
 });
 
 describe('LocalServiceInventoryEntryV1Schema', () => {

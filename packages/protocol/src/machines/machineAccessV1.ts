@@ -6,7 +6,7 @@ export { MachinePresenceTransitionsV1Schema, MachinePresenceReadInputV1Schema,
   type MachinePresenceTransitionsV1 } from './machinePresenceTransitionsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { MachinePresenceAutomationOccurrenceV1Schema } from './machinePresenceTransitionsV1.js';
-import { answerReader, createAnswerReadSchema, createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, answerReader, createStoredReadSchema } from '../json/storedReadSchema.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { TeamGroupNameProjectionV1Schema } from '../teams/groupLabel.js';
 import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFingerprint.js';
@@ -132,7 +132,7 @@ export type MachineAccessGrantRemoveInputV1 = z.infer<typeof MachineAccessGrantR
 export type MachineAccessLeaveInputV1 = MachineTargetV1;
 export type MachineAccessPrepareKeysInputV1 = MachineTargetV1;
 
-export const MachineAccessRefusalV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('refused'), code: MachineAccessRefusalCodeV1Schema }));
+export const MachineAccessRefusalV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ kind: z.literal('refused'), code: MachineAccessRefusalCodeV1Schema })));
 export const MachineAccessRefusalV1Reader = answerReader(MachineAccessRefusalV1Schema);
 export type MachineAccessRefusalV1 = z.infer<typeof MachineAccessRefusalV1Schema>;
 export const MachinePresenceReadResultV1Schema = lazyZodSchema(() => z.union([

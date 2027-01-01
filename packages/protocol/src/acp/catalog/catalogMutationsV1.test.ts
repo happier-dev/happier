@@ -48,12 +48,14 @@ describe('ACP catalog mutations', () => {
                 if (!result.success) throw new Error('Expected successful catalog write with cleanup outcome');
                 expect(result.data).toEqual({ ...output, cleanup });
             }
+            expect(schema.parse({ ...output, cleanup: { status: 'complete', reason: 'history-incomplete' } }))
+                .toEqual({ ...output, cleanup: { status: 'complete' } });
+            expect(schema.parse({ ...output, cleanup: { status: 'cleanup-pending', reason: 'history-incomplete', secret: 'private-history' } }))
+                .toEqual({ ...output, cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } });
             for (const cleanup of [
                 { status: 'unknown' },
-                { status: 'complete', reason: 'history-incomplete' },
                 { status: 'cleanup-pending' },
                 { status: 'cleanup-pending', reason: 'unbounded-diagnostic' },
-                { status: 'cleanup-pending', reason: 'history-incomplete', secret: 'private-history' },
             ]) expect(schema.safeParse({ ...output, cleanup }).success).toBe(false);
         }
         expect(AgentsAcpBackendsUpsertOutputV1Schema.safeParse({ backend: existing }).success).toBe(false);

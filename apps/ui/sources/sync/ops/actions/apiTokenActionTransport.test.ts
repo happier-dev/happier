@@ -52,10 +52,11 @@ describe('API-token Action transport', () => {
         const request: ServerFetch = async () => Response.json({ error: 'invalid_request', code: 'target_unavailable', diagnostic }, { status: 409 });
         expect(await executeApiTokenAction({ request }, 'session.stop', { sessionId: 'session-1' }))
             .toMatchObject({ ok: false, errorCode: 'target_unavailable', details: diagnostic });
-        const malformed: ServerFetch = async () => Response.json({ error: 'invalid_request', code: 'target_unavailable',
+        const extended: ServerFetch = async () => Response.json({ error: 'invalid_request', code: 'target_unavailable',
             diagnostic: { ...diagnostic, message: 'private' } }, { status: 409 });
-        expect(await executeApiTokenAction({ request: malformed }, 'session.stop', { sessionId: 'session-1' }))
-            .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
+        const refusal = await executeApiTokenAction({ request: extended }, 'session.stop', { sessionId: 'session-1' });
+        expect(refusal).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: diagnostic });
+        expect(JSON.stringify(refusal)).not.toContain('private');
     });
     it('retains a typed RPC refusal while keeping the Action outcome uncertain', async () => {
         const diagnostic = { reason: 'daemon_rpc_refused', errorCode: 'RPC_FORBIDDEN' };

@@ -1,5 +1,6 @@
 import { ApprovalProfileSessionAttentionDecisionV1Schema } from '../../actions/approvalProfiles.js';
 import { SessionObservedControlsV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { projectZodProtocolSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { ConnectedServiceBindingsV2Schema } from '../../connect/connectedServiceBindings.js';
@@ -113,7 +114,7 @@ const SessionStopPhysicalUnconfirmedReasonSchema = lazyZodSchema(() => z.union([
   ]),
 ]));
 
-export const SessionStopOutcomeSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const SessionStopOutcomeSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   /**
    * No runtime existed to stop, and the canonical Session row was observed
    * INACTIVE. This is a confirmed stop, not an unknown one: "nothing is
@@ -142,7 +143,7 @@ export const SessionStopOutcomeSchema = lazyZodSchema(() => z.discriminatedUnion
     reason: SessionStopPhysicalUnconfirmedReasonSchema,
     processFailure: z.optional(SessionStopProcessFailureSchema),
   }),
-]));
+])));
 export type SessionStopOutcome = z.infer<typeof SessionStopOutcomeSchema>;
 
 /** What a computer's answer to Stop means when it isn't `stopped`. `sessionInactive` is the Home's own record of the Session. */

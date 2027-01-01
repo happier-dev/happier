@@ -561,7 +561,7 @@ describe('Follow HTTP family adapter', () => {
       .resolves.toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
   });
   it.each([
-    { error: 'credential_scope_denied', unknownTransitFact: true },
+    { error: 'credential_scope_denied', requestId: 42 },
     { error: 'unknown_denial' },
   ])('keeps malformed or unknown 403s closed', async (payload) => {
     app.get('/v2/sessions/:sessionId/follows/sessions', async (_request, reply) => reply.code(403).send(payload));

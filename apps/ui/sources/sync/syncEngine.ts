@@ -852,8 +852,8 @@ import { admitExactSessionMode } from '@/sync/domains/session/admitExactSessionM
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from './domains/session/readSessionOwnerMetadataView';
 import { buildSessionOwnerMetadataUnavailableShell, projectSessionLayout1OwnerMetadata, readSessionLayout1OwnerMetadata } from './engine/sessions/readSessionLayout1OwnerProjection';
 import { fetchAndApplySessionById, isSessionTeamAuthenticationRefusalCode } from './engine/sessions/sessionById';
+import { V2SessionByIdNotFoundExactSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { buildSessionListQueryRequestBody, fetchSessionListPageCompat } from './engine/sessions/sessionHttpCompat';
-import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { HOME_PERSONAL_SESSION_LIST_QUERY, readOrdinaryPart, SessionListPageOneRead } from './engine/sessions/sessionListPageOneRead';
 import { readSessionListQueryReadEpoch } from './domains/session/listing/sessionListQueryInvalidation';
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, supportsSessionListOrdinaryActiveRows, supportsSessionListOrdinaryPageV1, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
@@ -18478,7 +18478,7 @@ class Sync {
                         // deleted or inaccessible session. Other 404 shapes may be
                         // a route/version failure and must leave local state alone.
                         receivedAuthoritativeSessionNotFound = response.status === 404
-                            && V2SessionByIdNotFoundSchema.safeParse(responseBody).success;
+                            && V2SessionByIdNotFoundExactSchema.safeParse(responseBody).success;
                         return response;
                     },
                     sessionEncryptionMode,

@@ -122,7 +122,7 @@ const WorkspaceFileSearchFailureSchema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(false), code: DaemonWorkspaceFileSearchErrorCodeSchema,
   message: z.optional(z.string()), details: z.optional(FilesystemEffectFailureDetailsV1Schema),
 }));
-export const DaemonWorkspaceFileSearchResponseSchema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const DaemonWorkspaceFileSearchResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
     files: z.array(WorkspaceFileSearchFileV1Schema),
@@ -138,7 +138,7 @@ export const DaemonWorkspaceFileSearchResponseSchema = lazyZodSchema(() => z.dis
   if (value.ok && value.hasMore && value.coverage === 'complete') {
     context.addIssue({ code: "custom", message: 'An early-stopped search has partial coverage' });
   }
-})));
+}))));
 export type DaemonWorkspaceFileSearchResponse = z.infer<typeof DaemonWorkspaceFileSearchResponseSchema>;
 export type WorkspaceFileSearchFileV1 = z.infer<typeof WorkspaceFileSearchFileV1Schema>;
 

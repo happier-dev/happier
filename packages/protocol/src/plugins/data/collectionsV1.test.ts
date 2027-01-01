@@ -1951,10 +1951,10 @@ describe('Plugin Account Collection contracts', () => {
     }).success).toBe(false);
     expect(PluginCollectionCandidatePreparationRetireResultV1Schema.parse({ status: 'retired' }))
       .toEqual({ status: 'retired' });
-    expect(PluginCollectionCandidatePreparationRetireResultV1Schema.safeParse({
+    expect(PluginCollectionCandidatePreparationRetireResultV1Schema.parse({
       status: 'retired',
       stageCount: 1,
-    }).success).toBe(false);
+    })).toEqual({ status: 'retired' });
     expect(PluginCollectionCandidatePreparationErrorV1Schema.parse({
       error: 'collection_candidate_preparation_contract_mismatch',
     })).toEqual({ error: 'collection_candidate_preparation_contract_mismatch' });

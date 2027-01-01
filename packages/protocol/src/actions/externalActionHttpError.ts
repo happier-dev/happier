@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { ExternalActionAuthorizationRefusalPhaseSchema } from './externalActionAuthorizationRefusalPhase.js';
 import { ACCOUNT_UPGRADE_REQUIRED_MESSAGE, ACCOUNT_UPGRADE_REQUIRED_REASON, COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE, PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
   OWN_MACHINE_ACCOUNT_KEYS_MESSAGE, PRESET_NEEDS_MANAGING_COMPUTER_MESSAGE, PRESET_NEEDS_MANAGING_COMPUTER_REASON, TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
@@ -173,14 +174,14 @@ export const ExternalActionCredentialScopeDiagnosticV1Schema = lazyZodSchema(() 
   }),
 ]));
 export type ExternalActionCredentialScopeDiagnosticV1 = z.infer<typeof ExternalActionCredentialScopeDiagnosticV1Schema>;
-const ExternalActionCredentialScopeHttpErrorSchema = lazyZodSchema(() => z.strictObject({
+const ExternalActionCredentialScopeHttpErrorSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: z.literal('credential_scope_denied'),
   requestId: z.optional(ExternalActionRequestIdV1Schema),
   diagnostic: z.optional(ExternalActionCredentialScopeDiagnosticV1Schema),
   authorizationRefusal: z.optional(ExternalActionAuthorizationRefusalPhaseSchema),
   details: ActionExecuteFailureSchema.shape.details,
   failureCause: ActionExecuteFailureSchema.shape.failureCause,
-}));
+})));
 
 /** Transport evidence only: an RPC refusal is not an authenticated Action settlement. */
 export const ExternalActionSubmittedUnknownCauseV1Schema = lazyZodSchema(() => z.union([
@@ -211,7 +212,7 @@ export function readActionCredentialScopeDeniedHttpFailureV1(
 }
 
 /** One strict redacted outer error union shared by both Action HTTP origins. */
-export const ExternalActionHttpErrorSchema = lazyZodSchema(() => z.union([
+export const ExternalActionHttpErrorSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   ExternalActionSubmittedUnknownHttpErrorSchema,
   ExternalActionMachineReachDeniedHttpErrorSchema,
   ExternalActionInvalidRequestHttpErrorSchema,
@@ -220,7 +221,7 @@ export const ExternalActionHttpErrorSchema = lazyZodSchema(() => z.union([
   ExternalActionAuthenticationHttpErrorSchema,
   ExternalActionCredentialScopeHttpErrorSchema,
   z.strictObject({ error: z.literal('present_user_required') }),
-]));
+])));
 export type ExternalActionHttpError = z.infer<typeof ExternalActionHttpErrorSchema>;
 
 /** Projects only the validated, closed HTTP refusal metadata onto an Action failure. */

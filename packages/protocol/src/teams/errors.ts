@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, ArtifactKeyHandoffDetailsV1Schema } from '../artifacts/artifactOwnerV1.js';
@@ -176,7 +177,7 @@ export function isTeamActiveSubscriptionRequiredV1(code: unknown, body: unknown)
  * invented its own envelope would make the same domain result unreadable
  * depending on which path produced it.
  */
-export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamErrorV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: TeamErrorCodeV1Schema,
   details: z.optional(z.union([
     TeamInputErrorDetailsV1Schema,
@@ -203,7 +204,7 @@ export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
       message: 'Team failure details require their matching error code',
     });
   }
-})));
+}))));
 export type TeamErrorV1 = z.infer<typeof TeamErrorV1Schema>;
 
 /** What an Agent, a token or the command line reads when a person needs a paid seat nobody approved yet. */

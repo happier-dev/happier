@@ -21,7 +21,7 @@ describe('manager HTTP mutation', () => {
       .resolves.toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
   });
   it.each([
-    { error: 'credential_scope_denied', sessionId: 'private' },
+    { error: 'credential_scope_denied', requestId: 42 },
     { error: 'unknown_denial' },
   ])('keeps malformed or unknown 403s closed', async (data) => {
     vi.mocked(axios.post).mockResolvedValueOnce({ status: 403, data });

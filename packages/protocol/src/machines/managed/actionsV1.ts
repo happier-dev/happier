@@ -761,7 +761,7 @@ export function isCurrentManagedSandboxOnControllerV1(machine: ManagedMachineV1,
 export function isManagedOpaquePresetReadV1(value: unknown): value is ManagedOpaquePresetReadV1 {
   return ManagedOpaquePresetReadV1Schema.safeParse(value).success;
 }
-export const ManagedListOutputV1Schema = lazyZodSchema(() => z.strictObject({ machines: mini.array(ManagedMachineReadV1Schema) }));
+export const ManagedListOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ machines: mini.array(ManagedMachineReadV1Schema) })));
 type ManagedReadWithRetainedWorkflowSchema<Schema extends z.ZodMiniObject> = ReturnType<typeof z.safeExtend<
   Schema,
   { retainedWorkflowRoot: z.ZodMiniOptional<typeof ExternalActionRetainedWorkflowRootV1Schema> }

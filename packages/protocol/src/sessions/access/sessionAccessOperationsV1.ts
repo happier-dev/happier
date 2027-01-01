@@ -1,4 +1,4 @@
-import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { TeamCredentialRouteV1Schema } from '../../teams/credentials/deliveryV1.js';
@@ -257,10 +257,10 @@ export type SessionTeamCredentialBindingConsequenceV1 = z.infer<typeof SessionTe
 
 const listFields = {
   owner: SessionAccessAccountSummaryV1Schema,
-  effectiveAccess: SessionEffectiveAccessV1Schema,
+  effectiveAccess: exactAnswerPart(SessionEffectiveAccessV1Schema),
   primaryTeamId: z.nullable(z.string().check(z.minLength(1))),
 };
-export const SessionAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('visibility', [
+export const SessionAccessGrantsListResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('visibility', [
   z.strictObject({
     ...listFields,
     visibility: z.literal('complete'),
@@ -276,7 +276,7 @@ export const SessionAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.dis
     credentialBindingConsequences: z.optional(z.array(SessionTeamCredentialBindingConsequenceV1Schema)),
   }),
   z.strictObject({ ...listFields, visibility: z.literal('self'), grants: z.tuple([]) }),
-]));
+])));
 export type SessionAccessGrantsListResponseV1 = z.infer<typeof SessionAccessGrantsListResponseV1Schema>;
 
 /** Admission condition for explicitly consented Run credential visibility. */
@@ -322,9 +322,9 @@ export const RemoveSessionAccessGrantRequestV1Schema = lazyZodSchema(() => z.str
   onlyUnapprovedView: z.optional(z.literal(true)),
 }));
 export type RemoveSessionAccessGrantRequestV1 = z.infer<typeof RemoveSessionAccessGrantRequestV1Schema>;
-export const RemoveSessionAccessGrantResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const RemoveSessionAccessGrantResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   changed: z.boolean(), subject: PrincipalRefV1Schema,
-}));
+})));
 export type RemoveSessionAccessGrantResponseV1 = z.infer<typeof RemoveSessionAccessGrantResponseV1Schema>;
 
 export const SetSessionAccessContextRequestV1Schema = lazyZodSchema(() => z.strictObject({

@@ -58,7 +58,8 @@ describe('session.manager.set contract', () => {
     expect(spec.outputSchema.safeParse({ ok: true, sessionId: 'worker', managerSessionId: null, attachedAt: null }).success).toBe(true);
     expect(spec.outputSchema.safeParse({ ok: true, sessionId: 'worker', managerSessionId: 'lead', attachedAt: -1 }).success).toBe(false);
     expect(spec.outputSchema.safeParse({ ok: true, sessionId: 'worker', managerSessionId: 'lead', attachedAt: null }).success).toBe(false);
-    expect(spec.outputSchema.safeParse({ ok: true, sessionId: 'worker', managerSessionId: 'lead', attachedAt: 1, accountId: 'fabricated' }).success).toBe(false);
+    expect(spec.outputSchema.parse({ ok: true, sessionId: 'worker', managerSessionId: 'lead', attachedAt: 1, accountId: 'fabricated' }))
+      .toEqual({ ok: true, sessionId: 'worker', managerSessionId: 'lead', attachedAt: 1 });
   });
 
   it('preserves closed graph refusals through the schema and Session relation port', async () => {
@@ -73,6 +74,6 @@ describe('session.manager.set contract', () => {
     }
     expect(resultSchema.parse({ ok: false, error: 'manager_forbidden', reason: 'pairwise' })).toEqual({ ok: false, error: 'manager_forbidden', reason: 'pairwise' });
     expect(resultSchema.safeParse({ ok: false, error: 'manager_forbidden', reason: 'owner' }).success).toBe(false);
-    expect(resultSchema.safeParse({ ok: false, error: 'manager_cycle', revision: 1 }).success).toBe(false);
+    expect(resultSchema.parse({ ok: false, error: 'manager_cycle', revision: 1 })).toEqual({ ok: false, error: 'manager_cycle' });
   });
 });

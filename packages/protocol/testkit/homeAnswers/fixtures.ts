@@ -8,6 +8,7 @@ import { ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES, ACCOUNT_SCOPED_SECRETBOX_OVERHEAD
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../src/crypto/accountMlDsa65WireSizes.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../src/crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { RUNNER_MACHINE_CONTENT_KEY_FINGERPRINT_PREFIX } from '../../src/ephemeralRunner/machineContentKeyBindingSchema.js';
+import { createDeploymentEnvironmentHeaderV1 } from '../../src/testing/deploymentHeaderFixturesV1.js';
 import { DIRECT_ROUTE_GRANT_AUDIENCE_V1, PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2 } from '../../src/machines/peer/mediation/directRouteGrantV2.js';
 import { PROVIDER_BROKER_ROUTE_AUDIENCE_V2 } from '../../src/providers/brokerRouteGrantV1.js';
 import { createProviderErrorV1 } from '../../src/providers/errors.js';
@@ -140,6 +141,12 @@ export const overlappingMembers: Readonly<Record<string, Readonly<Record<number,
     DeploymentEnvironmentCreateResultV1Schema: {
         15: 'plan_config_unavailable already matches the earlier DeploymentActionFailureV1Schema branch',
     },
+    DeploymentEnvironmentCreateActionResultV1Schema: {
+        15: 'plan_config_unavailable already matches the earlier DeploymentActionFailureV1Schema branch',
+    },
+    DeploymentTargetLinkResultV1Schema: {
+        17: 'plan_config_unavailable already matches the earlier DeploymentActionFailureV1Schema branch',
+    },
     DiscussionAgentPublisherResponseV1Schema: {
         4: 'the create refusal has the same ok, v, and error fields and values as the earlier post refusal',
     },
@@ -155,6 +162,28 @@ export const examples: Readonly<Record<string, readonly unknown[]>> = {
         // Canonical synthetic ciphertext used by sessionMetadataEnvelopesV1.test.ts.
         t: 'encrypted',
         c: 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==',
+    }],
+    DeploymentObservationGetResultV1Schema: [{
+        ok: true,
+        environment: createDeploymentEnvironmentHeaderV1(),
+        targetLink: {
+            v: 1, id: 'target-link', environmentId: 'environment-staging', revision: 1,
+            role: 'runtime', source: { kind: 'plugin', contribution: { pluginId: 'com.example.target', localId: 'runtime' } },
+            targetKind: 'example', state: 'configured', machines: [], members: [], createdByAccountId: 'account-owner',
+            createdAtMs: 1000, updatedAtMs: 1000, contentArtifactId: 'artifact-target', contentHeaderVersion: 1, contentBodyVersion: 1,
+        },
+        credentialPrincipal: {
+            kind: 'account', accountId: 'account-owner',
+            purpose: { consumer: { pluginId: 'com.example.target', localId: 'runtime' }, purpose: 'manage' },
+            target: { kind: 'account', account: { service: { pluginId: 'com.example.target', localId: 'account' }, accountId: 'connection' } },
+        },
+    }],
+    RunnerMachineContentKeyBindingV1Schema: [{
+        v: 1, purpose: 'happier.ephemeral-runner.machine-content-key', homeServerIdentityId: 'srv_fixture',
+        activationId: 'f0b505eb-a194-4d02-9488-b22969bedbb7', creatorAccountId: 'account-1',
+        machineId: 'machine-1', installationId: 'installation-1',
+        machineContentKeyFingerprint: RUNNER_MACHINE_CONTENT_KEY_FINGERPRINT_PREFIX + 'a'.repeat(64),
+        accountSignatureBase64Url: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
     }],
     MachineInstallationStoredBindingSchema: [
         accountSignedInstallation,

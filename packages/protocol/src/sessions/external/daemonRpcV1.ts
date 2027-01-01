@@ -611,7 +611,7 @@ export const ExternalSessionViewerUnfollowActionResultV1Schema = lazyZodSchema((
   ExternalSessionActionFailureV1Schema,
 ]));
 
-export const ExternalSessionBackgroundFollowActionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const ExternalSessionBackgroundFollowActionResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
     enabled: z.boolean(),
@@ -619,7 +619,7 @@ export const ExternalSessionBackgroundFollowActionResultV1Schema = lazyZodSchema
     updatedAtMs: z.number().check(z.int(), z.minimum(0)),
   }),
   ExternalSessionFollowActionFailureV1Schema,
-]));
+])));
 
 export const ExternalSessionTranscriptRawMessageV1Schema =
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(createExternalSessionTranscriptSourceItemV1Schema({

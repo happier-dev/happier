@@ -14,7 +14,7 @@ describe('memory_window.v1 schema', () => {
       sourceItemId: 'native-message', cursor: 'opaque', createdAtMs: 1, text: 'Native visible text',
     }] };
     expect(MemoryWindowV1Schema.safeParse(window).success).toBe(true);
-    expect(MemoryWindowV1Schema.safeParse({ ...window, externalSnippets: [{ ...window.externalSnippets[0], seqFrom: 1 }] }).success).toBe(false);
+    expect(MemoryWindowV1Schema.parse({ ...window, externalSnippets: [{ ...window.externalSnippets[0], seqFrom: 1 }] })).toEqual(window);
   });
   it('parses window snippets and citations', () => {
     const parsed = MemoryWindowV1Schema.parse({

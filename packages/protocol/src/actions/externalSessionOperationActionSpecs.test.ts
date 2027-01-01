@@ -112,7 +112,7 @@ describe('external-session operation ActionSpecs', () => {
     })).toBe('Throw away an unfinished import of an outside session and the partial copy it made.');
   });
 
-  it('projects complete owner progress and rejects private fields for every plugin operation action', async () => {
+  it('projects complete owner progress and keeps private fields out of every plugin operation result', async () => {
     const operationActionIds = [
       'sessions.external.materialize.start',
       'sessions.external.operation.status.get',
@@ -310,15 +310,19 @@ describe('external-session operation ActionSpecs', () => {
           spec.outputSchema?.safeParse(privateFieldCase.value).success,
           `${actionId}: ${privateFieldCase.label}`,
         ).toBe(false);
-        expect(
-          () => projectOutput?.(privateFieldCase.value, {
-            actionId,
-            surface: 'plugin',
-            caller: { kind: 'plugin', pluginId: 'fixture' },
-            input,
-          }),
-          `${actionId}: ${privateFieldCase.label}`,
-        ).toThrow();
+        const project = () => projectOutput?.(privateFieldCase.value, {
+          actionId,
+          surface: 'plugin',
+          caller: { kind: 'plugin', pluginId: 'fixture' },
+          input,
+        });
+        if (privateFieldCase.label === 'complete progress') {
+          expect(await project(), actionId).toEqual(actionId === 'sessions.external.materialize.start'
+            ? { ok: true, operation: operationRef }
+            : publicResult);
+        } else {
+          expect(project, privateFieldCase.label).toThrow();
+        }
       }
     }
   });

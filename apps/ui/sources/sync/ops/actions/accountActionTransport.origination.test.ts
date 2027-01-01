@@ -407,7 +407,7 @@ describe('private Account Action origination', () => {
                 if (responseKind !== 'admitted') {
                     const refusal = projectExternalActionHttpError(responseKind === 'unauthenticated' ? 'invalid_token' : 'target_unavailable',
                         responseKind === 'misbound' ? 'another-request' : request.envelope.requestId);
-                    return Response.json(responseKind === 'malformed' ? { ...refusal.payload, privateDiagnostic: 'not-public' } : refusal.payload,
+                    return Response.json(responseKind === 'malformed' ? { ...refusal.payload, requestId: 42 } : refusal.payload,
                         { status: refusal.statusCode });
                 }
                 return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {

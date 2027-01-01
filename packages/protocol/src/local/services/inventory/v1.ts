@@ -248,9 +248,9 @@ export function projectLocalServiceMachineSummaryV1(snapshot: Readonly<{
   return { v: 1, state: 'ready', runningCount: listeners.size + uncountedProgramIds.size };
 }
 
-export const LocalServiceInventoryCountResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const LocalServiceInventoryCountResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   summary: LocalServiceMachineSummaryV1Schema,
-}));
+})));
 export type LocalServiceInventoryCountResponseV1 = z.infer<typeof LocalServiceInventoryCountResponseV1Schema>;
 
 const DaemonLocalServiceInventoryMachineRequestV1Schema = lazyZodSchema(() => z.strictObject({

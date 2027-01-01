@@ -1,4 +1,4 @@
-import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { MemorySourceV1Schema, MemoryExternalTranscriptSourceV1Schema } from './memorySearch.js';
@@ -26,10 +26,10 @@ export const MemoryNativeReadFailureReasonV1Schema = lazyZodSchema(() => z.strin
 
 /** Read projection: external readiness covers a configured source, not one native conversation. */
 export const MemoryIndexSourceStatusV1Schema = lazyZodSchema(() => z.strictObject({
-  source: exactAnswerPart(z.union([
+  source: z.union([
     MemorySourceV1Schema._zod.def.options[0],
     z.omit(MemoryExternalTranscriptSourceV1Schema, { nativeSessionId: true }),
-  ])),
+  ]),
   state: z.enum(['ready', 'indexing', 'disabled', 'error']),
   indexedThroughMs: z.optional(z.number().check(z.int(), z.nonnegative())),
   errorCode: z.optional(z.string().check(z.minLength(1))),
