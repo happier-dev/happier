@@ -264,8 +264,7 @@ export function toWorkReportSessionSource(
     const { locationLabel: location, machinePhrase } = getSessionWorkContextParts(display, display.serverId);
     const machineId = resolveSessionMachineId(display.metadata);
     const personExplicitStopAtMs = readSessionPresentationPersonStopAtMs(input);
-    const facts = withReadFailure(readSessionWorkStatusFacts(session, nowMs, presentationSource));
-    const statusFacts = personExplicitStopAtMs === undefined ? facts : withPersonStop(input, facts);
+    const statusFacts = readWorkReportSessionStatusFacts(input, nowMs, presentationSource, personExplicitStopAtMs);
     const runtime = presentationSource ? readSessionListPresentationRuntime(presentationSource) : session;
     const title = sessionDisplayTitle(display);
     const update = context.workerUpdate;
@@ -348,6 +347,26 @@ function toGuestWorkReportSessionSource(
         stalled: sessionWorkStalledFromStatus(source.lifecycle, statusFacts),
         archived: typeof row.archivedAt === 'number',
     };
+}
+
+function readWorkReportSessionStatusFacts(
+    input: SessionRelationRecord,
+    nowMs: number,
+    source = readSessionPresentationInputSource(input),
+    personExplicitStopAtMs = readSessionPresentationPersonStopAtMs(input),
+): SessionWorkStatusFacts {
+    const facts = withReadFailure(readSessionWorkStatusFacts(readSessionPresentationRecord(input), nowMs, source));
+    return personExplicitStopAtMs === undefined ? facts : withPersonStop(input, facts);
+}
+
+/** A quiet report can display an outcome when its worker's own Work status supplies one. */
+export function readWorkReportSessionOutcome(row: SessionListRenderableSession | null): 'settled' | 'failed' | 'cancelled' | null {
+    if (!row) return null;
+    const facts = readWorkReportSessionStatusFacts(row, Date.now());
+    const status = resolveWorkStatusTone({ kind: 'session', facts, describeArchivedStop: true });
+    if (status.state === 'failed') return 'failed';
+    if (status.state === 'stopped') return 'cancelled';
+    return facts.settled && status.bucket !== 'working' && status.bucket !== 'needs_you' ? 'settled' : null;
 }
 
 /** That somebody opened its chat doesn't change how a helper ended: in Work it stays failed until it goes on. */

@@ -17,6 +17,7 @@ import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflow
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storage';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
@@ -185,6 +186,39 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         </SessionWorkSourcesProvider>, source);
         expect(screen.findHostByTestId('worker-update-state')?.props.children).toBe('finished');
         expect(screen.getTextContent()).not.toContain('It keeps working');
+    });
+
+    it.each([
+        { id: 'finished-step', latestTurnStatus: 'completed', active: false, outcome: 'finished' },
+        { id: 'failed-step', latestTurnStatus: 'failed', active: false, outcome: 'failed' },
+        { id: 'stopped-step', latestTurnStatus: 'cancelled', active: false, outcome: 'stopped' },
+        { id: 'running-step', latestTurnStatus: 'in_progress', active: true },
+        { id: 'resting-step', latestTurnStatus: null, active: false },
+    ] as const)('shows how the helper $id stands when an old quiet notice is reopened', async (entry) => {
+        const { serverId } = home;
+        const now = Date.now();
+        const worker = createSessionFixture({
+            id: entry.id, serverId, encryptionMode: 'plain', active: entry.active, activeAt: now,
+            latestTurnStatus: entry.latestTurnStatus, latestTurnStatusObservedAt: now,
+            metadata: { path: '/work', host: 'runner', ...(entry.id === 'stopped-step' ? { lifecycleState: 'stopped' } : {}) },
+        });
+        act(() => storage.setState({
+            sessionListRowsByServerId: { [serverId]: { [worker.id]: buildSessionListRenderableFromSession(worker) } },
+        }));
+
+        const card = await renderCard({
+            v: 1, workerKind: 'session', workerId: worker.id, ownerState: 'running', wake: 'quiet',
+            headline: 'Helper is quiet', quietV1: { elapsedMs: 600_000 }, canInspect: true,
+            transcriptPointer: { kind: 'session', sessionId: worker.id },
+        }, serverId);
+        const quietLine = 'Quiet for 10 minutes. It keeps working.';
+        if ('outcome' in entry) {
+            expect(card.findHostByTestId('worker-update-state')?.props.children)
+                .toBe(t(`sessionWork.workerUpdate.state.${entry.outcome}`));
+            expect(card.getTextContent()).not.toContain(quietLine);
+        } else {
+            expect(card.getTextContent()).toContain(quietLine);
+        }
     });
 
     async function renderMuteCards(workerIds: readonly string[], canMute = true) {

@@ -37,7 +37,7 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useSessionWorkspacePath, useWorkflowRun } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useSessionListRowSelector, useSessionWorkspacePath, useWorkflowRun } from '@/sync/domains/state/storage';
 import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { t } from '@/text';
@@ -66,7 +66,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { createSessionPeekDetailsTab } from './createSessionPeekDetailsTab';
 import { workerUpdateFallbackTitle } from './workerUpdateTitle';
 import { isWorkerResultFailure, readWorkerResult } from './readWorkerResult';
-import { useSessionWorkSources } from './sessionWorkSources';
+import { readWorkReportSessionOutcome, useSessionWorkSources } from './sessionWorkSources';
 import { resolveAgentActivityEntryStatus } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 import type { WorkItem } from './workProjection';
@@ -470,9 +470,15 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
     const asksInTranscript = update.workerKind === 'session' && props.messageId !== undefined
         && (update.wake === 'needs_you' || update.ownerState === 'needs_input');
     const current = useCurrentWorkerUpdate(update, asksInTranscript ? props.messageId ?? null : null, serverId);
-    const status = props.settledStatus ?? resolveWorkStatusTone({ kind: 'worker_update', facts: { update, earlier: asksInTranscript && !current } });
-    const content = buildWorkerUpdateDisplayText(update, { title, at: props.at, canInspect, stateWord: props.settledStatus?.state === 'succeeded' ? t('sessionWork.workerUpdate.state.finished') : status.word,
-        settledQuietNotice: props.settledStatus !== undefined,
+    const quietSessionId = update.workerKind === 'session' && update.wake === 'quiet' && props.messageId !== undefined
+        ? update.workerId : '';
+    const sessionOutcome = useSessionListRowSelector(serverId, quietSessionId, readWorkReportSessionOutcome);
+    const settledStatus = props.settledStatus ?? (sessionOutcome === null ? undefined : resolveWorkStatusTone({
+        kind: 'worker_update', facts: { update: { workerKind: 'session', wake: 'finished', ownerState: sessionOutcome } },
+    }));
+    const status = settledStatus ?? resolveWorkStatusTone({ kind: 'worker_update', facts: { update, earlier: asksInTranscript && !current } });
+    const content = buildWorkerUpdateDisplayText(update, { title, at: props.at, canInspect, stateWord: settledStatus?.state === 'succeeded' ? t('sessionWork.workerUpdate.state.finished') : status.word,
+        settledQuietNotice: settledStatus !== undefined,
         configuredAgentTitle: props.configuredAgentTitle });
     const needsYou = status.bucket === 'needs_you';
 
