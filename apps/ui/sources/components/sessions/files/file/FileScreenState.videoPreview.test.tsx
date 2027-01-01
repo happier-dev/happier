@@ -122,7 +122,7 @@ describe('session video file preview', () => {
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_FILES_DOWNLOAD_MAX_BYTES', '2');
         const { createSessionFilePreviewSource } = await import('@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource');
         const result = await createSessionFilePreviewSource({ sessionId: 's1', filePath: 'demo.mp4', mimeType, maxBytes: mimeType === 'video/mp4' ? null : 100 });
-        expect(result).toEqual({ ok: false, error: 'File exceeds preview size limit' });
+        expect(result).toEqual({ ok: false, error: 'File exceeds preview size limit', reason: 'size_limit' });
         expect(media.readChunk).not.toHaveBeenCalled();
         expect(URL.createObjectURL).not.toHaveBeenCalled();
     });

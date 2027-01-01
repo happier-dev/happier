@@ -194,6 +194,7 @@ export function createStorageModuleStub<TOverrides extends object>(overrides: TO
         useMachine: () => null,
         useIsDataReady: () => true,
         useSocketStatus: () => socketStatus,
+        useSocketLastConnectedAt: () => null,
         useEndpointConnectivity: () => endpointConnectivity,
         useSyncError: () => null,
         useAccountSettingsSyncStatus: () => accountSettingsSyncStatus,

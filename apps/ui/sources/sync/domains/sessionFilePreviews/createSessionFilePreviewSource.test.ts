@@ -166,7 +166,7 @@ describe('createSessionFilePreviewSource', () => {
             createDestination: () => ({ ok: true, destination: memory.destination }),
         });
 
-        expect(result).toEqual({ ok: false, error: 'File exceeds preview size limit' });
+        expect(result).toEqual({ ok: false, error: 'File exceeds preview size limit', reason: 'size_limit' });
         expect(memory.chunks).toEqual([]);
         expect(memory.destination.cleanup).toHaveBeenCalled();
         expect(memory.destination.buildSource).not.toHaveBeenCalled();
