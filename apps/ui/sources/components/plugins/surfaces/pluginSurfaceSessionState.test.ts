@@ -50,8 +50,9 @@ const { projectSessionSummaryCard } = await import('@/components/sessions/compan
 const { projectUiSessionAwareness } = await import('@/sync/domains/session/awareness/sessionAwareness');
 const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
 const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
-const { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { storage } = await import('@/sync/domains/state/storage');
+const { getHomeAccountChangeDemandedServerIds, publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
 const { notifyExecutionRunActivityFromUpdate, readRunningExecutionRunRosterSnapshot, refreshRunningExecutionRunRoster } =
@@ -1128,6 +1129,122 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
             storage.getState().applySessions([waitingSession({ id: sessionId, serverId })]);
             expect(events, JSON.stringify(watch)).toMatchObject([{ kind: 'invalidated' }]);
             await expect(read()).resolves.toMatchObject({ sessionId });
+        } finally { mounted.dispose(); }
+    });
+
+    function linkedSessionHomeFixture(serverId: string, sessionId: string) {
+        const path = `/v2/sessions/${sessionId}`;
+        const unavailable = { status: 503, body: { error: 'server_unavailable' } };
+        return {
+            requests: () => homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname === path),
+            fail: (respondAfter?: Promise<void>) => homes.answer(serverId, path, { ...unavailable, respondAfter }),
+            recover: () => homes.answer(serverId, path, {
+                body: createPlainSessionByIdResponseFixture(waitingSession({ id: sessionId, serverId })),
+            }),
+            missing: () => homes.answer(serverId, path, {
+                status: 404, body: V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' }),
+            }),
+            reconnect: () => publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true }),
+        };
+    }
+
+    it('recovers linked Session activity on Home return, including a second return during a retry', async () => {
+        const serverId = await homes.addHome({ name: 'Returning Home', serverUrl: 'https://returning-home.test', accountId: 'account-a' });
+        const sessionId = 'returning-session';
+        const home = linkedSessionHomeFixture(serverId, sessionId);
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        const events: ResourceSubscriptionEvent[] = [];
+        const held = createDeferred<void>();
+        const read = () => mounted.api.readSession(sessionId, { includeActivity: false });
+        try {
+            home.fail();
+            await expect(read()).rejects.toMatchObject({ code: 'http_error', retryable: true });
+            await mounted.api.watchSession(sessionId, event => events.push(event), { includeActivity: false });
+            const beforeReturn = home.requests().length;
+            expect(storage.getState().sessions[sessionId]).toBeUndefined();
+
+            home.fail(held.promise);
+            home.reconnect();
+            await vi.waitFor(() => expect(home.requests()).toHaveLength(beforeReturn + 1));
+            expect(events).toEqual([]);
+
+            home.recover();
+            home.reconnect();
+            expect(home.requests()).toHaveLength(beforeReturn + 1);
+            held.resolve();
+            await vi.waitFor(() => expect(events).toMatchObject([{ kind: 'invalidated' }]));
+            await expect(read()).resolves.toMatchObject({ sessionId, serverId });
+            const afterRecovery = home.requests().length;
+            expect(afterRecovery).toBeGreaterThan(beforeReturn + 1);
+
+            home.reconnect();
+            await expect(read()).resolves.toMatchObject({ sessionId, serverId });
+            expect(home.requests()).toHaveLength(afterRecovery);
+            expect(events).toHaveLength(1);
+            expect(getHomeAccountChangeDemandedServerIds()).not.toContain(serverId);
+        } finally {
+            held.resolve();
+            mounted.dispose();
+        }
+    });
+
+    it('recovers linked Session activity when Home returns during the opening hydration', async () => {
+        const serverId = await homes.addHome({ name: 'Opening Home', serverUrl: 'https://opening-home.test', accountId: 'account-a' });
+        const sessionId = 'opening-session';
+        const home = linkedSessionHomeFixture(serverId, sessionId);
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        const events: ResourceSubscriptionEvent[] = [];
+        const held = createDeferred<void>();
+        home.fail(held.promise);
+        const watch = mounted.api.watchSession(sessionId, event => events.push(event), { includeActivity: false });
+        void watch.catch(() => undefined);
+        try {
+            await vi.waitFor(() => expect(home.requests()).toHaveLength(1));
+            home.recover();
+            home.reconnect();
+            held.resolve();
+            await watch;
+            await vi.waitFor(() => expect(events).toMatchObject([{ kind: 'invalidated' }]));
+            expect(home.requests().length).toBeGreaterThan(1);
+        } finally {
+            held.resolve();
+            mounted.dispose();
+            await watch.catch(() => undefined);
+        }
+    });
+
+    it('ends a missing linked Session watch when Home returns with terminal absence', async () => {
+        const serverId = await homes.addHome({ name: 'Missing Session Home', serverUrl: 'https://returning-missing.test', accountId: 'account-a' });
+        const sessionId = 'gone-session';
+        const home = linkedSessionHomeFixture(serverId, sessionId);
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        const events: ResourceSubscriptionEvent[] = [];
+        try {
+            home.fail();
+            await mounted.api.watchSession(sessionId, event => events.push(event), { includeActivity: false });
+            home.missing();
+            home.reconnect();
+            await vi.waitFor(() => expect(events).toMatchObject([{ kind: 'error', code: 'unavailable', diagnostics: ['session_unavailable'] }]));
+            expect(getHomeAccountChangeDemandedServerIds()).not.toContain(serverId);
+        } finally { mounted.dispose(); }
+    });
+
+    it('hydrates when Home returns between the failed first linked Session read and opening the watch', async () => {
+        const serverId = await homes.addHome({ name: 'Home before watch', serverUrl: 'https://returning-before-watch.test', accountId: 'account-a' });
+        const sessionId = 'before-watch-session';
+        const home = linkedSessionHomeFixture(serverId, sessionId);
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        try {
+            home.fail();
+            await expect(mounted.api.readSession(sessionId, { includeActivity: false }))
+                .rejects.toMatchObject({ code: 'http_error', retryable: true });
+            const beforeReturn = home.requests().length;
+            home.recover();
+            home.reconnect();
+            await mounted.api.watchSession(sessionId, () => {}, { includeActivity: false });
+            expect(home.requests()).toHaveLength(beforeReturn + 1);
+            await expect(mounted.api.readSession(sessionId, { includeActivity: false })).resolves.toMatchObject({ sessionId });
+            expect(home.requests()).toHaveLength(beforeReturn + 1);
         } finally { mounted.dispose(); }
     });
 

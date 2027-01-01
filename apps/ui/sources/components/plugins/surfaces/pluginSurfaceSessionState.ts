@@ -40,6 +40,7 @@ import { readSessionRecordingVisibility, subscribeSessionRecordingVisibility } f
 import { storage } from '@/sync/domains/state/storageStore';
 import { sync } from '@/sync/sync';
 import { serverFetch } from '@/sync/http/client';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
@@ -409,20 +410,43 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         const { sessionId, includeArchivedStop, includeWaitingAnswer } = parsed.data;
         const pendingSessionId = normalizeSessionId(sessionId);
         const includeActivity = parsed.data.includeActivity !== false;
-        let observable = true;
+        // Capture a return during the opening read so its failure can use that wake.
+        let homeReturned = false;
+        const rememberHomeReturn = () => { homeReturned = true; };
+        let onHomeReturn = rememberHomeReturn;
+        let unsubscribeHome = input.accountScope && !readScopedSession(sessionId, input.accountScope)
+            ? subscribeHomeAccountChange(event => {
+                if (event.source === 'connected') onHomeReturn();
+            }, { serverIds: [input.accountScope.serverId], reconnect: { readNotCurrent: () => true } })
+            : undefined;
+        const stopWatchingHome = () => {
+            unsubscribeHome?.();
+            unsubscribeHome = undefined;
+        };
+        let observable: boolean | undefined;
         try {
             observable = await hydrateSession(sessionId, options);
         } catch (error) {
-            if (!isPluginError(error) || !error.retryable) throw error;
-            // A failed hydration establishes no absence. The scoped store can still deliver this Session.
+            if (!isPluginError(error) || !error.retryable) {
+                stopWatchingHome();
+                throw error;
+            }
         }
         const retiredAfterHydration = refusal(options);
+        const reusedSubscription = watches.has(subscriptionId);
+        if (observable !== undefined || retiredAfterHydration || reusedSubscription) stopWatchingHome();
         if (retiredAfterHydration) return retiredAfterHydration;
-        if (watches.has(subscriptionId)) {
+        if (reusedSubscription) {
             return createPluginSurfaceHostApiError('invalid_payload', ['session_watch_subscription_reused']);
         }
-        if (!observable) return createPluginSurfaceHostApiError('unavailable', ['session_unavailable']);
+        if (observable === false) return createPluginSurfaceHostApiError('unavailable', ['session_unavailable']);
         const initial = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
+        if (initial) stopWatchingHome();
+        const endWatch = (diagnostics = ['session_unavailable']) => {
+            terminalRunsBySession.delete(sessionId);
+            releaseWatch(subscriptionId);
+            input.deliver({ version: 1, subscriptionId, kind: 'error', code: 'unavailable', diagnostics });
+        };
         let lastDigest = initial ? digestSessionState(initial.state) : undefined;
         let questionPending = initial?.state.taskClaimFacts?.questionPending === true;
         let unsubscribeRecording: (() => void) | undefined;
@@ -504,17 +528,10 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             if (!input.isCurrent()) return;
             if (!nextInputs.session) {
                 if (!previousInputs.session) return;
-                terminalRunsBySession.delete(sessionId);
-                releaseWatch(subscriptionId);
-                input.deliver({
-                    version: 1,
-                    subscriptionId,
-                    kind: 'error',
-                    code: 'unavailable',
-                    diagnostics: ['session_unavailable'],
-                });
+                endWatch();
                 return;
             }
+            if (!previousInputs.session) stopWatchingHome();
             if (nextInputs.session === previousInputs.session && !transcriptChanged && !includeWaitingAnswer && !questionPending
                 && nextInputs.displayRow === previousInputs.displayRow && nextInputs.workspaceRefs === previousInputs.workspaceRefs
                 && nextInputs.locale === previousInputs.locale) return;
@@ -527,8 +544,39 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             settings: ['preferredLanguage'], projectAccountRows: true, profileScope: true });
         syncRecordingSubscription();
         watches.set(subscriptionId, { release: () => {
+            stopWatchingHome();
             unsubscribe(); unsubscribeCatalog(); unsubscribeRuns(); unsubscribeRecording?.();
         } });
+        if (unsubscribeHome) {
+            const canRecover = () => unsubscribeHome !== undefined && !refusal();
+            const recover = async () => {
+                // A return during a read earns one follow-up if it fails.
+                onHomeReturn = rememberHomeReturn;
+                try {
+                    while (homeReturned && canRecover()) {
+                        homeReturned = false;
+                        let available: boolean;
+                        try {
+                            available = await hydrateSession(sessionId);
+                        } catch (error) {
+                            if (isPluginError(error) && error.retryable) continue;
+                            if (canRecover()) endWatch([isPluginError(error) ? error.code : 'session_hydration_failed']);
+                            return;
+                        }
+                        if (!available && canRecover()) endWatch();
+                        return;
+                    }
+                } finally {
+                    onHomeReturn = recoverOnReturn;
+                }
+            };
+            const recoverOnReturn = () => {
+                rememberHomeReturn();
+                void recover();
+            };
+            onHomeReturn = recoverOnReturn;
+            if (homeReturned) void recover();
+        }
         return null;
     };
 
