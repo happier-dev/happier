@@ -133,33 +133,46 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
     const scale = 'scale' in parsed.data ? parsed.data.scale : undefined;
     const filledValues = 'filledValues' in parsed.data ? parsed.data.filledValues : undefined;
     const reportUnavailable = 'reportUnavailable' in parsed.data && parsed.data.reportUnavailable === true;
-    effects.signal.throwIfAborted();
-    let content: RenderContent;
-    if (parsed.data.source === 'artifact') {
-        const { clientId, target } = parsed.data;
-        if (operation.kind === 'pdf') {
-            if (clientId) failure('design_pdf_requires_chromium', 'Choose a connected Machine with managed Chromium to export PDF.');
-        } else if (filledValues === undefined) {
+    const artifact = parsed.data.source === 'artifact' ? parsed.data : undefined;
+    const tryMounted = artifact && operation.kind !== 'pdf' && filledValues === undefined
+        ? async (cleanupFailed?: true): Promise<JsonValue | undefined> => {
+            const { clientId, target } = artifact;
             const mounted = await effects.reverse({ v: 1, requesterAccountId: effects.requesterAccountId, target, operation }, clientId);
             effects.signal.throwIfAborted();
             if (mounted.status === 'rendered') {
-                if (mounted.observation.kind !== operation.kind) failure('invalid_render_response', 'The mounted Design renderer returned an invalid observation.');
-                return renderResult(target, 'mounted', mounted.engine, mounted.viewport, mounted.observation, effects, destination, scale);
+                if (mounted.observation.kind !== operation.kind) failure('invalid_render_response', 'The mounted Design renderer returned an invalid observation.', cleanupFailed);
+                return renderResult(target, 'mounted', mounted.engine, mounted.viewport, mounted.observation, effects, destination, scale, cleanupFailed);
             }
             if (mounted.status === 'transport_failure') {
+                const details = cleanupFailed
+                    ? { cleanupFailed, ...(mounted.details === undefined ? {} : { mounted: mounted.details }) }
+                    : mounted.details;
                 throw new PluginError({ code: mounted.errorCode, message: mounted.error ?? 'The mounted Design renderer did not complete the request.',
-                    ...(mounted.details === undefined ? {} : { details: mounted.details }) });
+                    ...(details === undefined ? {} : { details }) });
             }
-            if (mounted.status === 'refused') failure(mounted.reason, 'The selected Design renderer refused the request.');
+            if (mounted.status === 'refused') failure(mounted.reason, 'The selected Design renderer refused the request.', cleanupFailed);
             if (clientId) {
                 if (reportUnavailable && mounted.reason !== 'stale_renderer') return { unavailable: mounted.reason };
                 failure(mounted.reason, 'The selected Design renderer is unavailable.');
             }
-        }
+            return undefined;
+        } : undefined;
+    const preferManaged = operation.kind === 'screenshot' && !operation.draftScene && !artifact?.clientId
+        && 'preferManaged' in parsed.data && parsed.data.preferManaged === true;
+    effects.signal.throwIfAborted();
+    if (artifact?.clientId && operation.kind === 'pdf') {
+        failure('design_pdf_requires_chromium', 'Choose a connected Machine with managed Chromium to export PDF.');
+    }
+    if (tryMounted && !preferManaged) {
+        const result = await tryMounted();
+        if (result !== undefined) return result;
+    }
 
-        const snapshot = await effects.open(target);
+    let content: RenderContent;
+    if (parsed.data.source === 'artifact') {
+        const snapshot = await effects.open(parsed.data.target);
         if (!snapshot) failure('design_content_unavailable', 'The exact Design snapshot is unavailable to this requester.');
-        content = exactArtifactContent(snapshot, target);
+        content = exactArtifactContent(snapshot, parsed.data.target);
     } else {
         const { target } = parsed.data;
         content = await effects.openRepo(target.ref, target.repoSaveBasis);
@@ -194,8 +207,14 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
     const rendered = await effects.render([frame]);
     if (!rendered.ok) {
         const rendererUnavailable = rendered.errorCode === 'design_renderer_unavailable' || rendered.errorCode === 'adapter_unavailable';
-        if (reportUnavailable && (rendererUnavailable
-            || rendered.errorCode === 'sandbox_unavailable' || rendered.errorCode === 'browser_runtime_provisioning_failed')) {
+        const unavailable = rendererUnavailable
+            || rendered.errorCode === 'sandbox_unavailable' || rendered.errorCode === 'browser_runtime_provisioning_failed';
+        if (unavailable && preferManaged && tryMounted) {
+            effects.signal.throwIfAborted();
+            const result = await tryMounted(rendered.cleanupFailed);
+            if (result !== undefined) return result;
+        }
+        if (unavailable && reportUnavailable) {
             return { unavailable: rendered.errorCode, ...(rendered.cleanupFailed ? { cleanupFailed: true } : {}) };
         }
         if (operation.kind === 'pdf' && rendererUnavailable) {

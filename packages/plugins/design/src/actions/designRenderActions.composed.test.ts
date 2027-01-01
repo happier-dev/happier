@@ -295,6 +295,27 @@ it.each(['sandbox_unavailable', 'browser_runtime_provisioning_failed'] as const)
     expect(effects.persist).not.toHaveBeenCalled();
 });
 
+it.each(['profile_policy_denied', 'capture_failed'] as const)(
+    'preserves managed-first screenshot failure %s even with an open page', async code => {
+        const effects: DesignRenderEffects = {
+            ...renderFixture(),
+            async reverse() {
+                return { v: 1, status: 'rendered', target: artifactTarget, requesterAccountId: 'requester',
+                    engine: 'webkit', viewport: { width: 1080, height: 1920 },
+                    observation: { kind: 'screenshot', pngBase64: 'capture' } };
+            },
+            async open() {
+                return { artifact: { artifactId: 'design', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
+                    revision: artifactTarget.revision, body: JSON.stringify(work) } };
+            },
+            async render() { return { ok: false, errorCode: code, message: 'Managed capture failed' }; },
+        };
+        await expect(runDesignRenderAction(ids.screenshot,
+            { ...artifactTarget, destination: 'artifact', reportUnavailable: true, preferManaged: true }, effects))
+            .rejects.toMatchObject({ code, message: 'Managed capture failed' });
+    },
+);
+
 it('compiles the exact Artifact into a PDF without querying a mounted renderer or saving media', async () => {
     const effects: DesignRenderEffects = {
         ...renderFixture(),

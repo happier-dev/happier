@@ -275,6 +275,7 @@ export const DesignPanelJudgeCandidatesResultSchema = z.strictObject({
     judgeCandidates: z.array(DesignPanelCandidateSchema).min(1).optional(),
     renderTargets: z.array(DesignPanelRenderTargetSchema).optional(),
     reviewFrames: designReviewFrames.optional(),
+    preferManaged: z.literal(true).optional(),
 });
 
 export const DesignPanelJudgeCapturesSchema = z.array(z.object({

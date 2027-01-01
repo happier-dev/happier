@@ -323,6 +323,7 @@ export const designPanelResultActions = {
                     });
                 }))).flat();
                 return projectNativeJsonValueForTransport({ renderTargets, ...(candidates.length ? {
+                    ...(candidates.length > 1 ? { preferManaged: true } : {}),
                     judgeCandidates: candidates.map(({ candidate: { variant, frameIds } }) => ({ variant, frameIds })),
                     reviewFrames: candidates.map(({ candidate, frames }) => ({ candidate,
                         frames: frames.map(({ frameId, frameRevision, layerTree }) => ({ frameId, frameRevision, layerTree })),

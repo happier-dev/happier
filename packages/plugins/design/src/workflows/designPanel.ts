@@ -219,6 +219,7 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                                 viewportId: { kind: 'item', field: 'value', path: ['viewportId'] },
                                 modeId: { kind: 'item', field: 'value', path: ['modeId'] },
                                 destination: literal('artifact'), reportUnavailable: literal(true),
+                                preferManaged: { ...result('prepareJudge', ['preferManaged'], { kind: 'outer', levels: 1 }), optional: true },
                             },
                         }],
                     },

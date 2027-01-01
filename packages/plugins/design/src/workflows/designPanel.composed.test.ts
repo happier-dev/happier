@@ -127,6 +127,9 @@ it.each([
     { judge: 'invalid_with_unreadable', allFailed: false },
     { judge: 'failed', allFailed: false },
     { judge: 'rendered', allFailed: false },
+    { judge: 'comparison_with_an_open_variant', allFailed: false },
+    { judge: 'comparison_without_managed', allFailed: false },
+    { judge: 'comparison_without_renderers', allFailed: false },
     { judge: 'viewer_width_only', allFailed: false },
     { judge: 'signed', allFailed: false },
     { judge: 'signed_replay', allFailed: false },
@@ -181,7 +184,12 @@ it.each([
     const projectProvenance = { projectSourceId: 'project-source' };
     const preferences = { breakpoints: [viewerWidthOnly ? 511 : 390], alwaysIncludePersonalBreakpoints: !projectViewport };
     const largeCapturedCandidates = judge === 'large_captured_candidates';
-    const rendered = judge === 'rendered' || judge === 'partial_notes' || judge === 'activity_notes' || largeCapturedCandidates || viewerWidthOnly || Boolean(signedHome);
+    const openVariant = judge === 'comparison_with_an_open_variant';
+    const withoutManaged = judge === 'comparison_without_managed';
+    const withoutRenderers = judge === 'comparison_without_renderers';
+    const managedAttempts: string[] = [];
+    const structuralNotes = judge === 'retained' || withoutRenderers;
+    const rendered = openVariant || withoutManaged || withoutRenderers || judge === 'rendered' || judge === 'partial_notes' || judge === 'activity_notes' || largeCapturedCandidates || viewerWidthOnly || Boolean(signedHome);
     const session = { serverId: 'home', sessionId: originSessionId };
     const target = { ref: { serverId: 'home', artifactId: 'artifact' }, revision: { headerVersion: 1, bodyVersion: signedImprovement ? 1 : 3 },
         frames: [{ frameId: 'hero', frameRevision: 3 }] };
@@ -403,9 +411,16 @@ it.each([
                 return invokeAtPluginBoundary(() => runDesignRenderAction(renderActionId, StrictJsonValueSchema.parse(input), {
                     requesterAccountId: accountId,
                     signal: signal ?? context.signal ?? new AbortController().signal,
-                    reverse: async () => judge === 'improve_capture_denied' ? {
-                        v: 1, status: 'refused', reason: 'requester_mismatch',
-                    } : { v: 1, status: 'unavailable', reason: 'mount_unavailable' },
+                    async reverse({ target: exact, operation }) {
+                        if (judge === 'improve_capture_denied') return { v: 1, status: 'refused', reason: 'requester_mismatch' };
+                        const mounted = (withoutManaged || (openVariant && exact.ref.artifactId === [...saved.keys()][0]))
+                            && exact.revision.bodyVersion === savedRevision.bodyVersion
+                            && operation.kind === 'screenshot';
+                        if (!mounted) return { v: 1, status: 'unavailable', reason: 'mount_unavailable' };
+                        openedFrame = { artifactId: exact.ref.artifactId, frameId: exact.frameId };
+                        return { v: 1, status: 'rendered', target: exact, engine: 'webkit', viewport: { width: 390, height: 844 },
+                            observation: { kind: 'screenshot', pngBase64: rendererFrames[2]! } };
+                    },
                     async open({ ref, frameId, revision }) {
                         const artifact = saved.get(ref.artifactId);
                         if (improving && ref.artifactId === target.ref.artifactId) {
@@ -429,6 +444,10 @@ it.each([
                     }),
                     async render(frames) {
                         expect(frames).toMatchObject([{ viewport: { width: projectViewport ? 997 : viewerWidthOnly ? 511 : 390, height: projectViewport ? 1024 : 844 }, operation: { kind: 'screenshot' } }]);
+                        if (withoutManaged || withoutRenderers) {
+                            managedAttempts.push(openedFrame!.artifactId);
+                            return { ok: false, errorCode: 'design_renderer_unavailable' };
+                        }
                         if (sandboxUnavailable) return { ok: false, errorCode: 'sandbox_unavailable' };
                         if (structureReview || (draftOnly && !(input && typeof input === 'object' && 'draftScene' in input)) || judge === 'retained' || publicationStopped
                             || (mixedCandidates ? saved.get(openedFrame!.artifactId)?.header.title === `Clearer hero ${unpicturedIndex}` : twoStructuralCandidates)) {
@@ -955,6 +974,24 @@ it.each([
                         };
                     }),
                 };
+                if (openVariant || withoutManaged || withoutRenderers) {
+                    expect(params.input.imageInputs ?? []).toHaveLength(withoutRenderers ? 0 : 2);
+                    const { invocationDetails } = await readInvocations();
+                    const captures = invocationDetails.filter(({ progress }) => progress.invocationPath.blockId === 'captureJudge')
+                        .map(({ progress }) => progress.result);
+                    if (withoutManaged || withoutRenderers) {
+                        expect([...managedAttempts].sort()).toEqual([...saved.keys()].sort());
+                    }
+                    if (withoutRenderers) {
+                        expect(captures).toEqual(Array.from({ length: 2 }, () => ({ unavailable: 'design_renderer_unavailable' })));
+                        expect(params.input.values[3]).toMatchObject([...saved.keys()].map(artifactId => ({
+                            candidate: { variant: { artifactId } }, frames: [{ layerTree: expect.any(Object) }],
+                        })));
+                    } else {
+                        const engine = withoutManaged ? 'webkit' : 'chromium';
+                        expect(captures.map(capture => (capture as { engine?: string }).engine).sort()).toEqual([engine, engine]);
+                    }
+                }
                 return detachedJudge(params);
             }
             await params.beforeInputAdmission();
@@ -1890,7 +1927,7 @@ ${disclosure}` : text;
                         expect.objectContaining({ type: 'image', data: bytes.toString('base64') })));
             }
         } else if (rendered || retained || arriving) {
-            const publishedText = (text: string) => retained ? `${text}
+            const publishedText = (text: string) => structuralNotes ? `${text}
 
 No renderer was available, so it read the markup, not the rendering.` : text;
             expect(summary.critique).toEqual({ status: 'completed', reviews: candidates.map(({ variant, frameIds: [frameId] }) => {
@@ -1909,7 +1946,7 @@ No renderer was available, so it read the markup, not the rendering.` : text;
                     { title: expect.any(String), anchor,
                         firstMessage: { replyTarget, content: { v: 1, parts: [{ t: 'text', text: publishedText('Consider the overall flow') }] } } },
                 ];
-                return { variant, variantIndex, basis: judge === 'retained' ? 'structure' : 'rendered',
+                return { variant, variantIndex, basis: structuralNotes ? 'structure' : 'rendered',
                     notes: notes.map(note => ({ note, variantIndex })) };
             }) });
             const imagesInCandidateOrder = candidates.flatMap(({ variant }) => [...screenshots]
@@ -1933,7 +1970,7 @@ No renderer was available, so it read the markup, not the rendering.` : text;
         expect(noteThreads).toHaveLength(2 * candidates.length);
         const card = await openFinishedPanel(summary);
         await vi.waitFor(() => expect(card.notes().map(note => [note.tagName, note.textContent])).toEqual([
-            ['BUTTON', expect.stringContaining('Clearer contrast')], ['SPAN', retained
+            ['BUTTON', expect.stringContaining('Clearer contrast')], ['SPAN', structuralNotes
                 ? 'Consider the overall flow\n\nNo renderer was available, so it read the markup, not the rendering.' : 'Consider the overall flow'],
         ]));
         expect(card.reads).toEqual([candidates[0]!.variant.artifactId]);
