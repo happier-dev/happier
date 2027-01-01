@@ -15,7 +15,7 @@ import { readTriageSelectedObservationV1 } from '../window/selectedObservation.j
 import { useTriageEntryDetail } from './useTriageEntryDetail.js';
 import { useTriagePostMutationRow } from './useTriagePostMutationRow.js';
 import { TriageLinkedSessionsAttention } from './linkedSessions.js';
-import { TriageDetailReadFailure } from './region.js';
+import { TriageDetailReadFailure, TriageRetainedDetailReadFailure } from './region.js';
 import { TriageSessionPanel } from './sessionPanel.js';
 
 const EMPTY_LANES: readonly TriageListLaneV1[] = Object.freeze([]);
@@ -41,7 +41,7 @@ function TriageEntrySessionCompanion(): React.ReactElement {
     }
     return { sectionId: null, entryRef: parsed.input.entryRef, sourceInstanceId: parsed.input.sourceInstance.sourceInstanceId };
   }, [launchInput, subPath]);
-  const { row, readFailed, failure, completePostMutation } = useTriagePostMutationRow(
+  const { row, readFailed, exactReadFailure, completePostMutation } = useTriagePostMutationRow(
     null, EMPTY_LANES, selection, undefined, undefined, { includeTaskFieldChoices: false },
   );
   const source = React.useMemo(() => {
@@ -71,7 +71,7 @@ function TriageEntrySessionCompanion(): React.ReactElement {
     );
   }
   if (readFailed && detail === null) {
-    return <TriageDetailReadFailure failure={failure} retry={completePostMutation} />;
+    return <TriageDetailReadFailure failure={exactReadFailure?.failure} sourceFailure={exactReadFailure?.sourceFailure} retry={completePostMutation} />;
   }
   if (row?.presence.kind === 'absent') {
     return <EmptyState titleKey="plugins.triage.surface.detail.entryAbsent" title="This entry is no longer at the source." />;
@@ -105,16 +105,20 @@ function TriageEntrySessionCompanion(): React.ReactElement {
     );
   }
   const attention = detail.linkedSessionsAttention === true ? <TriageLinkedSessionsAttention /> : null;
+  const notice = exactReadFailure?.stale === true
+    ? <TriageRetainedDetailReadFailure readFailure={exactReadFailure} lastReadAtMs={source?.observation.observedAtMs} retry={completePostMutation} />
+    : null;
   if (detail.linkedSessions.length === 0) {
-    return attention ?? (
+    return <>{notice}{attention ?? (
       <EmptyState
         titleKey="plugins.triage.surface.detail.session.companion.none"
         title="No Session is linked to this entry."
       />
-    );
+    )}</>;
   }
   return (
     <>
+      {notice}
       {attention}
       <TriageSessionPanel
         sessions={detail.linkedSessions}

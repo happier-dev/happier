@@ -121,8 +121,8 @@ export function TriageEntryDetail({ launch, resource, publication, resolutionFai
   const selection = React.useMemo(() => launch === null ? null : ({ sectionId: null, entryRef: launch.entryRef,
     sourceInstanceId: launch.sourceInstance.sourceInstanceId }), [launch]);
   const [refreshGeneration, setRefreshGeneration] = React.useState(0);
-  const { row, completePostMutation, readFailed, exactRead, taskInventory, accessRefusal, failure: exactFailure } = useTriagePostMutationRow(
-    null, EMPTY_LANES, selection, null, undefined, { observeTaskInventory: true, onTaskReadWake: () => setRefreshGeneration(generation => generation + 1) },
+  const { row, completePostMutation, readFailed, exactRead, taskInventory, accessRefusal, exactReadFailure } = useTriagePostMutationRow(
+    null, EMPTY_LANES, selection, null, undefined, { observeTaskInventory: true, onReadWake: () => setRefreshGeneration(generation => generation + 1) },
   );
   const actions = useTriageActions();
   const pins = useTriagePinnedEntries();
@@ -226,12 +226,12 @@ export function TriageEntryDetail({ launch, resource, publication, resolutionFai
   }, [fixRetry, loadMore, mountId, readFailed, resource, row, sessionId, sessions, sourcePanel.commands, tabs, text, unavailable]);
   useTriageCurrentUiContextPublication(host, currentContext);
   if (unavailable || (row === null && readFailed)) {
-    const failure = exactFailure ?? resolutionFailure?.failure;
+    const failure = exactReadFailure?.failure ?? resolutionFailure?.failure;
     const retry = () => execute({ kind: 'refresh' });
     const openSource = resource ? <Button title="Open source" titleKey="plugins.triage.tasks.write.openSource" variant="plain"
       onPress={() => host.openExternalLink(resource.url)} /> : null;
     const failureBody = failure !== undefined ? (<Stack gap="small">
-      <TriageDetailReadFailure failure={failure} retry={retry} />
+      <TriageDetailReadFailure failure={failure} sourceFailure={exactReadFailure?.sourceFailure} retry={retry} />
       {openSource && <Row>{openSource}</Row>}
     </Stack>) : <ErrorState title="These details are unavailable" titleKey="plugins.triage.resource.unavailable"
       {...(resolutionFailure?.remedy ? { descriptionKey: 'plugins.triage.resource.connect', description: resolutionFailure.remedy } : {})} action={
@@ -242,7 +242,7 @@ export function TriageEntryDetail({ launch, resource, publication, resolutionFai
     } />;
     if (accessRefusal !== undefined && selection !== null && isOutsideTaskSubjectV1(readTriageSourceDescriptorV1(context, selection.entryRef.source, text)
       ?.kinds.find(kind => kind.id === selection.entryRef.kindId)?.workflowSubject)) {
-      return <TriageIssueWorkWithoutTracker entryRef={selection.entryRef} fallback={failureBody} recovery={<TriageDetailReadFailure failure={exactFailure} retry={retry} brief />}
+      return <TriageIssueWorkWithoutTracker entryRef={selection.entryRef} fallback={failureBody} recovery={<TriageDetailReadFailure failure={exactReadFailure?.failure} sourceFailure={exactReadFailure?.sourceFailure} retry={retry} brief />}
         onClose={() => execute({ kind: 'closeDetail' })} />;
     }
     return failureBody;
@@ -262,7 +262,7 @@ export function TriageEntryDetail({ launch, resource, publication, resolutionFai
     backLabel={resource ? TRIAGE_DISPLAY_NAME : isInternalTaskReferenceV1(row.entryRef) ? text('plugins.triage.text.task', 'Task') : text('common.back', 'Back')}
     onBack={() => execute({ kind: 'closeDetail' })}>
     {({ pushed, headerHosted, paneMenu }) => <TriagePaneMenuContext.Provider value={paneMenu}><TriageDetailRegion exactRead={exactRead} taskInventory={taskInventory} sourcePanelActions={sourcePanel.actions} row={row} completePostMutation={completePostMutation}
-      {...(readFailed ? { exactReadFailure: exactFailure === undefined ? {} : { failure: exactFailure } } : {})}
+      exactReadFailure={exactReadFailure}
       pushed={pushed} headerHosted={headerHosted} onOriginChange={setOrigin}
       refreshGeneration={refreshGeneration} onFixPullRequestsRetryChange={reportFixRetry} onRetryFixPullRequests={() => execute({ kind: 'retryFixPullRequests' })}
       tabSelection={{ value: tab, onChange: value => execute({ kind: 'selectDetailTab', tab: value }), onAvailableTabsChange: reportTabs }}

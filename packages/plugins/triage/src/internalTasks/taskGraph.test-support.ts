@@ -88,7 +88,7 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
     content: options.encrypted ? { t: 'encrypted', c: seal(row.value) } : { t: 'plain', v: row.value },
   });
   const requests: string[] = [];
-  const network = { down: false };
+  const network: { down: boolean; readStatus?: number } = { down: false };
   const rejectCrypto = (): never => { throw new Error('Unexpected encrypted Task'); };
   const f = await fixture({
     accountId: viewer.accountId, requireCurrent() {},
@@ -105,6 +105,9 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
       const key = `todo.${id}`;
       const current = rows.get(key);
       if (current === undefined || (options.childOnly && id !== 'old')) return { status: 404, body: { error: 'task_not_found' } };
+      if (method === 'GET' && network.readStatus !== undefined) {
+        return { status: network.readStatus, body: { error: 'task_storage_unavailable' } };
+      }
       if (path.endsWith('/grants')) return { status: 200, body: {
         ownerAccountId: scope.accountId, taskId: id, access: 'owner', grants: options.taskGrants?.(id) ?? [],
       } };

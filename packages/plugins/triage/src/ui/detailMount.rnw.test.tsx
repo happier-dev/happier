@@ -44,7 +44,7 @@ import type { MenuSubmenu, TaskPersonTopProps } from '@happier-dev/plugin-ui/com
 import type { HostTaskOwnWork } from '@happier-dev/plugin-ui/hostApi';
 import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost, type PluginUiPresentationHost } from '../../../../plugin-ui/src/presentationHost/context.js';
 import { HappierPageChromeProvider } from '../../../../plugin-ui/src/presentation/layout/pageChrome.js';
-import { TriageDetailInstance, useTriagePostMutationCompletion, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
+import { TriageDetailInstance, TriageSourceCommentComposer, useTriagePostMutationCompletion, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { triageSourcePanelIntentKeyV1 } from '@happier-dev/triage-sources/runtime';
 import * as triageProtocol from '@happier-dev/triage-protocol/v1';
 import { PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/ui';
@@ -160,7 +160,7 @@ import { getLinearEntry } from '../../../linear/src/source.js';
 import { LINEAR_PLUGIN } from '../../../linear/src/manifest.js';
 import { hostGraphql as linearHost, inaccessibleIssueError, instance as linearInstance, localRef as linearLocalRef } from '../../../linear/src/fixtures.test-support.js';
 import { useGithubOverview } from '../../../scm-github/src/ui/detail/panelReaders.js';
-import { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1, GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1, GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../../scm-github/src/triage/contribution.js';
+import { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1, GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1, GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1, GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../../scm-github/src/triage/contribution.js';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../../../scm-github/src/observations/githubProviderContracts.js';
 import { encodeGithubTriageConfiguration } from '../../../scm-github/src/triage/configuration.js';
 import { buildGithubCollisionScope } from '../../../scm-github/src/triage/identity.js';
@@ -252,6 +252,11 @@ const DESCRIPTOR = Object.freeze({
         workflowSubject: 'pullRequest',
         displayName: 'Pull request',
         pluralDisplayName: 'Pull requests',
+    }, {
+        id: 'issue',
+        workflowSubject: 'issue',
+        displayName: 'Issue',
+        pluralDisplayName: 'Issues',
     }],
 });
 const TASK_DESCRIPTOR = { ...DESCRIPTOR, kinds: DESCRIPTOR.kinds.map(kind => ({ ...kind, task: true,
@@ -515,7 +520,10 @@ function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedD
                         protocol: PROTOCOL,
                         descriptor: PluginJsonValueV2Schema.parse(exactSource.descriptor),
                         operations: [],
-                        surfaces: [],
+                        surfaces: exactSource.renderDetail === undefined ? [] : [{
+                            ...DETAIL_SURFACE, contributor: { ...CONTRIBUTOR, pluginId: exactSource.instance.instance.source.pluginId,
+                                contributionId: exactSource.instance.instance.source.localId },
+                        }],
                     }]), ...(options.sharedTask ? [{
                         contributor: INTERNAL_TASK_CONTRIBUTOR, protocol: PROTOCOL,
                         descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
@@ -621,6 +629,7 @@ type ExactSourceFixture = Readonly<{
     instance: TriageConfiguredSourceInstanceV1;
     descriptor: TriageAdmittedSourceV1['descriptor'];
     executeGet: TriageAdmittedGetExecutorV1;
+    renderDetail?: (input: unknown) => React.ReactNode;
 }>;
 
 function createHarness(options: Readonly<{
@@ -1283,6 +1292,26 @@ async function mountShell(
     const isExplicitOpen = typeof explicitOpen === 'function' ? explicitOpen : () => explicitOpen === true;
     const resource = { kind: 'pullRequest' as const, url: 'https://example.test/pull/17' };
     const resourceSurface = defineUiSurface(() => <TriageResourceSurface resource={resource} />);
+    const exactFixture = options.exactSource;
+    const exactIdentity = exactFixture?.instance.instance.source;
+    const exactRenderer = exactFixture?.renderDetail;
+    const exactMount = exactIdentity === undefined || exactRenderer === undefined ? null : (() => {
+        const { pluginId, localId: contributionId } = exactIdentity;
+        const identity = { pluginId, localId: DETAIL_RENDERER_ID };
+        const contributor = { ...CONTRIBUTOR, pluginId, contributionId };
+        return { ...ADMITTED_MOUNT, contributor, rendererChain: [identity],
+            executionOrigin: { ...ADMITTED_MOUNT.executionOrigin,
+                materializationRef: { ...ADMITTED_MOUNT.executionOrigin.materializationRef, pluginId },
+            },
+            contributorTargetedContributions: { ...ADMITTED_MOUNT.contributorTargetedContributions,
+                target: { ...ADMITTED_MOUNT.contributorTargetedContributions.target, pluginId },
+            },
+            selectedRenderer: { ...ADMITTED_MOUNT.selectedRenderer, identity, renderer: {
+                ...ADMITTED_MOUNT.selectedRenderer.renderer,
+                model: projectedDetailModel({ pluginId, generation: CONTRIBUTOR_GENERATION, text: DETAIL_BODY_TEXT }),
+            } },
+        };
+    })();
     const { targetedContributions: _targetedContributions, ...accountSurface } = admittedSurface;
     const dataClient = options.accountData === true
         ? harnessDataClient(harness, options.watchAccountData, options.beforeSourceRosterQuery) : undefined;
@@ -1359,17 +1388,17 @@ async function mountShell(
                 ...(options.peopleDirectory === undefined ? {} : { peopleDirectory: options.peopleDirectory }),
                 ...(options.hostedDetail ? { detailsPane: { available: true } } : {}),
                 targetedSurfaces: {
-                    readCurrentMounts: () => [ADMITTED_MOUNT, OTHER_ADMITTED_MOUNT],
+                    readCurrentMounts: () => exactMount === null ? [ADMITTED_MOUNT, OTHER_ADMITTED_MOUNT] : [exactMount],
                     readContributorManifest: (pluginId: string) => (
-                        pluginId === OTHER_SOURCE.pluginId
-                            ? OTHER_CONTRIBUTOR_MANIFEST
+                        pluginId === exactMount?.contributor.pluginId ? { ...CONTRIBUTOR_MANIFEST, id: pluginId }
+                            : pluginId === OTHER_SOURCE.pluginId ? OTHER_CONTRIBUTOR_MANIFEST
                             : CONTRIBUTOR_MANIFEST
                     ),
                     renderAdmittedContent: ({ content, launchInput }) => options.securityAlert ? (
                         <TriageDetailInstance><GithubSecurityAlertBody input={TriageDetailSurfaceInputV1Schema.parse(launchInput)}
                             detailActivity={securityAlertActivity}
                             renderers={securityAlertRenderers} /></TriageDetailInstance>
-                    ) : (
+                    ) : exactRenderer !== undefined ? exactRenderer(launchInput) : (
                         <>{content}<PostMutationProbe />{options.pullRequestFixWrite ?? (options.offerPrimaryWrite ? <PrimaryWriteProbe /> : null)}
                           {options.sourcePanelProbe ? <ResourceSourcePanelProbe /> : null}
                           {options.sourceOverviewProbe ? <MountedOverviewProbe input={launchInput} /> : null}</>
@@ -5927,13 +5956,13 @@ ${pullRequestUrl}`);
         })).resolves.toBeUndefined();
     });
 
-    it.each(['transient', 'transient without work', 'permission', 'disconnected'] as const)('uses the right issue page when the tracker is %s', async mode => {
+    it.each(['unclassified transient', 'unclassified transient without work', 'permission', 'disconnected'] as const)('uses the right issue page when the tracker is %s', async mode => {
         const scope = { serverId: 'server-a', accountId: 'fixture-account' };
         const entryRef = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
         const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef });
         const id = 'a53badec-991d-4c1a-8747-078c17d09b5f';
         const workTitle = 'Shared work that I can read';
-        const hasWork = mode !== 'transient without work';
+        const hasWork = mode !== 'unclassified transient without work';
         let failure: TriageSourceFailureV1 | undefined;
         let published: PluginUiContextEnrichmentV1 | null = null;
         const openSurface = vi.fn();
@@ -5953,7 +5982,7 @@ ${pullRequestUrl}`);
             failure = { class: mode === 'permission' ? 'permission' : 'transient', code: 'test-source-refusal' };
             await act(async () => { await refreshMountedShell(shell, published); });
         }
-        if (mode === 'transient' || mode === 'transient without work') {
+        if (mode === 'unclassified transient' || mode === 'unclassified transient without work') {
             await expect(shell.findByRole('button', { name: 'Retry' })).resolves.toBeDefined();
             await expect(shell.queryByRole('heading', { name: workTitle })).resolves.toBeUndefined();
             await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
@@ -6016,6 +6045,90 @@ ${pullRequestUrl}`);
         await expect(page.findByRole('button', { name: 'Fix options' })).resolves.toBeDefined();
         await pressGraphButton(page, 'More actions');
         await expect(page.findByRole('menuitem', { name: 'Orchestrate this' })).resolves.toBeDefined();
+    });
+
+    it.each([
+        { status: 429, code: 'github_rate_limited', keepsDraft: true },
+        { status: 503, code: 'github_server_error', keepsDraft: true },
+        { status: 403, code: 'github_forbidden', keepsDraft: false },
+    ])('settles an open GitHub issue with an unsent comment after $code', async ({ status, code, keepsDraft }) => {
+        const repository = GITHUB_OTHER_REPOSITORY_RESPONSE;
+        const issuePath = `/repos/${repository.full_name}/issues/7`;
+        const opened = 'The already-read GitHub issue body';
+        let issueStatus = 200;
+        let latestRead: ReturnType<typeof TriageGetResultV1Schema.parse> | undefined;
+        let exactReads = 0;
+        let published: PluginUiContextEnrichmentV1 | null = null;
+        const transport = createStubGithubTransport({ respond(request) {
+            switch (new URL(request.url).pathname) {
+                case `/repositories/${repository.id}`: return { status: 200, body: repository };
+                case '/user': return { status: 200, body: { login: 'colleague' } };
+                case issuePath: return issueStatus === 200 ? { status: 200, body: GITHUB_ISSUE_RESPONSE }
+                    : { status: issueStatus, headers: { 'x-github-request-id': 'read-17' }, body: { message: 'Issue read refused' } };
+                case `${issuePath}/parent`: return { status: 404, body: {} };
+                case `${issuePath}/sub_issues`:
+                case `${issuePath}/blocked_by`: return { status: 200, body: [] };
+                default: return undefined;
+            }
+        } });
+        const source = { pluginId: GITHUB_TEST_ACCOUNT.service.pluginId, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
+        const entryRef = { source, kindId: 'issue', collisionScope: buildGithubCollisionScope(String(repository.id)), entryId: '7' };
+        const instance = TriageConfiguredSourceInstanceV1Schema.parse({
+            v: 1, instance: { source, sourceInstanceId: INSTANCE }, localInstanceKey: 'github.com',
+            binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: GITHUB_TEST_ACCOUNT },
+            configuration: { v: 1, token: encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'account' } }) },
+        });
+        const shell = await mountShell({
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef }),
+            activeSurface: true, accountData: true, noScannedEntries: true, explicitOpen: true,
+            publishCurrentUiContext: context => { published = context; },
+            exactSource: { instance, descriptor: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
+                async executeGet(_operation, request) {
+                    exactReads++;
+                    // The source Action can already be rate-limited before attempting another HTTP request.
+                    latestRead = issueStatus === 429
+                        ? { kind: 'unresolved', localRef: request.localRef,
+                            failure: { class: 'rateLimit', code: 'github_rate_limited' } }
+                        : TriageGetResultV1Schema.parse(JSON.parse(JSON.stringify(await getGithubTriageEntry(request, transport.context))));
+                    return latestRead;
+                },
+                // The fixture renders the public composer that GitHub uses, without fetching comments unrelated to the exact read.
+                renderDetail(input) {
+                    const { observation } = TriageDetailSurfaceInputV1Schema.parse(input);
+                    return <><Text value={opened} /><TriageSourceCommentComposer sourceName="GitHub"
+                        action={{ pluginId: source.pluginId, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentCreate }}
+                        buildInput={body => ({ body })} internal={{ anchor: observation.entryRef }} /></>;
+                },
+            },
+        });
+        await vi.waitFor(() => expect(document.body.textContent).toContain(opened));
+        const editor = document.querySelector<HTMLTextAreaElement>('[data-testid="triage-source-comment-card"] textarea');
+        if (editor === null) throw new Error('The source comment editor did not open');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, 'Keep this unsent comment');
+            editor.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        issueStatus = status;
+        await act(async () => { await refreshMountedShell(shell, published); });
+        await vi.waitFor(() => expect(latestRead).toMatchObject({ kind: 'unresolved', failure: { code } }));
+        const retry = await shell.findByRole('button', { name: 'Retry' });
+        if (keepsDraft) {
+            expect.soft(document.body.textContent).toContain(opened);
+            expect.soft(editor.isConnected).toBe(true);
+            expect.soft(editor.value).toBe('Keep this unsent comment');
+            expect.soft(document.body.textContent).toContain('Last read');
+            expect(document.body.textContent).not.toContain('they may be out of date');
+            const readsBeforeRetry = exactReads;
+            await act(async () => { await shell.press(retry); });
+            await vi.waitFor(() => expect(exactReads).toBe(readsBeforeRetry + 1));
+            await expect(shell.getByText(opened)).resolves.toBeDefined();
+            expect(editor.isConnected).toBe(true);
+        } else {
+            await expect(shell.queryByText(opened)).resolves.toBeUndefined();
+            expect(editor.isConnected).toBe(false);
+        }
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
+        await expect(shell.getByText(code)).resolves.toBeDefined();
     });
 
     it('shows authorized work when the reader’s own GitHub connection gets an issue HTTP 404', async () => {
@@ -6180,6 +6293,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     openNewSession?: PluginUiTestkitHostHandlers['openNewSession'];
     onNotification?: (notification: Readonly<{ message: string; severity?: string }>) => void;
     onHarness?: (harness: ReturnType<typeof createHarness>) => void;
+    publishCurrentUiContext?: (context: PluginUiContextEnrichmentV1 | null) => void;
     activeSurface?: boolean;
     renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
     hostedDetail?: boolean;
@@ -6216,6 +6330,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
         }),
         onNotification: options.onNotification,
         onHarness: options.onHarness,
+        publishCurrentUiContext: options.publishCurrentUiContext,
         detailHost: { executeAction: options.executeAction, presentActionFailure: options.presentActionFailure,
             watchSession: options.watchSession,
             ...(options.openNewSession === undefined ? {} : { openNewSession: options.openNewSession }),
@@ -6225,6 +6340,106 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
         }) },
     });
 }
+
+it.each([
+    { target: 'Task', refusal: undefined },
+    { target: 'Task', refusal: 'task_access_denied' },
+    { target: 'Task', refusal: 'signed_out' },
+    { target: 'outside issue', refusal: undefined },
+    { target: 'outside issue', refusal: 'deployment_access_denied' },
+])('retains the open $target on transport loss and settles the next answer ($refusal)', async ({ target, refusal }) => {
+    const graph = target === 'Task' ? await graphFixture() : null;
+    const body = graph === null ? DETAIL_BODY_TEXT : 'Already read Task notes';
+    const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+    let published: PluginUiContextEnrichmentV1 | null = null;
+    let failure: string | undefined;
+    let reads = 0;
+    let notesDraft: HTMLTextAreaElement | null = null;
+    const executeAction = async ({ action }: PluginUiTestkitExecuteActionInput) => {
+        if (action !== TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) return undefined;
+        reads++;
+        if (failure !== undefined) throw new PluginError({ code: failure });
+        return undefined;
+    };
+    const options = {
+        activeSurface: true,
+        hostedDetail: true,
+        watchAccountData: (async (selection, listener) => {
+            // Ordinary Home reconnects wake Task data watches even if catch-up has no collection changes.
+            if (selection.kind === 'internalTasks') listeners.add(listener);
+            return { dispose() { listeners.delete(listener); } };
+        }) satisfies PluginUiDataClient['watchAccountData'],
+        publishCurrentUiContext: (context: PluginUiContextEnrichmentV1 | null) => { published = context; },
+    };
+    try {
+        if (graph !== null) graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), notes: body };
+        const page = graph === null ? await mountShell({ ...options, accountData: true, noScannedEntries: true,
+            explicitOpen: true,
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+                selection: { source: SOURCE, kindId: 'issue', collisionScope: 'example/repository', entryId: '17' } }),
+            detailHost: { executeAction },
+        }) : await openGraphPage(graph, 'old', { ...options, taskInventory: true, executeAction });
+        await vi.waitFor(() => expect(document.body.textContent).toContain(body));
+        if (graph !== null && refusal === undefined) {
+            await pressGraphButton(page, 'Edit title and notes');
+            notesDraft = document.querySelector<HTMLTextAreaElement>('[data-testid="' + TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1 + '"] textarea[aria-label="Notes"]');
+            if (notesDraft === null) throw new Error('Task Notes editor did not open');
+            const editor = notesDraft;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, 'Unsaved notes');
+                editor.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        }
+        const readCount = reads;
+        expect(readCount).toBe(1);
+
+        failure = 'server_unreachable';
+        await act(async () => { await refreshMountedShell(page, published); });
+        await vi.waitFor(() => expect(reads).toBe(readCount + 1));
+        await act(async () => {});
+        if (notesDraft === null) {
+            expect.soft(document.body.textContent).toContain(body);
+        } else {
+            expect(notesDraft.isConnected).toBe(true);
+            expect(notesDraft.value).toBe('Unsaved notes');
+        }
+        expect.soft(document.body.textContent).toContain('they may be out of date');
+
+        failure = refusal;
+        await act(async () => { for (const listener of listeners) listener(); });
+        await vi.waitFor(() => expect(reads).toBe(readCount + 2));
+        if (refusal === undefined) {
+            await vi.waitFor(() => expect(document.body.textContent).not.toContain('they may be out of date'));
+            if (notesDraft === null) expect(document.body.textContent).toContain(body);
+            else {
+                expect(notesDraft.isConnected).toBe(true);
+                expect(notesDraft.value).toBe('Unsaved notes');
+            }
+        } else {
+            await vi.waitFor(() => expect(document.body.textContent).not.toContain(body));
+        }
+        expect(document.body.textContent).not.toContain('they may be out of date');
+        expect(reads).toBe(readCount + 2);
+    } finally { await graph?.kit.dispose(); }
+});
+
+it('keeps already-read Task notes and Retry after a Home HTTP 503', async () => {
+    const graph = await graphFixture();
+    let published: PluginUiContextEnrichmentV1 | null = null;
+    const notes = 'Already read Task notes before Home HTTP 503';
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), notes };
+        const page = await openGraphPage(graph, 'old', { hostedDetail: true, activeSurface: true,
+            publishCurrentUiContext: context => { published = context; } });
+        await vi.waitFor(() => expect(document.body.textContent).toContain(notes));
+        graph.network.readStatus = 503;
+        await act(async () => { await refreshMountedShell(page, published); });
+        await expect(page.findByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+        expect.soft(document.body.textContent).toContain('Last read');
+        expect.soft(document.body.textContent).toContain(notes);
+        expect(document.body.textContent).not.toContain('they may be out of date');
+    } finally { await graph.kit.dispose(); }
+});
 
 it('preserves stored Task Notes when saving after a width change and fresh detail mount', async () => {
     const graph = await graphFixture();

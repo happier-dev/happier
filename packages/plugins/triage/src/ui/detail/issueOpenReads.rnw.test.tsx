@@ -65,7 +65,7 @@ describe('one opened GitHub issue read owner', () => {
     const surface = defineUiSurface(() => {
       const [published, setPublished] = React.useState(row);
       const detail = useTriagePostMutationRow(published, lanes);
-      return <><Text value={detail.readFailed ? `Read failed:${detail.failure?.code}` : `Full notes:${detail.exactRead?.taskFields?.body ?? 'reading'}`} />
+      return <><Text value={detail.readFailed ? `Read failed:${detail.exactReadFailure?.failure?.code}` : `Full notes:${detail.exactRead?.taskFields?.body ?? 'reading'}`} />
         <Button title="Retry detail" onPress={() => { void detail.completePostMutation(); }} />
         <Button title="Publish source change" onPress={() => { revision = 2; observedAtMs++; setPublished(row()); }} />
         <Button title="Publish same source revision" onPress={() => { observedAtMs++; setPublished(row()); }} /></>;

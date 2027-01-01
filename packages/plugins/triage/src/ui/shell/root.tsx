@@ -526,7 +526,7 @@ function useTriagePublishedDetailHeader(key: string | null): ReturnType<typeof r
 function TriagePublishedDetail({ publication, ...props }: React.ComponentProps<typeof TriageDetailRegion>
   & Readonly<{ publication: TriageEntryPublicationV1 }>): React.ReactElement {
   const canonical = useTriageStoreEntry(publication.store, triageEntryRowKey(props.row.entryRef));
-  const row = canonical === null ? props.row
+  const row = canonical === null || props.exactReadFailure?.stale === true ? props.row
     : props.row.selected.kind === 'selected'
       && (props.row.selected.reason === 'override'
         || canonical.selected.kind !== 'selected'
@@ -1515,13 +1515,13 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const [detailRefreshGeneration, setDetailRefreshGeneration] = React.useState(0);
   // Explicit opens and restored locations share configured-source admission
   // and the same exact read when their entry is outside the list window.
-  const { row: selectedRow, completePostMutation, readFailed, accessRefusal, failure: selectedReadFailure, exactRead, taskInventory } = useTriagePostMutationRow(
+  const { row: selectedRow, completePostMutation, readFailed, accessRefusal, exactReadFailure, exactRead, taskInventory } = useTriagePostMutationRow(
     selectedWindowRow,
     state.kind === 'window' ? state.window.lanes : [],
     surface.selection,
     window.readOwner,
     selectedSourceSummary?.configurationRowId,
-    { observeTaskInventory: true, carryTaskInventory: openInternalTask, onTaskReadWake: () => setDetailRefreshGeneration(generation => generation + 1) },
+    { observeTaskInventory: true, carryTaskInventory: openInternalTask, onReadWake: () => setDetailRefreshGeneration(generation => generation + 1) },
   );
   // On direct detail open (before get-entry settles into selectedRow), overlap
   // entries/read-detail-v1 (session links) with get-entry so they do not serialize.
@@ -1577,7 +1577,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     selectedEntryRef: surface.selection?.entryRef ?? null,
   });
 
-  const lastKnown = retainTriageLastKnownRowV1(heldRow.current, surface.selection, selectedRow);
+  const selectedReadFailure = exactReadFailure?.failure;
+  const lastKnown = exactReadFailure?.refusal === undefined
+    ? retainTriageLastKnownRowV1(heldRow.current, surface.selection, selectedRow) : null;
   heldRow.current = lastKnown;
   const lastKnownPinRow = React.useMemo(() => (
     selectedRow !== null || lastKnown === null
@@ -2980,7 +2982,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     {absentRoute.failure === undefined ? null : <ActionFailureDetails code={absentRoute.failure.code}
       detail={absentRoute.failure.detail} requestId={absentRoute.failure.requestId} showReason={false} />}
   </>;
-  const trackerRecovery = (brief?: true) => noTrackerConnection ? trackerSetup : <TriageDetailReadFailure failure={selectedReadFailure}
+  const trackerRecovery = (brief?: true) => noTrackerConnection ? trackerSetup : <TriageDetailReadFailure failure={selectedReadFailure} sourceFailure={exactReadFailure?.sourceFailure}
     retry={completePostMutation} manageSources={manageSourcesFromDetail} {...(brief === undefined ? {} : { brief })} />;
   const detailContent = (headerHosted: boolean, pushed: boolean): React.ReactNode => openEntry === null ? null : (
     issueWithoutTracker ? <TriageIssueWorkWithoutTracker entryRef={openEntry} narrow={pushed} onClose={dismissDetail}
@@ -3006,9 +3008,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         manageSources={manageSourcesFromDetail}
         sourceBinding={selectedSourceSummary ?? undefined}
         admittedInstance={selectedConfiguredInstance}
-        {...(readFailed ? { exactReadFailure: {
-          ...(selectedReadFailure === undefined ? {} : { failure: selectedReadFailure }),
-        } } : {})}
+        exactReadFailure={exactReadFailure}
         sourcePanelActions={sourcePanel.actions}
         onFixPullRequestsRetryChange={reportDetailFixRetry}
         onRetryFixPullRequests={retryDetailFixPullRequests}
@@ -3049,7 +3049,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         {surface.selection === null || !sameTriageEntryRefV1(surface.selection.entryRef, openEntry) ? null
           : <TriageTaskJobReading entryRef={openEntry} sourceInstanceId={surface.selection.sourceInstanceId}
             read={readingTaskGraph} narrow={pushed} />}
-        {readFailed ? <TriageDetailReadFailure failure={selectedReadFailure}
+        {readFailed ? <TriageDetailReadFailure failure={selectedReadFailure} sourceFailure={exactReadFailure?.sourceFailure}
           retry={completePostMutation} manageSources={manageSourcesFromDetail} />
           : <LoadingState title={readTriageDetailReadingLineV1(text, routedIdentity?.kind?.displayName ?? null, routedIdentity?.sourceLabel ?? null, surfaceContext.locale)} />}
       </Stack>
@@ -3067,7 +3067,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         {headerHosted ? null : <TriageInlineDetailIdentity identity={routeDetailHeader(openEntry, trackerReadRefused)}
           controls={<IconButton icon={<Icon name="close" tone="secondary" />}
             accessibilityLabel={text('plugins.triage.surface.close', 'Close')} onPress={dismissDetail} />} />}
-        {absentRoute !== null ? missingRouteNotice : readFailed ? <TriageDetailReadFailure failure={selectedReadFailure}
+        {absentRoute !== null ? missingRouteNotice : readFailed ? <TriageDetailReadFailure failure={selectedReadFailure} sourceFailure={exactReadFailure?.sourceFailure}
           retry={completePostMutation} manageSources={manageSourcesFromDetail} />
           : routedRosterFailure !== undefined ? <TriageDetailReadFailure rosterFailure={routedRosterFailure} retry={requestRefresh} />
           : <LoadingState title={readTriageDetailReadingLineV1(text, routedIdentity?.kind?.displayName ?? null, routedIdentity?.sourceLabel ?? null, surfaceContext.locale)} />}

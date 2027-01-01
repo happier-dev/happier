@@ -4,8 +4,11 @@ import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-s
 import type { PluginUiActionFailureV1 } from '@happier-dev/plugin-sdk/ui';
 import type { TaskList } from '../../../internalTasks/source.js';
 
-/** The admitted open Task's Account list and change subscription. */
-export function useTriageTaskInventory(key: string | null, presented = true, onBroadChange?: () => void, watchChanges = true, carry = false) {
+/** The admitted open Task's Account list and the Home wake for exact reads. */
+export function useTriageTaskInventory(
+  key: string | null, presented = true, onBroadChange?: () => void, watchChanges = true, carry = false,
+  { recoverExactRead = false }: Readonly<{ recoverExactRead?: boolean }> = {},
+) {
   const host = usePluginHostApi();
   const data = usePluginUiDataClientOrNull();
   const visible = usePluginSurfaceVisible() && presented;
@@ -22,6 +25,7 @@ export function useTriageTaskInventory(key: string | null, presented = true, onB
   }>>();
   const current = retained?.authority === authority ? retained : undefined;
   const active = visible && (key !== null || (carry && current !== undefined));
+  const needsHomeWake = visible && recoverExactRead;
   const refreshCurrent = useRef<Readonly<{ authority: typeof authority; run: () => Promise<TaskList | undefined> }>>(undefined);
   const refresh = useCallback(async () => {
     const current = refreshCurrent.current;
@@ -30,7 +34,7 @@ export function useTriageTaskInventory(key: string | null, presented = true, onB
   const retry = useCallback(() => { void refresh(); }, [refresh]);
   const refreshUnansweredEntry = useEffectEvent(() => onBroadChange?.());
   useEffect(() => {
-    if (!active) return;
+    if (!active && !needsHomeWake) return;
     const controller = new AbortController();
     const { signal } = controller;
     let subscription: { dispose(): void } | undefined;
@@ -72,16 +76,18 @@ export function useTriageTaskInventory(key: string | null, presented = true, onB
     if (watchChanges && data !== null) void data.watchAccountData({ kind: 'internalTasks' }, change => {
       if (signal.aborted) return;
       if (change === undefined) refreshUnansweredEntry();
-      void refresh(change === undefined);
+      if (active) void refresh(change === undefined);
     }, { signal })
       .then(watch => {
         if (signal.aborted) watch.dispose();
         else subscription = watch;
       }).catch(() => { /* An unavailable push adapter leaves the admitted read usable. */ });
-    refreshCurrent.current = { authority, run: () => refresh(true) };
-    void refresh();
+    if (active) {
+      refreshCurrent.current = { authority, run: () => refresh(true) };
+      void refresh();
+    }
     return () => { refreshCurrent.current = undefined; controller.abort(); reading?.abort(); subscription?.dispose(); };
-  }, [active, authority, data, host, watchChanges]);
+  }, [active, authority, data, host, needsHomeWake, watchChanges]);
 
   const list = key !== null || carry ? current?.list : undefined;
   const pending = active && (current?.pending ?? true);

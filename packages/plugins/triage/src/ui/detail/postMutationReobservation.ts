@@ -1,6 +1,6 @@
-import { PluginError, type JsonValue, type PluginCancellationOptions, type PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type JsonValue, type PluginCancellationOptions, type PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 
-import { isTriageTrackerAccessRefusedV1, triageExactReadContentWithheldError } from '../../sourceResourceFailure.js';
+import { classifyTriageReadRefusalV1, triageExactReadContentWithheldError } from '../../sourceResourceFailure.js';
 import type { CorpusQualifiedObservationV1 } from '../../corpus/fold/qualify.js';
 import {
   foldTriagePostMutationObservation,
@@ -12,11 +12,16 @@ import {
   TriageReobserveEntryResultV1Schema,
 } from '../../actions/reobserveEntryProtocol.js';
 import { deriveTriageDetailMountInstanceKey } from './mountKey.js';
-import { isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import type { TriageSourceFailureV1, TriageTaskFieldChoicesV1, TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
 
 /** Transient values from the exact read; never part of a retained list row. */
 export type TriageExactEntryReadV1 = Readonly<{ taskFields?: TriageTaskFieldsV1; taskVersion?: number; taskFieldChoices?: TriageTaskFieldChoicesV1; detailData?: JsonValue }>;
+
+export type TriageExactEntryReadFailureV1 = Readonly<{
+  failure?: PluginError;
+  sourceFailure?: TriageSourceFailureV1;
+  refusal: ReturnType<typeof classifyTriageReadRefusalV1>;
+}>;
 
 type TriagePostMutationHostV1 = Readonly<{
   executeAction(
@@ -51,7 +56,7 @@ export async function reobserveTriagePostMutationRow(
     includeTaskFieldChoices?: boolean;
     /** A link's title and state. It is not the opened entry's answer, so its caller neither shares nor publishes it. */
     summaryOnly?: true;
-    onReadFailure?: (error: unknown, sourceFailure?: TriageSourceFailureV1) => void;
+    onReadFailure?: (failure: TriageExactEntryReadFailureV1) => void;
     onExactRead?: (read: TriageExactEntryReadV1, observation: CorpusQualifiedObservationV1) => void;
     publishObservation?: (observation: CorpusQualifiedObservationV1, keepViewerFacts?: boolean) => TriageListRowV1 | null;
   }>,
@@ -112,25 +117,27 @@ export async function reobserveTriagePostMutationRow(
       }
     }
   } catch (error) {
-    onReadFailure?.(error);
+    const failure = isPluginError(error) ? error : undefined;
+    onReadFailure?.({ failure, refusal: classifyTriageReadRefusalV1(failure?.code) });
     return null;
   }
   if (result.kind === 'present_content_withheld') {
-    onReadFailure?.(triageExactReadContentWithheldError(result.reason));
+    onReadFailure?.({ failure: triageExactReadContentWithheldError(result.reason), refusal: 'contentWithheld' });
     return null;
   }
   if (result.kind !== 'observed' || result.observation.outcome.kind === 'unresolved') {
-    const failure = result.kind === 'unavailable' ? result.failure
+    const sourceFailure = result.kind === 'unavailable' ? result.failure
       : result.kind === 'observed' && result.observation.outcome.kind === 'unresolved'
         ? result.observation.outcome.failure : undefined;
-    if (result.kind === 'observed' && !signal?.aborted
-      && (prior?.outcome.kind !== 'present' || isInternalTaskReferenceV1(row.entryRef) || isTriageTrackerAccessRefusedV1(failure))) {
+    const refusal = classifyTriageReadRefusalV1(sourceFailure?.code, sourceFailure);
+    if (result.kind === 'observed' && !signal?.aborted && (prior?.outcome.kind !== 'present' || refusal !== undefined)) {
       publishObservation?.({ entryRef: result.entryRef, ...result.observation }, keepViewerFacts);
     }
-    onReadFailure?.(new PluginError({ code: failure?.code ?? (result.kind === 'rejected' ? 'denied' : result.kind),
-      ...(failure?.detail === undefined ? {} : { message: failure.detail }),
-      ...(failure?.requestId === undefined ? {} : { details: { requestId: failure.requestId } }),
-    }), failure);
+    const failure = new PluginError({ code: sourceFailure?.code ?? (result.kind === 'rejected' ? 'denied' : result.kind),
+      ...(sourceFailure?.detail === undefined ? {} : { message: sourceFailure.detail }),
+      ...(sourceFailure?.requestId === undefined ? {} : { details: { requestId: sourceFailure.requestId } }),
+    });
+    onReadFailure?.({ failure, sourceFailure, refusal });
     return null;
   }
   const observation: CorpusQualifiedObservationV1 = {

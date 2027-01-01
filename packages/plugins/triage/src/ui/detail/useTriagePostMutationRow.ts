@@ -1,15 +1,14 @@
 import * as React from 'react';
-import { isPluginError, type PluginError } from '@happier-dev/plugin-sdk';
 import { usePluginHostApi, usePluginUiEphemeralSharedScope, useSurfaceContext } from '@happier-dev/plugin-ui';
 
 import type { TriageDetailSurfaceInputV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
-import { isTriageTrackerAccessRefusedV1 } from '../../sourceResourceFailure.js';
+import { isTriageReadTransportFailureV1 } from '../../sourceResourceFailure.js';
 
 import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { deriveTriageDetailMountInstanceKey } from './mountKey.js';
 import { resolveTriageSourceDescriptorV1 } from './sourceSurface.js';
-import { reobserveTriagePostMutationRow, type TriageExactEntryReadV1 } from './postMutationReobservation.js';
+import { reobserveTriagePostMutationRow, type TriageExactEntryReadFailureV1, type TriageExactEntryReadV1 } from './postMutationReobservation.js';
 import { sameTriageEntryRefV1, type TriageSurfaceSelectionV1 } from '../state/surface.js';
 import type { TriageListWindowStoreV1 } from '../../projection/listWindowStore.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
@@ -45,8 +44,8 @@ export function useTriagePostMutationRow(
   selection?: TriageSurfaceSelectionV1 | null,
   publication?: TriageListWindowStoreV1 | null,
   sourceInstanceRowId?: string,
-  { includeTaskFieldChoices = true, observeTaskInventory = false, onTaskReadWake, carryTaskInventory = false }: Readonly<{
-    includeTaskFieldChoices?: boolean; observeTaskInventory?: boolean; onTaskReadWake?: () => void; carryTaskInventory?: boolean;
+  { includeTaskFieldChoices = true, observeTaskInventory = false, onReadWake, carryTaskInventory = false }: Readonly<{
+    includeTaskFieldChoices?: boolean; observeTaskInventory?: boolean; onReadWake?: () => void; carryTaskInventory?: boolean;
   }> = {},
 ) {
   const hostApi = usePluginHostApi();
@@ -70,20 +69,23 @@ export function useTriagePostMutationRow(
     ownerKey: string | null;
     generation: number;
     row: TriageListRowV1 | null;
-    readFailed: boolean;
-    failure?: PluginError;
+    readFailure?: TriageExactEntryReadFailureV1;
     accessRefusal?: TriageSourceFailureV1;
     exactRead: TriageExactEntryReadV1 | null;
     taskRevision?: TaskRevision;
-  }>>({ ownerKey, generation: 0, row: null, readFailed: false, exactRead: null });
+  }>>({ ownerKey, generation: 0, row: null, exactRead: null });
   // Retire A before even one render can combine B's selection with A's observation.
   if (state.ownerKey !== ownerKey) {
-    setState({ ownerKey, generation: state.generation + 1, row: null, readFailed: false, exactRead: null });
+    setState({ ownerKey, generation: state.generation + 1, row: null, exactRead: null });
   }
   const reobservation = React.useRef<AbortController | null>(null);
   const readObservation = React.useRef<Readonly<{
     ownerKey: string | null; observedAtMs?: number; sourceUpdatedAtMs?: number; nativeRevision?: string; taskViewOnly?: boolean;
   }> | null>(null);
+  const readFailure = state.ownerKey === ownerKey ? state.readFailure : undefined;
+  const readFailed = readFailure !== undefined;
+  const homeOffline = readFailed && readFailure.refusal === undefined && isTriageReadTransportFailureV1(readFailure.failure?.code);
+  const stale = readFailed && state.exactRead !== null;
   const row = state.ownerKey === ownerKey ? state.row ?? windowRow : windowRow;
   const reobserveRow = React.useCallback(async (
     candidate: TriageListRowV1 | null,
@@ -100,8 +102,7 @@ export function useTriagePostMutationRow(
     reobservation.current?.abort();
     const controller = new AbortController();
     reobservation.current = controller;
-    let failure: PluginError | undefined;
-    let sourceFailure: TriageSourceFailureV1 | undefined;
+    let readFailure: TriageExactEntryReadFailureV1 | undefined;
     let exactRead: TriageExactEntryReadV1 | null = null;
     let taskRevision: TaskRevision | undefined;
     let taskRead = false;
@@ -117,8 +118,8 @@ export function useTriagePostMutationRow(
       keepViewerFacts,
       sourceInstanceRowId,
       onExactRead: (read, observation) => {
-        exactRead = read;
         if (observation.outcome.kind === 'present') {
+          exactRead = read;
           taskRead = internalTask || observation.outcome.snapshot.taskCapabilities !== undefined || capabilities !== undefined;
           if (internalTask) taskRevision = { version: read.taskVersion, readiness: JSON.stringify(observation.outcome.snapshot.taskReadiness) };
         }
@@ -134,10 +135,7 @@ export function useTriagePostMutationRow(
       },
       ...(publication == null ? {} : { publishObservation: (observation: CorpusQualifiedObservationV1, preserveViewerFacts?: boolean) =>
         publication.publishObservation(observation, preserveViewerFacts) }),
-      onReadFailure: (error, typedFailure) => {
-        if (isPluginError(error)) failure = error;
-        sourceFailure = typedFailure;
-      },
+      onReadFailure: failure => { readFailure = failure; },
     });
     if (!controller.signal.aborted && reobservation.current === controller) {
       if (taskRead && next !== null) observeTriageTaskRead(sharedScope, entryRef);
@@ -148,11 +146,15 @@ export function useTriagePostMutationRow(
       setState((current) => current.ownerKey !== ownerKey || current.generation !== lifecycleGeneration
         ? current
         : next === null ? {
-          ...current, readFailed: true, failure,
-          accessRefusal: isTriageTrackerAccessRefusedV1(sourceFailure) ? sourceFailure : current.accessRefusal,
+          ...current, readFailure,
+          ...(readFailure?.refusal === undefined && current.exactRead !== null
+            ? { row: current.row ?? windowRow ?? candidate }
+            : { row: null, exactRead: null }),
+          accessRefusal: readFailure?.refusal === 'access' && readFailure.sourceFailure !== undefined
+            ? readFailure.sourceFailure : current.accessRefusal,
         } : {
-          ...current, ...(publishedInWindow ? {} : { row: next }), exactRead, taskRevision,
-          readFailed: false, failure: undefined, accessRefusal: undefined,
+          ...current, row: publishedInWindow ? null : next, exactRead, taskRevision,
+          readFailure: undefined, accessRefusal: undefined,
         });
     }
     if (reobservation.current === controller) reobservation.current = null;
@@ -167,7 +169,7 @@ export function useTriagePostMutationRow(
   const reobserveSelection = React.useEffectEvent((opening: boolean) => reobserveRow(windowRow, true, opening));
   React.useEffect(() => {
     // A list publication replaces local row facts. Only the next exact read can clear an exact refusal.
-    setState((current) => current.ownerKey === ownerKey && current.row !== null
+    setState((current) => current.ownerKey === ownerKey && current.row !== null && current.readFailure === undefined
       ? { ...current, row: null } : current);
   }, [ownerKey, windowRow]);
   React.useEffect(() => {
@@ -183,7 +185,7 @@ export function useTriagePostMutationRow(
   // A rebuilt page ends the read its predecessor carried. Only an unanswered opening is asked again.
   const readHost = React.useRef(hostApi);
   const reobserveUnanswered = (shareOpeningRead: boolean) => {
-    if (reobservation.current !== null || state.readFailed) void reobserveRow(windowRow, true, shareOpeningRead);
+    if (reobservation.current !== null || readFailed) void reobserveRow(windowRow, true, shareOpeningRead);
   };
   const reobserveOnHostChange = React.useEffectEvent(() => reobserveUnanswered(true));
   React.useEffect(() => {
@@ -191,20 +193,23 @@ export function useTriagePostMutationRow(
     readHost.current = hostApi;
     reobserveOnHostChange();
   }, [hostApi]);
-  useTriageMachineReadRecovery(state.ownerKey === ownerKey && state.readFailed ? state.failure : undefined, () => {
+  useTriageMachineReadRecovery(readFailure?.failure, () => {
     if (reobservation.current === null) void reobserveRow(row, true);
   });
+  function wakeRead() {
+    // A Home reset invalidates read joins and wakes the parallel relationship read.
+    reobserveUnanswered(false);
+    onReadWake?.();
+  }
+  const inventoryObservesHome = observeTaskInventory && internalTask;
+  const recoverExactRead = !inventoryObservesHome && homeOffline;
   const taskInventory = useTriageTaskInventory(
-    observeTaskInventory && internalTask ? sourceInstanceId ?? null : null,
+    inventoryObservesHome ? sourceInstanceId ?? null : null,
     true,
-    () => {
-      // A Home wake has invalidated read joins. Bypass the old opening lease,
-      // and wake the page's parallel detail read through its refresh generation.
-      reobserveUnanswered(false);
-      onTaskReadWake?.();
-    },
+    wakeRead,
     true,
     carryTaskInventory,
+    { recoverExactRead },
   );
   const inventoryRevision = React.useMemo(() => readInventoryRevision(taskInventory.list, entryRef), [taskInventory.list, entryRef]);
   const previousInventory = React.useRef<{ authority: typeof taskInventory.authority; ownerKey: string; revision: TaskRevision }>(undefined);
@@ -249,7 +254,8 @@ export function useTriagePostMutationRow(
     }
   }, [ownerKey, sourceUpdatedAtMs, nativeRevision, observedAtMs, taskViewOnly, state, inventoryRevision, taskInventory.authority]);
   return { row, taskInventory, completePostMutation, exactRead: state.ownerKey === ownerKey ? state.exactRead : null,
-    readFailed: state.ownerKey === ownerKey && state.readFailed,
+    readFailed,
     accessRefusal: state.ownerKey === ownerKey ? state.accessRefusal : undefined,
-    failure: state.ownerKey === ownerKey && state.readFailed ? state.failure : undefined };
+    exactReadFailure: readFailure === undefined ? undefined
+      : { stale, homeOffline, ...readFailure } };
 }

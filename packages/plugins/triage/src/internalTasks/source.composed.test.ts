@@ -100,11 +100,14 @@ describe('registered internal Happier task source', () => {
     }, undefined, () => InternalTaskReadOutputSchema.parse({ status: 'failed', reason: 'task_storage_unavailable' }));
   });
   it('reports authoritative missing Task access as absent, preserving other refusals', async () => {
-    for (const reason of ['task_not_found', 'task_access_denied', 'task_storage_unavailable']) {
+    for (const [reason, outcome] of [
+      ['task_not_found', { kind: 'absent', localRef }],
+      ['task_access_denied', { kind: 'unresolved', failure: { class: 'permission', code: 'task_access_denied' } }],
+      ['server_unreachable', { kind: 'unresolved', failure: { class: 'transient', code: 'server_unreachable' } }],
+    ] as const) {
       await withSource(async (kit, calls) => {
         const result = TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef }));
-        expect(result).toMatchObject(reason === 'task_not_found'
-          ? { kind: 'absent', localRef } : { kind: 'unresolved', failure: { code: reason } });
+        expect(result).toMatchObject(outcome);
         expect(calls.map(call => call.id)).toEqual(['tasks.internal.read']);
       }, undefined, () => ({ status: 'refused', reason }));
     }

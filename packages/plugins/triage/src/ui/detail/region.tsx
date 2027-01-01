@@ -239,7 +239,7 @@ export type TriageDetailRegionProps = Readonly<{
   /** Opening and subsequent exact reads belong to the shell's one read owner. */
   exactRead?: import('./postMutationReobservation.js').TriageExactEntryReadV1 | null;
   taskInventory?: TriageTaskInventory;
-  exactReadFailure?: Readonly<{ failure?: PluginError }>;
+  exactReadFailure?: Readonly<{ stale: boolean; homeOffline: boolean; failure?: PluginError; sourceFailure?: TriageSourceFailureV1 }>;
   /** What the Task's list row already says of its worker, until this page has read the Task itself. */
   listedAgent?: Readonly<{ displayName: string; brand?: Readonly<{ pluginId: string }> }> | undefined;
   manageSources?: () => void;
@@ -1291,6 +1291,20 @@ export function TriageDetailReadFailure(props: Readonly<{
   </Stack>;
 }
 
+export function TriageRetainedDetailReadFailure(props: Readonly<{
+  readFailure: NonNullable<TriageDetailRegionProps['exactReadFailure']>;
+  lastReadAtMs?: number | null;
+  retry: () => unknown;
+  manageSources?: () => void;
+}>): React.ReactElement {
+  const { readFailure, lastReadAtMs, retry, manageSources } = props;
+  if (readFailure.homeOffline) {
+    return <Status tone="warning" labelKey="plugins.triage.surface.detail.lastKnown" label="These are the last facts this page held for this entry, and they may be out of date." />;
+  }
+  return <TriageDetailReadFailure failure={readFailure.failure} sourceFailure={readFailure.sourceFailure}
+    lastReadAtMs={lastReadAtMs} retry={retry} manageSources={manageSources} />;
+}
+
 /** One identity/action presentation, consumed by both inline and host-owned detail containers. */
 export function renderTriageDetailHeaderV1(input: Readonly<{
   header: TriageDetailHeaderV1;
@@ -1683,7 +1697,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   );
   const exactReadFailure = props.exactReadFailure === undefined ? undefined
     : { kind: 'unreachable' as const, ...props.exactReadFailure, retry: props.completePostMutation };
-  const retainDetail = exactReadFailure !== undefined && observedDetail?.kind === 'ready' && !isInternalTaskReferenceV1(row.entryRef);
+  const retainDetail = exactReadFailure?.stale === true && observedDetail?.kind === 'ready';
   const detail = exactReadFailure !== undefined
     ? retainDetail ? observedDetail : exactReadFailure
     : props.lastKnown === true ? null
@@ -1707,7 +1721,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const statusReading = sourceStatus?.kind === 'reading' || (sourceStatus === null && detail?.kind === 'reading');
   // The source's page arrives after the detail around it; until it speaks, an unknown fact is only not known yet.
   const statusOffered = sourceStatus !== null;
-  const detailFailed = exactReadFailure !== undefined || readFailure !== undefined || detail?.kind === 'unreachable'
+  const detailFailed = (exactReadFailure !== undefined && !retainDetail) || readFailure !== undefined || detail?.kind === 'unreachable'
     || detail?.kind === 'refused' || detail?.kind === 'unavailable';
   const header = React.useMemo(() => projectTriageDetailHeaderV1({
     row: displayedRow,
@@ -2382,7 +2396,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     );
     const reading = readTriageDetailReadingLineV1(text, header.kindLabel, header.sourceLabel, context.locale);
     return <Stack style={DETAIL_FILL_STYLE_V1}>
-      {retainDetail ? <TriageDetailReadFailure failure={exactReadFailure.failure} lastReadAtMs={header.lastReadAtMs}
+      {retainDetail ? <TriageRetainedDetailReadFailure readFailure={exactReadFailure} lastReadAtMs={header.lastReadAtMs}
         retry={completePostMutation} manageSources={props.manageSources} /> : null}
       {readFailure !== undefined ? (
         <TriageDetailReadFailure sourceFailure={readFailure}
@@ -2432,7 +2446,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       })() : detail.kind === 'unavailable' ? (
         <EmptyState {...presentRetiredTriageSourceConnection(text)} action={renderManageSourcesAction(manageUnavailableSource)} />
       ) : detail.kind === 'unreachable' ? (
-        <TriageDetailReadFailure failure={detail.failure}
+        <TriageDetailReadFailure failure={detail.failure} sourceFailure={exactReadFailure?.sourceFailure}
           lastReadAtMs={header.lastReadAtMs} retry={detail.retry} manageSources={props.manageSources} />
       ) : detail.kind === 'refused' ? (
         <Banner

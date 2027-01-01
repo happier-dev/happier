@@ -11,7 +11,7 @@ import { triageTaskWriteInvocationFailureV1 } from '../actions/taskWriteFailure.
 
 import type { InternalTaskBaseUnavailableV1, InternalTaskStartAdmissionV1, InternalTaskStartBaseV1,
   InternalTaskStartReadInputV1, InternalTaskStartTransitionInputV1 } from '@happier-dev/plugin-sdk/protocol';
-import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../sourceResourceFailure.js';
+import { classifyTriageReadRefusalV1, TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../sourceResourceFailure.js';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type PluginActionInputById, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import {
   projectTriageDisplayTextV1, projectTriageTaskReturnMergeV1,
@@ -580,10 +580,12 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
     return { kind: result.status, localRef: internalTaskLocalRefV1(result.address.taskId,
       input.localRef.collisionScope === 'personal' ? undefined : result.address.ownerAccountId), reason: result.reason };
   }
-  if (result.status === 'failed') return { kind: 'unresolved', localRef: input.localRef, failure: { class: 'transient', code: result.reason } };
-  if (result.status === 'refused') return result.reason === 'task_not_found' || result.reason === 'task_deleted'
-    ? { kind: 'absent', localRef: input.localRef }
-    : { kind: 'unresolved', localRef: input.localRef, failure: { class: 'permission', code: result.reason } };
+  if (result.status === 'failed' || result.status === 'refused') {
+    const refusal = classifyTriageReadRefusalV1(result.reason);
+    if (refusal === 'absent') return { kind: 'absent', localRef: input.localRef };
+    return { kind: 'unresolved', localRef: input.localRef,
+      failure: { class: refusal === 'access' ? 'permission' : 'transient', code: result.reason } };
+  }
   const task = result.todo;
   const owner = ownerOf(task, result);
   // The exact read owns the Task. The same admitted list owner supplies only its children.
