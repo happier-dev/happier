@@ -1367,6 +1367,7 @@ export class VoiceAgentManager {
       try {
         const directTurn = voiceAgent.chatBackend.streamDirectVoiceTurn;
         const interruptedResults = directTurn ? readInterruptedVoiceTurnResults(params.userText) : null;
+        if (interruptedResults) directTurn?.commitInterruptedResults?.(interruptedResults);
         const turnInput = interruptedResults ? { ...params, userText: interruptedResults.userText } : params;
         const { ensureCurrent, preparedInstructionsFor, prompt, omittedTurns, followContext } = await this.prepareChatTurn(
           voiceAgent, turnInput, stream, params.durableUserTranscriptLocalId, params.voiceAgentId,
@@ -1401,7 +1402,6 @@ export class VoiceAgentManager {
             direct = await directTurn({
               userText: turnInput.userText,
               firstEffectId: voiceTurnEffectId(stream.id, 0),
-              ...(interruptedResults ? { interruptedResults } : {}),
               prompt: renderSessionInputContextPromptV1({
                 transformedUserText: prompt,
                 ...(followContext ? { sessionFollowUpdates: followContext.updates } : {}),

@@ -26,14 +26,15 @@ type StreamTurnInput = Readonly<{
 }> & (Readonly<{
     text: string;
     images?: readonly ExecutionRunVoiceTurnImage[];
-    priorToolResults?: readonly ToolResult[];
     onPromptCommitted?: () => void;
 }> | ToolResultsInput);
 
-export type StreamBackgroundTaskTurn = (turn: StreamTurnInput) => Promise<Readonly<{
+export type StreamBackgroundTaskTurn = ((turn: StreamTurnInput) => Promise<Readonly<{
     text: string;
     toolCalls: readonly ToolCall[];
-}>>;
+}>>) & Readonly<{
+    commitInterruptedResults?: (toolResults: readonly ToolResult[]) => void;
+}>;
 
 const invalidStream = () => Object.assign(new Error('provider_probe_response_invalid'), {
     code: 'provider_probe_response_invalid',
@@ -351,7 +352,14 @@ export function createBackgroundTaskStreaming(input: Readonly<{
         return { pending, results };
     };
     let sending = false;
-    return async turn => {
+    const commitCompletedExchange = () => {
+        if (!pendingTurn?.completedResults) return;
+        const { inputItems, items, completedResults, onPromptCommitted } = pendingTurn;
+        history.push(...inputItems, ...items, ...completedResults);
+        pendingTurn = null;
+        onPromptCommitted?.();
+    };
+    const send: StreamBackgroundTaskTurn = async turn => {
         if (sending) throw invalidStream();
         const admitsToolResults = 'toolResults' in turn && !turn.repair;
         let next: JsonObject[];
@@ -368,12 +376,8 @@ export function createBackgroundTaskStreaming(input: Readonly<{
                 next = [...next, ...pending.items, ...results];
             }
         } else {
-            if (turn.priorToolResults) pairToolResults({ toolResults: turn.priorToolResults });
             turn.signal.throwIfAborted();
-            if (pendingTurn?.completedResults) {
-                history.push(...pendingTurn.inputItems, ...pendingTurn.items, ...pendingTurn.completedResults);
-                pendingTurn.onPromptCommitted?.();
-            }
+            commitCompletedExchange();
             pendingTurn = null;
             next = projectTurnInput(protocol, turn);
             onPromptCommitted = turn.onPromptCommitted;
@@ -457,4 +461,11 @@ export function createBackgroundTaskStreaming(input: Readonly<{
             sending = false;
         }
     };
+    return Object.assign(send, {
+        commitInterruptedResults(toolResults: readonly ToolResult[]) {
+            if (sending) throw invalidStream();
+            pairToolResults({ toolResults });
+            commitCompletedExchange();
+        },
+    });
 }

@@ -7,17 +7,21 @@ import type { ExecutionRunVoiceTurnImage } from '@happier-dev/protocol/execution
 import type { GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
 import { VoiceAgentError } from './voiceAgentTypes';
 
+type InterruptedResults = Readonly<{ effectId: string; results: unknown }>;
+
 export type DirectVoiceTurn = ((input: Readonly<{
   userText: string;
   prompt: string;
   firstEffectId?: string;
-  interruptedResults?: Readonly<{ effectId: string; results: unknown }>;
   images?: readonly ExecutionRunVoiceTurnImage[];
   signal: AbortSignal;
   onTextDelta?: (delta: string) => void;
   onRejectedAttempt?: () => void;
   onPromptCommitted?: () => void;
-}>) => Promise<Readonly<{ text: string; actions: VoiceAssistantAction[]; sentPreparedPrompt: boolean }>>) & Readonly<{ imageDestination?: string }>;
+}>) => Promise<Readonly<{ text: string; actions: VoiceAssistantAction[]; sentPreparedPrompt: boolean }>>) & Readonly<{
+  imageDestination?: string;
+  commitInterruptedResults?: (receipt: InterruptedResults) => void;
+}>;
 
 type PendingCall = Readonly<{ id: string; action: VoiceAssistantAction }>;
 
@@ -45,7 +49,7 @@ export function bindDirectVoiceTurn(
   const stream = createStreaming(tools);
   let pending: Readonly<{ firstEffectId?: string; calls: readonly PendingCall[] }> | undefined;
   const send: DirectVoiceTurn = async ({
-    userText, prompt, firstEffectId, interruptedResults, signal, onTextDelta, onRejectedAttempt, onPromptCommitted, images,
+    userText, prompt, firstEffectId, signal, onTextDelta, onRejectedAttempt, onPromptCommitted, images,
   }) => {
     let turn: Parameters<typeof stream>[0] = {
       text: prompt, signal, onTextDelta, onPromptCommitted, ...(imageDestination ? { images } : {}),
@@ -60,11 +64,6 @@ export function bindDirectVoiceTurn(
       const instruction = instructionLine < 0 ? undefined : lines.slice(instructionLine).join('\n').trimEnd();
       turn = { toolResults, followUpInstruction: instruction, signal, onTextDelta };
     } else {
-      // A receipt can be lost after the broker has taken these results. Only
-      // its still-open call may receive them, using the original call IDs.
-      if (pending && interruptedResults && pending.firstEffectId === interruptedResults.effectId) {
-        turn = { ...turn, priorToolResults: correlateToolResults(pending.calls, interruptedResults.results) };
-      }
       pending = undefined;
     }
     const sentPreparedPrompt = 'text' in turn;
@@ -84,7 +83,8 @@ export function bindDirectVoiceTurn(
           calls: decoded.actions.map((action, index) => ({ id: result.toolCalls[index].id, action })),
         } : undefined;
         const rejection = rejectedBatches.at(-1);
-        const text = !result.text.trim() && !decoded.actions.length && rejection ? rejection.refusal : result.text;
+        // A repaired call is read out from its Action's outcome.
+        const text = !rejection ? result.text : decoded.actions.length ? '' : result.text.trim() ? result.text : rejection.refusal;
         if (rejection && text) onTextDelta?.(text);
         return { text, actions: decoded.actions, sentPreparedPrompt };
       }
@@ -111,5 +111,13 @@ export function bindDirectVoiceTurn(
       turn = { toolResults, followUpInstruction: repairInstruction, repair: true, signal };
     }
   };
-  return Object.assign(send, { imageDestination });
+  return Object.assign(send, {
+    imageDestination,
+    commitInterruptedResults(receipt: InterruptedResults) {
+      // Only the original provider call can consume the receipt.
+      if (!pending || pending.firstEffectId !== receipt.effectId) return;
+      stream.commitInterruptedResults?.(correlateToolResults(pending.calls, receipt.results));
+      pending = undefined;
+    },
+  });
 }

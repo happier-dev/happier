@@ -460,7 +460,7 @@ describe('Broker streaming generation', () => {
         },
     );
 
-    it.each(['invalid last', 'invalid first', 'invalid alone', 'valid batch', 'silent after send', 'stop during repair', 'spoken repair'] as const)(
+    it.each(['invalid last', 'invalid first', 'invalid alone', 'valid batch', 'silent after send', 'stop during repair', 'spoken repair', 'repair with Action'] as const)(
         'handles a direct Voice batch through the manager and broker (%s)', async scenario => {
             const send = { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please continue.' } };
             const list = { t: 'listSessions', args: { limit: 2 } };
@@ -472,6 +472,7 @@ describe('Broker streaming generation', () => {
                   : scenario === 'valid batch' ? [sendCall, { id: 'initial-list', action: list }]
                     : scenario === 'silent after send' ? [sendCall]
                     : [sendCall, invalidCall];
+            const readsStream = scenario === 'spoken repair' || scenario === 'repair with Action';
             const toolResponse = (batch: ReadonlyArray<{ id: string; action: typeof send | typeof list | typeof malformed }>) => [
                 chat({ tool_calls: batch.map(({ id, action }, index) => ({
                     index, id, type: 'function', function: { name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action) },
@@ -489,11 +490,11 @@ describe('Broker streaming generation', () => {
                 requests.push(JSON.parse(Buffer.concat(bytes).toString()));
                 res.writeHead(200, { 'content-type': 'text/event-stream' });
                 if (requests.length === 1) {
-                    if (scenario === 'spoken repair') {
+                    if (readsStream) {
                         res.write(sse(chat({ content: 'Let me check, Sent' })));
                         await releaseFirstClause.promise;
                     }
-                    res.end(toolResponse(scenario === 'spoken repair' ? [invalidCall] : calls));
+                    res.end(toolResponse(readsStream ? [invalidCall] : calls));
                 } else if (requests.length === 2 && scenario === 'silent after send') {
                     res.end(sse(chat({}, 'stop')) + sse('[DONE]'));
                 } else if (requests.length === 2 && scenario !== 'valid batch') {
@@ -501,6 +502,8 @@ describe('Broker streaming generation', () => {
                     if (scenario === 'stop during repair') await releaseRepair.promise;
                     if (scenario === 'spoken repair') {
                         res.end(sse(chat({ content: 'it failed.' }, 'stop')) + sse('[DONE]'));
+                    } else if (scenario === 'repair with Action') {
+                        res.end(sse(chat({ content: 'Sent. Thanks.' })) + toolResponse([{ id: 'repaired', action: send }]));
                     } else {
                         res.end(toolResponse([{ id: 'repaired', action: scenario === 'invalid alone' ? list : send }]));
                     }
@@ -539,23 +542,44 @@ describe('Broker streaming generation', () => {
                         chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
                         idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
                     });
-                    if (scenario === 'spoken repair') {
-                        const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: 'Continue the work.' });
-                        let cursor = 0;
-                        const speech: string[] = [];
-                        let done = false;
-                        while (!done) {
-                            const page = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
-                            cursor = page.nextCursor;
-                            done = page.done;
-                            for (const event of page.events) {
-                                if (event.t !== 'voice_output') continue;
-                                if (event.output.kind === 'speech_segment') speech.push(event.output.text);
-                                expect(event.output.kind).not.toBe('side_effect');
+                    if (readsStream) {
+                        async function readTurn(userText: string, beforeFinish?: (speech: string[]) => void) {
+                            const { streamId } = await manager.startTurnStream({ voiceAgentId, userText });
+                            const output = [];
+                            let cursor = 0;
+                            for (;;) {
+                                const page = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+                                cursor = page.nextCursor;
+                                output.push(...page.events.flatMap(event => event.t === 'voice_output' ? [event.output] : []));
+                                const speech = output.flatMap(event => event.kind === 'speech_segment' ? [event.text] : []);
+                                if (!page.done && speech.length && beforeFinish) {
+                                    beforeFinish(speech);
+                                    beforeFinish = undefined;
+                                }
+                                if (page.done) return output;
                             }
-                            if (speech.length) releaseFirstClause.resolve();
                         }
-                        expect(speech.join('')).toMatch(/^Let me check,\s*it failed\.$/);
+                        const output = await readTurn('Continue the work.', speech => {
+                            expect(speech[0]?.trim()).toBe('Let me check,');
+                            expect(requests).toHaveLength(1);
+                            releaseFirstClause.resolve();
+                        });
+                        const effects = output.filter(event => event.kind === 'side_effect');
+                        const speech = output.flatMap(event => event.kind === 'speech_segment' ? [event.text] : []).join('');
+                        expect(speech).not.toContain('Sent.');
+                        if (scenario === 'repair with Action') {
+                            expect(effects).toEqual([expect.objectContaining({ action: send })]);
+                            expect(output.at(-1)).toMatchObject({ kind: 'turn_final', text: '' });
+                            const outcome = await readTurn(formatVoiceToolResultsFollowUp({
+                                toolResults: [{ ...effects[0].action, result: { ok: true, status: 'accepted', localId: 'accepted-send' } }],
+                            }));
+                            expect(outcome.at(-1)).toMatchObject({ kind: 'turn_final', text: 'Done.' });
+                            expect(readResults(2)).toContainEqual({ id: 'repaired',
+                                output: { ok: true, status: 'accepted', localId: 'accepted-send' } });
+                        } else {
+                            expect(effects).toEqual([]);
+                            expect(speech).toMatch(/^Let me check,\s*it failed\.$/);
+                        }
                         return;
                     }
                     const answer = manager.sendTurn({ voiceAgentId, userText: 'Continue the work.' });
@@ -954,6 +978,13 @@ describe('Broker streaming generation', () => {
             expect(next.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('What did you do?') });
             expect(next.at(-1)?.content).toContain('The sharing context has changed.');
             expect(next.at(-1)?.content).not.toContain('VOICE_TOOL_RESULTS_JSON');
+            expect(next.map(message => message.role)).toEqual(['user', 'assistant', 'tool', 'user']);
+            const originalPrompt = bodies[0]?.messages[0]?.content;
+            expect(next[0]?.content).toBe(originalPrompt);
+            // The original seed and the previous user words belong to the
+            // committed exchange, leaving only this utterance and its context.
+            expect(String(next.at(-1)?.content)).not.toContain('Ask the Session to run the tests.');
+            expect(String(next.at(-1)?.content).length).toBeLessThan(200);
         },
     );
 

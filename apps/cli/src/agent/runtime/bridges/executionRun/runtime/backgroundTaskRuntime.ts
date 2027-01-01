@@ -17,7 +17,10 @@ export function createBackgroundTaskRuntime(
                 (input: Parameters<DirectVoiceTurn>[0]) => streamDirectVoiceTurn({
                     ...input, signal: AbortSignal.any([lifetime.signal, input.signal]),
                 }),
-                { imageDestination: streamDirectVoiceTurn.imageDestination },
+                {
+                    imageDestination: streamDirectVoiceTurn.imageDestination,
+                    commitInterruptedResults: streamDirectVoiceTurn.commitInterruptedResults,
+                },
             ),
             canContinueAfterCancellation: async () => !lifetime.signal.aborted,
         } : {}),
