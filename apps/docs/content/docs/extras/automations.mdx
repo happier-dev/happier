@@ -2235,7 +2235,9 @@ Page sizes are preferences: response-byte limits can yield a shorter page and a
 continuation cursor.
 
 In unreleased 0.3 development source, stopping the chat of one step keeps the Run
-at that step. The step says that someone stopped it and offers **Retry**.
+at that step. The step says that someone stopped it. Open it to go on: **Resume**
+continues in the same conversation, **Start fresh** uses a new agent, and
+**Retry** runs a stopped item of a list again.
 Parallel steps and items go on, steps that need its result wait, and finished
 work stays. If the step is set to go on after a failure, the Run continues
 without it. To end the whole Run, stop the Run itself.
