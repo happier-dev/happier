@@ -125,8 +125,8 @@ export const HandOverBoard = React.memo(function HandOverBoard({ from, to, goods
             : <View style={[styles.box, beside ? styles.boxWithBeside : null]}>
                 <View style={[styles.frame, styles.frameLeft, from.past ? styles.frameEmpty : styles.frameHas]} />
                 <View style={[styles.frame, styles.frameRight, from.past ? styles.frameHas : styles.frameEmpty]} />
+                <View style={styles.cards}>{cards}</View>
                 {choice || beside ? <View style={styles.empty}>{choice}{beside ? <View style={styles.beside}>{beside}</View> : null}</View> : null}
-                {cards}
             </View>}
         <View style={styles.notes}>{notes.map(note => <View key={note.key} style={styles.note}>
             <Icon name="info" size={15} color={theme.colors.text.secondary} />
@@ -154,15 +154,17 @@ const styles = StyleSheet.create(theme => ({
     headTitleStacked: { fontSize: 16 },
     headLine: { ...Typography.variant('body', 'regular'), lineHeight: 18, color: theme.colors.text.secondary },
     alignRight: { textAlign: 'right' },
-    box: { gap: 8, marginTop: 2, padding: BOX_PADDING },
+    // Both sides stand in the flow, so the box is as high as the higher one.
+    box: { flexDirection: 'row', marginTop: 2, padding: BOX_PADDING },
+    cards: { width: '50%', gap: 8 },
     boxWithBeside: { minHeight: 320 },
     frame: { position: 'absolute', top: 0, bottom: 0, width: '50%', borderRadius: 18, borderWidth: 1.5 },
     frameLeft: { left: 0, marginRight: 14, right: '50%', width: 'auto' },
     frameRight: { right: 0, marginLeft: 14, left: '50%', width: 'auto' },
     frameHas: { backgroundColor: theme.colors.surface.inset, borderColor: 'transparent' },
     frameEmpty: { borderColor: theme.colors.border.default },
-    empty: { position: 'absolute', top: 16, bottom: BOX_PADDING, right: 6, left: '50%', marginLeft: 20, zIndex: 2, gap: 8 },
-    beside: { flex: 1, minHeight: 0, paddingHorizontal: 3 },
+    empty: { flex: 1, minWidth: 0, marginTop: 6, marginLeft: 20, marginRight: -4, zIndex: 2, gap: 8 },
+    beside: { flexGrow: 1, paddingHorizontal: 3 },
     besideBelow: { marginTop: 10 },
     way: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 52, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9 },
     wayPhone: { minHeight: 48, marginBottom: 6, paddingHorizontal: 8, borderWidth: 1.5, borderColor: 'transparent', backgroundColor: theme.colors.surface.inset },
