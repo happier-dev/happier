@@ -703,6 +703,9 @@ export async function expectColdHomeLaunch(
             await accountReadStarted.promise;
             let measuredHome = false;
             await vi.waitFor(async () => {
+                // Both the Home route and the Fleet body load lazily. Let React commit
+                // the ready tree before inspecting it, while Settings is still held.
+                await act(async () => { await vi.dynamicImportSettled(); });
                 if (!measuredHome) {
                     const home = screen.findHostByTestId('home-hub');
                     const frame = screen.findHostByTestId(machineWidgetFrame);
