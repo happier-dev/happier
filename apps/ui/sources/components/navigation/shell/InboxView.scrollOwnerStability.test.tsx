@@ -67,6 +67,7 @@ describe('InboxView scroll owner stability', () => {
     it('keeps one scroll container across a populated -> caught-up -> populated cycle', async () => {
         const { InboxView } = await import('./InboxView');
         const screen = await renderScreen(<InboxView />);
+        await act(async () => { await vi.dynamicImportSettled(); });
         const scrollViews = () => findAllHostTestInstances(screen.tree.root, node => node.type === 'LegendList');
         await vi.waitFor(() => expect(scrollViews()).toHaveLength(1));
         expect(scrollOwner.mounts).toBe(1);
@@ -89,6 +90,7 @@ describe('InboxView scroll owner stability', () => {
         seedAdmittedArtifactRows([], storage);
         const { InboxView } = await import('./InboxView');
         const screen = await renderScreen(<InboxView />);
+        await act(async () => { await vi.dynamicImportSettled(); });
         const scrollViews = () => findAllHostTestInstances(screen.tree.root, node => node.type === 'LegendList');
         await vi.waitFor(() => expect(scrollViews()).toHaveLength(1));
         const scrollView = scrollViews()[0]!;
