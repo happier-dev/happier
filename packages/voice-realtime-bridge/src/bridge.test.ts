@@ -856,7 +856,10 @@ it('answers only fresh Hold speech after replaying a completed exchange on a rep
   // A later control acknowledges that the bridge has already processed the empty Hold.
   resumed.send({ type: 'output_audio_buffer.clear' });
   await resumed.event('output_audio_buffer.cleared');
-  expect(resumed.events.filter(event => event.type === 'response.created')).toHaveLength(0);
+  // The empty Hold settles without an answer, so the App stops waiting for one.
+  expect(resumed.events.filter(event => event.type === 'response.done').map(event => event.response))
+    .toEqual([expect.objectContaining({ status: 'cancelled', output: [] })]);
+  expect(f.requests).toHaveLength(1);
 
   resumed.send({ type: 'input_audio_buffer.clear' });
   resumed.send(append);
@@ -864,7 +867,7 @@ it('answers only fresh Hold speech after replaying a completed exchange on a rep
   resumed.send(create);
   await resumed.event('response.output_audio.delta');
   f.release();
-  expect((await resumed.event('response.done')).response.status).toBe('completed');
+  await resumed.event('response.done', event => event.response.status === 'completed');
   expect(f.requests.map(request => request.messages)).toEqual([
     [{ role: 'user', content: user.item.content[0]!.text }],
     [
@@ -873,7 +876,7 @@ it('answers only fresh Hold speech after replaying a completed exchange on a rep
       { role: 'user', content: 'check vitest' },
     ],
   ]);
-  expect(resumed.events.filter(event => event.type === 'response.created')).toHaveLength(1);
+  expect(resumed.events.filter(event => event.type === 'response.created')).toHaveLength(2);
 });
 
 it('reserves an interrupted reply on WebSocket loss and counts it on same-token reconnect', async () => {
@@ -1921,7 +1924,8 @@ it.each([
 
     client.send(user);
     client.send(create);
-    await client.event('response.done', event => ![sent.response.id, weather.response.id, receipt.response.id].includes(event.response.id));
+    await client.event('response.done', event => event.response.status === 'completed'
+      && ![sent.response.id, weather.response.id, receipt.response.id].includes(event.response.id));
     expect(requests.at(-1)?.filter(message => message.role === 'tool')).toEqual([{ ...toolResult, content: output }]);
     expect(requests.at(-1)?.slice(0, 4)).toEqual([
       ...requests[1]!.slice(0, 2),

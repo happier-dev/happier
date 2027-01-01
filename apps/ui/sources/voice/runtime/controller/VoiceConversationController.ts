@@ -135,6 +135,7 @@ export type VoiceConversationControllerDeps = Readonly<{
   onTurnActivity?(): void;
   /** The provider never answers committed speech by itself; the App reports each request it makes. */
   clientRequestsResponses?: boolean;
+  isPreparingSpokenObservation?(): boolean;
   onConnectionReady?(input: Readonly<{
     controlSessionId: string;
     attemptId: number;
@@ -224,8 +225,8 @@ export type VoiceConversationController = Readonly<{
   >;
   /** The App asked the provider to answer the person's committed speech. */
   noteResponseRequested(): void;
-  /** The person's words are owed an answer that is still being made ready to ask for. */
-  noteResponseAwaited(): void;
+  /** Keeps the turn open while preparing its reply and returns a callback to abandon its preparation. */
+  noteResponseAwaited(): () => void;
   /** Gives up the reply being made for words the person has since added to. True when the provider still has one to cancel. */
   takeBackOpenReply(): boolean;
   noteSyntheticResponseRequested(attemptId: number): void;
@@ -972,7 +973,9 @@ export function createVoiceConversationController(
             }
           }
           if (event.type === 'input_speech_started') attempt.personSpeaking = true;
-          if (event.type === 'input_speech_stopped' || event.type === 'input_audio_committed') attempt.personSpeaking = false;
+          // A hands-free client-driven turn can commit before the speech endpoint that starts its reply.
+          if (event.type === 'input_speech_stopped' || (event.type === 'input_audio_committed'
+            && (!deps.clientRequestsResponses || attempt.heldInput || attempt.inputCommitRequired))) attempt.personSpeaking = false;
           if (event.type === 'auth_expired') {
             await reconnect(attempt, 'auth_refresh');
             return;
@@ -1604,6 +1607,11 @@ export function createVoiceConversationController(
     }
     const connection = attempt.connection;
     await connection.sendControl(encoded);
+    if (action === 'cancel_response' && !attempt.responseRequested && attempt.pendingResponseInput?.stopped
+      && attempt.pendingResponseInput.audioItemId !== undefined) {
+      attempt.replyAwaited = false;
+      deps.onTurnActivity?.();
+    }
     // Discarded speech never gets its own end from the provider.
     if (action === 'clear_input') attempt.personSpeaking = false;
     if (action === 'commit_input') {
@@ -1672,10 +1680,18 @@ export function createVoiceConversationController(
     deps.onTurnActivity?.();
   };
 
-  const noteResponseAwaited = (): void => {
-    if (!current || !owns(current)) return;
-    current.replyAwaited = true;
+  const noteResponseAwaited = (): (() => void) => {
+    const attempt = current;
+    const connection = attempt?.connection;
+    if (!attempt || !owns(attempt)) return () => {};
+    attempt.replyAwaited = true;
     deps.onTurnActivity?.();
+    return () => {
+      if (!owns(attempt) || attempt.connection !== connection) return;
+      // Stop releases this wait after its cancellation reaches the provider.
+      if (!attempt.responseRequested && !attempt.pendingResponseInput?.stopped) attempt.replyAwaited = false;
+      deps.onTurnActivity?.();
+    };
   };
 
   const captureFollowUp = (responseId: string, personTurnSeq?: number): VoiceToolFollowUp => {
@@ -1777,7 +1793,8 @@ export function createVoiceConversationController(
   const isTurnQuiet = (inputClosed = false, followUpTo?: string): boolean => {
     const attempt = current;
     return !!attempt && getActiveControlSessionId() !== null && !attempt.reconnecting && !attempt.heldInput
-      && (inputClosed || !attempt.personSpeaking) && !(attempt.replyAwaited && attempt.replySign)
+      && (inputClosed || !attempt.personSpeaking) && !deps.isPreparingSpokenObservation?.()
+      && !(attempt.replyAwaited && (attempt.replySign || deps.clientRequestsResponses))
       && [...attempt.responseInputs.keys()].every(id => id === followUpTo)
       && (followUpTo !== undefined || attempt.activeToolResponseIds.size === 0);
   };

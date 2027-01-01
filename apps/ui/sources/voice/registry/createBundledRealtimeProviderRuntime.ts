@@ -1632,6 +1632,7 @@ export function createBundledRealtimeProviderRuntime(
       sendWaitingRequest();
     },
     clientRequestsResponses: config.encodePostBargeInControls !== undefined,
+    isPreparingSpokenObservation: () => spokenObservation !== null,
     onPersonTurnAdmitted: (ledger, seq) => {
       if (visualConnection) void admitRealtimeVisualTurn(ledger, seq, visualConnection);
     },
@@ -1934,7 +1935,7 @@ export function createBundledRealtimeProviderRuntime(
     spokenObservation?.abort();
     spokenObservation = turn;
     // A line that drops while the picture is on its way still owes the person this answer.
-    runtime!.noteResponseAwaited();
+    const abandonPreparation = runtime!.noteResponseAwaited();
     const abort = () => turn.abort();
     signal.addEventListener('abort', abort, { once: true });
     try {
@@ -1992,7 +1993,10 @@ export function createBundledRealtimeProviderRuntime(
       return true;
     } finally {
       signal.removeEventListener('abort', abort);
-      if (spokenObservation === turn) spokenObservation = null;
+      if (spokenObservation === turn) {
+        spokenObservation = null;
+        if (turn.signal.aborted) abandonPreparation();
+      }
     }
   }
 
@@ -2300,7 +2304,7 @@ export function createBundledRealtimeProviderRuntime(
     waitingRequests = waitingRequests.filter(waiting => waiting.attemptId === attemptId && waiting.followUp?.result.isUntold() !== false);
     // A muted PCM microphone sends nothing, not even the silence that ends a sound.
     const inputClosed = attemptId !== null && resourceAttempts.get(attemptId)?.microphoneMode === 'host_pcm' && mic.isMuted();
-    if (spokenObservation || playingHostStatement) return;
+    if (playingHostStatement) return;
     const speaking = projectAdapterSnapshot(host.machine.getSnapshot()).mode === 'speaking';
     const isReady = ({ followUp }: typeof waitingRequests[number]) => followUp && !followUp.result.isOvertaken()
       // Some providers need their last sound to end before a tool's reply begins.

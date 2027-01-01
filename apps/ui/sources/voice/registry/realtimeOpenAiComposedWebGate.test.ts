@@ -857,8 +857,14 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const recovered = context.sources[1]!;
       expect(recovered.buffer?.samples[0]).toBeGreaterThan(0.2);
       expect(handshakes).toHaveLength(1);
-      recovered.onended?.();
+      await composed.runtime.adapter.sendContextText!({ sessionId: composed.controlSessionId, text: 'The Session finished its check.' });
       emit({ type: 'response.done', event_id: 'recovery_done', response: { id: 'recovery', status: 'completed', output: [] } });
+      expect(sent('response.create')).toHaveLength(3);
+      recovered.onended?.();
+      await vi.waitFor(() => expect(sent('response.create')).toHaveLength(4));
+      beginReply('session_report');
+      emit({ type: 'response.done', event_id: 'session_report_done', response: { id: 'session_report', status: 'completed', output: [] } });
+      await vi.waitFor(() => expect(composed!.runtime.adapter.getSnapshot().mode).toBe('listening'));
       await composed.runtime.adapter.prepareTextTurn!({
         controlSessionId: composed.controlSessionId,
         conversationSessionId: composed.historySessionId,
@@ -3168,6 +3174,235 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each(['while speaking', 'after the final transcript', 'before reply acknowledgement',
+    'during a tool follow-up', 'during picture refusal', 'during picture cancellation'] as const)(
+    'answers a shared page question before a Session report due %s', async timing => {
+      const { EventEmitter } = await import('node:events');
+      const { randomUUID } = await import('node:crypto');
+      const { openVoiceSession } = await import('../../../../../packages/voice-realtime-bridge/src/session');
+      const { defaultVoiceBridgeLimits } = await import('../../../../../packages/voice-realtime-bridge/src/limits');
+      const { openHostedVoiceCall, settleHostedVoiceEvents } = await import('@/voice/visual/hostedVoiceCall.testkit');
+      const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+      const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+      const { installVoicePictureCanvas } = await import('@/dev/testkit/harness/voicePictureCanvas');
+      const { useVoiceTargetStore } = await import('@/voice/runtime/voiceTargetStore');
+      const { voiceHooks } = await import('@/voice/context/voiceHooks');
+      const raster = await installVoicePictureCanvas();
+      const question = 'What is beside my mark?';
+      const report = 'The migration check passed.';
+      const answer = 'The button beside your mark is Save.';
+      const spoken: string[] = [];
+      const pictures: string[] = [];
+      const errors: unknown[] = [];
+      const bridgeEvents: string[] = [];
+      const letToolFinish = createDeferred<void>();
+      let forwardPicture: (() => void) | undefined;
+      let forwardReplyStart: (() => void) | undefined;
+      let pictureEventId: string | undefined;
+      let replyStarted = false;
+      const releaseAnswer = createDeferred<void>();
+      let speech: 'start' | 'final' | 'noise' | 'empty' | undefined;
+      let forwardSpeechEnd: (() => void) | undefined;
+      let disposeBridge: (() => void) | undefined;
+
+      class BridgeSocket extends XaiVoiceWebSocket {
+        private readonly wire = new EventEmitter();
+
+        override send(frame: string) {
+          super.send(frame);
+          disposeBridge ??= openVoiceSession(this.wire as Parameters<typeof openVoiceSession>[0], 'spoken-page-report', 'conversation', {
+            async *llm(messages) {
+              if (timing === 'during a tool follow-up' && !replyStarted) {
+                replyStarted = true;
+                await letToolFinish.promise;
+                yield { calls: [{ id: 'list-page-sessions', type: 'function',
+                  function: { name: 'listSessions', arguments: '{"limit":1}' } }] };
+                return;
+              }
+              const input = messages.filter(message => message.role === 'user').at(-1);
+              for (const part of input?.parts ?? []) {
+                if (part.type === 'image') pictures.push(part.data);
+              }
+              await releaseAnswer.promise;
+              yield { text: input?.content.includes(report) ? report : answer };
+            },
+            stt(emit) {
+              return { append() {
+                const edge = speech;
+                speech = undefined;
+                if (edge === 'start') {
+                  emit({ type: 'start' });
+                  emit({ type: 'partial', text: 'What is' });
+                }
+                if (edge === 'noise') emit({ type: 'start' });
+                if (edge === 'empty') emit({ type: 'final', text: '' });
+                if (edge === 'final') emit({ type: 'final', text: question });
+              }, commit() {}, close() {} };
+            },
+            tts: { async *synthesize() { yield Buffer.alloc(4800); } },
+          }, defaultVoiceBridgeLimits, (type, fields) => {
+            if (type === 'response.output_audio_transcript.done' && fields && 'transcript' in fields) {
+              spoken.push(String(fields.transcript));
+            }
+            bridgeEvents.push(type);
+            if (type === 'error') errors.push(fields);
+            const forward = () => this.emit('message', { data: JSON.stringify({ ...fields, type, event_id: randomUUID() }) });
+            if (type === 'input_audio_buffer.speech_stopped') forwardSpeechEnd = forward;
+            else if (type === 'conversation.item.created' && pictureEventId && fields && 'client_event_id' in fields && fields.client_event_id === pictureEventId
+              && timing === 'during picture cancellation') forwardPicture = forward;
+            else if (type === 'response.created' && timing === 'before reply acknowledgement' && !forwardReplyStart) forwardReplyStart = forward;
+            else forward();
+          }, code => { throw new Error(code); }, undefined, {}, { imageInput: true });
+          const event = JSON.parse(frame);
+          const imagePart = event.item?.content?.find((part: { type: string }) => part.type === 'input_image');
+          if (imagePart) {
+            pictureEventId = event.event_id;
+            if (timing === 'during picture refusal') imagePart.image_url = 'invalid-image';
+          }
+          this.wire.emit('message', Buffer.from(imagePart ? JSON.stringify(event) : frame));
+        }
+      }
+
+      serveHostedVoiceCalls();
+      const call = await openHostedVoiceCall(environment, true, BridgeSocket);
+      const mount = new AbortController();
+      const { primaryActionSessionAddress: previousTarget } = useVoiceTargetStore.getState();
+      try {
+        const { settings } = storage.getState();
+        storage.setState({ settings: { ...settings, voice: { ...settings.voice, spokenReplies: 'always',
+          privacy: { ...settings.voice.privacy, shareSessionSummary: true, shareRecentMessages: true } } } });
+        const serverId = getActiveServerSnapshot().serverId;
+        if (!serverId) throw new Error('Expected the active server');
+        const address = { serverId, sessionId: 'page-report-session' };
+        const metadata = { path: '/tmp/project', host: 'happier.test', summary: { text: 'Migration', updatedAt: 1 } };
+        sessionHttp.replaceSession(address.sessionId, createPlainSessionCurrentProjectionRecordFixture({
+          id: address.sessionId, active: true, activeAt: Date.now(), metadata,
+        }));
+        storage.getState().applySessions([createSessionFixture({ ...address, active: true, presence: 'online',
+          encryptionMode: 'plain', metadata })]);
+        useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
+        const feature = await getRegisteredVoiceVisualFeature(getVoiceSessionAttemptId());
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!feature?.available || !accountLifetime) throw new Error('Expected the mounted visual attempt');
+        const shared = await feature.reviewComputerShare({
+          source: { machineId: 'machine', provider: 'cua', target: { kind: 'window', displayId: ':1', windowId: 7, pid: 3 } },
+          access: 'see', processingDestination: 'Happier Voice',
+        }, { sourceId: 'shared-window', accountLifetime, signal: mount.signal }).share();
+        if (!('marks' in shared)) throw new Error('Expected the shared window');
+        const image = { width: 120, height: 80, scale: 1 };
+        const picture = { id: 'report-frame', image, uri: raster.noise(image.width, image.height) };
+        shared.marks.present(picture);
+        shared.marks.update(picture, 'person', [{ id: 'mark', kind: 'step', color: 'red', size: 's', at: { x: 90, y: 58 } }]);
+
+        await vi.waitFor(() => expect(call.speaker.processor.onaudioprocess).not.toBeNull());
+        const input = Float32Array.from({ length: 2400 }, (_, index) => 0.19 * Math.sin(index / 10));
+        const sendSpeech = (edge: typeof speech) => {
+          speech = edge;
+          call.speaker.emitInput(input);
+        };
+        const releaseSpeechEnd = () => {
+          const forward = forwardSpeechEnd;
+          forwardSpeechEnd = undefined;
+          if (!forward) throw new Error('Expected the end of speech');
+          forward();
+        };
+        const announceReport = () => voiceHooks.onReady(address, [{ kind: 'agent-text', id: 'migration-answer', localId: null,
+          text: report, createdAt: Date.now() }]);
+        const conversation = getVoiceSessionPresentedBinding();
+        if (!conversation) throw new Error('Expected the mounted conversation');
+        const readSpeech = () => readCanonicalVoiceTranscriptSnapshot(conversation.conversationSessionId);
+        const expectRequests = (count: number) => expect(call.replyRequests(), JSON.stringify({
+          bridgeEvents, sent: call.sent().map(event => event.type), muted: getVoiceSessionSnapshot().micMuted,
+        })).toBe(count);
+        const before = call.replyRequests();
+        sendSpeech('start');
+        await vi.waitFor(() => expect(readSpeech()).toContainEqual(expect.objectContaining({ text: 'What is', final: false })));
+        if (timing === 'while speaking') {
+          await announceReport();
+          await settleHostedVoiceEvents();
+          expectRequests(before);
+        }
+        sendSpeech('final');
+        await vi.waitFor(() => expect(readSpeech()).toContainEqual(expect.objectContaining({ text: question, final: true })));
+        expect(forwardSpeechEnd).toBeTypeOf('function');
+        if (timing === 'after the final transcript' || timing === 'during picture refusal') await announceReport();
+        await settleHostedVoiceEvents();
+        expectRequests(before);
+        releaseSpeechEnd();
+        if (timing === 'during picture cancellation') {
+          await vi.waitFor(() => expect(forwardPicture).toBeTypeOf('function'));
+          await announceReport();
+          await settleHostedVoiceEvents();
+          expectRequests(before);
+          const { getVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
+          await getVoiceSessionLifecycleController()!.interrupt(getVoiceSessionSnapshot().sessionId!);
+        }
+        await vi.waitFor(() => expectRequests(before + 1));
+        if (timing === 'before reply acknowledgement') {
+          await vi.waitFor(() => expect(forwardReplyStart).toBeTypeOf('function'));
+          await announceReport();
+          await settleHostedVoiceEvents();
+          expectRequests(before + 1);
+          forwardReplyStart!();
+        }
+        if (timing === 'during a tool follow-up') {
+          await announceReport();
+          await settleHostedVoiceEvents();
+          expectRequests(before + 1);
+          letToolFinish.resolve();
+          await vi.waitFor(() => expectRequests(before + 2));
+          expect(call.sent().find(event => event.item?.call_id === 'list-page-sessions')?.item.output).toBeDefined();
+        }
+        if (timing === 'during picture refusal' || timing === 'during picture cancellation') {
+          expect(pictures).toEqual([]);
+        } else {
+          await vi.waitFor(() => expect(pictures).toEqual([picture.uri.split(',')[1]]));
+        }
+        releaseAnswer.resolve();
+
+        const firstAudibleRequest = before + (timing === 'during a tool follow-up' ? 2 : 1);
+        const expectedSpeech = timing === 'during picture cancellation' ? [report] : [answer, report];
+        for (const [index, words] of expectedSpeech.entries()) {
+          await vi.waitFor(() => {
+            expect(spoken[index]).toBe(words);
+            expect(call.speaker.sources[index]?.start).toHaveBeenCalled();
+          });
+          expectRequests(firstAudibleRequest + index);
+          call.speaker.sources[index]!.onended?.();
+        }
+        forwardPicture?.();
+        await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('listening'));
+        await settleHostedVoiceEvents();
+        expect(spoken).toEqual(expectedSpeech);
+        expectRequests(firstAudibleRequest + expectedSpeech.length - 1);
+        expect(errors).toHaveLength(timing === 'during picture refusal' ? 1 : 0);
+
+        if (timing === 'after the final transcript') {
+          feature.stopSharing();
+          await vi.waitFor(() => expect(call.sent().some(event => event.type === 'conversation.image.clear')).toBe(true));
+          const beforeEmpty = bridgeEvents.length;
+          sendSpeech('noise');
+          sendSpeech('empty');
+          await vi.waitFor(() => expect(forwardSpeechEnd).toBeTypeOf('function'));
+          releaseSpeechEnd();
+          await vi.waitFor(() => expectRequests(before + 3));
+          await settleHostedVoiceEvents();
+          await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('listening'));
+          expect(bridgeEvents.slice(beforeEmpty).filter(type => type.startsWith('response.')))
+            .toEqual(['response.created', 'response.done']);
+          expect(spoken).toEqual(expectedSpeech);
+        }
+      } finally {
+        releaseAnswer.resolve();
+        letToolFinish.resolve();
+        mount.abort();
+        useVoiceTargetStore.getState().setPrimaryActionSessionAddress(previousTarget);
+        disposeBridge?.();
+        await call.close();
+      }
+    },
+  );
 
   it('answers a new marked question while a send is open and retires the picture for the next turn', async () => {
     const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
@@ -6697,6 +6932,21 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(browser.peer.channel.sent.filter(
         (value) => (JSON.parse(value) as Readonly<{ type?: unknown }>).type === 'response.create',
       )).toHaveLength(1);
+      const send = (event: Record<string, unknown>) => browser.peer.channel.message(JSON.stringify(event));
+      const requests = () => browser.peer.channel.sent.filter(frame => JSON.parse(frame).type === 'response.create');
+      await composed.runtime.adapter.sendContextText!({ sessionId: composed.controlSessionId, text: 'The Session finished its check.' });
+      expect(requests()).toHaveLength(1);
+      send({ type: 'response.created', event_id: 'idle-answer-start', response: { id: 'idle-answer', status: 'in_progress' } });
+      send({ type: 'output_audio_buffer.started', event_id: 'idle-answer-audio', response_id: 'idle-answer' });
+      await vi.waitFor(() => expect(composed.runtime.adapter.getSnapshot().mode).toBe('speaking'));
+      send({ type: 'response.done', event_id: 'idle-answer-done', response: { id: 'idle-answer', status: 'completed', output: [] } });
+      expect(requests()).toHaveLength(1);
+      send({ type: 'output_audio_buffer.stopped', event_id: 'idle-answer-heard', response_id: 'idle-answer' });
+      await vi.waitFor(() => expect(requests()).toHaveLength(2));
+      send({ type: 'response.created', event_id: 'idle-report-start', response: { id: 'idle-report', status: 'in_progress' } });
+      send({ type: 'response.done', event_id: 'idle-report-done', response: { id: 'idle-report', status: 'completed', output: [] } });
+      await vi.waitFor(() => expect(composed.runtime.adapter.getSnapshot().mode).toBe('listening'));
+      expect(requests()).toHaveLength(2);
     } finally {
       await composed.runtime.dispose();
       composed.hostLease.revoke();

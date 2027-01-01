@@ -262,7 +262,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     };
   }
 
-  async function respond() {
+  async function respond(onNoInput?: () => void) {
     const { tts } = providers;
     if (!tts || closed) return;
     const refusal = providerBudgetRefusal(usage, budget);
@@ -318,7 +318,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       history.splice(historyIndex, 0, ...toolMessages);
       pendingTools.delete(anchor);
     }
-    if (!responseReady && !exactSpeech) return;
+    if (!responseReady && !exactSpeech) {
+      if (!active) onNoInput?.();
+      return;
+    }
     responseRequested = true;
     if (active) return;
 
@@ -871,7 +874,12 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         case 'response.create': {
           textOutputRequested = readTextOutput(record(event.response).output_modalities) ?? sessionTextOutput;
           if (input?.committed) input.requested = true;
-          else void respond();
+          else void respond(() => {
+            // A speech endpoint can produce no words. Settle the request without running the model.
+            const id = randomUUID();
+            send('response.created', { response: { id, status: 'in_progress' } });
+            send('response.done', { response: { id, status: 'cancelled', output: [] } });
+          });
           break;
         }
         case 'response.cancel':

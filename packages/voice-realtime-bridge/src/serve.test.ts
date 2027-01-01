@@ -177,7 +177,7 @@ it.each(['speech opt-out', 'cumulative prompt budget'] as const)('uses the signe
     const events: string[] = [];
     socket.on('message', data => {
       const event = JSON.parse(String(data));
-      events.push(event.error?.code ?? event.type);
+      events.push(event.type === 'response.done' ? [event.type, event.response.status].join(':') : event.error?.code ?? event.type);
     });
     await once(socket, 'open');
     socket.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: Buffer.alloc(4800).toString('base64') }));
@@ -194,14 +194,17 @@ it.each(['speech opt-out', 'cumulative prompt budget'] as const)('uses the signe
       ],
     } }));
     socket.send(JSON.stringify({ type: 'response.create' }));
-    await vi.waitFor(() => expect(events).toContain('voice_image_input_unavailable'));
+    await vi.waitFor(() => {
+      expect(events).toContain('voice_image_input_unavailable');
+      expect(events).toContain('response.done:cancelled');
+    });
     expect(providerUrls).toEqual([]);
     socket.send(JSON.stringify({
       type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hi' }] },
     }));
     socket.send(JSON.stringify({ type: 'response.create' }));
-    await vi.waitFor(() => expect(events.find(event => event === 'response.done' || event === 'voice_provider_token_limit'))
-      .toBe('response.done'));
+    await vi.waitFor(() => expect(events.find(event => event === 'response.done:completed' || event === 'voice_provider_token_limit'))
+      .toBe('response.done:completed'));
     expect(voices).toEqual(['nova']);
     expect(providerUrls).toEqual(['http://self-hosted.invalid/custom/v1/chat/completions', 'http://speech-host.invalid/speech/v1/audio/speech']);
   } finally {
