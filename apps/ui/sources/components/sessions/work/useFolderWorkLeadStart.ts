@@ -49,8 +49,10 @@ export function useFolderWorkLeadStart(input: Readonly<{
     name: string;
     workspace?: SessionSectionV1['project'];
     partialLead?: WorkItem;
+    /** The Session everybody here reports to now. */
+    currentLeadId?: string;
 }>) {
-    const { binding, folderId, name, workspace, partialLead } = input;
+    const { binding, folderId, name, workspace, partialLead, currentLeadId } = input;
     const router = useRouter();
     const [progress, setProgress] = React.useState<LeadProgress | null>(null);
     const [error, setError] = React.useState<string | null>(null);
@@ -58,6 +60,17 @@ export function useFolderWorkLeadStart(input: Readonly<{
     const starting = React.useRef(false);
     const birthKey = React.useRef<SessionCreationKeyV1 | null>(null);
     const fallbackDraftId = React.useRef<string | null>(null);
+    // The press answers until the members' own relations show its lead; from then on they say who leads.
+    const leadSeen = React.useRef(false);
+    React.useEffect(() => {
+        if (!progress?.complete) return;
+        if (currentLeadId === progress.lead.sessionId) leadSeen.current = true;
+        else if (leadSeen.current) {
+            leadSeen.current = false;
+            birthKey.current = null;
+            setProgress(null);
+        }
+    }, [currentLeadId, progress]);
     const serverId = binding?.scope.serverId;
     const resolution = useAddressedWorkspaceRefResolutionById(workspace?.t === 'workspaceRef' ? workspace.workspaceRefId : null, serverId);
     const storedRefs = useWorkspaceRefs(workspace?.t === 'workspaceScope');

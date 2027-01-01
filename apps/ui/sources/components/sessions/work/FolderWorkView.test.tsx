@@ -383,6 +383,22 @@ it.each([
             await act(async () => first.changeTextByTestId('folder-work-message.input', 'Start with the dishwasher'));
             await pressTestInstanceAsync(first.findByTestId('folder-work-message.send')!);
             await vi.waitFor(() => expect(sent).toEqual([{ id: 'new-lead', message: 'Start with the dishwasher' }]));
+            // Somebody takes every Session out from under it: the open page says so and offers a new lead.
+            const reportTo = (manager: string | null) => act(async () => storage.setState(state => {
+                const change = <T extends object>(rows: Record<string, T>) => Object.fromEntries(Object.entries(rows)
+                    .map(([id, row]) => [id, ids.includes(id) ? { ...row, manager: manager ? { sessionId: manager } : null } : row]));
+                return { sessions: change(state.sessions), sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+                    [serverId]: change(state.sessionListRowsByServerId[serverId] ?? {}) } };
+            }));
+            await reportTo('new-lead');
+            expect(first.getTextContent()).toContain('stepIn.show.ledBy(3, Codex)');
+            await reportTo(null);
+            await vi.waitFor(() => expect(first.getTextContent()).toContain('sessionWork.folder.noLead(4)'));
+            expect(first.getTextContent()).toContain('sessionWork.folder.letAgentLead');
+            currentLeads.clear();
+            await first.pressByTestIdAsync('folder-work-lead');
+            await vi.waitFor(() => expect(births).toHaveLength(2));
+            expect(births[1]).not.toMatchObject({ creationKey: (births[0] as { creationKey: string }).creationKey });
             return;
         }
         if (phoneScenario) {
