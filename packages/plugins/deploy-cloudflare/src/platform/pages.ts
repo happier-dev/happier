@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { DeploymentTargetFindPreviewResultV1ProtocolSchema, DeploymentTargetRoleResultV1ProtocolSchema,
   type DeploymentTargetFindPreviewInputV1, type DeploymentTargetFindPreviewMatchV1, type DeploymentTargetFindPreviewResultV1, type DeploymentTargetObserveInputV1,
   type DeploymentTargetRoleResultV1, type DeploymentTargetRoleFailureV1 } from '@happier-dev/plugin-sdk';
@@ -13,8 +12,10 @@ type PagesFindPreviewInput = Pick<CloudflareRoleInput<DeploymentTargetFindPrevie
   'providerIdentity' | 'preparedNative' | 'headBranch' | 'headSha' | 'pullRequests'>;
 
 /** A compact, reserved message for direct uploads, independent of the source commit. */
-export function pagesUploadOperationMessage(actionOperationId: string): string {
-  return `Happier deploy ${createHash('sha256').update(actionOperationId).digest('hex')}`;
+export async function pagesUploadOperationMessage(actionOperationId: string): Promise<string> {
+  // The Account runtime loads this file too, and it has no Node modules.
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(actionOperationId)));
+  return `Happier deploy ${Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
 function nextPagesDeploymentPage(info: unknown, page: number, entryCount: number): number | null | undefined {
@@ -139,7 +140,7 @@ export async function findPagesPreviewDeployment(input: PagesFindPreviewInput, c
 /** Pages lists the direct upload's commit_message verbatim in deployment_trigger.metadata. */
 async function recoverPagesDeployment(input: PagesObservation & { actionOperationId: string }, path: string, context: DeploymentContext)
   : Promise<DeploymentTargetRoleResultV1 | DeploymentTargetRoleFailureV1> {
-  const message = pagesUploadOperationMessage(input.actionOperationId);
+  const message = await pagesUploadOperationMessage(input.actionOperationId);
   let page = 1;
   let match: (Record<string, unknown> & { id: string }) | undefined;
   for (;;) {

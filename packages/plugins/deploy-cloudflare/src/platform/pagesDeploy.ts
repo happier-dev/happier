@@ -29,7 +29,7 @@ export async function createPagesDeployment(input: CloudflareRoleInput<Deploymen
   // Git builds branch HEAD; commit_hash only labels the deployment. Uploads
   // contain the exact reviewed checkout and can truthfully carry that label.
   if (input.sourceMethod === 'upload') {
-    form.set('commit_message', pagesUploadOperationMessage(input.actionOperationId));
+    form.set('commit_message', await pagesUploadOperationMessage(input.actionOperationId));
   }
   if (input.sourceMethod === 'upload' && source.kind === 'repository') {
     form.set('commit_hash', source.sha);
