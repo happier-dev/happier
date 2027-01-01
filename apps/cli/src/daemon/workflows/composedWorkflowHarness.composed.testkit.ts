@@ -23,7 +23,7 @@ import { writeDaemonState, type StoredCredentials } from '@/persistence';
 import { installVitestRnShim } from '../../../../../apps/ui/sources/dev/vitestRnShim';
 import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
-import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture, type SessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { encodeBase64 } from '@/api/encryption';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
@@ -165,7 +165,7 @@ export const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happ
 
 const temporaryDirectories: string[] = [];
 export const authorizedConversations = new Map<string, string>();
-export const freshSessionRecords = new Map<string, ReturnType<typeof createSessionRecordFixture>>();
+export const freshSessionRecords: Map<string, SessionRecordFixture> = new Map();
 export const freshSessionCreationTags = new Map<string, string>();
 export const sessionReadiness: {
   start: ((request: unknown) => unknown) | null;
@@ -173,7 +173,10 @@ export const sessionReadiness: {
   currentness: AdmittedAutomationAccountEncryptionV1['witness'];
 } = { start: null, resolveNonce: null, currentness };
 
-export async function readSessionReadiness(url: string) {
+export async function readSessionReadiness(url: string): Promise<{
+  status: number;
+  data: Record<string, unknown> & { session?: SessionRecordFixture };
+}> {
   if (url.endsWith('/v2/account/settings')) return { status: 200,
     data: { version: 1, content: { t: 'plain', v: {} } } };
   if (url.endsWith('/v2/account/settings/history')) return { status: 200, data: { snapshots: [] } };
@@ -198,7 +201,10 @@ export async function readSessionReadiness(url: string) {
   }) } };
 }
 
-export async function writeSessionReadiness(url: string, body: unknown) {
+export async function writeSessionReadiness(url: string, body: unknown): Promise<{
+  status: number;
+  data: { sessions: SessionRecordFixture[] };
+}> {
   if (!url.endsWith('/v2/sessions/lookup-by-tags') || !body || typeof body !== 'object'
     || !('tags' in body) || !Array.isArray(body.tags) || typeof body.tags[0] !== 'string') {
     throw new Error(`Unexpected Session readiness write: ${url}`);
@@ -211,7 +217,7 @@ export async function writeSessionReadiness(url: string, body: unknown) {
     }) } };
   }
   const response = await readSessionReadiness(`/v2/sessions/${body.tags[0]}`);
-  if (!('session' in response.data)) throw new Error('Session readiness response missing record');
+  if (!response.data.session) throw new Error('Session readiness response missing record');
   return { status: 200, data: { sessions: [response.data.session] } };
 }
 

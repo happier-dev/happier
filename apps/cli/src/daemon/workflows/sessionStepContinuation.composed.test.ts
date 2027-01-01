@@ -182,10 +182,10 @@ const quota = SessionRuntimeIssueV1Schema.parse({
   usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'switch_account' },
 });
 
-const classification: ConnectedServiceRuntimeFailureClassification = {
+const classification = {
   kind: 'usage_limit', serviceId: 'happier.agent.codex/openai-codex', groupId: 'pool', profileId: 'first',
   resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error',
-};
+} satisfies ConnectedServiceRuntimeFailureClassification;
 
 const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
 const rootRecordId = 'b95e5f04-4eaf-4e84-9582-fcd175cd5902';
@@ -257,11 +257,12 @@ async function createPersistedWorkflow(encrypted: boolean, definition: WorkflowD
 async function createWorkflow({
   local = true, failFirst = true, durable = false, encrypted = false, refuseBeforeAcceptance = false,
   observeRemotePublisher = false, leadSessionId = undefined as string | undefined,
-  timeoutMs = 0, nested = false, hasPool = local, initialIssue = quota,
+  timeoutMs = 0, nested = false, hasPool: configuredPool = undefined as boolean | undefined, initialIssue = quota,
   continuedStatus = 'completed' as 'completed' | 'in_progress', remotePool = false,
   heldPublisherInputs = 1,
   probePolicy = 'default' as 'default' | 'continue' | 'handler' | 'parallel' | 'single',
 } = {}) {
+  const hasPool = configuredPool ?? local;
   const first = definition.blocks[0];
   const second = definition.blocks[1];
   if (first.kind !== 'step' || second.kind !== 'step') throw new Error('Expected Agent steps');
@@ -276,7 +277,7 @@ async function createWorkflow({
   const activeServerDir = await mkdtemp(join(tmpdir(), 'workflow-pool-'));
   const coordinatorHome = remotePool ? await mkdtemp(join(tmpdir(), 'workflow-coordinator-')) : undefined;
   const coordinatorPool = coordinatorHome ? createRuntimeAuthRecoverySchedulerForDaemon({
-    activeServerDir: coordinatorHome, recover: async () => ({ status: 'pool_used_up' }),
+    activeServerDir: coordinatorHome, nowMs: () => 1_000, recover: async () => ({ status: 'pool_used_up' }),
   }) : undefined;
   onTestFinished(async () => {
     coordinatorPool?.dispose();
@@ -297,7 +298,7 @@ async function createWorkflow({
   if (observeRemotePublisher) {
     const coordinatorHome = await mkdtemp(join(tmpdir(), 'workflow-coordinator-'));
     const coordinatorPool = createRuntimeAuthRecoverySchedulerForDaemon({
-      activeServerDir: coordinatorHome, recover: async () => ({ status: 'pool_used_up' }),
+      activeServerDir: coordinatorHome, nowMs: () => 1_000, recover: async () => ({ status: 'pool_used_up' }),
     });
     onTestFinished(async () => {
       coordinatorPool.dispose();
@@ -353,7 +354,7 @@ async function createWorkflow({
     return createdAt;
   };
   const reportFailure = async (inputLocalId: string, profileId = 'first',
-    groupId = classification.groupId) => {
+    groupId: ConnectedServiceRuntimeFailureClassification['groupId'] = classification.groupId) => {
     const issue = inputs.get(inputLocalId)?.issue ?? quota;
     const rejectedInput = awaitingFirstRelease(inputLocalId) ? { localId: inputLocalId, occurredAt: issue.occurredAt } : undefined;
     const report = await scheduler.beginClassifiedFailure({
@@ -462,7 +463,11 @@ async function createWorkflow({
         mutationCustody: { stage: ({ mutation }) => stageNativeMutation(mutation) },
         stopRunningWait: async (_, identity) => {
           if (!nativeRunnerRunning || !nativeRunner) throw new Error('The runner has exited');
-          return (await nativeRunner.controls.cancelUsageLimitWaitResume({ sessionId, ...identity })).ok;
+          const result = await nativeRunner.controls.cancelUsageLimitWaitResume({ sessionId, ...identity });
+          if (!result || typeof result !== 'object' || !('ok' in result) || typeof result.ok !== 'boolean') {
+            throw new Error('Expected the runner cancellation result');
+          }
+          return result.ok;
         },
       });
     },
@@ -520,7 +525,10 @@ async function createWorkflow({
     const localId = path.match(/\/pending\/([^/]+)\/delivery\/block$/)?.[1];
     if (!localId) throw new Error(`Unexpected Home write: ${url}`);
     const exactId = decodeURIComponent(localId);
-    if (refuseBeforeAcceptance && awaitingFirstRelease(exactId) && body.runtimeIssueV1?.occurredAt === quota.occurredAt) {
+    const issue = SessionRuntimeIssueV1Schema.safeParse(
+      body && typeof body === 'object' && 'runtimeIssueV1' in body ? body.runtimeIssueV1 : undefined,
+    );
+    if (refuseBeforeAcceptance && awaitingFirstRelease(exactId) && issue.success && issue.data.occurredAt === quota.occurredAt) {
       queuedStops.push(exactId);
       return { data: { ok: true } };
     }
@@ -611,7 +619,9 @@ async function createWorkflow({
     if (pathname.includes('/messages/by-local-id/')) {
       const localId = decodeURIComponent(pathname.split('/').at(-1)!);
       const input = inputs.get(localId);
-      const includesRetainedInput = config?.params?.include === SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1;
+      const params: unknown = config?.params;
+      const includesRetainedInput = !!params && typeof params === 'object' && 'include' in params
+        && params.include === SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1;
       if (!input && localId === nativeContinuationId && includesRetainedInput) {
         // Pending is admitted before the new runner materializes its input.
         queueMicrotask(() => addInput(localId, continuedStatus, 'answer after the native reset'));
@@ -656,7 +666,7 @@ async function createWorkflow({
   const readOwnedContinuation: ReadWorkflowSessionInputContinuation = remoteRecovery
     ? remoteRecovery.read : recovery.readInputContinuation;
   const run = async (
-    onQuestion?: (inputLocalId: string) => void | Promise<void>,
+    onQuestion?: (inputLocalId: string) => void | Promise<unknown>,
     signal?: AbortSignal,
     automationCause?: Parameters<ReturnType<typeof createTestWorkflowCoordinator>['run']>[0]['automationCause'],
     parentAttempt = 0,
@@ -1277,13 +1287,13 @@ async function drainSession(
     trackedSessionsByKey.set(key, {
       trackingKey: key, pid, startedBy: 'daemon', happySessionId: sessionId, activeTurnId: turnId,
       hostedSession: {
-        hostPid: pid,
         end: async stop => {
           if (finished) report({ kind: 'turn-complete' });
           requestHostedSessionTermination(scope, { kind: 'signal', signal: 'SIGTERM', ...stop });
           return { status: 'termination_requested' };
         },
-        ended: ended.promise, observed: observed.promise,
+        observed: observed.promise,
+        observesCommandEnd: () => true,
         readReportedExit: () => undefined,
         hasReportedCommandEnd: () => commandEnded, reportHostMissing: () => {},
         waitForCommandEnd: async () => { await ended.promise; return true; },
@@ -2120,8 +2130,10 @@ describe('a guest Workflow step on a restricted computer', () => {
         const values = { token };
         const written = await mutateQualifiedConnectedServiceCredential({
           accountId: guest.id, ref: quotaAccount, authenticationModeId: 'token',
-          expectedCredentialRevision: previous?.credentialRevision ?? null,
-          ...(previous ? { expectedConfigurationRevision: previous.configurationRevision } : {}),
+          ...(previous ? {
+            expectedCredentialRevision: previous.credentialRevision,
+            expectedConfigurationRevision: previous.configurationRevision,
+          } : { expectedCredentialRevision: null }),
           content: mode === 'e2ee' ? { t: 'encrypted', c: seal(values) } : { t: 'plain', v: values },
           metadata: { scopes: [], providerIdentity: { accountId: 'same-vendor-account' } },
         });
@@ -2247,9 +2259,9 @@ describe('a guest Workflow step on a restricted computer', () => {
         onTestFinished(() => { stop.mockRestore(); });
 
         const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
-        const operation: ActionOperationSnapshotV1 = { version: 1, operationId: randomUUID(), revision: 3, actionId, requestId,
+        const operation = { version: 1, operationId: randomUUID(), revision: 3, actionId, requestId,
           scope: { accountId: guest.id, machineId }, title: 'Create Session', state: 'succeeded', cancellation: 'supported',
-          createdAt: 1, startedAt: 1, settledAt: 2, result: { sessionId } };
+          createdAt: 1, startedAt: 1, settledAt: 2, result: { sessionId } } satisfies ActionOperationSnapshotV1;
         const observe = createWorkflowInvocationRecoveryObserver({ credentials, machineId,
           actionExecutor: { execute: async () => { throw new Error('Stop starts nothing'); } },
           nativeActionOperations: { get: async () => ({ kind: 'found', operation }),
@@ -2328,7 +2340,7 @@ describe('a guest Workflow step on a restricted computer', () => {
         if (!claim.ok || !claim.didMaterialize || !claim.message.content) throw new Error('The exact Pending input was not delivered');
         expect(claim.message.localId).toBe(localId);
         const content = claim.message.content;
-        const payload = openSessionMessageContent(mode === 'plain' ? { content, mode } : {
+        const payload = openSessionMessageContent(mode === 'plain' ? { content, mode, ctx: null } : {
           content, mode, ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' },
         });
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Expected the readable Pending input');
