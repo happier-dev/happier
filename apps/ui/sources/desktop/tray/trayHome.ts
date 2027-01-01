@@ -1,21 +1,47 @@
-import { setActiveServerAndSwitch, upsertActivateAndSwitchServer } from '@/sync/domains/server/activeServerSwitch';
-import { resolveSavedServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
+import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
+import { resolveSavedServerProfileByUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import type { ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
 
-/**
- * A tray row's Open (D11-3): the person picked that Home, so the app switches to it through the
- * active-server switch owner. Its saved profile comes from the canonical ambiguity-aware URL
- * resolver (A13-05); a Home the app has not saved yet is registered by the same switch owner, the
- * way any typed address is (A12-02 parity). Two saved Homes on one address cannot be told apart
- * from a relay URL, so nothing is picked and the caller shows where to choose. That Home already
- * has its own background service here, so nothing about this computer's services changes.
- */
-export async function openHomeFromTrayRow(relayUrl: string, refreshAuth: () => Promise<void>): Promise<'opened' | 'ambiguous'> {
-    const resolution = resolveSavedServerProfileByUrl(relayUrl);
+type TrayHomeOpenResult = 'opened' | 'ambiguous'
+    | Exclude<ConnectHomeAtAddressResult, { kind: 'connected' | 'unreachable' | 'declined' }>;
+
+export async function openHomeFromTrayRow(relayUrl: string, refreshAuth: () => Promise<void>): Promise<TrayHomeOpenResult> {
+    const openProfile = async (serverId: string): Promise<'opened'> => {
+        await setActiveServerAndSwitch({ serverId, scope: 'device', refreshAuth });
+        return 'opened';
+    };
+    const exact = resolveSavedServerProfileByUrl(relayUrl);
+    if (exact.kind === 'ambiguous') return 'ambiguous';
+    if (exact.kind === 'resolved') return openProfile(exact.profile.id);
+
+    const resolution = resolveSavedServerProfileByUrl(relayUrl, {
+        includeCanonicalServerUrl: true,
+        includeAnnouncedEndpoints: true,
+    });
     if (resolution.kind === 'ambiguous') return 'ambiguous';
-    if (resolution.kind === 'resolved') {
-        await setActiveServerAndSwitch({ serverId: resolution.profile.id, scope: 'device', refreshAuth });
-    } else {
-        await upsertActivateAndSwitchServer({ serverUrl: relayUrl, scope: 'device', refreshAuth });
+
+    const saved = resolution.kind === 'resolved' ? resolution.profile : undefined;
+    const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
+    const connection = await connectHomeAtAddress({
+        serverUrl: relayUrl,
+        source: 'url',
+        expectedServerIdentityId: saved?.serverIdentityId ?? undefined,
+        // Open selects this Home's saved address. A newly advertised main address needs its own confirmation.
+        confirmCanonicalUrl: async ({ advertisedUrl }) => Boolean(
+            saved?.serverIdentityId && saved.descriptorProvenance !== 'advisory-only' && !advertisedUrl,
+        ),
+    });
+    switch (connection.kind) {
+        case 'connected':
+            return openProfile(connection.profile.id);
+        case 'declined':
+            return saved ? openProfile(saved.id) : 'ambiguous';
+        case 'unreachable': {
+            // Keep offline Open available for a service the app has not saved yet.
+            const profile = saved ?? await upsertServerProfile({ serverUrl: relayUrl, source: 'url' });
+            return openProfile(profile.id);
+        }
+        default:
+            return connection;
     }
-    return 'opened';
 }

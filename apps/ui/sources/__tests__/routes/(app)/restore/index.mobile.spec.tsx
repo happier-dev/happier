@@ -124,7 +124,6 @@ vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => {
 
 vi.mock('@/sync/domains/server/activeServerSwitch', () => ({
     normalizeServerUrl: (s: string) => s,
-    upsertActivateAndSwitchServer: vi.fn(async () => {}),
 }));
 
 vi.mock('@/auth/pairing/pairingUrl', async (importOriginal) => ({

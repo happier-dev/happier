@@ -93,21 +93,14 @@ describe('bootstrapActiveServerFromWebLocation', () => {
         expect(profiles.getActiveServerSnapshot().isSelectionExplicit).toBe(true);
     });
 
-    it.each([
-        { target: 'id', scope: 'device' },
-        { target: 'url', scope: 'device' },
-        { target: 'id', scope: 'tab' },
-        { target: 'url', scope: 'tab' },
-    ] as const)('retains explicit intent when selecting the already focused implicit Home by $target in $scope scope', async ({ target, scope }) => {
+    it.each(['device', 'tab'] as const)('retains explicit intent when selecting the already focused implicit Home in %s scope', async (scope) => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         process.env.EXPO_PUBLIC_HAPPY_SERVER_URL = 'https://canonical.example.test';
         stubWebLocation('https://app.example.test/');
         const active = profiles.getActiveServerSnapshot();
         expect(active.isSelectionExplicit).toBe(false);
 
-        const result = target === 'id'
-            ? await switches.setActiveServerAndSwitch({ serverId: active.serverId, scope })
-            : await switches.upsertActivateAndSwitchServer({ serverUrl: active.serverUrl, scope });
+        const result = await switches.setActiveServerAndSwitch({ serverId: active.serverId, scope });
 
         expect(result).toBe('already_active');
         expect(profiles.getActiveServerSnapshot()).toMatchObject({

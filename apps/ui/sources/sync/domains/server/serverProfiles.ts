@@ -2107,11 +2107,16 @@ function serverProfileMatchesUrlKey(profile: Pick<ServerProfile, 'serverUrl'> & 
 /** URL-only intents may select a saved Home only when that address names exactly one profile. */
 export function resolveSavedServerProfileByUrl(
     serverUrl: string,
-    options: Readonly<{ includeCanonicalServerUrl?: boolean }> = {},
+    options: Readonly<{ includeCanonicalServerUrl?: boolean; includeAnnouncedEndpoints?: boolean }> = {},
 ): SavedServerProfileUrlResolution {
     const targetKey = comparableUrlKey(serverUrl);
     if (!targetKey) return { kind: 'missing' };
-    const matches = listServerProfiles().filter((profile) => serverProfileMatchesUrlKey(profile, targetKey, options.includeCanonicalServerUrl === true));
+    const matches = listServerProfiles().filter((profile) => (
+        serverProfileMatchesUrlKey(profile, targetKey, options.includeCanonicalServerUrl === true)
+        || (options.includeAnnouncedEndpoints && profile.homeConnectionDescriptor?.endpoints.some(
+            (endpoint) => endpoint.kind === 'https' && comparableUrlKey(endpoint.url) === targetKey,
+        ))
+    ));
     if (matches.length === 0) return { kind: 'missing' };
     if (matches.length > 1) return { kind: 'ambiguous' };
     return { kind: 'resolved', profile: matches[0]! };

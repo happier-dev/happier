@@ -109,7 +109,6 @@ vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => ({
 
 vi.mock('@/sync/domains/server/activeServerSwitch', () => ({
     normalizeServerUrl: (value: string | null | undefined) => value ?? null,
-    upsertActivateAndSwitchServer: vi.fn(),
 }));
 
 vi.mock('@/sync/domains/pending/pendingTerminalConnect', () => ({

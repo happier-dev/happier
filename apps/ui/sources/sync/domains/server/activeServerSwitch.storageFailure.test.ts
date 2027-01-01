@@ -14,7 +14,7 @@ await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { getActiveServerSnapshot, getDeviceDefaultServerId, getTabActiveServerId, setActiveServerId } = await import('./serverProfiles');
 const { getAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-const { setActiveServerAndSwitch, upsertActivateAndSwitchServer } = await import('./activeServerSwitch');
+const { setActiveServerAndSwitch } = await import('./activeServerSwitch');
 const baseline = storage.getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | null = null;
@@ -41,7 +41,7 @@ afterEach(async () => {
 });
 
 describe('addressed Home switch storage failure', () => {
-    it.each(['saved-profile', 'address'] as const)('never acknowledges a failed tab focus through %s', async entry => {
+    it('never acknowledges a failed tab focus', async () => {
         if (!connection || !browser) throw new Error('Expected the admitted browser origin Account');
         const setItem = browser.window.Storage.prototype.setItem;
         const storageWrite = vi.spyOn(browser.window.Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
@@ -51,11 +51,7 @@ describe('addressed Home switch storage failure', () => {
             setItem.call(this, key, value);
         });
         const before = homes.requests.length;
-        const attempted = entry === 'saved-profile'
-            ? setActiveServerAndSwitch({ serverId: targetId, scope: 'tab' })
-            : upsertActivateAndSwitchServer({ serverUrl: 'https://focus-target.test', source: 'manual', scope: 'tab' });
-
-        await expect(attempted).rejects.toBeInstanceOf(Error);
+        await expect(setActiveServerAndSwitch({ serverId: targetId, scope: 'tab' })).rejects.toBeInstanceOf(Error);
         expect(storageWrite).toHaveBeenCalledWith('activeServerId', targetId);
         expect(getActiveServerSnapshot().serverId).toBe(connection.serverId);
         expect(getAppliedActiveServerSnapshot().serverId).toBe(connection.serverId);
