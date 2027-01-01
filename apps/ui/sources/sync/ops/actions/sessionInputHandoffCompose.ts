@@ -32,7 +32,7 @@ export const composeSessionInputHandoff: NonNullable<ActionExecutorDeps['session
     const mountedAddress = { serverId: scope.serverId, sessionId: session.sessionId };
     const ref = { kind: 'session' as const, sessionId: session.sessionId };
     const { snapshot, opened } = await readOrPresentSessionHandoffComposer({
-        scope, sessionId: session.sessionId, needsAttachmentComposition: input.forgeEvidence !== undefined || media !== undefined,
+        scope, sessionId: session.sessionId, needsAttachmentComposition: input.forgeEvidence !== undefined,
         mayPresent: context.surface === 'ui'
             || (context.surface === 'plugin' && context.actionCaller?.kind === 'plugin' && context.actionCaller.originSurface === 'ui'),
         ...(context.signal ? { signal: context.signal } : {}),

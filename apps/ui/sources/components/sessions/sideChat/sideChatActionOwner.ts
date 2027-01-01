@@ -1,6 +1,7 @@
 import { AppShellActionInputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { buildBrowserCaptureComposerAttachment } from '@happier-dev/protocol/browser/context/composerAttachment';
 import { SIDE_CHAT_ACTION_IDS, type SideChatActionId } from '@happier-dev/protocol/actions/sideChatActionIds';
+import type { ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { randomUUID } from '@/platform/randomUUID';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -15,6 +16,7 @@ import { seedNewSessionDraftV1 } from '@/components/sessions/new/newSessionDraft
 import { t } from '@/text';
 
 import {
+    readMountedComposerAttachmentComposition,
     readMountedComposerPresentationSnapshot,
     readSideChatBodyTakenOver,
     isSessionComposerClosed,
@@ -63,13 +65,15 @@ export function registerSideChatActionOwner(owner: MountedSideChatOwner): () => 
     };
 }
 
-/** Present the exact existing Session without retiring the surface that handed off its draft. */
-export async function presentSideChatSessionComposer(input: Readonly<{
+type SessionHandoffComposerInput = Readonly<{
     scope: ServerAccountScope;
     sessionId: string;
     needsAttachmentComposition: boolean;
     signal?: AbortSignal;
-}>): Promise<boolean> {
+}>;
+
+/** Present the exact existing Session without retiring the surface that handed off its draft. */
+export async function presentSideChatSessionComposer(input: SessionHandoffComposerInput): Promise<boolean> {
     const owner = mounted;
     const { scope, sessionId, signal } = input;
     if (!owner || !areServerAccountScopesEqual(owner.lifetime.scope, scope)) return false;
@@ -79,57 +83,78 @@ export async function presentSideChatSessionComposer(input: Readonly<{
     const opened = await owner.open(address, undefined, isCurrent);
     if (!isSideChatOpenPresented(opened) || !isCurrent()) return false;
 
+    return (await waitForSessionHandoffComposer(input, owner)) !== null;
+}
+
+async function waitForSessionHandoffComposer(
+    input: SessionHandoffComposerInput,
+    openedOwner?: typeof mounted,
+    initialSnapshot?: ComposerSnapshotV1,
+): Promise<ComposerSnapshotV1 | null> {
+    const { scope, sessionId, signal, needsAttachmentComposition } = input;
     const ref = { kind: 'session' as const, sessionId };
-    return new Promise<boolean>(resolve => {
+    const target = { ref, scope };
+    // Undefined keeps the wait pending until the composer or its catalog publishes.
+    const readReady = (existing?: ComposerSnapshotV1): ComposerSnapshotV1 | null | undefined => {
+        if (signal?.aborted) return null;
+        if (openedOwner) {
+            if (mounted !== openedOwner || !openedOwner.lifetime.isCurrent()) return null;
+            const chat = openedOwner.presentation.read().find(chat => chat.address.sessionId === sessionId);
+            if (!chat || chat.collapsed) return null;
+            const session = selectHomeQualifiedSession(storage.getState(), sessionId, scope.serverId, openedOwner.lifetime.scope.serverId);
+            if (session && !hasSessionAgentInputAccess(session)) return null;
+        }
+        const snapshot = existing ?? readMountedComposerPresentationSnapshot(target);
+        if (!snapshot) {
+            return openedOwner && !isSessionComposerClosed({ serverId: scope.serverId, sessionId }) ? undefined : null;
+        }
+        if (!snapshot.state.editable) return null;
+        if (!needsAttachmentComposition) return snapshot;
+        if (isMountedComposerAttachmentCompositionLoading(target)) return undefined;
+        return readMountedComposerAttachmentComposition(target) ? snapshot : null;
+    };
+    const ready = readReady(initialSnapshot);
+    if (ready !== undefined) return ready;
+
+    return new Promise<ComposerSnapshotV1 | null>(resolve => {
         let settled = false;
         const subscriptions: Array<() => void> = [];
-        const finish = (ready: boolean) => {
+        const finish = (snapshot: ComposerSnapshotV1 | null) => {
             if (settled) return;
             settled = true;
             subscriptions.forEach(dispose => dispose());
-            resolve(ready);
+            resolve(snapshot);
         };
         const check = () => {
-            if (!isCurrent()) { finish(false); return; }
-            const chat = owner.presentation.read().find(chat => chat.address.sessionId === sessionId);
-            if (!chat || chat.collapsed) { finish(false); return; }
-            const session = selectHomeQualifiedSession(storage.getState(), sessionId, scope.serverId, owner.lifetime.scope.serverId);
-            if (session && !hasSessionAgentInputAccess(session)) {
-                finish(false);
-                return;
-            }
-            const snapshot = readMountedComposerPresentationSnapshot({ ref, scope });
-            if (!snapshot) {
-                if (isSessionComposerClosed(address)) finish(false);
-                return;
-            }
-            if (snapshot.state.editable && input.needsAttachmentComposition
-                && isMountedComposerAttachmentCompositionLoading({ ref, scope })) return;
-            finish(snapshot.state.editable);
+            const snapshot = readReady();
+            if (snapshot !== undefined) finish(snapshot);
         };
-        const cancel = () => finish(false);
+        const cancel = () => finish(null);
         signal?.addEventListener('abort', cancel, { once: true });
         subscriptions.push(() => signal?.removeEventListener('abort', cancel));
-        owner.retirement.signal.addEventListener('abort', cancel, { once: true });
-        subscriptions.push(() => owner.retirement.signal.removeEventListener('abort', cancel));
         subscriptions.push(subscribeComposerPresentationTarget(ref, check, { includePersistentSession: false }));
-        subscriptions.push(owner.presentation.subscribeWindow?.(sessionId, check) ?? owner.presentation.subscribe(check));
-        const retirement = owner.lifetime.onRetire(cancel);
-        if (settled) retirement.dispose();
-        else {
-            subscriptions.push(() => retirement.dispose());
-            check();
+        if (openedOwner) {
+            openedOwner.retirement.signal.addEventListener('abort', cancel, { once: true });
+            subscriptions.push(() => openedOwner.retirement.signal.removeEventListener('abort', cancel));
+            subscriptions.push(openedOwner.presentation.subscribeWindow?.(sessionId, check) ?? openedOwner.presentation.subscribe(check));
+            const retirement = openedOwner.lifetime.onRetire(cancel);
+            if (settled) retirement.dispose();
+            else subscriptions.push(() => retirement.dispose());
         }
+        if (!settled) check();
     });
 }
 
 /** Use the mounted draft or present it through the Side Chat owner for UI handoffs. */
 export async function readOrPresentSessionHandoffComposer(
-    input: Parameters<typeof presentSideChatSessionComposer>[0] & Readonly<{ mayPresent: boolean }>,
+    input: SessionHandoffComposerInput & Readonly<{ mayPresent: boolean }>,
 ) {
     const { scope, sessionId, mayPresent } = input;
     const target = { scope, ref: { kind: 'session' as const, sessionId } };
     const snapshot = readMountedComposerPresentationSnapshot(target);
+    if (snapshot && input.needsAttachmentComposition) {
+        return { snapshot: await waitForSessionHandoffComposer(input, undefined, snapshot), opened: false };
+    }
     if (snapshot || !mayPresent) return { snapshot, opened: false };
     const opened = await presentSideChatSessionComposer(input);
     return { snapshot: opened ? readMountedComposerPresentationSnapshot(target) : null, opened };

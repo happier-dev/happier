@@ -3378,7 +3378,13 @@ describe('plugin-surface action branch selection', () => {
         }
     });
 
-    it.each([
+    it.each<{
+        width: number;
+        access: 'owner' | 'edit' | 'view';
+        mode: 'take' | 'refused' | 'conflict' | 'ask' | 'foreign';
+        chat?: 'mounted';
+        composition?: 'missing' | 'loading';
+    }>([
         { width: 390, access: 'owner', mode: 'take' },
         { width: 1440, access: 'owner', mode: 'take' },
         { width: 390, access: 'edit', mode: 'take' },
@@ -3386,22 +3392,28 @@ describe('plugin-surface action branch selection', () => {
         { width: 390, access: 'owner', mode: 'refused' },
         { width: 1440, access: 'owner', mode: 'conflict' },
         { width: 390, access: 'owner', mode: 'ask' },
-    ] as const)('hands off into a closed Side Chat ($width, $access, $mode)', async ({ width, access, mode }) => {
+        { width: 390, access: 'owner', mode: 'foreign' },
+        { width: 390, access: 'owner', mode: 'take', composition: 'missing' },
+        { width: 1440, access: 'owner', mode: 'take', chat: 'mounted', composition: 'missing' },
+        { width: 1440, access: 'owner', mode: 'take', chat: 'mounted', composition: 'loading' },
+    ])('hands off a Task to a Side Chat ($width, $access, $mode, $chat, $composition)', async ({ width, access, mode, chat, composition }) => {
         const { createSideChatPresentation } = await import('@/components/sessions/sideChat/sideChatPresentation');
         const { registerSideChatActionOwner } = await import('@/components/sessions/sideChat/sideChatActionOwner');
         const { isMobileLayoutWidth } = await import('@/components/sessions/layout/isMobileLayoutWidth');
         const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
         const { projectComposerDocumentSnapshot } = await import('@/components/sessions/composer/composerSnapshotProjection');
-        const { registerSessionComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+        const { notifyComposerPresentationTargetChanged, registerSessionComposerPresentationTarget } =
+            await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
         const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
         const { createSessionFixture, createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { runTriageConfiguredHandoffV1 } = await import('../../../../../../packages/plugins/triage/src/sessions/configuredActionRun');
         const { createTriageConfiguredActionHost } = await import('../../../../../../packages/plugins/triage/src/actions/configuredActionHost');
-        const { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 } = await import('../../../../../../packages/plugins/triage/src/actions/configuredActionRunProtocol');
+        const { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, TriageRunConfiguredActionInputV1Schema, TriageRunConfiguredActionResultV1Schema } =
+            await import('../../../../../../packages/plugins/triage/src/actions/configuredActionRunProtocol');
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');
         const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('../../../../../../packages/plugins/triage/src/internalTasks/identity');
-        const { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, parseTriageComposerEntryAttachmentValue } = await import('../../../../../../packages/plugins/triage/src/composer/attachmentValue');
+        const { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } = await import('../../../../../../packages/plugins/triage/src/composer/attachmentValue');
         const { createTestkitCorpusCollections } = await import('../../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support');
         const { testkitLocator } = await import('../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
         const { TRIAGE_DEFAULT_FIX_ACTION_ID_V1 } = await import('@happier-dev/triage-protocol/v1');
@@ -3411,7 +3423,8 @@ describe('plugin-surface action branch selection', () => {
 
         const accountLifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(rpcHomes.get('server-client-action')!.id));
         const { scope } = accountLifetime;
-        const session = { serverId: scope.serverId, sessionId: `closed-chat-${width}-${access}-${mode}` };
+        const session = { serverId: scope.serverId,
+            sessionId: `task-handoff-${width}-${access}-${mode}-${chat ?? 'closed'}-${composition ?? 'ready'}` };
         const ref = { kind: 'session' as const, sessionId: session.sessionId };
         const sessionAccess = createSessionAccessFixture(access);
         const previous = getStorage().getState();
@@ -3429,16 +3442,79 @@ describe('plugin-surface action branch selection', () => {
         const task = { key: 'task-1', entryRef, sourceInstance: { source: entryRef.source, sourceInstanceId: selected.sourceInstanceId },
             display: { locator: testkitLocator(), scopeLabel: 'Example' }, presentation: { label: 'Upgrade onboarding' }, workflowSubject: 'issue' as const };
         const action = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1)!;
-        const attachmentManifest = ingestPluginManifestV2(PLUGIN_MANIFEST);
-        if (!attachmentManifest.ok) throw new Error('Expected the Triage manifest');
+        const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!normalized.ok) throw new Error('Expected the Triage manifest');
+        const manifest = normalized.manifest;
         const identity = TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1;
-        const definition = attachmentManifest.manifest.contributes.composerAttachments.find(item => item.id === identity.localId)!;
+        const definition = manifest.contributes.composerAttachments.find(item => item.id === identity.localId)!;
         const id = buildQualifiedPluginContributionKey(identity);
+        const foreignIdentity = { pluginId: 'example.notes', localId: 'note' };
+        const foreignId = buildQualifiedPluginContributionKey(foreignIdentity);
+        const actionIdentity = { pluginId: manifest.id, localId: TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 };
+        const { readPluginUiAccountExecutableOrigin } = await import('@/components/plugins/reactNative/executableModuleHost');
+        const { describeTriageEntrySessionPhaseV1 } = await import('../../../../../../packages/plugins/triage/src/ui/header/sessionStartOutcome');
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{ pluginId: manifest.id, response: {
+                availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],
+                intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true,
+                    offlineUiHosting: 'disabled', writableCollections: [], revision: 'one' },
+                release: { ref: { pluginId: manifest.id, version: manifest.version },
+                    archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
+                    packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+            } }],
+        } });
+        const accountAction = readPluginAccountAvailability(scope).readAccountUiProjection()?.actionsById[
+            buildQualifiedPluginContributionKey(actionIdentity)];
+        const accountOrigin = accountAction && readPluginUiAccountExecutableOrigin(accountAction);
+        if (!accountAction || !accountOrigin) throw new Error('Expected the projected Account Action');
+        const declaration = accountAction.accountActionDeclaration;
+        if (declaration?.execution.target !== 'account') throw new Error('Expected the Account handoff declaration');
+        const { artifactId, exportName } = declaration.execution.account;
+        const entry = `react-native/${artifactId}/entry.cjs.bundle`;
+        const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse({ ...CLIENT_ACTION_ARTIFACT_GRAPH,
+            artifactId, entry, executable: { exports: [exportName] },
+            files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: entry })),
+        });
+        const machineId = 'machine-a';
+        const daemonProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 99, familiesById: {
+            composerAttachments: { family: 'composerAttachments', entriesById: {
+                [id]: { id, pluginId: identity.pluginId, identity, definition, occurrenceId: 'happier.triage:99' },
+                ...(mode !== 'foreign' ? {} : { [foreignId]: {
+                    id: foreignId, pluginId: foreignIdentity.pluginId, identity: foreignIdentity,
+                    definition: { ...definition, id: foreignIdentity.localId }, occurrenceId: 'example.notes:24',
+                } }),
+            } },
+        } });
+        daemonRpc.mockImplementation(async (request: { method: string; machineId: string }) => {
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE && request.machineId === machineId) {
+                if (composition === 'missing') throw new Error('Machine offline');
+                return { protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: daemonProjection };
+            }
+            return answerActionSchemasRead(request);
+        });
+        const machineProjection = await loadDaemonMergedProjectionCacheEntry({
+            sections: 'complete', machineId, serverId: scope.serverId, accountLifetime, reuseFreshReady: false,
+        });
+        const attachmentEntries = machineProjection?.kind === 'ready'
+            ? machineProjection.inputs.pluginUiProjection?.composerAttachmentsById ?? null
+            : null;
+        const actionInput = TriageRunConfiguredActionInputV1Schema.parse({ v: 1, handoff: {
+            task: mode === 'ask' ? 'investigate' : 'fix', configuredActionId: action.actionId,
+            context: { kind: 'entry', entry: selected }, evidence: [{ kind: 'entry', entry: selected }],
+            sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
+            agentChoice: { kind: 'configured' }, delivery: 'compose',
+        }, ...(mode === 'ask' ? {} : { taskTake: { take: { expectedVersion: 4 }, delivery: {
+            kind: 'send', idempotencyKey: 'give-to-session', returnResult: true, text: 'Work from this Task.',
+            attachments: [{ ...selected, title: task.presentation.label, display: task.display }],
+        } } }) });
         const effects: string[] = [];
         const draftWrites: unknown[] = [];
         const activation = createClientActionActivation({ accountPlacement: true, accountLifetime,
-            pluginId: PLUGIN_MANIFEST.id, localId: TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1,
-            accountHandler: async (_input, context) => {
+            pluginId: manifest.id, localId: declaration.id, occurrenceId: accountOrigin.custodyId,
+            accountSourceCustody: accountOrigin.sourceCustody, artifactGraph,
+            accountManifest: { ...manifest, contributes: { actions: [declaration], resources: [] } },
+            accountHandler: async (rawInput, context) => {
+                const input = TriageRunConfiguredActionInputV1Schema.parse(rawInput);
                 // In this journey the external storage and Session status ports return fixtures.
                 // The configured handoff, Side Chat, attachment admission and draft owner are live.
                 const boundaryContext = { ...context, services: { ...context.services,
@@ -3461,8 +3537,11 @@ describe('plugin-surface action branch selection', () => {
                     } },
                 } } as unknown as typeof context;
                 const host = createTriageConfiguredActionHost({ ...boundaryContext, ui: { ...context.ui,
-                    applyComposer: async (...args) => {
-                        const reply = await context.ui.applyComposer(...args);
+                    applyComposer: async (target, transaction, options) => {
+                        const reply = await context.ui.applyComposer(target, mode === 'foreign' ? {
+                            ...transaction, operations: transaction.operations.map(operation => operation.kind === 'attachment.add'
+                                ? { ...operation, attachmentLocalId: foreignIdentity.localId } : operation),
+                        } : transaction, options);
                         draftWrites.push(reply);
                         return reply;
                     },
@@ -3475,67 +3554,102 @@ describe('plugin-surface action branch selection', () => {
                     executeAction: async () => ({ v: 1, availability: 'parsed', revision: '1', actions: [{
                         ...action, ...(mode === 'ask' ? { takesTask: false, workspaceMode: 'reference_only' } : {}),
                     }] }),
-                }, { v: 1, task: mode === 'ask' ? 'investigate' : 'fix', configuredActionId: action.actionId,
-                    context: { kind: 'entry', entry: selected }, evidence: [{ kind: 'entry', entry: selected }],
-                    sessionChoice: { kind: 'existing', session: session.sessionId }, agentChoice: { kind: 'configured' }, delivery: 'compose',
-                }, { entries: [task], signal: context.signal, session,
-                    ...(mode === 'ask' ? {} : { taskTake: { take: { expectedVersion: 4 }, delivery: {
-                        kind: 'send', idempotencyKey: 'give-to-session', returnResult: true, text: 'Work from this Task.',
-                        attachments: [{ ...selected, title: task.presentation.label, display: task.display }],
-                    } } }),
-                });
+                }, input.handoff, { entries: [task], signal: context.signal, session, taskTake: input.taskTake });
+            },
+        });
+        let projectionLoading = composition === 'loading';
+        let sawLoading!: () => void;
+        const loadingObserved = new Promise<void>(resolve => { sawLoading = resolve; });
+        const mountComposer = () => registerSessionComposerPresentationTarget(session, {
+            readScope: () => scope, readRevision: () => owner.read().revision, replace: () => owner.read().revision,
+            readSnapshot: () => projectComposerDocumentSnapshot({ owner,
+                attachmentCatalog: { entriesById: null }, presentation: {
+                    layout: 'wrap', focused: true, editable: sessionAccess.capabilities.submitAgentInput,
+                    submittable: true, submitting: false, running: false,
+                } }),
+            commitDocument: ({ expectedRevision, mutation }) => owner.apply(expectedRevision, mutation),
+            commitDocumentEmitsChange: true,
+            createAttachmentInstanceId: () => '11111111-1111-4111-8111-111111111112',
+            isAttachmentCompositionLoading: () => {
+                if (projectionLoading) sawLoading();
+                return projectionLoading;
+            },
+            readAttachmentComposition: () => projectionLoading || attachmentEntries === null ? null : {
+                composerAttachmentsById: attachmentEntries,
             },
         });
         let releaseComposer: (() => void) | undefined;
         const releaseSideChat = registerSideChatActionOwner({ lifetime: accountLifetime, presentation,
             isWindowPresented: () => true, close: presentation.close,
             open: async (address, record, isCurrent) => {
+                effects.push('open');
                 const result = await presentation.openExisting(address, record, {
                     isCurrent, resolve: async () => null, claim: async () => null,
                 });
                 if (result.status === 'applied') {
-                    effects.push('open');
-                    // Simulate mounting the native/browser editor as a consequence of presentation.
-                    releaseComposer = registerSessionComposerPresentationTarget(address, {
-                        readScope: () => scope, readRevision: () => owner.read().revision, replace: () => owner.read().revision,
-                        readSnapshot: () => projectComposerDocumentSnapshot({ owner,
-                            attachmentCatalog: { entriesById: null }, presentation: {
-                                layout: 'wrap', focused: true, editable: sessionAccess.capabilities.submitAgentInput,
-                                submittable: true, submitting: false, running: false,
-                            } }),
-                        commitDocument: ({ expectedRevision, mutation }) => owner.apply(expectedRevision, mutation),
-                        commitDocumentEmitsChange: true,
-                        createAttachmentInstanceId: () => '11111111-1111-4111-8111-111111111112',
-                        readAttachmentComposition: () => ({ composerAttachmentsById: { [id]: {
-                            id, pluginId: identity.pluginId, identity, definition, occurrenceId: activation.action.occurrenceId,
-                            valueValidator: value => parseTriageComposerEntryAttachmentValue(value).status === 'valid',
-                        } } }),
-                    });
+                    releaseComposer?.();
+                    releaseComposer = mountComposer();
                 }
                 return result;
             },
         });
         try {
-            expect(presentation.read()).toEqual([]);
+            if (chat === 'mounted') {
+                expect(presentation.open(session)).toBe(true);
+                releaseComposer = mountComposer();
+            } else {
+                expect(presentation.read()).toEqual([]);
+            }
             await activation.composition.reconcile([activation.activation]);
-            const outcome = await dispatchPluginSurfaceAction({
-                action: { pluginId: PLUGIN_MANIFEST.id, localId: activation.action.id },
-                resolveContributedAction: resolveExactClientAction(activation.action), clientAction: {},
+            const registered = resolvePluginUiClientActionRegistration({
+                action: activation.action, platform: CLIENT_ACTION_TARGET.platform, reader: activation.composition,
             });
+            if (!registered) throw new Error('Expected the registered Account Action');
+            if (composition === 'missing') {
+                expect(attachmentEntries).toBeNull();
+            } else {
+                const mountedEntry = attachmentEntries?.[id];
+                if (!mountedEntry) throw new Error('Expected the Machine projection to produce the composer attachment');
+                expect(registered.registration.occurrenceId).not.toBe(mountedEntry.occurrenceId);
+            }
+            nestedActionConfirmation.onShow = approve => approve();
+            const handoff = dispatchPluginSurfaceAction({
+                action: actionIdentity, resolveContributedAction: resolveExactClientAction(activation.action),
+                input: actionInput, clientAction: {},
+            });
+            if (composition === 'loading') {
+                expect(await Promise.race([
+                    loadingObserved.then(() => 'waiting'),
+                    handoff.then(() => 'finished'),
+                ])).toBe('waiting');
+                expect(effects).toEqual([]);
+                expect(owner.read().document).toMatchObject({ text: 'Existing note', composerAttachments: [] });
+                projectionLoading = false;
+                notifyComposerPresentationTargetChanged(ref);
+            }
+            const outcome = await handoff;
+            const presentationEffects = chat === 'mounted' ? [] : ['open'];
             const { document } = owner.read();
-            if (access === 'view' || mode === 'conflict' || mode === 'refused') {
+            if (access === 'view' || mode === 'conflict' || mode === 'refused' || mode === 'foreign' || composition === 'missing') {
                 expect(outcome, JSON.stringify({ outcome, effects, draftWrites })).toMatchObject({ ok: true, result: { handoff: {
                     kind: 'unavailable', ...(mode === 'refused' ? { detail: { cause: 'task_version_conflict' } }
                         : { reason: 'composerUnavailable' }),
                 } } });
-                expect(draftWrites).toMatchObject(mode === 'conflict' ? [{ status: 'conflict' }] : []);
-                expect(effects).toEqual(access === 'view' ? ['open'] : mode === 'conflict' ? ['open', 'take', 'give back'] : ['open', 'take']);
+                const taskEffects = mode === 'conflict' || mode === 'foreign' ? ['take', 'give back'] : mode === 'refused' ? ['take'] : [];
+                expect(effects).toEqual([...presentationEffects, ...taskEffects]);
+                if (composition === 'missing' && outcome.ok) {
+                    const result = TriageRunConfiguredActionResultV1Schema.parse(outcome.result);
+                    expect(describeTriageEntrySessionPhaseV1({ kind: 'handoffSettled', result })?.label)
+                        .toBe('The selected Session’s draft is unavailable.');
+                }
+                expect(draftWrites).toMatchObject(mode === 'conflict' ? [{ status: 'conflict' }] : mode === 'foreign'
+                    ? [{ status: 'invalidOperation', operationIndex: 1, reason: 'attachment_authority_mismatch' }] : []);
                 expect(document).toMatchObject({ text: mode === 'conflict' ? 'A newer note' : 'Existing note', composerAttachments: [] });
             } else {
                 expect(outcome, JSON.stringify({ outcome, effects, draftWrites })).toMatchObject({ ok: true, result: { handoff: {
                     kind: 'composed', destination: { kind: 'existing', session },
                 } } });
-                expect(effects).toEqual(mode === 'ask' ? ['open'] : ['open', 'take']);
+                expect(effects).toEqual(mode === 'ask' ? presentationEffects : [...presentationEffects, 'take']);
                 expect(document).toMatchObject({ text: mode === 'ask' ? expect.stringMatching(/^Existing note\n\n/)
                     : 'Existing note\n\nWork from this Task.', composerAttachments: [
                     { attachment: identity, value: { entryRef } },
@@ -3544,7 +3658,10 @@ describe('plugin-surface action branch selection', () => {
         } finally {
             releaseComposer?.();
             releaseSideChat();
-            await activation.composition.unload(); accountLifetime.retire();
+            nestedActionConfirmation.onShow = null;
+            await activation.composition.unload();
+            clearPluginAccountAvailabilityProjection();
+            accountLifetime.retire();
             getStorage().setState({ sessions: previous.sessions, sessionLocalStateScope: previous.sessionLocalStateScope,
                 profileScope: previous.profileScope });
             publishAppliedActiveServerSnapshot(previousApplied, previousRuntimeAvailable);

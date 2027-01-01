@@ -141,7 +141,7 @@ export type ComposerPresentationTransactionApplier = Readonly<{
      */
     applyWithAttachmentCustody: (request: Readonly<{
         ref: ComposerRefV1;
-        admittedContributor: ComposerPresentationAdmittedContributor;
+        admittedContributor: ComposerPresentationAdmittedContributor | null;
         transaction: unknown;
         mountedTarget?: Readonly<{
             target: ComposerPresentationTarget;

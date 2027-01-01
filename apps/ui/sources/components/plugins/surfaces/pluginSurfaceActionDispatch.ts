@@ -1063,8 +1063,11 @@ function createClientActionUi(
                 return { status: 'composerUnavailable' };
             }
             const composition = readMountedComposerAttachmentComposition({ ref: parsedRef, scope: accountLifetime.scope });
+            const composerAttachmentsById = composition?.composerAttachmentsById ?? {};
+            const attachmentEntry = Object.values(composerAttachmentsById)
+                .find(entry => entry.identity.pluginId === selection.action.pluginId);
             const applier = createComposerPresentationTransactionApplier({
-                composerAttachmentsById: composition?.composerAttachmentsById ?? {},
+                composerAttachmentsById,
                 ...(composition?.localize ? { localize: composition.localize } : {}),
                 scope: accountLifetime.scope,
                 ...(parsedRef.kind === 'session' ? { sessionAddress: {
@@ -1075,8 +1078,10 @@ function createClientActionUi(
             try {
                 return await applier.applyWithAttachmentCustody({
                     ref: parsedRef, transaction: parsedTransaction,
-                    admittedContributor: { identity: { pluginId: selection.action.pluginId, localId: selection.action.id },
-                        occurrenceId: selection.registration.occurrenceId },
+                    admittedContributor: attachmentEntry ? {
+                        identity: { pluginId: selection.action.pluginId, localId: selection.action.id },
+                        occurrenceId: attachmentEntry.occurrenceId,
+                    } : null,
                     signal: cancellation.signal, isCurrent,
                 });
             } finally { cancellation.dispose(); }
