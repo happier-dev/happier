@@ -3165,7 +3165,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const pausedReviewFeedback = acceptedReview?.contentIdentity === contentIdentity && acceptedReview.invocationId === selectedInvocationId
         && (summary.state === 'paused' || summary.state === 'pause_requested')
         ? <Text testID="workflow-review-settled" accessibilityLiveRegion="polite" style={styles.notice}>{t('workflows.review.acceptedPaused')}</Text> : null;
-    const renderExperimentQuestion = (review: React.ReactElement) => asksExperimentQuestion && accountLifetime ? <ExperimentQuestionStep key={`${contentIdentity}:${selectedInvocation.id}`}
+    const renderExperimentQuestion = (review: React.ReactElement) => asksExperimentQuestion && selectedInvocation && accountLifetime ? <ExperimentQuestionStep key={`${contentIdentity}:${selectedInvocation.id}`}
         run={summary} accountLifetime={accountLifetime} title={runTitle.title} definition={shownDefinition} canAnswer={canStop} fallback={review} /> : review;
     const runPage = <WorkflowRunContent
                 originConversationTrigger={props.originConversationTrigger}
