@@ -174,10 +174,7 @@ describe('Action confirmations', () => {
             installHomeGovernanceBoundaries(homes);
         });
         const { serverId: home } = await accountFixture.restore({ accountId: 'recipient',
-            serverIdentityId: 'srv_approval', currentAccount: true, catalog });
-        const { storage } = await import('@/sync/domains/state/storage');
-        storage.setState({ machineListByServerId: { [home]: [machine] },
-            machineListStatusByServerId: { [home]: 'idle' } });
+            serverIdentityId: 'srv_approval', currentAccount: true, catalog, machines: [machine] });
         const account = await captureLazyActionAccountContext(home);
         try {
             const present = createActionConfirmationPresenter(account);
