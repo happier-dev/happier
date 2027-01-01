@@ -505,3 +505,144 @@ it('takes a flat test ID as the target, enters zero and empty text, and refuses 
     expect.soft([staging!.value, production!.value, events.splice(0)], carrier).toEqual(['5', '1', []]);
   }
 });
+
+it('refuses to activate a linked button after its card changes during the press', async () => {
+  const { linked } = await openPage(`
+    <section><h3>Staging</h3><button type="button">Apply</button></section>
+    <section><h3>Production</h3><button type="button">Apply</button></section>`);
+  const [staging, production] = Array.from(document.querySelectorAll('button'));
+  const [first, second] = Array.from(document.querySelectorAll('h3'));
+  const locator = 'role=button[name="Apply"][context="Staging"]';
+  const events: string[] = [];
+  for (const button of [staging!, production!]) {
+    button.addEventListener('click', () => events.push(button.closest('section')!.querySelector('h3')!.textContent!));
+  }
+  expect(linked('click', { locator })).toMatchObject({ ok: true });
+  expect(events.splice(0)).toEqual(['Staging']);
+
+  for (const event of ['mousedown', 'mouseup']) {
+    first!.textContent = 'Staging';
+    second!.textContent = 'Production';
+    staging!.addEventListener(event, () => {
+      events.push('Staging press');
+      first!.textContent = 'Production';
+      second!.textContent = 'Staging';
+    }, { once: true });
+    expect.soft(linked('tap', { locator }), event).toMatchObject({ ok: false, errorCode: 'selector_not_found', data: { matched: true } });
+    expect.soft(events.splice(0), event).toEqual(['Staging press']);
+  }
+});
+
+it.each([
+  ['managed', 'setValue', '7'], ['linked', 'setValue', '7'],
+  ['managed', 'setValue', ''], ['linked', 'setValue', ''],
+  ['managed', 'type', '7'], ['linked', 'type', '7'],
+  ['managed', 'select', '7'],
+] as const)('%s %s with %j keeps the applied input visible and stops when the locator changes', async (carrier, action, value) => {
+  const field = action === 'select'
+    ? '<select aria-label="Replicas"><option value="3">3</option><option value="7">7</option></select>'
+    : '<input aria-label="Replicas" value="3">';
+  const page = await openPage(`<section><h3>Staging</h3>${field}</section><section><h3>Production</h3>${field}</section>`);
+  const [staging, production] = Array.from(document.querySelectorAll('input,select'));
+  const [first, second] = Array.from(document.querySelectorAll('h3'));
+  const events: string[] = [];
+  const heading = (element: Element) => element.closest('section')!.querySelector('h3')!.textContent!;
+  staging!.addEventListener('input', () => {
+    events.push('input:' + heading(staging!));
+    first!.textContent = 'Production';
+    second!.textContent = 'Staging';
+  }, { once: true });
+  for (const element of [staging!, production!]) {
+    element.addEventListener('change', () => events.push('change:' + heading(element)));
+  }
+  const role = action === 'select' ? 'combobox' : 'textbox';
+  const result = await page[carrier](action, { locator: `role=${role}[name="Replicas"][context="Staging"]`, text: value, value });
+  expect.soft(result, 'outcome').toMatchObject(carrier === 'managed'
+    ? { status: 'failed', errorCode: 'selector_not_found', resultSummary: { matched: true } }
+    : { ok: false, errorCode: 'selector_not_found', data: { matched: true } });
+  expect.soft([staging!.value, production!.value, events], 'effects')
+    .toEqual([action === 'type' ? (carrier === 'managed' ? '73' : '37') : value, '3', ['input:Staging']]);
+});
+
+it.each(editCarriers)('%s preserves a sole section label in a reusable field reference', async carrier => {
+  const page = await openPage('<section><span>Staging</span><input id="slot-0" aria-label="Replicas" value="3"></section>');
+  const locator = await readReplicaReference(page.managed);
+  expect.soft(locator).toBe('role=textbox[name="Replicas"][context="Staging"]');
+  const write = async (value: string) => await page[carrier]('setValue', { locator, value });
+  expect(await write('4')).toMatchObject(carrier === 'managed' ? { status: 'succeeded' } : { ok: true });
+  const control = document.querySelector('input')!;
+  document.querySelector('span')!.textContent = 'Production';
+  expect.soft(await write('7')).toMatchObject({ errorCode: 'selector_not_found' });
+  expect.soft(control.value).toBe('4');
+});
+
+it('checks the original typed control even when the input handler also moves focus', async () => {
+  const page = await openPage(`<section><h3>Staging</h3><input aria-label="Replicas" value="3"></section>
+    <section><h3>Production</h3><input aria-label="Replicas" value="4"></section>`);
+  const [staging, production] = Array.from(document.querySelectorAll('input'));
+  const [first, second] = Array.from(document.querySelectorAll('h3'));
+  staging!.addEventListener('input', () => {
+    first!.textContent = 'Production';
+    second!.textContent = 'Staging';
+    production!.focus();
+  }, { once: true });
+  const result = await page.managed('type', {
+    locator: 'role=textbox[name="Replicas"][context="Staging"]', text: '7',
+  });
+  expect.soft(result).toMatchObject({ status: 'failed', errorCode: 'selector_not_found', resultSummary: { matched: true } });
+  expect([staging!.value, production!.value]).toEqual(['73', '4']);
+});
+
+it.each(['remove', 'replace'])('accepts native typing when the input handler chooses to %s the field', async effect => {
+  const page = await openPage('<input id="code" value="123">');
+  const field = document.querySelector('input')!;
+  const replacement = field.cloneNode() as HTMLInputElement;
+  replacement.value = 'waiting';
+  field.addEventListener('input', () => {
+    if (effect === 'replace') field.replaceWith(replacement);
+    else field.remove();
+  }, { once: true });
+
+  expect.soft(await page.managed('type', { locator: '#code', text: '4' })).toMatchObject({ status: 'succeeded' });
+  expect.soft(field.value).toBe('4123');
+  expect(document.querySelector('input')?.value).toBe(effect === 'replace' ? 'waiting' : undefined);
+});
+
+it.each([
+  ['managed', 'setValue'], ['managed', 'select'], ['linked', 'setValue'], ['linked', 'type'],
+] as const)('%s %s keeps its value check when the input event replaces or removes the control', async (carrier, action) => {
+  for (const effect of ['replace', 'wrong value', 'remove'] as const) {
+    const page = await openPage(action === 'select'
+      ? '<select id="code"><option>3</option><option>7</option></select>'
+      : '<input id="code" value="3">');
+    const field = document.querySelector<HTMLInputElement | HTMLSelectElement>('#code')!;
+    const replacement = field.cloneNode(true) as typeof field;
+    replacement.value = effect === 'wrong value' ? '3' : '7';
+    const changes: string[] = [];
+    field.addEventListener('change', () => changes.push('original'));
+    replacement.addEventListener('change', () => changes.push('replacement'));
+    field.addEventListener('input', () => {
+      if (effect === 'remove') field.remove();
+      else field.replaceWith(replacement);
+    }, { once: true });
+
+    const result = await page[carrier](action, { locator: '#code', value: '7', text: '7', append: false });
+    expect.soft(result, effect).toMatchObject(effect === 'replace'
+      ? (carrier === 'managed' ? { status: 'succeeded' } : { ok: true })
+      : { errorCode: effect === 'remove' ? 'selector_not_found' : 'field_value_rejected' });
+    expect.soft(field.value, effect).toBe('7');
+    expect.soft(changes, effect).toEqual(['original']);
+  }
+});
+
+it.each(['disables', 'hides'])('accepts native typing when the input handler %s the same named field', async effect => {
+  const page = await openPage('<input id="code">');
+  const field = document.querySelector('input')!;
+  field.addEventListener('input', () => {
+    if (effect === 'disables') field.disabled = true;
+    else field.hidden = true;
+  }, { once: true });
+
+  expect(await page.managed('type', { locator: '#code', text: '1234' })).toMatchObject({ status: 'succeeded' });
+  expect(field.value).toBe('1234');
+});

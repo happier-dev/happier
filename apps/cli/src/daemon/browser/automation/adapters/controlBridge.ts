@@ -17,7 +17,7 @@ import type {
 import { captureSnapshotMasking, snapshotTextMasker } from '../../context/cdp/snapshotMasking';
 import type { BrowserContextRoutes } from '../../context/routes';
 import type { BrowserDaemonControlAdapter } from '../../control/types';
-import { BrowserSidecarCdpTransportError, isBrowserSidecarCdpCommandNotDispatched } from '../../sidecar/cdpTransport';
+import { BrowserSidecarCdpContextGoneError, BrowserSidecarCdpTransportError, isBrowserSidecarCdpCommandNotDispatched } from '../../sidecar/cdpTransport';
 import { browserCdpOperationFailure } from '../cdpOperationFailure';
 import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 import { redactSidecarContextUrl } from '../../sidecar/diagnostics/redaction';
@@ -29,6 +29,7 @@ import { holdSentFormsExpression, readReviewedFormExpression, readSentFormExpres
 import {
   synthesizeFirstLocatorReadExpression,
   synthesizeLocatorElementsExpression,
+  synthesizeBrowserClickHitCheck,
   synthesizeLocatorNameExpression,
   synthesizeLocatorTargetExpression,
 } from '../locators';
@@ -180,12 +181,16 @@ const focusedOperandExpression = (typing: boolean) => `(() => {
     };
   })()`;
 
+type ClickLookup = 'beforeMove' | 'afterMove' | BrowserCdpInputPoint;
+
 // Positions the rendered target for input and reads its center without carrying field values.
 function elementCenterReader(
   locator: ParsedLocator,
   focus: 'none' | 'attempt' | 'require',
   observeOperand = false,
   typing = false,
+  clickLookup?: ClickLookup,
+  activatesLabel = false,
 ): string {
   return `(target => {
     if ('errorCode' in target) return target;
@@ -193,7 +198,8 @@ function elementCenterReader(
     ${typing ? `const resolveField = () => (${resolveBrowserTextEntryTarget.toString()})(el, ${isBrowserElementDisabled.toString()}, 'type');
     const focusTarget = resolveField();
     if (!focusTarget) return { errorCode: 'field_value_rejected' };` : focus === 'none' ? '' : 'const focusTarget = el;'}
-    el.scrollIntoView({ block: 'center', inline: 'center' });
+    ${typeof clickLookup === 'object' ? '' : clickLookup === 'afterMove'
+      ? "el.scrollIntoView({ block: 'nearest', inline: 'nearest' });" : "el.scrollIntoView({ block: 'center', inline: 'center' });"}
     ${focus === 'none' ? '' : `
     if (typeof focusTarget.focus === 'function') { try { focusTarget.focus(); } catch {} }
     const current = locate();
@@ -206,9 +212,13 @@ function elementCenterReader(
     const pointRect = el.getClientRects()[${focus === 'none' ? 'target' : 'current'}.fragmentIndex];
     if (!pointRect || pointRect.width <= 0 || pointRect.height <= 0) return null;
     ${focus === 'require' ? `if (${typing ? `(${readBrowserFocusedElement.toString()})(document)` : 'document.activeElement'} !== focusTarget) return null;` : ''}
-    ${activeTargetExpression(locator)}
+    const point = ${typeof clickLookup === 'object' ? JSON.stringify(clickLookup)
+      : '{ x: pointRect.left + pointRect.width / 2, y: pointRect.top + pointRect.height / 2 }'};
+    ${clickLookup && clickLookup !== 'beforeMove'
+      ? `if (!${synthesizeBrowserClickHitCheck('point.x', 'point.y', activatesLabel)}) return { errorCode: 'selector_not_found' };` : ''}
+    ${!clickLookup || clickLookup === 'afterMove' ? activeTargetExpression(locator) : ''}
     ${observeOperand ? protectedOperandExpression : ''}
-    return { x: pointRect.left + pointRect.width / 2, y: pointRect.top + pointRect.height / 2, activeTarget
+    return { ...point ${!clickLookup || clickLookup === 'afterMove' ? ', activeTarget' : ''}
       ${observeOperand ? `, protectedOperand, ${protectedFieldLocatorExpression}` : ''} };
   })`;
 }
@@ -239,6 +249,18 @@ function fieldEditExpression(selector: string | ParsedLocator, value: string, ac
     ${protectedOperandExpression}
     const value = ${JSON.stringify(value)};
     const isDisabled = ${isBrowserElementDisabled.toString()};
+    const locatorChangeError = ${browserLocatorChangeError.toString()};
+    const notify = () => {
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      const errorCode = el.isConnected && locatorChangeError(el, locate());
+      if (errorCode) return { errorCode };
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      const current = locate();
+      // A change listener may render a replacement. Success still requires the value on the named control.
+      if ('errorCode' in current || !el.isConnected) return current;
+      const changed = locatorChangeError(el, current);
+      return changed ? { errorCode: changed } : current;
+    };
     let matched = false;
     const protectedFieldLocator = ${action === 'setValue' ? `protectedOperand ? ${portableCredentialLocator('el')} : null` : 'null'};
     const result = (() => {
@@ -258,9 +280,7 @@ const setValueBody = `
     if (el.value === expected) return true;
     prepared.set.call(el, expected);
     matched = true;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    const target = el.isConnected ? { element: el } : locate();
+    const target = notify();
     if ('errorCode' in target) return target.errorCode;
     const current = target.element;
     return isField(current) && current.value === expected ? true : 'field_value_rejected';
@@ -276,9 +296,7 @@ const selectOptionBody = `
     // The single-value action selects just one option, including on a multiple select.
     el.selectedIndex = index;
     matched = true;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    const target = el.isConnected ? { element: el } : locate();
+    const target = notify();
     if ('errorCode' in target) return target.errorCode;
     const current = target.element;
     return current instanceof HTMLSelectElement && current.selectedOptions.length === 1 && current.value === value
@@ -738,7 +756,10 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
   ): Promise<BrowserAutomationCdpPageQueryResult> {
     const contextId = await reviewedWorld(handle, context);
     if (contextId === null) return { ok: false, errorCode: 'view_closed' };
-    const sent = evaluateValue(await evaluate(handle, expression, context, contextId));
+    return readSentFormResult(evaluateValue(await evaluate(handle, expression, context, contextId)));
+  }
+
+  function readSentFormResult(sent: unknown): BrowserAutomationCdpPageQueryResult {
     if (sent === false) return { ok: true, data: {} };
     if (sent === 'selector_not_found' || sent === 'selector_ambiguous') return { ok: false, errorCode: sent };
     const snapshot = record(sent);
@@ -961,9 +982,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     const effectScope = { ...custody, deadlineMs };
     const heldInput: { mouse: Record<string, unknown> | null; key: Record<string, unknown> | null } = { mouse: priorPointer?.mouse ?? null, key: null };
     let uncertainEffect = false;
+    let effectAcknowledged = false;
     let cleanupFailed = false;
     const send = async (method: string, params?: Record<string, unknown>, agentPointer?: BrowserCdpInputPoint) => {
       command.signal?.throwIfAborted();
+      const sendsInput = method.startsWith('Input.') || method === 'DOM.setFileInputFiles';
       const previousMouse = heldInput.mouse;
       const previousKey = heldInput.key;
       if (method === 'Input.dispatchMouseEvent' && params?.type === 'mousePressed') heldInput.mouse = { ...params };
@@ -975,6 +998,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         // Once sent, an abort cannot retract CDP input. Await its acknowledgement, then stop at
         // the next checkpoint. Dropping this promise on abort would free admission too early.
         const result = await dispatchPageCommand(handle, method, params, effectScope, { agentPointer });
+        const preparesClick = method === 'Input.dispatchMouseEvent' && params?.type === 'mouseMoved'
+          && (command.actionKind === 'click' || command.actionKind === 'tap');
+        if (sendsInput && !preparesClick) effectAcknowledged = true;
         if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') heldInput.mouse = null;
         if (method === 'Input.dispatchKeyEvent' && params?.type === 'keyUp') heldInput.key = null;
         return result;
@@ -982,7 +1008,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         if (isBrowserSidecarCdpCommandNotDispatched(error)) {
           heldInput.mouse = previousMouse;
           heldInput.key = previousKey;
-        } else if (method.startsWith('Input.') || method === 'DOM.setFileInputFiles') {
+        } else if (sendsInput) {
           uncertainEffect = true;
         }
         throw error;
@@ -1000,8 +1026,8 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       }
     };
 
-    const readAndCheck = async (expression: string, affectsPage = false) => {
-      const result = await read(expression, affectsPage);
+    const readAndCheck = async (expression: string, affectsPage = false, contextId?: number) => {
+      const result = await read(expression, affectsPage, contextId);
       command.signal?.throwIfAborted();
       return result;
     };
@@ -1026,15 +1052,28 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       if (target.success) command.onActiveTarget?.(target.data);
     };
 
-    const resolveTargetPoint = async (locator: string | ParsedLocator, focus: 'none' | 'attempt' | 'require', observeOperand = false) => {
+    const resolveTargetPoint = async (
+      locator: string | ParsedLocator,
+      focus: 'none' | 'attempt' | 'require',
+      { observeOperand = false, clickLookup, review = false, activatesLabel = false }: Readonly<{
+        observeOperand?: boolean; clickLookup?: ClickLookup; review?: boolean; activatesLabel?: boolean;
+      }> = {},
+    ) => {
       const parsed = parseLocator(locator);
       const target = synthesizeLocatorTargetExpression(parsed, 'rendered');
       const typing = command.actionKind === 'type';
-      const center = elementCenterReader(parsed, focus, observeOperand, typing);
-      const expression = focus === 'none' ? `${center}(${target})`
+      const center = elementCenterReader(parsed, focus, observeOperand, typing, clickLookup, activatesLabel);
+      const position = focus === 'none' ? `${center}(${target})`
         : `(() => { const locate = () => ${target}; return ${center}(locate()); })()`;
-      const lookup = await lookWhileLoading(
-        async () => evaluateValue(await readAndCheck(expression, true)),
+      const expression = review ? `(() => {
+        const position = ${position};
+        return position?.x === undefined ? position : { ...position, sentForm: ${readSentFormExpression('resolvedPoint')} };
+      })()` : position;
+      const contextId = review ? await reviewedWorld(handle, effectScope) : undefined;
+      if (contextId === null) return { ok: false, errorCode: 'view_closed' } as const;
+      const look = async () => evaluateValue(await readAndCheck(expression, typeof clickLookup !== 'object', contextId));
+      const lookup = clickLookup && clickLookup !== 'beforeMove' ? { value: await look() } : await lookWhileLoading(
+        look,
         found => {
           const result = record(found);
           return result?.afterFocus !== true && !readPoint(found)
@@ -1046,9 +1085,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       const errorCode = record(value)?.errorCode;
       if (!point) return { ok: false, errorCode: errorCode === 'selector_ambiguous' || errorCode === 'field_value_rejected'
         ? errorCode : 'selector_not_found' } as const;
-      publishActiveTarget(value);
+      if (!clickLookup || clickLookup === 'afterMove') publishActiveTarget(value);
       return { ok: true, point, protectedOperand: record(value)?.protectedOperand === true,
-        protectedFieldLocator: record(value)?.protectedFieldLocator } as const;
+        protectedFieldLocator: record(value)?.protectedFieldLocator, sentForm: record(value)?.sentForm } as const;
     };
     const observeOperand = async (target: Readonly<{ protectedOperand: boolean; protectedFieldLocator: unknown }> | null, typing = false) => {
       const operand = target ?? record(evaluateValue(await readAndCheck(focusedOperandExpression(typing))));
@@ -1089,9 +1128,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     const clickAtSelector = async (): Promise<BrowserAutomationCdpInputResult> => {
       const hasCoordinates = command.payload.x !== undefined || command.payload.y !== undefined;
       if (!selector && !hasCoordinates) return { ok: false, errorCode: 'unsupported_action' };
-      const target = hasCoordinates ? null : await resolveTargetPoint(selector, 'attempt');
+      const target = hasCoordinates ? null : await resolveTargetPoint(selector, 'attempt', { clickLookup: 'beforeMove' });
       if (target && !target.ok) return target;
-      const point = target?.point ?? readPoint(command.payload);
+      let point = target?.point ?? readPoint(command.payload);
       if (!point) return { ok: false, errorCode: 'selector_not_found' };
       const mask = cdpModifiers(command.payload.modifiers);
       if (mask === null) return { ok: false, errorCode: 'unsupported_action' };
@@ -1099,9 +1138,20 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       const button = command.payload.button === 'right' || command.payload.button === 'middle' ? command.payload.button : 'left';
       await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
       for (let clickCount = 1; clickCount <= (command.payload.clickCount === 2 ? 2 : 1); clickCount += 1) {
-        // Hovering or the first click can put a send button at this point, so each press is checked, not the step once.
-        const stopped = button === 'left' ? await stopBeforeSending(point) : null;
-        if (stopped) return stopped;
+        if (hasCoordinates) {
+          const stopped = button === 'left' ? await stopBeforeSending(point) : null;
+          if (stopped) return stopped;
+        } else {
+          // Resolve after hover and check the form in the same document turn. A double click keeps its first point.
+          const review = button === 'left' && reviewsForms;
+          const fresh = await resolveTargetPoint(selector, 'none', {
+            clickLookup: clickCount === 1 ? 'afterMove' : point, review, activatesLabel: button === 'left',
+          });
+          if (!fresh.ok) return clickCount === 1 ? fresh : { ...fresh, data: { matched: true } };
+          const stopped = review ? asStop(readSentFormResult(fresh.sentForm)) : null;
+          if (stopped) return clickCount === 1 ? stopped : { ...stopped, data: { ...stopped.data, matched: true } };
+          point = fresh.point;
+        }
         await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button, clickCount, ...modifiers });
         await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button, clickCount, ...modifiers });
       }
@@ -1165,15 +1215,53 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           const text = readBrowserAutomationFieldValue(command.payload, 'type');
           if (text === null) return { ok: false, errorCode: 'unsupported_action' };
           // Optionally focus a target selector first, then insert text at the focused element.
-          const target = selector ? await resolveTargetPoint(selector, 'require', true) : null;
+          const target = selector ? await resolveTargetPoint(selector, 'require', { observeOperand: true }) : null;
           if (target && !target.ok) return target;
           const { rejected, protection } = await observeOperand(target, true);
           if (rejected) return { ok: false, errorCode: 'field_value_rejected', ...protection };
+          const resolveField = (mode: 'rendered' | 'allowHidden') => `
+            const target = ${synthesizeLocatorTargetExpression(parseLocator(selector), mode)};
+            if ('errorCode' in target) return target.errorCode;
+            const field = (${resolveBrowserTextEntryTarget.toString()})(target.element, ${isBrowserElementDisabled.toString()}, 'type');
+          `;
+          let objectId: string | undefined;
           try {
+            if (target) {
+              const reply = await send('Runtime.evaluate', { returnByValue: false, expression: `(() => {
+                ${resolveField('rendered')}
+                return field && field === (${readBrowserFocusedElement.toString()})(document) ? field : 'selector_not_found';
+              })()` });
+              objectId = stringField(record(record(reply)?.result), 'objectId');
+              if (!objectId) {
+                const reason = evaluateValue(reply);
+                return { ok: false, errorCode: reason === 'selector_ambiguous' || reason === 'selector_not_found'
+                  ? reason : 'runtime_unavailable', ...protection };
+              }
+            }
             await send('Input.insertText', { text }, target?.point);
+            if (objectId) {
+              // Input listeners may move focus too. Compare the locator against the control that received the text.
+              const current = evaluateValue(await send('Runtime.callFunctionOn', {
+                objectId, returnByValue: true, functionDeclaration: `function () {
+                  if (!this.isConnected) return true;
+                  ${resolveField('allowHidden')}
+                  return target.element === this || field === this ? true : 'selector_not_found';
+                }`,
+              }));
+              if (current !== true) return { ok: false, errorCode: current === 'selector_not_found' || current === 'selector_ambiguous'
+                ? current : 'runtime_unavailable', data: { matched: true }, ...protection };
+            }
             return { ok: true, ...protection };
           } catch (error) {
-            return { ...browserCdpOperationFailure(command, error), ...protection };
+            const failure = browserCdpOperationFailure(command, error);
+            // Acknowledged input can trigger navigation before the post-input check.
+            if (effectAcknowledged && error instanceof BrowserSidecarCdpContextGoneError && failure.errorCode === 'runtime_unavailable') {
+              return { ok: true, ...protection };
+            }
+            return { ...failure, ...protection, ...(effectAcknowledged ? { data: { matched: true } } : {}) };
+          } finally {
+            // The object belongs to this document. It may already be gone after navigation.
+            if (objectId) await dispatchPageCommand(handle, 'Runtime.releaseObject', { objectId }, custody).catch(() => undefined);
           }
         }
         case 'setValue':
@@ -1189,6 +1277,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           const outcome = record(lookup.value);
           publishActiveTarget(outcome);
           const result = outcome?.result;
+          if (outcome?.matched === true) effectAcknowledged = true;
           const protection = protectedOperandEvidence(outcome);
           if (result === true) return { ok: true, ...protection };
           if (result === 'selector_ambiguous' || result === 'selector_not_found' || result === 'field_value_rejected') {
@@ -1293,7 +1382,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         }
         case 'press': {
           const printable = readBrowserPrintablePressKey(command.payload);
-          const target = selector ? await resolveTargetPoint(selector, 'require', printable !== undefined) : null;
+          const target = selector ? await resolveTargetPoint(selector, 'require', { observeOperand: printable !== undefined }) : null;
           if (target && !target.ok) return target;
           const key = typeof command.payload.key === 'string' ? command.payload.key : '';
           if (!key) return { ok: false, errorCode: 'unsupported_action' };
@@ -1366,9 +1455,12 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     if (command.signal?.aborted && !result.ok && result.interactionResult?.kind !== 'submission') {
       return { ok: false, errorCode: 'user_canceled', interruptionCompletion: uncertainEffect || cleanupFailed ? 'uncertain' : 'stopped', ...protection };
     }
-    return uncertainEffect || cleanupFailed
-      ? { ok: false, errorCode: 'runtime_unavailable', interruptionCompletion: 'uncertain', ...protection }
-      : result;
+    if (uncertainEffect) return { ok: false, errorCode: 'runtime_unavailable', interruptionCompletion: 'uncertain', ...protection };
+    if (!cleanupFailed) return result;
+    if (!effectAcknowledged && !result.ok && result.interruptionCompletion !== 'uncertain') {
+      return { ...result, interruptionCompletion: 'uncertain' };
+    }
+    return { ok: false, errorCode: 'runtime_unavailable', interruptionCompletion: 'uncertain', ...protection };
   }
 
   return {

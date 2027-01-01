@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 
 import { serializeBrowserReviewedFormV1, type BrowserReviewedFormV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/browser/context/privacy';
-import { parseLocator, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { parseLocator, readBrowserFocusedElement, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 
 import { SYNTHESIZE_SELECTOR } from '../../context/cdp/snapshotEvaluators';
-import { synthesizeLocatorTargetExpression } from '../locators';
+import { synthesizeBrowserHitExpression, synthesizeLocatorTargetExpression } from '../locators';
 
 /**
  * Page expressions behind a reviewed submit: read what a submit control would send, click it only while the page
@@ -172,21 +172,21 @@ export function readReviewedFormExpression(locator: ParsedLocator): string {
  * this one, does not.
  */
 export function readSentFormExpression(
-  step: Readonly<{ x: number; y: number }> | 'tap' | 'Enter' | 'Space',
+  step: Readonly<{ x: number; y: number }> | 'tap' | 'Enter' | 'Space' | 'resolvedPoint',
   locator?: ParsedLocator,
 ): string {
   const key = step === 'Enter' || step === 'Space';
 
-  const find = typeof step === 'string' ? 'root.activeElement' : `root.elementFromPoint(${step.x}, ${step.y})`;
+  const hit = step === 'resolvedPoint' ? synthesizeBrowserHitExpression('position.x', 'position.y')
+    : typeof step === 'string' ? `(${readBrowserFocusedElement.toString()})(document)`
+      : synthesizeBrowserHitExpression(String(step.x), String(step.y));
   return `(() => {
     ${PAGE}
     ${SYNTHESIZE_SELECTOR}
     if (globalThis.happierHeldForms?.sent) return null; // The step already led to a send; no further press.
-    const find = root => ${find};
     ${locator ? `const target = ${locate(locator)};
     if ('errorCode' in target) return target.errorCode;` : ''}
-    let hit = ${locator ? 'target.element' : 'find(document)'};
-    ${locator ? '' : 'while (hit?.shadowRoot && find(hit.shadowRoot) && find(hit.shadowRoot) !== hit) hit = find(hit.shadowRoot);'}
+    const hit = ${locator ? 'target.element' : hit};
     if (!hit) return false;
     // A submit inside a shadow tree never leaves it, and the form can be in any tree around the pressed element.
     for (let root = hit.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) globalThis.happierHeldForms?.watch(root);

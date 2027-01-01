@@ -380,6 +380,7 @@ type FakeBridgeElement = Readonly<{
   hasAttribute(name: string): boolean;
   getBoundingClientRect(): Readonly<{ left: number; top: number; width: number; height: number }>;
   getClientRects(): readonly Readonly<{ left: number; top: number; width: number; height: number }>[];
+  contains(element: FakeBridgeElement | null): boolean;
   scrollIntoView(): void;
   focus(): void;
 }>;
@@ -410,6 +411,9 @@ function bridgeElement(input: Readonly<{
     getClientRects() {
       return [input.rect];
     },
+    contains(element) {
+      return this === element || this.children.some(child => child.contains(element));
+    },
     scrollIntoView() {
       return undefined;
     },
@@ -432,7 +436,15 @@ function evaluateBridgeExpression(expression: string, documentValue: Readonly<{ 
   }
   const getComputedStyle = () => ({ visibility: 'visible', getPropertyValue: () => 'none' });
   return Function('document', 'getComputedStyle', 'window', 'Element', 'HTMLElement', 'HTMLSelectElement', `return ${expression};`)(
-    documentValue, getComputedStyle, { getComputedStyle }, PageElement, PageElement, PageSelectElement,
+    {
+      ...documentValue,
+      elementFromPoint(x: number, y: number) {
+        return [...documentValue.querySelectorAll('*')].reverse().find(element => {
+          const { left, top, width, height } = element.getBoundingClientRect();
+          return x >= left && x < left + width && y >= top && y < top + height;
+        }) ?? null;
+      },
+    }, getComputedStyle, { getComputedStyle }, PageElement, PageElement, PageSelectElement,
   );
 }
 
@@ -448,9 +460,9 @@ function cdpEvaluateValue(value: unknown): Readonly<{ result: { type: string; va
 function createLocatorBridgeDocument() {
   const rect = { left: 20, top: 14, width: 40, height: 20 };
   const save = bridgeElement({ tagName: 'button', textContent: 'Save', attributes: { id: 'save' }, rect });
-  const next = bridgeElement({ tagName: 'a', textContent: 'Continue', rect });
+  const next = bridgeElement({ tagName: 'a', textContent: 'Continue', rect: { ...rect, left: 80 } });
   const email = bridgeElement({ tagName: 'input', textContent: '',
-    attributes: { 'data-testid': 'email-field', 'aria-label': 'Email' }, rect });
+    attributes: { 'data-testid': 'email-field', 'aria-label': 'Email' }, rect: { ...rect, left: 140 } });
   return {
     querySelectorAll(selector: string) {
       return selector === '*' ? [save, next, email]
@@ -1329,10 +1341,16 @@ describe('control adapter automation transport bridge', () => {
     expect(calls.at(-1)?.params).toMatchObject({ type: 'mouseReleased', x: 80, buttons: 0 });
     expect(await pointer('down', 30)).toEqual({ ok: true });
     refuseRelease = true;
+    expect(await pointer('move', 60)).toEqual({ ok: true });
+    expect(await bridge.dispatchInputCommand?.({ ...view, actionKind: 'drag', navigationGeneration: 0, deadlineMs: 0,
+      payload: { phase: 'move', x: 90, y: 100 } })).toEqual({
+      ok: false, errorCode: 'timed_out', interruptionCompletion: 'uncertain',
+    });
+    expect(calls.at(-1)?.params).toMatchObject({ type: 'mouseReleased', x: 60, buttons: 0 });
     await expect(bridge.releaseInput?.(view)).rejects.toThrow('release failed');
     refuseRelease = false;
     await bridge.releaseInput?.(view);
-    expect(calls.at(-1)?.params).toMatchObject({ type: 'mouseReleased', x: 30, buttons: 0 });
+    expect(calls.at(-1)?.params).toMatchObject({ type: 'mouseReleased', x: 60, buttons: 0 });
     adapter.dispose();
   });
   it('auto-dismisses navigation dialogs for the whole adapter operation', async () => {
@@ -2312,7 +2330,7 @@ describe('control adapter automation transport bridge', () => {
     { tagName: 'div', textContent: 'typed-secret', attributes: { contenteditable: 'true' }, selector: '#submit', label: undefined },
   ])('dispatches a click to CDP Input.dispatchMouseEvent at the resolved element center ($tagName, $selector)', async ({ tagName, textContent, innerText, attributes, selector, label }) => {
     const element = bridgeElement({ tagName, textContent, innerText, attributes, rect: { left: 40, top: 20, width: 40, height: 40 } });
-    const documentValue = { querySelector: () => element, querySelectorAll: () => [element] };
+    const documentValue = { querySelector: () => element, querySelectorAll: () => [element], elementFromPoint: () => element };
     const targets: unknown[] = [];
     const { surface, calls } = fakeContextCapture((method, params) => {
       if (method === 'Runtime.evaluate') {
@@ -2471,16 +2489,15 @@ describe('control adapter automation transport bridge', () => {
 
     const pressEvents = calls.filter((call) => call.method === 'Input.dispatchMouseEvent' && call.params?.type === 'mousePressed');
     expect(pressEvents).toHaveLength(4);
-    for (const event of pressEvents) {
-      expect(event.params).toMatchObject({ x: 40, y: 24, button: 'left' });
-    }
+    expect(pressEvents.map(event => event.params)).toMatchObject([40, 100, 160, 40]
+      .map(x => ({ x, y: 24, button: 'left' })));
   });
 
   it('inserts text via CDP Input.insertText for a type verb', async () => {
-    const { surface, calls } = fakeContextCapture((method) => {
-      if (method === 'Runtime.evaluate') {
-        return { result: { type: 'object', value: { x: 10, y: 10 } } };
-      }
+    const { surface, calls } = fakeContextCapture((method, params) => {
+      if (method === 'Runtime.evaluate') return params?.returnByValue === false
+        ? { result: { objectId: 'type-target' } } : cdpEvaluateValue({ x: 10, y: 10 });
+      if (method === 'Runtime.callFunctionOn') return cdpEvaluateValue(true);
       return {};
     });
     const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface });

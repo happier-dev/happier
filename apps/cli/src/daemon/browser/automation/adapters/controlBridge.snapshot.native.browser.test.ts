@@ -76,9 +76,178 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     screenshotMediaWriter: { write: async () => { throw new Error('A masked page must omit pixels'); } },
                 }),
             });
+            let failFormRelease = false;
+            let losePressReply = false;
+            let failedReleases = 0;
+            let positionReads = 0;
+            const inputTransport: typeof cdp = {
+                ...cdp,
+                async dispatchPageCommand(command) {
+                    if (typeof command.params?.expression === 'string' && command.params.expression.includes('const pointRect = el.getClientRects()[')) {
+                        positionReads += 1;
+                    }
+                    if (failFormRelease && typeof command.params?.expression === 'string'
+                        && command.params.expression.includes('const sent = releaseForms()?.sent;')) {
+                        failedReleases += 1;
+                        throw new Error('Chromium did not receive the form release');
+                    }
+                    const result = await cdp.dispatchPageCommand(command);
+                    if (losePressReply && command.params?.type === 'mousePressed') {
+                        throw new Error('Chromium reply was lost after the press');
+                    }
+                    return result;
+                },
+            };
             const transport = createControlAdapterAutomationTransport({ adapter, browserContext, contextCapture: {
-                transport: cdp, resolvePageHandle: adapter.resolvePageHandle, getNavigationState: adapter.getNavigationState,
+                transport: inputTransport, resolvePageHandle: adapter.resolvePageHandle, getNavigationState: adapter.getNavigationState,
             } });
+            for (const scenario of ['layout', 'meaning', 'meaning-reviewed', 'missing', 'ambiguous', 'coordinates', 'stationary', 'review', 'refusal-release', 'unknown-press', 'second-refusal-release'] as const) {
+                await cdp.dispatchPageCommand({ ...handle, method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 0, y: 0 } });
+                await evaluate(`(() => {
+                    const scenario = ${JSON.stringify(scenario)};
+                    document.body.innerHTML = '<div id="hover-fixture">' +
+                        '<section><h3>Staging</h3><button id="first" type="button">Apply</button></section>' +
+                        '<section><h3>Production</h3><button id="second" type="button">Apply</button></section></div>';
+                    const fixture = document.querySelector('#hover-fixture');
+                    const [first, second] = fixture.querySelectorAll('button');
+                    for (const [i, button] of [first, second].entries()) {
+                        button.style.cssText = 'position:fixed;top:45px;width:100px;height:40px;left:' + (40 + 200 * i) + 'px';
+                    }
+                    window.hoverPresses = [];
+                    fixture.addEventListener('mousedown', event => {
+                        const button = event.target.closest('button');
+                        if (button) hoverPresses.push([button.id, button.closest('section').querySelector('h3').textContent]);
+                    });
+                    if (['review', 'refusal-release', 'second-refusal-release'].includes(scenario)) {
+                        const form = document.createElement('form');
+                        form.action = 'https://form.example.test/submit';
+                        first.before(form);
+                        form.append(first);
+                        if (scenario === 'second-refusal-release') first.addEventListener('click', () => { first.type = 'submit'; });
+                    }
+                    first.addEventListener('mouseenter', () => {
+                        if (scenario === 'missing') first.remove();
+                        if (scenario === 'ambiguous') {
+                            const duplicate = first.cloneNode(true);
+                            duplicate.id = 'duplicate';
+                            duplicate.style.top = '100px';
+                            first.after(duplicate);
+                        }
+                        if (scenario === 'meaning' || scenario === 'meaning-reviewed') {
+                            const [staging, production] = fixture.querySelectorAll('h3');
+                            staging.textContent = 'Production';
+                            production.textContent = 'Staging';
+                        }
+                        if (['layout', 'coordinates', 'review'].includes(scenario)) {
+                            [first.style.left, second.style.left] = [second.style.left, first.style.left];
+                        }
+                        if (scenario === 'review' || scenario === 'refusal-release') first.type = 'submit';
+                    }, { once: true });
+                })()`);
+                failFormRelease = ['refusal-release', 'unknown-press', 'second-refusal-release'].includes(scenario);
+                losePressReply = scenario === 'unknown-press';
+                failedReleases = 0;
+                positionReads = 0;
+                let activeTargets = 0;
+                const result = await transport.dispatchInputCommand!({
+                    ...view, actionKind: scenario === 'meaning' || scenario === 'review' ? 'tap' : 'click',
+                    navigationGeneration: adapter.getNavigationState(view)?.navigationGeneration ?? 0,
+                    onActiveTarget: () => { activeTargets += 1; },
+                    payload: {
+                        locator: 'role=button[name="Apply"][context="Staging"]',
+                        ...(scenario === 'coordinates' ? { x: 90, y: 65 } : {}),
+                        ...(['layout', 'second-refusal-release'].includes(scenario) ? { clickCount: 2 } : {}),
+                        ...(scenario === 'review' || scenario === 'meaning-reviewed' || failFormRelease ? { reviewForm: true } : {}),
+                    },
+                });
+                expect.soft(failedReleases, scenario).toBe(failFormRelease ? 2 : 0);
+                if (scenario === 'stationary' || scenario === 'coordinates') {
+                    expect.soft([positionReads, activeTargets], scenario).toEqual(scenario === 'stationary' ? [2, 1] : [0, 0]);
+                }
+                failFormRelease = false;
+                losePressReply = false;
+                const expected = {
+                    layout: [['first', 'Staging'], ['first', 'Staging']],
+                    meaning: [['second', 'Staging']],
+                    'meaning-reviewed': [['second', 'Staging']],
+                    missing: [],
+                    ambiguous: [],
+                    coordinates: [['second', 'Production']],
+                    stationary: [['first', 'Staging']],
+                    review: [],
+                    'refusal-release': [],
+                    'unknown-press': [['first', 'Staging']],
+                    'second-refusal-release': [['first', 'Staging']],
+                };
+                expect.soft(await evaluate('window.hoverPresses'), scenario).toEqual(expected[scenario]);
+                if (scenario === 'missing' || scenario === 'ambiguous') {
+                    expect.soft(result, scenario).toMatchObject({ ok: false, errorCode: scenario === 'missing' ? 'selector_not_found' : 'selector_ambiguous' });
+                } else if (scenario === 'refusal-release') {
+                    expect.soft(result, scenario).toMatchObject({ ok: false, errorCode: 'policy_denied',
+                        interruptionCompletion: 'uncertain', interactionResult: { kind: 'form' } });
+                } else if (scenario === 'unknown-press' || scenario === 'second-refusal-release') {
+                    expect.soft(result, scenario).toMatchObject({ ok: false, errorCode: 'runtime_unavailable', interruptionCompletion: 'uncertain' });
+                    expect.soft(result, scenario).not.toHaveProperty('interactionResult');
+                } else if (scenario === 'review') {
+                    expect.soft(result, scenario).toMatchObject({ ok: false, errorCode: 'policy_denied', interactionResult: { kind: 'form' } });
+                } else {
+                    expect.soft(result, scenario).toMatchObject({ ok: true });
+                }
+            }
+            await evaluate(`document.open(); document.write(${JSON.stringify(fixture)}); document.close()`);
+            // Every case uses native input and records activation on the actual control.
+            for (const [scenario, markup, install, locator, passes] of [
+                ...['checkbox', 'radio'].flatMap(type => ['wrap', 'for'].map(label => {
+                    const input = `<input id="target" type="${type}" style="opacity:0">`;
+                    const text = '<span class="front">Select</span>';
+                    return [`${type}-${label}`, label === 'wrap' ? `<label>${input}${text}</label>` : `${input}<label for="target">${text}</label>`, '', '#target', true] as const;
+                })),
+                ['shadow', '<div id="target"></div>', `target.attachShadow({mode:'open'}).innerHTML = '<button id="inner" style="width:80px;height:30px" type="button">Save</button>';`, '#target', true],
+                ['nested-shadow', '<div id="target"></div>', `const outer = target.attachShadow({mode:'open'}); outer.innerHTML = '<div id="middle" style="width:80px;height:30px"></div>'; outer.firstElementChild.attachShadow({mode:'open'}).innerHTML = '<button id="inner" style="width:80px;height:30px" type="button">Save</button>';`, '#target', true],
+                ['slot', '<my-button id="target">Save</my-button>', `target.attachShadow({mode:'open'}).innerHTML = '<button id="inner" style="width:80px;height:30px" type="button"><slot></slot></button>';`, '#target', true],
+                ['slotted-icon', '<div id="host"><button slot="action" id="target" type="button"><span class="front">Save</span></button></div>', `document.querySelector('#host').attachShadow({mode:'open'}).innerHTML = '<slot name="action"></slot>';`, '#target', true],
+                ['child-icon', '<button id="target" type="button"><svg class="front"><rect width="100%" height="100%"/></svg></button>', '', '#target', true],
+                ['sticky-bar', '<button id="target" type="button">Save</button><div id="blocker" style="position:sticky;top:0;width:80px;height:30px">Bar</div>', '', '#target', false],
+                ['overlay', '<button id="target" type="button">Save</button><div id="blocker" class="front" style="opacity:0"></div>', '', '#target', false],
+            ] as const) {
+                await evaluate(`(() => {
+                    document.body.innerHTML = '<style>body{margin:0} #target{position:absolute;inset:0 auto auto 0;display:block;margin:0;width:100px;height:30px} .front{position:absolute;inset:0 auto auto 0;width:80px;height:30px}</style>' + ${JSON.stringify(markup)};
+                    const target = document.querySelector('#target');
+                    ${install}
+                    let control = target;
+                    while (control.shadowRoot) control = control.shadowRoot.firstElementChild;
+                    window.hitEffects = [];
+                    control.addEventListener('click', () => hitEffects.push('control'));
+                    control.addEventListener('change', () => hitEffects.push(control.checked));
+                    document.querySelector('#blocker')?.addEventListener('mousedown', () => hitEffects.push('blocker'));
+                })()`);
+                for (const reviewForm of [false, true]) {
+                    const runClick = (payload: Record<string, unknown>) => transport.dispatchInputCommand!({
+                        ...view, actionKind: 'click', navigationGeneration: adapter.getNavigationState(view)?.navigationGeneration ?? 0, payload,
+                    });
+                    const status = await runClick({ locator, reviewForm });
+                    const effects = await evaluate('window.hitEffects.splice(0)');
+                    const expected = scenario.startsWith('checkbox') || scenario.startsWith('radio') ? ['control', true] : ['control'];
+                    const label = `${scenario}, reviewForm=${reviewForm}`;
+                    if (passes) {
+                        expect.soft(status, label).toMatchObject({ ok: true });
+                        expect.soft(effects, label).toEqual(expected);
+                    } else {
+                        expect.soft(status, label).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                        expect.soft(effects, label).toEqual([]);
+                    }
+                    if (scenario === 'shadow' || scenario === 'nested-shadow' || scenario === 'slot') {
+                        // Document-scoped selectors have never named controls inside a shadow root. Coordinate input can reach them.
+                        const inner = await runClick({ locator: '#inner', reviewForm });
+                        expect.soft(inner, label).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                        expect.soft(await evaluate('window.hitEffects.splice(0)'), label).toEqual([]);
+                        expect.soft(await runClick({ x: 50, y: 15, reviewForm }), label).toMatchObject({ ok: true });
+                        expect.soft(await evaluate('window.hitEffects.splice(0)'), label).toEqual(['control']);
+                    }
+                    await evaluate(`document.querySelector('#target').checked = false`);
+                }
+            }
+            await evaluate(`document.open(); document.write(${JSON.stringify(fixture)}); document.close()`);
             const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport }) });
             const pickerTransport = createBrowserDiagnosticsInteractionTransport({ contextCapture: {
                 transport: cdp, resolvePageHandle: adapter.resolvePageHandle, getNavigationState: adapter.getNavigationState,
@@ -864,6 +1033,15 @@ it.skipIf(!executable)('reads the requested document on the first snapshot while
     let filterRequests = 0;
     let rejectNavigation = false;
     const server = createServer(async (request, response) => {
+        if (request.url === '/code') {
+            response.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html>
+                <input id="code" oninput="location.href = '/checked?code=' + encodeURIComponent(this.value)">`);
+            return;
+        }
+        if (request.url === '/checked?code=1234') {
+            response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><p>Code accepted</p>');
+            return;
+        }
         if (request.url === '/never') return;
         if (request.url === '/no-content') { response.writeHead(204).end(); return; }
         if (request.url === '/download') {
@@ -945,8 +1123,21 @@ it.skipIf(!executable)('reads the requested document on the first snapshot while
             source: createCdpBrowserContextSource({ transport: contextCapture.transport, resolveView: contextCapture.resolvePageHandle,
                 screenshotMediaWriter: { write: async () => ({ ok: false, reason: 'capture_failed' }) } }),
         });
+        const code = { ...view, viewId: 'code' };
+        const typed = Promise.withResolvers<void>();
         const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
-            transport: createControlAdapterAutomationTransport({ adapter, browserContext, contextCapture }),
+            transport: createControlAdapterAutomationTransport({ adapter, browserContext, contextCapture: {
+                ...contextCapture,
+                transport: {
+                    ...contextCapture.transport,
+                    async dispatchPageCommand(command) {
+                        const reply = await contextCapture.transport.dispatchPageCommand(command);
+                        // Let the real navigation replace the document before the bridge can read the original field.
+                        if (command.method === 'Input.insertText') await typed.promise;
+                        return reply;
+                    },
+                },
+            } }),
         }) });
         try {
             const open = (path: string, viewId: string) => adapter.dispatchCommand({ ...view, viewId, kind: 'openView',
@@ -962,6 +1153,29 @@ it.skipIf(!executable)('reads the requested document on the first snapshot while
                 expect(await open('immediate', 'no-read')).toMatchObject({ status: 'dispatched' });
                 await ready.promise;
             } finally { unsubscribe(); }
+            const offCode = contextCapture.subscribeBrowserEvents?.(event => {
+                if (event.kind === 'navigationStateChanged' && event.viewId === code.viewId
+                    && event.navigationGeneration === 1 && event.loadingState === 'ready') typed.resolve();
+            });
+            if (!offCode) throw new Error('Missing Chromium navigation events');
+            try {
+                expect(await open('code', code.viewId)).toMatchObject({ status: 'dispatched' });
+                // A snapshot waits for the initial document before this native input is sent.
+                const codeAction = {
+                    v: 1, ...code, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'fixture' }, timeoutMs: 5_000,
+                } as const;
+                expect(await service.execute({ ...codeAction, automationRequestId: 'read-code',
+                    actionKind: 'snapshot', navigationGeneration: 0, payload: {},
+                })).toMatchObject({ status: 'succeeded' });
+                const typing = await service.execute({ ...codeAction, automationRequestId: 'type-code',
+                    actionKind: 'type', navigationGeneration: 0, payload: { locator: '#code', text: '1234' },
+                });
+                expect.soft(typing, typing.errorCode).toMatchObject({ status: 'succeeded' });
+                const checked = await service.execute({ ...codeAction, automationRequestId: 'read-checked',
+                    actionKind: 'snapshot', navigationGeneration: 1, payload: {},
+                });
+                expect(checked.resultSummary?.visibleText).toContain('Code accepted');
+            } finally { offCode(); typed.resolve(); }
             expect(await open('pending', view.viewId)).toMatchObject({ status: 'dispatched' });
             await requestReceived.promise;
             expect(contextCapture.getNavigationState?.(view)).toMatchObject({ navigationGeneration: 0, loadingState: 'loading' });

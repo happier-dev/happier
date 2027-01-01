@@ -303,9 +303,14 @@ An input that names a target it cannot resolve is refused instead of going to th
 return `selector_ambiguous` before input or focus. Voice asks the person which element they meant.
 If none are visible, direct edits (`setValue` and managed `select`) can use a sole overall match,
 including a native select hidden behind a styled dropdown. Otherwise the result is `selector_not_found`.
-Managed pointer input uses a nonempty fragment of the match. `setValue` replaces existing content,
-while `type` appends by default. Both Browser engines reject invalid `setValue` input to a numeric
-field before changing its value or moving focus. An explicit empty value clears the field and
+Managed pointer input uses a nonempty fragment of the match. Before a locator-based click or tap presses, it
+resolves the locator again and checks the hit through open shadow roots. A native label at the press point can
+activate its own control. Both presses of a double click use the same point.
+The linked page collector checks the locator again before activating a pressed control.
+A named field edit checks the locator after input, before emitting a separate `change` event or reporting success.
+A section with no heading can provide locator context through a single direct text span.
+`setValue` replaces existing content, while `type` appends by default. Both Browser engines reject invalid
+`setValue` input to a numeric field before changing its value or moving focus. An explicit empty value clears the field and
 zero is entered as `0`; without a value or text the input returns `unsupported_action` before any event.
 Targeted `type` on a native select returns `field_value_rejected` before scrolling, focusing, or
 dispatching input. Use `select` to choose an option on a CDP-owned page.

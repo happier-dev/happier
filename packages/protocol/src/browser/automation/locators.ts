@@ -198,8 +198,17 @@ export function createBrowserElementContextReader(readText: typeof readBrowserLa
         || (label ? context.normalize(readText(label, mode)) : '');
     },
     heading(scope: BrowserLocatorScopeElement): BrowserNameNode | null {
-      return scope.querySelector(scope.matches(rowSelector) ? rowHeaderSelector
+      const heading = scope.querySelector(scope.matches(rowSelector) ? rowHeaderSelector
         : scope.matches(listOrArticleSelector) ? headingSelector : cardHeadingSelector);
+      if (heading || !scope.matches('section')) return heading;
+      // A section can present its label as a single direct text span.
+      let label: BrowserNameNode | null = null;
+      for (const child of Array.from(scope.children)) {
+        if (!child.matches('span') || child.children.length !== 0) continue;
+        if (label) return null;
+        label = child;
+      }
+      return label;
     },
     /** A distinct name identifies a row or card. Otherwise its text can distinguish it. */
     member(scope: BrowserLocatorScopeElement): BrowserElementContext {

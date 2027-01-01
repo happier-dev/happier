@@ -2,6 +2,7 @@ import { BrowserEditableTargetV1Schema, type BrowserEditableTargetV1, type Brows
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { BROWSER_VIEWPORT_PRESETS, type BrowserViewportEmulationV1 } from '@happier-dev/protocol/browser/control/v1';
 
+import { synthesizeBrowserHitExpression } from '../automation/locators';
 import type { BrowserSidecarCdpCommandScope, BrowserSidecarCdpPageHandle, BrowserSidecarContextCaptureSurface } from './controlAdapter';
 
 type View = Readonly<{ browserSessionId: string; viewId: string }>;
@@ -120,12 +121,7 @@ export function createBrowserViewportOwner(context: BrowserSidecarContextCapture
             if (!handle) throw new Error('capture_source_unavailable');
             const response = await context.transport.dispatchPageCommand({ ...handle, ...scope,
                 method: 'Runtime.evaluate', params: { returnByValue: true, expression: `(() => {
-                    let el = document.elementFromPoint(${JSON.stringify(point.x)} * innerWidth, ${JSON.stringify(point.y)} * innerHeight);
-                    while (el && el.shadowRoot && el.shadowRoot.elementFromPoint) {
-                        const inner = el.shadowRoot.elementFromPoint(${JSON.stringify(point.x)} * innerWidth, ${JSON.stringify(point.y)} * innerHeight);
-                        if (!inner || inner === el) break;
-                        el = inner;
-                    }
+                    const el = ${synthesizeBrowserHitExpression(`${JSON.stringify(point.x)} * innerWidth`, `${JSON.stringify(point.y)} * innerHeight`)};
                     if (!el) return { editable: false };
                     const input = el instanceof HTMLInputElement;
                     const textarea = el instanceof HTMLTextAreaElement;

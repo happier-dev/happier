@@ -438,6 +438,10 @@ describe('reviewed submit on a managed page', () => {
       send.replaceWith(next);
       return () => clicks;
     }
+    function nextPoint() {
+      const rect = document.querySelector('#next')!.getClientRects()[0];
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    }
     const stopped = { ok: false, errorCode: 'policy_denied', details: { interactionResult: { kind: 'form', locator: '#send',
       form: { control: 'Send', fields: expect.arrayContaining([{ label: 'To', value: null }]) } } } };
     /** The payload the stopped step tells the Agent to use, exactly as written. */
@@ -483,7 +487,7 @@ describe('reviewed submit on a managed page', () => {
       const { sent, records, act, send, approve, dispose } = await agentPage(always);
       const clicks = hideSendBehindNext();
       try {
-        expect(await act('tap', { locator: '#next', clickCount: 2 })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        expect(await act('tap', { ...nextPoint(), clickCount: 2 })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
         await approve();
         expect(clicks()).toBe(1);
         expect(sent).toEqual([]);
@@ -602,7 +606,7 @@ describe('reviewed submit on a managed page', () => {
           form: { fields: expect.arrayContaining([{ label: 'To', value: 'nora@example.test' }]) },
         } } } });
         hideSendBehindNext();
-        await act('tap', { locator: '#next', clickCount: 2 });
+        await act('tap', { ...nextPoint(), clickCount: 2 });
         await approve();
         expect(records.get('approval-2')).toMatchObject({ status: 'failed', execution: stopped });
         expect(JSON.stringify(records.get('approval-2'))).not.toContain('nora@example.test');
@@ -627,7 +631,7 @@ describe('reviewed submit on a managed page', () => {
       const { sent, records, act, dispose } = await agentPage(settings, authority);
       hideSendBehindNext();
       try {
-        expect(await act('tap', { locator: '#next', clickCount: 2 })).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+        expect(await act('tap', { ...nextPoint(), clickCount: 2 })).toMatchObject({ ok: true, result: { status: 'succeeded' } });
         expect(sent).toEqual(['nora@example.test']);
         expect(records.size).toBe(0);
       } finally { dispose(); }
@@ -764,7 +768,8 @@ describe('reviewed submit on a managed page', () => {
       send.replaceWith(next);
       next.addEventListener('click', () => { clicks += 1; });
       next.addEventListener(reveals, () => { next.replaceWith(send); });
-      const result = await execute('tap', { locator: '#next', clickCount: 2, reviewForm: true });
+      const rect = next.getClientRects()[0];
+      const result = await execute('tap', { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, clickCount: 2, reviewForm: true });
       expect(sent).toBe(0);
       expect(clicks).toBe(used);
       expect(result).toMatchObject({ status: 'failed', errorCode: 'policy_denied', interactionResult: { kind: 'form', locator: '#send' } });

@@ -53,6 +53,13 @@ export class BrowserSidecarCdpInactivePageError extends BrowserSidecarCdpTranspo
     }
 }
 
+/** The command referred to a Chromium execution context that no longer exists. */
+export class BrowserSidecarCdpContextGoneError extends BrowserSidecarCdpTransportError {
+    constructor() {
+        super('cdp_command_failed', 'Browser sidecar CDP command failed.');
+    }
+}
+
 class BrowserSidecarCdpRequestAbortedError extends DOMException {
     readonly dispatchStatus: 'not_dispatched' | 'unknown';
 
@@ -123,11 +130,13 @@ function recordValue(input: unknown): Record<string, unknown> | null {
         : null;
 }
 
-export function readBrowserSidecarCdpInactivePageError(replyError: unknown): BrowserSidecarCdpInactivePageError | undefined {
+export function readBrowserSidecarCdpPageContextError(
+    replyError: unknown,
+): BrowserSidecarCdpInactivePageError | BrowserSidecarCdpContextGoneError | undefined {
     const error = recordValue(replyError);
-    if (error?.code === -32000 && error.message === 'Not attached to an active page') {
-        return new BrowserSidecarCdpInactivePageError();
-    }
+    if (error?.code !== -32000) return undefined;
+    if (error.message === 'Not attached to an active page') return new BrowserSidecarCdpInactivePageError();
+    if (error.message === 'Cannot find context with specified id') return new BrowserSidecarCdpContextGoneError();
     return undefined;
 }
 
@@ -227,7 +236,7 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
         }
 
         if (hasOwn(record, 'error')) {
-            pending.reject(record.id, readBrowserSidecarCdpInactivePageError(record.error) ?? privateError('cdp_command_failed'));
+            pending.reject(record.id, readBrowserSidecarCdpPageContextError(record.error) ?? privateError('cdp_command_failed'));
             return;
         }
 

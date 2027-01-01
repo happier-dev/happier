@@ -48,6 +48,7 @@ export async function createReviewedFormPage(snapshotFields?: Parameters<typeof 
   const emit = async (message: unknown) => { for (const listener of [...listeners]) await listener(message); };
   let beforeReply: ((method: string) => Promise<void> | undefined) | undefined;
   let opened = false;
+  const remoteObjects = new Map<string, unknown>();
   const client: LoopbackWebSocketJsonClientV1 = {
     closed: new Promise<void>(() => {}),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -61,12 +62,24 @@ export async function createReviewedFormPage(snapshotFields?: Parameters<typeof 
           input.dispatchEvent(new (globalThis as unknown as { Event: new (type: string, init: object) => unknown }).Event('input', { bubbles: true }));
         }
       } else if (method.startsWith('Input.')) deliver(params);
+      const evaluate = () => {
+        const value: unknown = (0, eval)(String(params?.expression));
+        if (params?.returnByValue === false && value && typeof value === 'object') {
+          const objectId = String(id);
+          remoteObjects.set(objectId, value);
+          return { result: { objectId } };
+        }
+        return { result: { value } };
+      };
+      if (method === 'Runtime.releaseObject') remoteObjects.delete(String(params?.objectId));
       const result = method === 'Target.createTarget' ? { targetId: 'target' }
         : method === 'Target.attachToTarget' ? { sessionId: 'cdp' }
         : method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main-frame' } } }
         : method === 'Page.createIsolatedWorld' ? { executionContextId: 7 }
         : method === 'Page.getNavigationHistory' ? { currentIndex: 0, entries: [{ url: 'https://mail.example.test/', title: 'Mail' }] }
-        : method === 'Runtime.evaluate' ? { result: { value: (0, eval)(String(params?.expression)) as unknown } }
+        : method === 'Runtime.evaluate' ? evaluate()
+        : method === 'Runtime.callFunctionOn' ? { result: { value: (0, eval)(`(${String(params?.functionDeclaration)})`)
+            .call(remoteObjects.get(String(params?.objectId))) as unknown } }
         : method === 'DOMSnapshot.captureSnapshot' ? createSnapshotMaskingFixture(snapshotFields)
         : {};
       const pending = beforeReply?.(method);

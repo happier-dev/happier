@@ -417,25 +417,28 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
   }
 
-  function setAutomationValue(node, prepared, locateReplacement) {
+  var locatorChangeError = ${browserLocatorChangeError.toString()};
+
+  function setAutomationValue(node, prepared, locateField) {
     var matched = false;
     try {
       prepared.set.call(node, prepared.value);
       matched = true;
-      var notified = dispatchAutomationEvent(node, 'input');
-      notified = dispatchAutomationEvent(node, 'change') && notified;
-      if (!notified) return { errorCode: 'runtime_unavailable', matched: matched };
-      var target = node.isConnected ? { element: node } : locateReplacement();
+      if (!dispatchAutomationEvent(node, 'input')) return { errorCode: 'runtime_unavailable', matched: matched };
+      var errorCode = locateField && node.isConnected && locatorChangeError(node, locateField());
+      if (errorCode) return { errorCode: errorCode, matched: matched };
+      if (!dispatchAutomationEvent(node, 'change')) return { errorCode: 'runtime_unavailable', matched: matched };
+      var target = locateField ? locateField() : { element: node.isConnected ? node : readBrowserFocusedElement(document) };
       var current = target.element;
-      var errorCode = target.errorCode || (current && isNativeTextField(current) && current.value === prepared.value
-        ? null : 'field_value_rejected');
+      errorCode = target.errorCode || (locateField && node.isConnected && locatorChangeError(node, target))
+        || (current && isNativeTextField(current) && current.value === prepared.value ? null : 'field_value_rejected');
       return { errorCode: errorCode, matched: matched };
     } catch (_error) {
       return { errorCode: 'runtime_unavailable', matched: matched };
     }
   }
 
-  function insertAutomationText(editor, text, append) {
+  function insertAutomationText(editor, text, append, confirmTarget) {
     var root = editor.getRootNode();
     var selection = root.getSelection?.() || document.getSelection();
     if (!selection) return false;
@@ -448,7 +451,8 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     var beforeInput = new InputEvent('beforeinput', {
       bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: text
     });
-    return !editor.dispatchEvent(beforeInput) || document.execCommand('insertText', false, text);
+    var useDefault = editor.dispatchEvent(beforeInput);
+    return confirmTarget() && (!useDefault || document.execCommand('insertText', false, text)) && confirmTarget();
   }
 
   function handleAutomationSnapshot(command, startedAt) {
@@ -472,7 +476,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   }
 
   function confirmAutomationTarget(command, startedAt, node, mode) {
-    var errorCode = (${browserLocatorChangeError.toString()})(node, automationEditTarget(command.payload, mode));
+    var errorCode = locatorChangeError(node, automationEditTarget(command.payload, mode));
     if (!errorCode) return true;
     postAutomationResult(command, startedAt, false, {}, errorCode);
     return false;
@@ -484,11 +488,11 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         node.focus();
         if (!confirmAutomationTarget(command, startedAt, node, 'rendered')) return;
       }
-      var dispatched = dispatchAutomationEvent(node, 'mousedown');
-      dispatched = dispatchAutomationEvent(node, 'mouseup') && dispatched;
-      dispatched = dispatchAutomationEvent(node, 'click') && dispatched;
-      if (!dispatched) {
-        postAutomationResult(command, startedAt, false, {}, 'runtime_unavailable');
+      var pressed = dispatchAutomationEvent(node, 'mousedown');
+      var released = dispatchAutomationEvent(node, 'mouseup');
+      var errorCode = pressed && released ? locatorChangeError(node, automationEditTarget(command.payload, 'rendered')) : 'runtime_unavailable';
+      if (errorCode || !dispatchAutomationEvent(node, 'click')) {
+        postAutomationResult(command, startedAt, false, pressed ? { matched: true } : {}, errorCode || 'runtime_unavailable');
         return;
       }
       postAutomationResult(command, startedAt, true, {
@@ -541,8 +545,8 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         }
         if (!directEdit || field.value !== prepared.value) {
           if (!focusField()) return;
-          var result = setAutomationValue(field, prepared, function () {
-            return focused ? { element: readBrowserFocusedElement(document) } : automationEditTarget(payload, mode);
+          var result = setAutomationValue(field, prepared, focused ? null : function () {
+            return automationEditTarget(payload, mode);
           });
           if (result.errorCode) {
             postAutomationResult(command, startedAt, false, { matched: result.matched }, result.errorCode);
@@ -551,8 +555,18 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         }
       } else {
         if (!focusField()) return;
-        if (readBrowserFocusedElement(document) !== field || !insertAutomationText(field, text, append)) {
+        var errorCode;
+        function confirmEditor() {
+          errorCode = !focused ? locatorChangeError(node, automationEditTarget(payload, mode)) : undefined;
+          if (!errorCode && readBrowserFocusedElement(document) !== field) errorCode = 'field_value_rejected';
+          return !errorCode;
+        }
+        if (readBrowserFocusedElement(document) !== field) {
           postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
+          return;
+        }
+        if (!insertAutomationText(field, text, append, confirmEditor)) {
+          postAutomationResult(command, startedAt, false, errorCode ? { matched: true } : {}, errorCode || 'field_value_rejected');
           return;
         }
       }

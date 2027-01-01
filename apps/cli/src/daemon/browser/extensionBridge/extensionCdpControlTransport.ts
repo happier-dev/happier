@@ -6,7 +6,7 @@ import { BrowserBridgeTabGroupSummaryV1Schema, type BrowserBridgeTabGroupSummary
 
 import { logger } from '@/ui/logger';
 import { createPendingCdpRequests } from '../pendingCdpRequests';
-import { BrowserSidecarCdpTransportError, readBrowserSidecarCdpInactivePageError } from '../sidecar/cdpTransport';
+import { BrowserSidecarCdpTransportError, readBrowserSidecarCdpPageContextError } from '../sidecar/cdpTransport';
 import type {
   BrowserSidecarCdpCommandScope,
   BrowserSidecarCdpEventCapableTransport,
@@ -548,7 +548,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
             // The extension also sends plain text errors.
           }
         }
-        pending.reject(message.requestId, readBrowserSidecarCdpInactivePageError(replyError) ?? new ExtensionBridgeTransportError(code, msg));
+        pending.reject(message.requestId, readBrowserSidecarCdpPageContextError(replyError) ?? new ExtensionBridgeTransportError(code, msg));
       }
       return;
     }

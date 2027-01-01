@@ -2735,9 +2735,11 @@ describe('browser extension tab groups', () => {
           });
           return { executionContextId: 71 };
         }
+        if (method === 'Runtime.callFunctionOn') return { result: { value: true } };
         if (method === 'Runtime.evaluate') {
-          const { expression, uniqueContextId } = params as { expression: string; uniqueContextId?: string };
-          if (!uniqueContextId) return { result: { value: points.shift() } };
+          const { expression, uniqueContextId, returnByValue } = params as { expression: string; uniqueContextId?: string; returnByValue?: boolean };
+          if (!uniqueContextId) return returnByValue === false
+            ? { result: { objectId: 'type-target' } } : { result: { value: points.shift() } };
           if (expression.includes('renderHappierAgentPointerInPage')) {
             pointerCalls.push(expression);
             if (overlayFails) return { exceptionDetails: { text: 'page-controlled diagnostic text' } };

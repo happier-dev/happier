@@ -2227,6 +2227,32 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
                 BrowserAutomationActionRequestV1Schema.parse(input).actionKind === 'setValue')).toHaveLength(2);
         });
 
+        it('keeps an edit that ran before the field changed meaning and never retries the batch', async () => {
+            document.querySelector('form')!.insertAdjacentHTML('beforeend', `
+                <section><h2>Staging</h2><label>Replicas <input id="stage-count"></label></section>
+                <section><h2>Production</h2><label>Replicas <input id="prod-count" value="4"></label></section>`);
+            const staging = document.querySelector('#stage-count')!;
+            const stageHeading = staging.closest('section')!.querySelector('h2')!;
+            const prodHeading = document.querySelector('#prod-count')!.closest('section')!.querySelector('h2')!;
+            const locator = 'role=textbox[name="Replicas"][context="Staging"]';
+            let changes = 0;
+            staging.addEventListener('change', () => { changes += 1; });
+            staging.addEventListener('input', () => {
+                stageHeading.textContent = 'Production';
+                prodHeading.textContent = 'Staging';
+            }, { once: true });
+            const group = [fill('#to', 'a@example.test'), fill(locator, '7'), fill('#subject', 'Later')]
+                .map((call, index) => ({ ...call, callId: `renamed-field-${index}` }));
+            const expected = [
+                { ok: true }, { ok: false, errorCode: 'selector_not_found' }, { ok: false, errorCode: 'tool_cancelled' },
+            ];
+            expect(await answer(...group)).toMatchObject(expected);
+            expect(['#to', '#stage-count', '#prod-count', '#subject'].map(value)).toEqual(['a@example.test', '7', '4', '']);
+            expect(changes).toBe(0);
+            expect(await answer(...group)).toMatchObject(expected);
+            expect(['#to', '#stage-count', '#prod-count', '#subject'].map(value)).toEqual(['a@example.test', '7', '4', '']);
+        });
+
         it('reads the rebuilt form before choosing a dependent field', async () => {
             document.querySelector('form')!.insertAdjacentHTML('beforeend', '<label>City <input id="old-city"></label>');
             document.querySelector('#to')!.addEventListener('change', () => {
@@ -2448,16 +2474,17 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     ] as const)('shows the form that the first of two clicks uncovers, for a tap %s', async (_name, mode) => {
         if (mode === 'ask') await home.setActionPolicy(draft.serverId, 'browser.automation.tap', 'voice', 'ask');
         await draft.fill('#to', 'nora@example.test');
-        const send = document.querySelector('#send')!;
-        const next = document.createElement('button');
-        next.id = 'next';
-        next.type = 'button';
-        next.addEventListener('click', () => { next.replaceWith(send); });
-        send.replaceWith(next);
+        const send = document.querySelector<HTMLButtonElement>('#send')!;
+        send.type = 'button';
+        send.textContent = 'Next';
+        send.addEventListener('click', () => queueMicrotask(() => {
+            send.type = 'submit';
+            send.textContent = 'Send';
+        }), { once: true });
         draft.site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
         const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
         try {
-            const step = draft.call('browser.automation.tap', { payload: { locator: '#next', clickCount: 2 }, timeoutMs: 2_000 });
+            const step = draft.call('browser.automation.tap', { payload: { locator: '#send', clickCount: 2 }, timeoutMs: 2_000 });
             if (mode === 'ask') {
                 await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-approval-approve')).not.toBeNull());
                 await card.pressByTestIdAsync('voice-browser-work-approval-approve');
@@ -2481,19 +2508,20 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         ['a tap on Send', 'tap', { locator: '#send' }, false],
         ['Enter in a field', 'press', { locator: '#to', key: 'Enter' }, false],
         ['a tap on Send that is asked about itself', 'tap', { locator: '#send' }, true],
-        ['an approved double click that uncovers Send', 'tap', { locator: '#next', clickCount: 2 }, true],
+        ['an approved double click that uncovers Send', 'tap', { locator: '#send', clickCount: 2 }, true],
     ] as const)('asks about the form for %s, also when reading the page is on Ask', async (_name, kind, payload, asked) => {
         await draft.fill('#to', 'nora@example.test');
         await home.setActionPolicy(draft.serverId, 'browser.automation.queryElements', 'voice', 'ask');
         if (asked) await home.setActionPolicy(draft.serverId, `browser.automation.${kind}`, 'voice', 'ask');
-        const covered = payload.locator === '#next';
+        const covered = 'clickCount' in payload;
         if (covered) {
-            const send = document.querySelector('#send')!;
-            const next = document.createElement('button');
-            next.id = 'next';
-            next.type = 'button';
-            next.addEventListener('click', () => { next.replaceWith(send); });
-            send.replaceWith(next);
+            const send = document.querySelector<HTMLButtonElement>('#send')!;
+            send.type = 'button';
+            send.textContent = 'Next';
+            send.addEventListener('click', () => queueMicrotask(() => {
+                send.type = 'submit';
+                send.textContent = 'Send';
+            }), { once: true });
         }
         draft.site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
         const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
