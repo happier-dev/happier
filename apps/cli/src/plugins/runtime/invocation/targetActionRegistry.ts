@@ -1,6 +1,7 @@
 import { withActionFailureDiagnostic, carryActionFailureDiagnostic, readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { randomUUID } from 'node:crypto';
-import { CHANNELS_PLUGIN_ID, CONVERSATION_MANAGEMENT_ACTION_IDS_V1, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { CHANNELS_PLUGIN_ID, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1/action-ids';
+import { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { isJsonObject, sameStrictJsonValue, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { isTargetActionApprovalInputEdit } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';

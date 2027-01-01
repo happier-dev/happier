@@ -1,5 +1,7 @@
 import { access, readFile } from 'node:fs/promises';
 
+import * as actionIds from '@happier-dev/channels-protocol/v1/action-ids';
+import * as v1 from '@happier-dev/channels-protocol/v1';
 import { describe, expect, it } from 'vitest';
 
 const packageDirectory = new URL('../', import.meta.url);
@@ -14,7 +16,7 @@ async function fileExists(path: string): Promise<boolean> {
 }
 
 describe('Channels protocol publication boundary', () => {
-    it('is publishable and contains exactly the explicit root, V1, and testing-V1 entrypoints', async () => {
+    it('is publishable and contains exactly the explicit versioned entrypoints and root', async () => {
         const packageJson = JSON.parse(await readFile(
             new URL('package.json', packageDirectory),
             'utf8',
@@ -33,29 +35,47 @@ describe('Channels protocol publication boundary', () => {
             '.',
             './testing/v1',
             './v1',
+            './v1/action-ids',
         ]);
 
         await expect(Promise.all([
             'src/index.ts',
             'src/v1/index.ts',
+            'src/v1/actionIds.ts',
             'src/testing/v1/index.ts',
             'dist/index.js',
             'dist/index.d.ts',
             'dist/v1/index.js',
+            'dist/v1/actionIds.js',
             'dist/v1/index.d.ts',
+            'dist/v1/actionIds.d.ts',
             'dist/testing/v1/index.js',
             'dist/testing/v1/index.d.ts',
         ].map(async (path) => ({ path, exists: await fileExists(path) })))).resolves.toEqual([
             { path: 'src/index.ts', exists: true },
             { path: 'src/v1/index.ts', exists: true },
+            { path: 'src/v1/actionIds.ts', exists: true },
             { path: 'src/testing/v1/index.ts', exists: true },
             { path: 'dist/index.js', exists: true },
             { path: 'dist/index.d.ts', exists: true },
             { path: 'dist/v1/index.js', exists: true },
+            { path: 'dist/v1/actionIds.js', exists: true },
             { path: 'dist/v1/index.d.ts', exists: true },
+            { path: 'dist/v1/actionIds.d.ts', exists: true },
             { path: 'dist/testing/v1/index.js', exists: true },
             { path: 'dist/testing/v1/index.d.ts', exists: true },
         ]);
+    });
+
+    it('publishes the same Action identities through V1 and the narrow entry', () => {
+        expect({ ...actionIds }).toEqual({
+            CHANNELS_PLUGIN_ID: v1.CHANNELS_PLUGIN_ID,
+            CHANNEL_STATE_INGRESS_SELECTOR_V1: v1.CHANNEL_STATE_INGRESS_SELECTOR_V1,
+            READ_CHANNEL_ANSWER_ROUTE_ACTION_ID: v1.READ_CHANNEL_ANSWER_ROUTE_ACTION_ID,
+            READ_CHANNEL_ANSWER_ROUTE_ACTION_REF: v1.READ_CHANNEL_ANSWER_ROUTE_ACTION_REF,
+            SEND_CHANNEL_ANSWER_ACTION_ID: v1.SEND_CHANNEL_ANSWER_ACTION_ID,
+            SEND_CHANNEL_ANSWER_ACTION_REF: v1.SEND_CHANNEL_ANSWER_ACTION_REF,
+        });
     });
 
     it('prepares its published dist itself, because the pack sandbox never builds a candidate', async () => {

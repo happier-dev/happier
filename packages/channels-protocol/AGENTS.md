@@ -11,8 +11,10 @@ portable schemas live in the SDK's `/protocol` entry. Channels preserves its V1
 exports and composes those same values into bound PR updates and provider
 contributions.
 
-The only public exports are the explicit root V1 barrel, `/v1`, and
-`/testing/v1`; do not add default, current, latest, legacy, or compatibility
+The only public exports are the explicit root V1 barrel, `/v1`,
+`/v1/action-ids`, and `/testing/v1`. The Action identity entry carries only
+static constants, without schemas. Do not add default,
+current, latest, legacy, or compatibility
 aliases. Apply the repository [SDK protocol-evolution doctrine](../../docs/compatibility.md#sdk-protocol-evolution)
 at the owning schema, without a second parser or handwritten JSON Schema. That
 doctrine is normative; this package guidance does not reproduce it.

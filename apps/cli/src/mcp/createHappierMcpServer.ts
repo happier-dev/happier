@@ -78,7 +78,8 @@ import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/s
 import type { ActionId, AccountSettings, ActionExecutorContext, ActionExecutorDeps, ApprovalRequestOriginV1, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { CHANNELS_PLUGIN_ID, READ_CHANNEL_ANSWER_ROUTE_ACTION_ID, ReadChannelAnswerRouteResultV1Schema, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { ReadChannelAnswerRouteResultV1Schema } from '@happier-dev/channels-protocol/v1';
+import { CHANNELS_PLUGIN_ID, READ_CHANNEL_ANSWER_ROUTE_ACTION_ID, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1/action-ids';
 import { isMemorySessionSearchHitV1, negotiateMemorySearchV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { MemoryWindowV1Schema } from '@happier-dev/protocol/memory/memoryWindow';
 import type { MemorySearchResultV1, MemoryWindowV1, SessionStateCapabilitiesV1 } from '@happier-dev/protocol';

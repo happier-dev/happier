@@ -5,7 +5,7 @@ import {
   type SessionApprovalConsentsStoreV1,
 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { readSessionConversationReplyActionRefV1 } from '@happier-dev/protocol/sessions/context/sessionInstructionsV1';
-import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1/action-ids';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
