@@ -252,8 +252,11 @@ describe('original Session input reply custody', () => {
             const fixture = await createInstalledProjectAgentDaemonFixture(() => control, undefined, true, undefined, undefined, {
                 ordinaryAccountSession: true, ordinaryAccountSessionId: origin.session.id,
                 credentials: ownerCredentials, accountActionCredentials: ownerCredentials, externalActionAccountId: account.id,
-                getApiMachineForSessions: () => ({ enqueueSessionPendingByMachine: homeAdmission,
-                    registerLocalServicesRoutes: () => {}, registerMachineAccessLossReceiver: () => () => {} }) as never,
+                getApiMachineForSessions: () => ({
+                    homeReadConnection: { read: () => ({ phase: 'online' }) },
+                    enqueueSessionPendingByMachine: homeAdmission,
+                    registerLocalServicesRoutes: () => {}, registerMachineAccessLossReceiver: () => () => {},
+                }) as never,
                 runnerIdentity: directory => {
                     command = `${process.execPath} ${join(directory, '.runner-snapshots', 'handover-runner', 'index.mjs')}`;
                     return { pid: process.pid, processStartTimeMs, processCommandHash: hashProcessCommand(command),
