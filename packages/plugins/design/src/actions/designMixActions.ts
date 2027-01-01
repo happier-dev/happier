@@ -102,6 +102,7 @@ const handoffInput = z.union([z.strictObject({
     intentNotes,
     repoSelection: DesignRepoBuildSelectionV1Schema.optional(),
     draftFrame: DesignFrameV1Schema.optional(),
+    draftRound: z.number().int().positive().optional(),
     breakpointProjection: DesignBreakpointProjectionSchema.optional(),
     displayedSelection: displayedSelection.optional(),
     ...handoffTarget,
@@ -296,7 +297,7 @@ export const designMixActions = {
                 await Promise.all(input.visitorTest.versions.map(({ selection }) => read(selection)));
                 return send(visitorTestImplementMessage(input.visitorTest));
             }
-            if (input.draftFrame && (input.variants.length || input.draftFrame.frameId !== input.destination.frameId)) {
+            if (input.draftFrame ? input.variants.length || input.draftFrame.frameId !== input.destination.frameId : input.draftRound !== undefined) {
                 refuse('design_invalid_edit', 'Send the selected draft on its original frame.');
             }
             if (input.repoSelection && (input.draftFrame || input.variants.length)) {
@@ -313,7 +314,7 @@ export const designMixActions = {
                 ...(input.repoSelection ? { repoSelection: input.repoSelection } : {}),
             };
             const message = designImplementMessage(references, { ...composed, breakpointProjection: input.breakpointProjection },
-                { selection: input.displayedSelection, instructions: authoredInstructions(input) }, input.draftFrame);
+                { selection: input.displayedSelection, instructions: authoredInstructions(input), draftRound: input.draftRound }, input.draftFrame);
             return send(message);
         }, { changesAccount: { op: 'and', all: [
             { op: 'truthy', path: 'savedBuild.feedback' },

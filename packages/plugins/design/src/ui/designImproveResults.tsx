@@ -18,7 +18,7 @@ import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import {
     DESIGN_WORK_CONTROLS_CSS, DesignImproveSheet, type DesignImproveSetup, type DesignPanelModels,
 } from './editor/DesignWorkControls.js';
-import { say, sayCount, inSentence } from './designText.js';
+import { designRoundTitle, say, sayCount, inSentence } from './designText.js';
 
 type Execute = (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
 type ImproveInput = z.infer<typeof DesignPanelImproveInputSchema>;
@@ -130,7 +130,7 @@ export type DesignImprovementView = Readonly<{
 export const designImprovedRevisionKey = (improve: ImproveInput, revision: ArtifactRevisionV1) =>
     designPanelVariantRevisionKey({ ...improve.ref, revision });
 
-const roundTitle = (round: number) => (round === 0 ? say('plugins.design.ui.asDrawn', 'As drawn') : say('plugins.design.ui.round', 'Round {round}', { round }));
+const roundTitle = (round: number) => (round === 0 ? say('plugins.design.ui.asDrawn', 'As drawn') : designRoundTitle(round));
 
 export type DesignImprovementPreviewFailure =
     | Readonly<{ kind: 'history-unavailable'; showDraft: boolean }>

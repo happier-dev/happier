@@ -419,13 +419,13 @@ export async function mountDesignPage(context: RenderContext) {
         if (!sessionId) {
             // Studio has no Session of its own: the person picks the project in New Session and sends it there.
             const { text, attachments } = designImplementMessage({ destination, variants: [], ...repo }, { ...opened, frame },
-                { selection: displayedSelection }, retained ? frame : undefined);
+                { selection: displayedSelection, draftRound: retained?.round }, retained ? frame : undefined);
             await hostApi.openNewSession({ prompt: text, attachments, record: designBuildRecord(opened.artifactId) }, options);
             return;
         }
         const handoff = await deliverToAgent({
             sessionId, idempotencyKey: globalThis.crypto.randomUUID(), variants: [], ...repo,
-            ...(retained ? { draftFrame: frame } : {}),
+            ...(retained ? { draftFrame: frame, draftRound: retained.round } : {}),
             ...(displayedSelection ? { displayedSelection } : {}),
             destination,
         }, opened.breakpointProjection);
@@ -1199,7 +1199,9 @@ export async function mountDesignPage(context: RenderContext) {
             readSessionEngine,
             readInvocations: (runId, readOptions) => readInvocations(runId, { ...readOptions, fresh: true }),
             observeInvocations: async (runId, receive, watchOptions) => {
-                const read = () => readInvocations(runId, watchOptions).then(receive, () => undefined);
+                const read = () => readInvocations(runId, watchOptions).then(receive, error => {
+                    if (!watchOptions.signal.aborted) watchOptions.onInterrupted(error);
+                });
                 const observation = await hostApi.watchResource(invocationResource(runId), event => {
                     if (event.kind === 'invalidated') void read();
                     else if (event.kind === 'error') watchOptions.onInterrupted(new PluginError({ code: event.code }));
@@ -1371,6 +1373,11 @@ export async function mountDesignPage(context: RenderContext) {
                         unavailable(error, reviewMix, say('plugins.design.ui.theMixReviewCouldNot', 'The Mix review could not be opened.'));
                     }
                 }
+                function noticePendingProposal() {
+                    controls.notice({ tone: 'waiting',
+                        text: say('plugins.design.ui.1ChangeProposedFor', '1 change proposed for {frame}', { frame: title }),
+                        action: { label: say('plugins.design.ui.review', 'Review'), onPress: reviewMix } });
+                }
                 function publishPreview() {
                     if (dismissed) return;
                     controls.preview({ ...preview, busy, ...(pendingBuild ? { onImplement: undefined } : {}),
@@ -1385,10 +1392,7 @@ export async function mountDesignPage(context: RenderContext) {
                         if (signal.aborted || isPluginActionApprovalRequestCreated(result)) return;
                         if (isRecord(result) && result.kind === 'proposed') {
                             proposal = { receipt: result.result };
-                            // The preview was left meanwhile, so the card says that the Mix is waiting for a decision.
-                            if (dismissed) controls.notice({ tone: 'waiting',
-                                text: say('plugins.design.ui.1ChangeProposedFor', '1 change proposed for {frame}', { frame: title }),
-                                action: { label: say('plugins.design.ui.review', 'Review'), onPress: reviewMix } });
+                            if (dismissed) noticePendingProposal();
                             return;
                         }
                         if (!isRecord(result) || result.kind !== 'applied') throw new Error(say('plugins.design.ui.theDesignMixOutcomeIs', 'The Design Mix outcome is unavailable.'));
@@ -1404,6 +1408,7 @@ export async function mountDesignPage(context: RenderContext) {
                     onBack() {
                         dismissed = true;
                         controls.preview(undefined);
+                        if (proposal) noticePendingProposal();
                     },
                     ...(destination.opened.canEdit !== false ? { onApply() { saveMix(); } } : {}),
                     ...(destination.opened.shared ? { onPropose() { saveMix({ localId: proposalId }); } } : {}),

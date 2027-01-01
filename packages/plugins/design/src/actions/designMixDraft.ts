@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { computeCanonicalDomainSeparatedDigest, type JsonValue } from '@happier-dev/plugin-sdk';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ProtocolComposerAttachmentAuthorValueV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { MAX_COMPOSER_ATTACHMENT_DESCRIPTION_CODE_POINTS_V1 } from '@happier-dev/plugin-sdk/ui';
 
@@ -30,6 +30,7 @@ import {
 } from '../artifacts/designWorkV1.js';
 import { DEFAULT_DESIGN_RENDER_MODE } from '../render/resolveDesignRenderScene.js';
 import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
+import { designRoundTitle } from '../ui/designText.js';
 import { DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
 import { DESIGN_BUILD_MESSAGE } from './designBuildInstruction.js';
 
@@ -90,6 +91,7 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
     const frame = destination.frame;
     const tree = frame.layerTree;
     const operations: Extract<DesignLayerEditV1, { op: 'insert_layers' | 'delete' }>[] = [];
+    const operationParts: MixPart[] = [];
     const assetIds = new Set(destination.work.assets);
     const installedAssetCount = assetIds.size;
     const presentFaces = new Set(destination.fontFaces?.map(fontFaceIdentityKey));
@@ -129,11 +131,13 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
         unavailableAsset(part);
     }
 
+    const layerStyles = new Map<string, Readonly<Record<string, string>>>();
     const childLists = new Map<string | null, string[]>([[null, [...tree.roots]]]);
     const parents = new Map(tree.roots.map(id => [id, null as string | null]));
     const insertedDependencies = new Set<string>();
     for (const [id, node] of Object.entries(tree.nodes)) {
         if (node.kind === 'element') {
+            layerStyles.set(id, node.styles);
             childLists.set(id, [...node.children]);
             for (const child of node.children) parents.set(child, id);
         }
@@ -165,15 +169,6 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
             refuseMix('design_mix_styles_unavailable', 'The selected frame has a stylesheet that cannot be carried into this destination.', part);
         }
         const subtree = collectDesignLayerCopy(source.frame.layerTree, part.nodeId);
-        for (const face of collectDesignFontFaces(source.fontFaces, [{ layerTree: subtree,
-            styles: frame.styles, stylesheet: frame.stylesheet }], modeTokens)) {
-            const key = fontFaceIdentityKey(face);
-            if (presentFaces.has(key)) continue;
-            presentFaces.add(key);
-            faces.push(face);
-            firstMissingPart ??= part;
-            carryAsset(part, face.assetId);
-        }
         const mapAssetId = source.work === destination.work ? undefined : (assetId: string) => destinationImageId(source, assetId, part);
         const { layerTree: copied, parameterCopies } = remapDesignLayerCopy(subtree, copyIndex => `mix-${stem}-${index}-${copyIndex}`, mapAssetId);
         const copiedParameters = copyDesignLayerParameters(source.work.parameters, parameterCopies).map(parameter => {
@@ -199,6 +194,7 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
             for (const id of removed) {
                 for (const child of childLists.get(id) ?? []) removed.add(child);
                 childLists.delete(id);
+                layerStyles.delete(id);
                 parents.delete(id);
             }
             for (const pending of selections) {
@@ -210,6 +206,7 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
                 pending.replacement = matches.length === 1 ? matches[0] : undefined;
             }
             operations.push({ op: 'delete', nodeId: replacement });
+            operationParts.push(part);
         } else {
             parentId = target.parentId;
             const siblings = childLists.get(parentId);
@@ -221,6 +218,22 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
             const nextSibling = selectable[target.index];
             position = nextSibling === undefined ? siblings.length : siblings.indexOf(nextSibling);
         }
+        if (source.fontFaces?.length) {
+            const ancestorStyles: Readonly<Record<string, string>>[] = [];
+            for (let ancestor = parentId; ancestor !== null; ancestor = parents.get(ancestor) ?? null) {
+                const styles = layerStyles.get(ancestor);
+                if (styles) ancestorStyles.push(styles);
+            }
+            for (const face of collectDesignFontFaces(source.fontFaces, [{ layerTree: subtree,
+                styles: frame.styles, stylesheet: frame.stylesheet, ancestorStyles }], modeTokens)) {
+                const key = fontFaceIdentityKey(face);
+                if (presentFaces.has(key)) continue;
+                presentFaces.add(key);
+                faces.push(face);
+                firstMissingPart ??= part;
+                carryAsset(part, face.assetId);
+            }
+        }
         childLists.get(parentId)!.splice(position, target.kind === 'replace' ? 1 : 0, ...copied.roots);
         for (const id of copied.roots) {
             parents.set(id, parentId);
@@ -228,17 +241,28 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
         }
         for (const [id, layer] of Object.entries(copied.nodes)) {
             if (layer.kind === 'element') {
+                layerStyles.set(id, layer.styles);
                 childLists.set(id, [...layer.children]);
                 for (const child of layer.children) parents.set(child, id);
             }
         }
         operations.push({ op: 'insert_layers', parentId, index: position, layerTree: copied, ...(copiedParameters.length ? { copiedParameters } : {}) });
+        operationParts.push(part);
         mappings[index] = { ...part, insertedNodeId };
     }
     const work = assetIds.size === installedAssetCount ? destination.work : includeDesignWorkAssetIds(destination.work, assetIds);
-    const next = editDesignWorkLayers(work, frame.frameId, operations, input.destination.revision.bodyVersion + 1).work;
-    return { work: next, frame: next.frames[frame.frameId]!, operations, mappings,
-        media: firstMissingPart ? { firstMissingPart, copies, faces } : undefined };
+    try {
+        const next = editDesignWorkLayers(work, frame.frameId, operations, input.destination.revision.bodyVersion + 1).work;
+        return { work: next, frame: next.frames[frame.frameId]!, operations, mappings,
+            media: firstMissingPart ? { firstMissingPart, copies, faces } : undefined };
+    } catch (error) {
+        if (isPluginError(error) && error.code === 'design_layer_locked') {
+            const refused = z.object({ operationIndex: z.number().int().nonnegative(), nodeId: designId }).safeParse(error.details).data;
+            const part = refused && operationParts[refused.operationIndex];
+            if (part) refuseMix(error.code, error.message, { ...part, targetNodeId: refused.nodeId });
+        }
+        throw error;
+    }
 }
 
 /** Resolve only the missing members. Preview and Apply assemble the same package media. */
@@ -257,7 +281,7 @@ export async function prepareMixMedia(work: DesignWorkV1, media: NonNullable<Ret
 export function designImplementMessage(references: MixReferences, composed: Readonly<{
     work: DesignWorkV1; frame: DesignFrameV1; breakpointProjection?: DesignBreakpointProjection;
 }>,
-    words: Readonly<{ selection?: z.infer<typeof displayedSelection>; instructions?: string }>, draftFrame?: DesignFrameV1) {
+    words: Readonly<{ selection?: z.infer<typeof displayedSelection>; instructions?: string; draftRound?: number }>, draftFrame?: DesignFrameV1) {
     const frame = draftFrame ?? composed.frame;
     const work = draftFrame ? { ...composed.work, frames: { ...composed.work.frames, [frame.frameId]: frame } } : composed.work;
     const viewports = designFrameViewports(work, frame.frameId, designViewports(work, composed.breakpointProjection))
@@ -271,7 +295,9 @@ export function designImplementMessage(references: MixReferences, composed: Read
         ...(words.instructions ? { authoredInstructions: words.instructions } : {}),
     };
     const selection = words.selection ? ` · ${displayedSelectionLabels[words.selection].fallback}` : '';
-    const descriptionSuffix = ` · version ${references.destination.revision.bodyVersion}${selection}`;
+    const draftRound = draftFrame && words.draftRound;
+    const roundLabel = draftRound === undefined ? '' : ` · ${designRoundTitle(draftRound)}`;
+    const descriptionSuffix = ` · version ${references.destination.revision.bodyVersion}${selection}${roundLabel}`;
     const title = Array.from(work.nodes[frame.frameId]?.title.trim() || frame.frameId);
     const maxTitleLength = MAX_COMPOSER_ATTACHMENT_DESCRIPTION_CODE_POINTS_V1 - descriptionSuffix.length;
     const page = title.length > maxTitleLength ? title.slice(0, maxTitleLength - 1).join('') + '…' : title.join('');
@@ -279,7 +305,8 @@ export function designImplementMessage(references: MixReferences, composed: Read
     const attachment = {
         value: { ...identity, ...(unsaved ? { unsaved: true as const } : {}), bundle: { destination: { ...bundle, viewports, modeIds } } },
         key: computeCanonicalDomainSeparatedDigest('design.mix.attachment.v1', [
-            JSON.stringify(identity), ...(draftFrame ? [JSON.stringify(draftFrame)] : []), JSON.stringify({ viewports, modeIds }),
+            JSON.stringify(identity), ...(draftFrame ? [JSON.stringify(draftFrame)] : []),
+            ...(draftRound === undefined ? [] : [String(draftRound)]), JSON.stringify({ viewports, modeIds }),
         ]),
         presentation: { label: 'Design selection', description: page + descriptionSuffix, icon: 'preview' as const },
     };

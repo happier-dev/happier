@@ -22,6 +22,7 @@ import { useHappierTouchTargetSize } from '@happier-dev/plugin-ui/environment';
 import {
   DesignExploreAttachmentValueSchema,
   designExploreBadge,
+  designExplorePartKey,
   type DesignExploreAttachmentValue,
 } from '../../artifacts/designExplore.js';
 import { say, setDesignTranslations } from '../designText.js';
@@ -103,7 +104,7 @@ function DesignExplorePopover({ instanceId, launched, signal }: Readonly<{
                 hitReach={CHIP_SIDE_REACH}
                 onPress={() => { void change((current) => ({
                   ...current,
-                  parts: current.parts.filter((_, index) => designExploreBadge(current).parts[index]!.key !== part.key),
+                  parts: current.parts.filter(candidate => designExplorePartKey(candidate) !== part.key),
                 })); }}
                 style={(pressed, focused) => ({
                   flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '100%', minHeight: CHIP_HEIGHT, minWidth: touchTarget,

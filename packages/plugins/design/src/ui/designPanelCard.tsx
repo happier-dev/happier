@@ -692,14 +692,16 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
   const arrived = Boolean(focus?.status === 'ready' && waited.current.has(focus.id));
   const baseId = useId();
   const focusWork = focus?.work ?? props.work;
-  const light = focusWork?.themeModes.find((mode) => mode.kind === 'light');
-  const dark = focusWork?.themeModes.find((mode) => mode.kind === 'dark');
+  const previewWork = props.mix?.work ?? focusWork;
+  const previewFrameId = props.mix?.frameId ?? focus?.frameId;
+  const light = previewWork?.themeModes.find((mode) => mode.kind === 'light');
+  const dark = previewWork?.themeModes.find((mode) => mode.kind === 'dark');
   const modeId = (work: DesignWorkV1, frameId: string | undefined) => resolveDesignFrameModeId(
     frameId ? work.frames[frameId]?.modeId : undefined,
     work.themeModes.find(mode => mode.kind === modeKind)?.id,
     work.themeModes.find(mode => mode.kind === props.appearance)?.id ?? work.themeModes[0]?.id,
   ) ?? null;
-  const selectedMode = focusWork ? modeId(focusWork, focus?.frameId) : null;
+  const selectedMode = previewWork ? modeId(previewWork, previewFrameId) : null;
   const previewModes = light && dark ? [[light, 'sun', 'light'], [dark, 'moon', 'dark']] as const : null;
   const previewChoice = previewModes?.findIndex(([mode]) => mode.id === selectedMode) ?? -1;
   const { pickedHere, previousPicks } = useMemo(() => {
@@ -1214,7 +1216,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           >
             {mix ? (
               <>
-                <DesignFramePreview work={mix.work} frameId={mix.frameId} modeId={modeId(mix.work, mix.frameId)} height={previewHeight} reflow
+                <DesignFramePreview work={mix.work} frameId={mix.frameId} modeId={selectedMode} height={previewHeight} reflow
                   fit={props.inDetails ? 'width' : 'contain'} resolveAsset={mix.resolveAsset ?? props.resolveAsset} fonts={mix.fonts} />
                 {mix.outcome ? (
                   <span className="dpc-ribbon" role="status">

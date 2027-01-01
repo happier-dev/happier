@@ -2575,7 +2575,7 @@ describe('mounted Design panel result', () => {
     });
 
 
-    it('keeps the card-refined Work through a head edit, remount, and the real Details launch', async () => {
+    it.each(['original retained', 'original pruned'] as const)('keeps the card-refined Work through a head edit and remount with %s', async state => {
         const work = createPricingHeroResult();
         const ref = { serverId: session.serverId, artifactId: centered.artifactId };
         const frame = work.frames.f1!;
@@ -2585,7 +2585,9 @@ describe('mounted Design panel result', () => {
         onTestFinished(home.dispose);
         home.rows.set(ref.artifactId, work);
         home.revisions.set(ref.artifactId, original);
+        if (state === 'original pruned') home.advance(ref.artifactId, structuredClone(work));
         const revision = () => home.revisions.get(ref.artifactId)!;
+        const startingVersion = revision().bodyVersion;
         const values = new Map<string, unknown>();
         let storageUnavailable = false;
         const openSurface = vi.fn(async (_id: string, _input: unknown) => {});
@@ -2600,7 +2602,12 @@ describe('mounted Design panel result', () => {
             if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
                 return get({ finished: true, output: { variants: [candidate(0, { ...ref, revision: original })] } });
             }
-            if (id === 'artifact.get') return home.executeNative(id, value);
+            if (id === 'artifact.get') {
+                if (state === 'original pruned' && (value as { revision?: typeof original }).revision?.bodyVersion === original.bodyVersion) {
+                    throw new PluginError({ code: 'artifact_revision_unavailable', message: 'Revision pruned' });
+                }
+                return home.executeNative(id, value);
+            }
             if (id === DESIGN_ACTION_IDS.edit) {
                 const saved = await runEdit(value);
                 await receipt.promise;
@@ -2634,6 +2641,12 @@ describe('mounted Design panel result', () => {
         const card = await mount('widget', launchInput);
         const button = (surface: typeof card, label: string) => [...surface.element.querySelectorAll('button')]
             .find(item => item.getAttribute('aria-label') === label || item.textContent?.trim() === label)!;
+        if (state === 'original pruned') {
+            const reopen = [...card.element.querySelectorAll('button')]
+                .find(item => /^Open .+ again$/.test(item.textContent?.trim() ?? ''))!;
+            await act(async () => reopen.click());
+            expect(button(card, 'As drawn')).toBeUndefined();
+        }
         await act(async () => button(card, 'Refine').click());
         const textNodeId = Object.entries(frame.layerTree.nodes).find(([, node]) => node.kind === 'text')![0];
         const layer = card.element.querySelector('[data-dce-placement^="f1:"]')!.shadowRoot!
@@ -2644,13 +2657,13 @@ describe('mounted Design panel result', () => {
             layer.textContent = 'My revision';
             layer.dispatchEvent(new FocusEvent('blur'));
         });
-        expect(revision().bodyVersion).toBe(2);
+        expect(revision().bodyVersion).toBe(startingVersion + 1);
         const saved = revision();
         await act(async () => button(card, 'Close refinement').click());
         const savedFrame = home.rows.get(ref.artifactId)!.frames.f1!;
         await act(async () => runEdit({ ref, expectedRevision: saved, frameId: 'f1', expectedFrameRevision: savedFrame.frameRevision,
             mutationId: 'another-person', operations: [{ op: 'set_text', nodeId: textNodeId, text: 'Their revision' }] }, 'another-account'));
-        expect(revision().bodyVersion).toBe(3);
+        expect(revision().bodyVersion).toBe(startingVersion + 2);
         await act(async () => receipt.resolve());
 
         async function implement(surface: typeof card) {
@@ -2667,6 +2680,13 @@ describe('mounted Design panel result', () => {
         await act(async () => card.close());
         const remounted = await mount('widget', launchInput);
         await implement(remounted);
+        if (state === 'original pruned') {
+            expect(button(remounted, 'As drawn')).toBeUndefined();
+            await act(async () => button(remounted, 'Open in Details').click());
+            expect(openSurface.mock.lastCall?.[1]).toMatchObject({ artifactId: ref.artifactId, revision: saved });
+            expect(openSurface.mock.lastCall?.[1]).not.toHaveProperty('originalRevision');
+            return;
+        }
         expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get').map(([, input]) => input)).toEqual([
             { artifactId: ref.artifactId, revision: original }, { artifactId: ref.artifactId },
             { artifactId: ref.artifactId, revision: saved }, { artifactId: ref.artifactId, revision: saved },
@@ -3653,6 +3673,57 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(findVariantTab(card.element, 3)?.getAttribute('aria-label')).toBe('Second #3');
         expect(card.element.textContent).toContain('You refined Pricing · version 2');
         expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
+    });
+
+    it.each(['first read', 'invalidation read'] as const)('can reload a held panel when the %s fails', async failure => {
+        const { hostApi } = await mixedDesigns();
+        const source = pinned('destination');
+        const page = WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1, invocationDetails: [{
+            index: { id: 'variant-0', runId, sequence: '1', parentRecordId: null, memberOrdinal: '0',
+                attempt: '0', contentRevision: '1', lifecycle: 'completed', createdAt: at, updatedAt: at },
+            parentRevision: 1,
+            progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0', logicalInvocationRecordId: 'variant-0',
+                invocationPath: { blockId: 'variant', scope: [{ kind: 'iteration', blockId: 'variants', index: 0 }] },
+                result: { variant: { ...source.ref, revision: source.revision }, frameIds: [frameId] } },
+        }] });
+        let refused = failure === 'first read';
+        let watch: Parameters<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['watchResource']>[1] | undefined;
+        const waits: { runId: unknown; signal: AbortSignal }[] = [];
+        const starts: unknown[] = [];
+        const card = await mountJourney(runId, {
+            ...hostApi,
+            async readResource() {
+                if (refused) throw new Error('The active progress read was lost.');
+                return { bytes: new TextEncoder().encode(JSON.stringify(page)) };
+            },
+            async watchResource(reference, listener) {
+                if (typeof reference !== 'string' && 'hostRead' in reference && reference.hostRead === 'workflow.run.invocations.list') watch = listener;
+                return { subscriptionId: 'panel-run', dispose() {} };
+            },
+            executeAction: (async (id: string, value: unknown, options?: { signal?: AbortSignal }) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ inputs: { engines: [{}, {}] } });
+                if (id === 'workflow.run.wait') {
+                    waits.push({ runId: (value as { runId: string }).runId, signal: options!.signal! });
+                    return new Promise<unknown>(() => {});
+                }
+                if (id === DESIGN_ACTION_IDS.panelStart || id === WORKFLOW_RUN_START_ACTION_ID_V1) starts.push(value);
+                return hostApi.executeAction!(id, value as import('@happier-dev/plugin-sdk').JsonValue, options);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        });
+        expect(watch).toBeDefined();
+        if (failure === 'invalidation read') {
+            expect(findVariantTab(card.element, 1)?.getAttribute('aria-label')).toBe('Pricing #1');
+            refused = true;
+            await act(async () => watch!({ version: 1, subscriptionId: 'panel-run', kind: 'invalidated', digest: 'sha256:' + 'a'.repeat(64) }));
+        }
+        expect.soft(card.element.textContent).toContain('The active progress read was lost.');
+        expect.soft(waits[0]?.signal.aborted).toBe(true);
+        refused = false;
+        await card.click('Load again');
+        expect(waits.map(wait => wait.runId)).toEqual([runId, runId]);
+        expect(waits[1]?.signal.aborted).toBe(false);
+        expect(findVariantTab(card.element, 1)?.getAttribute('aria-label')).toBe('Pricing #1');
+        expect(starts).toEqual([]);
     });
 
     it('selects parts for one Mix in the card and in its pinned Details, and applies both', async () => {
@@ -6228,6 +6299,35 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(native.rows.get(destination)!.frames[frameId]!.layerTree).toEqual(sent.layerTree);
     });
 
+    it('uses the Mix destination modes for the keyboard control and preview', async () => {
+        const { native, hostApi } = await mixedDesigns();
+        for (const artifactId of ['destination', 'first'] as const) {
+            const drawing = native.rows.get(artifactId)!;
+            drawing.frames[frameId]!.modeId = artifactId === 'destination' ? 'dark' : 'light';
+            const prefix = artifactId === 'destination' ? '' : 'Source ';
+            drawing.themeModes = [
+                { id: 'light', name: `${prefix}Day`, kind: 'light', tokens: { '--sc-mix': '#fff' } },
+                { id: 'dark', name: `${prefix}Night`, kind: 'dark', tokens: { '--sc-mix': '#123' } },
+            ];
+            DesignWorkV1Schema.parse(drawing);
+        }
+        const card = await mountJourney(runId, hostApi);
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await act(async () => findVariantTab(card.element, 2)!.click());
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Mix');
+        expect(card.element.textContent).toContain('Apply to Pricing');
+        const radios = () => [...card.element.querySelectorAll<HTMLButtonElement>('[role=radio]')];
+        const checked = () => radios().find(radio => radio.getAttribute('aria-checked') === 'true');
+        expect.soft(radios().map(radio => radio.getAttribute('aria-label'))).toEqual(['Day', 'Night']);
+        expect.soft(checked()?.getAttribute('aria-label')).toBe('Night');
+        await act(async () => checked()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })));
+        expect(checked()?.getAttribute('aria-label')).toBe('Day');
+        const drawing = card.element.querySelector('.dpc-live .dpc-stage .dpc-host')?.shadowRoot;
+        expect(drawing?.querySelector<HTMLElement>('[data-sc-frame]')?.style.getPropertyValue('--sc-mix')).toBe('#fff');
+    });
+
     it.each([
         { applyFirst: false, otherPicks: [2, 3], keepChild: false },
         { applyFirst: true, otherPicks: [3, 2], keepChild: false },
@@ -6404,10 +6504,10 @@ describe('Design Panel journeys from the mounted card', () => {
         }
     });
     it.each([
-        ['accept', 'in view'], ['decline', 'in view'], ['decline', 'left before it was sent'],
+        ['accept', 'in view'], ['decline', 'in view'], ['decline', 'left before it was sent'], ['accept', 'left after it was sent'],
     ] as const)('waits for a teammate to %s a shared Mix (%s) before offering its saved revision', async (decision, preview) => {
         const publish = Promise.withResolvers<void>();
-        if (preview === 'in view') publish.resolve();
+        if (preview !== 'left before it was sent') publish.resolve();
         const native = await createDesignMixFixture({ team: true, targetSession });
         onTestFinished(native.dispose);
         native.titles.set('destination', 'Pricing');
@@ -6474,7 +6574,10 @@ describe('Design Panel journeys from the mounted card', () => {
         await page.pick(['ArrowDown', ' ']);
         await page.click('Mix');
         await page.click('Propose');
-        if (preview !== 'in view') {
+        if (preview === 'left after it was sent') {
+            await page.click('Back to parts');
+            expect(page.element.textContent).toContain('1 change proposed for Pricing');
+        } else if (preview === 'left before it was sent') {
             await act(async () => findVariantTab(page.element, 2)!.click());
             expect(page.element.textContent).not.toContain('Back to parts');
             await page.click('Mix');
@@ -6527,6 +6630,7 @@ describe('Design Panel journeys from the mounted card', () => {
             expect(Object.values(saved.nodes).flatMap(node => node.kind === 'text' ? [node.text] : []).sort())
                 .toEqual(['Chosen monthly', 'Chosen yearly']);
             expect(displayed).toMatchObject({ revision: native.revisions.get('destination') });
+            if (preview === 'left after it was sent') await act(async () => findVariantTab(page.element, 1)!.click());
             await page.click('Build this');
             expect(native.sends).toHaveLength(1);
             const sent = native.sends[0] as { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] };

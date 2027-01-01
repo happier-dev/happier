@@ -187,16 +187,18 @@ it('retains authored intent and pinned recovery references when the inline attac
     } finally { await f.dispose(); }
 });
 
-it('delivers the rejected round draft through Session handoff and preserves the original Work revision', async () => {
+it.each([1, 3])('delivers rejected Round %i through Session handoff and preserves the original Work revision', async draftRound => {
     const f = await createDesignMixFixture();
     try {
         const { destination } = selection;
         const draftFrame = work('The rejected round writes this.').frames[frameId]!;
         await expect(f.invoke(ids.mixHandoff, {
-            destination, variants: [], draftFrame,
+            destination, variants: [], draftFrame, draftRound,
             sessionId: session.sessionId, idempotencyKey: 'implement-rejected-round',
         })).resolves.toMatchObject({ kind: 'sendResult' });
-        const delivered = await f.resolveAttachment(sentInput(f.sends).attachments![0]!);
+        const attachment = sentInput(f.sends).attachments![0]!;
+        expect(attachment.value.presentation.description).toMatch(new RegExp(`Round ${draftRound}$`));
+        const delivered = await f.resolveAttachment(attachment);
         const outcome = delivered.attachments[0];
         if (outcome?.status !== 'ready') throw new Error('Missing handoff context');
         expect(JSON.parse(outcome.context!)).toMatchObject({
@@ -209,6 +211,26 @@ it('delivers the rejected round draft through Session handoff and preserves the 
         await expect(f.invoke(ids.mixHandoff, { destination, variants: [], displayedVersion: 'Round 3',
             sessionId: session.sessionId, idempotencyKey: 'implement-claimed-version' })).rejects.toThrow();
         expect(f.revisions.get(destination.ref.artifactId)).toEqual(destination.revision);
+    } finally { await f.dispose(); }
+});
+
+it('identifies the incoming part blocked by a locked Mix target and applies the remaining pick', async () => {
+    const f = await createDesignMixFixture();
+    try {
+        const layers = f.rows.get('destination')!.frames[frameId]!.layerTree;
+        const locked = { kind: 'element', namespace: 'html', tag: 'div', children: [],
+            attributes: { 'data-design-lock': 'full' }, styles: {} } as const;
+        layers.nodes.copy = { ...locked, children: [] };
+        await expect(f.invoke(ids.mixApply, selection)).rejects.toMatchObject({
+            code: 'design_layer_locked', details: { nodeId: 'copy', source: pinned('second') },
+        });
+        expect(f.revisions.get('destination')).toEqual(revision);
+
+        await expect(f.invoke(ids.mixApply, { ...selection, variants: [selection.variants[0]] }))
+            .resolves.toMatchObject({ kind: 'applied', revision: { bodyVersion: 2 } });
+        const saved = f.rows.get('destination')!.frames[frameId]!.layerTree;
+        expect(saved.nodes.copy).toEqual(locked);
+        expect(saved.nodes.card).toMatchObject({ children: [expect.stringMatching(/^mix-/), 'copy'] });
     } finally { await f.dispose(); }
 });
 
@@ -641,7 +663,7 @@ it.each([true, false])('applies a packaged image from another Work and reuses ma
     } finally { await f.dispose(); }
 });
 
-it.each(['font-family', 'font'] as const)('copies the packaged face used in %s into a Mix and restores the earlier Work with Undo', async property => {
+it.each(['font-family', 'font', 'retained parent variable'] as const)('copies the packaged face used in %s into a Mix and restores the earlier Work with Undo', async property => {
     const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32, 0x01));
     const face = { assetId: font.assetId, family: 'Brand Face', style: 'normal', weight: '400' };
     const f = await createDesignMixFixture({ pictures: [font], fontFaces: [face], team: true });
@@ -652,14 +674,30 @@ it.each(['font-family', 'font'] as const)('copies the packaged face used in %s i
         source.themeModes = [mode];
         destination.themeModes = [mode];
         source.assets = [font.assetId];
-        const declaration = property === 'font' ? '400 16px var(--sc-font)' : 'var(--sc-font)';
-        source.frames[frameId]!.layerTree = importDesignHtml(`<header style="${property}:${declaration}">Brand headline</header>`);
-        const nodeId = source.frames[frameId]!.layerTree.roots[0]!;
+        const inherited = property === 'retained parent variable';
+        const declaration = property === 'font' ? 'font:400 16px var(--sc-font)' : 'font-family:' + (inherited ? 'var(--sc-local)' : 'var(--sc-font)');
+        const markup = `<header style="${declaration}">Brand headline</header>`;
+        const variable = 'var(--sc-font, Arial)';
+        source.frames[frameId]!.layerTree = importDesignHtml(inherited ? `<section style="--sc-local:${variable}">${markup}</section>` : markup);
+        const outer = source.frames[frameId]!.layerTree.roots[0]!;
+        const root = source.frames[frameId]!.layerTree.nodes[outer]!;
+        if (root.kind !== 'element') throw new Error('Expected source element');
+        const nodeId = inherited ? root.children[0]! : outer;
+        const parent = destination.frames[frameId]!.layerTree.nodes.card!;
+        if (parent.kind !== 'element') throw new Error('Expected destination element');
+        if (inherited) parent.styles['--sc-local'] = variable;
         const original = structuredClone(destination);
         const input = { destination: pinned('destination'), variants: [{ ...pinned('first'), selections: [
             { nodeId, target: { kind: 'insert', parentId: 'card', index: 0 } },
             { nodeId, target: { kind: 'insert', parentId: 'card', index: 1 } },
         ] }] };
+        const preview = prepareMix({
+            ...input, variants: input.variants.map(variant => ({ ...variant, selections: variant.selections.map(selection => ({
+                ...selection, target: { ...selection.target, kind: 'insert' as const },
+            })) })),
+        }, { destination: { work: destination, frame: destination.frames[frameId]! },
+            sources: [{ work: source, frame: source.frames[frameId]!, fontFaces: [face] }] });
+        expect.soft(preview.media?.faces).toEqual([face]);
         const result = await f.invoke(ids.mixApply, input);
         expect(result).toMatchObject({ kind: 'applied' });
         const savedRevision = f.revisions.get('destination')!;

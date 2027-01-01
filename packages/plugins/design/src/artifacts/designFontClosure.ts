@@ -25,6 +25,7 @@ function fontShorthandFamilies(nodes: valueParser.Node[]): valueParser.Node[] {
 
 type FontScene = Readonly<{
     layerTree: DesignLayerTreeV1;
+    ancestorStyles?: readonly Readonly<Record<string, string>>[];
     styles?: Readonly<Record<string, string>>;
     stylesheet?: string;
 }>;
@@ -69,6 +70,7 @@ export function collectDesignFontFamilies(
 
         for (const tokens of modeTokens) readStyles(tokens);
         if (scene.styles) readStyles(scene.styles);
+        for (const styles of scene.ancestorStyles ?? []) readStyles(styles);
         if (scene.stylesheet) parseDesignStylesheet(scene.stylesheet)?.walkDecls(declaration => {
             readDeclaration(declaration.prop.startsWith('--') ? declaration.prop : declaration.prop.toLowerCase(), declaration.value);
         });

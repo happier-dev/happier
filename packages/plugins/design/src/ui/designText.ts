@@ -22,6 +22,8 @@ export function say(key: string, english: string, values?: Values): string {
     return values ? fill(text, values) : text;
 }
 
+export const designRoundTitle = (round: number) => say('plugins.design.ui.round', 'Round {round}', { round });
+
 /** A counted phrase: `one` spells out its 1, `many` takes `{count}`. */
 export function sayCount(count: number, one: Choice, many: Choice, values?: Values): string {
     const [key, english] = count === 1 ? one : many;

@@ -669,14 +669,15 @@ export function isDesignLayerEditLocked(lock: DesignLayerLock | undefined, chang
     return lock === 'full' || (lock === 'content' && !changesContent);
 }
 
-function assertDesignLockAllows(lock: DesignLayerLock | undefined, id: string, changesContent: boolean) {
+function assertDesignLockAllows(lock: DesignLayerLock | undefined, id: string, changesContent: boolean, operationIndex?: number) {
     if (isDesignLayerEditLocked(lock, changesContent)) {
-        throw new PluginError({ code: 'design_layer_locked', message: `Design layer "${id}" is locked.`, details: { nodeId: id } });
+        throw new PluginError({ code: 'design_layer_locked', message: `Design layer "${id}" is locked.`,
+            details: { nodeId: id, ...(operationIndex === undefined ? {} : { operationIndex }) } });
     }
 }
 
-function assertDesignLayerUnlocked(tree: DesignLayerTreeV1, id: string, changesContent: boolean) {
-    assertDesignLockAllows(designLayerLockFor(tree, id), id, changesContent);
+function assertDesignLayerUnlocked(tree: DesignLayerTreeV1, id: string, changesContent: boolean, operationIndex?: number) {
+    assertDesignLockAllows(designLayerLockFor(tree, id), id, changesContent, operationIndex);
 }
 
 /** A whole-frame write cannot remove or change layers that direct editing protects. */
@@ -779,20 +780,18 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
     const dirtyNodes = new Set<string>();
     const insertedIds = new Set<string>();
     const allowLocked = options?.allowLocked === true;
+    let operationIndex = 0;
 
     function checkLock(id: string | null, allowsContent = false) {
         if (allowLocked || id === null) return;
-        assertDesignLayerUnlocked(tree, id, allowsContent);
+        assertDesignLayerUnlocked(tree, id, allowsContent, operationIndex);
     }
     function checkSubtree(rootId: string, layers: DesignLayerTreeV1) {
         if (allowLocked) return;
         checkLock(rootId);
         for (const id in layers.nodes) {
             if (!Object.hasOwn(layers.nodes, id)) continue;
-            const lock = ownLayerLock(layers.nodes[id]!);
-            if (isDesignLayerEditLocked(lock, false)) {
-                throw new PluginError({ code: 'design_layer_locked', message: `Design layer "${id}" is locked.`, details: { nodeId: id } });
-            }
+            assertDesignLockAllows(ownLayerLock(layers.nodes[id]!), id, false, operationIndex);
         }
     }
     const inverse: DesignLayerEditV1[][] = [];
@@ -917,7 +916,8 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         return parameterInverse ? [...deleteInverse, parameterInverse] : deleteInverse;
     }
 
-    for (const edit of operations) {
+    for (; operationIndex < operations.length; operationIndex++) {
+        const edit = operations[operationIndex]!;
         if ('nodeId' in edit && edit.op !== 'duplicate') {
             checkLock(edit.nodeId, designLayerEditChangesContent(edit));
         }

@@ -96,10 +96,15 @@ export function designDisplayedRevision(host: Pick<PluginUiHostApi, 'deviceState
             const retained = round
                 ? original ?? (await readRun(ref, round.runId, options)).displayed(round.round, revision).original
                 : undefined;
-            const value = { revision, ...(showing ? { showing } : {}), ...(retained ? { original: retained } : {}) };
+            const key = revisionKey(ref);
+            const previous = !round && showing === 'refined' && original === undefined
+                ? refinementSchema.safeParse(await read(key, options)).data : undefined;
+            // A recovered revision has no drawn alternative to restore on a later save.
+            const chosen = previous && !previous.showing ? null : showing;
+            const value = { revision, ...(chosen ? { showing: chosen } : {}), ...(retained ? { original: retained } : {}) };
             const result = await host.deviceState(round
                 ? { operation: 'update', scope: 'plugin', key: runKey(ref, round.runId), initial: {}, set: { [String(round.round)]: value } }
-                : { operation: 'write', scope: 'plugin', key: revisionKey(ref), value }, options).catch(() => undefined);
+                : { operation: 'write', scope: 'plugin', key, value }, options).catch(() => undefined);
             return result?.status === 'ready';
         },
     };
