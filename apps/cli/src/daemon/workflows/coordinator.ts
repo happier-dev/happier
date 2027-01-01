@@ -4064,7 +4064,7 @@ async function executeBlockBody(
           measured = lastObservation;
           evaluation = lastObservation?.evaluation;
           folded = foldWorkflowMetricAlertObservations(observations, { series, condition, prior, now, ...view,
-            scheduled: cause.triggerKind === 'schedule', priorComparable: prior?.reaction?.comparable ?? false });
+            scheduled: cause.triggerKind === 'schedule', priorComparable: prior?.reaction?.comparable });
           decision = folded;
           const reading = folded.noticeReading;
           if ((folded.kind === 'deliver' || folded.kind === 'deliverRecovery') && reading) {

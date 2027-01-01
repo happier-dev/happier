@@ -155,6 +155,7 @@ it.each([
     ['runs Show the result through App deletion for an E2EE Account', 'e2ee', false, false, undefined],
     ['runs reviewed reports and private checks for an E2EE Account', 'e2ee', false, false, undefined],
     ['keeps private and shared notices when the optional Telegram Channel fails', 'plain', false, false, undefined],
+    ['investigates the second cold breach only across comparable Home looks', 'plain', false, false, undefined],
     ['runs reviewed reports and private checks for a plain Account', 'plain', false, false, undefined],
     ['refuses cross-Account Analytics without an address (read)', 'e2ee', false, false, undefined],
     ['refuses cross-Account Analytics without an address (digest)', 'e2ee', false, false, undefined],
@@ -2735,6 +2736,71 @@ it.each([
                 const runs = await db.automationRun.findMany({ where: { automationId: investigationId },
                     orderBy: { causeOccurredAt: 'asc' }, select: { causeOccurredAt: true } });
                 return runs.map(run => run.causeOccurredAt?.getTime());
+            }
+
+            if (_title === 'investigates the second cold breach only across comparable Home looks') {
+                const cases = [
+                    { readings: [[0, 44], [1, 42]], lookOffsets: [0, 1], consecutiveReadings: 2, toldAt: [1], investigationAt: 1 },
+                    { readings: [[0, 44]], lookOffsets: [0], consecutiveReadings: 1, toldAt: [0] },
+                    { readings: [[0, 44], [2, 42]], lookOffsets: [0, 1, 2], consecutiveReadings: 2, toldAt: [2] },
+                    { readings: [[0, 60], [1, 44], [2, 42]], lookOffsets: [0, 1, 2], consecutiveReadings: 2, toldAt: [2], investigationAt: 2 },
+                ] as const;
+                for (const [index, fixture] of cases.entries()) {
+                    const initialDue = startsAt + (index + 1) * 4 * hour;
+                    const first = new Date(initialDue - hour).toISOString();
+                    const readings = fixture.readings.map(([offset, value]) => `(${offset}, ${value})`).join(', ');
+                    const check = {
+                        ...alertOperand,
+                        view: { ...alertOperand.view, id: randomUUID() },
+                        source: { ...alertOperand.source, definition: { ...alertOperand.source.definition, statement: {
+                            ...alertOperand.source.definition.statement,
+                            sql: `SELECT TIMESTAMPTZ '${first}' + hours * INTERVAL '1 hour' AS period,
+                                amount FROM (VALUES ${readings}) AS numbers(hours, amount) ORDER BY period`,
+                        } } },
+                        delivery: { ...alertOperand.delivery, includeFacts: true, condition: {
+                            ...alertOperand.delivery.condition, direction: 'below', threshold: 50,
+                            consecutiveReadings: fixture.consecutiveReadings,
+                        } },
+                    };
+                    const id = randomUUID();
+                    const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+                    const checkPermissionId = randomUUID();
+                    const input = { sealedOperand: await sealBrokerEntrySecret(key,
+                        createBrokerDataViewDeliveryOperandContextV1(checkPermissionId, keyId), check) };
+                    const signed = await prepareInstalledBrokerPermission(authority, {
+                        brokerId, wrappingKey, actionId, input, entries: [database, telegram], permissionId: checkPermissionId,
+                        startsAt: initialDue, endsAt: Number.MAX_SAFE_INTEGER,
+                        subject: { kind: 'schedule', automationId: id, triggerId, triggerRevision: 0,
+                            schedule: { kind: 'interval', everyMs: hour, scheduleExpr: null, timezone: null } },
+                    });
+                    if (!signed) throw new Error('Expected the App to sign the number check');
+                    const enrolled = await post(HOME_BROKER_PERMISSIONS_PATH_V1, signed.enrollment);
+                    expect(enrolled.statusCode, enrolled.body).toBe(201);
+                    const armed = await armDelivery(check.view, id, triggerId, initialDue, hour,
+                        { brokerId, permission: signed.ref, input }, undefined, undefined, true);
+                    const followUpId = await linkInvestigation({ automationId: id, triggerId,
+                        viewId: armed.viewArtifactId, viewRevision: check.view.revision });
+                    const toldAt: number[] = [];
+                    for (const offset of fixture.lookOffsets) {
+                        const run = await runDue(id, initialDue + offset * hour, 'succeeded');
+                        if ((await readSettledReading(triggerId, run.id))?.told) toldAt.push(offset);
+                    }
+                    expect(toldAt).toEqual(fixture.toldAt);
+                    const runs = await db.automationRun.findMany({ where: { automationId: followUpId },
+                        select: { triggerEvidenceEnvelope: true } });
+                    if ('investigationAt' in fixture) {
+                        const due = initialDue + fixture.investigationAt * hour;
+                        expect(runs.map(run => JSON.parse(run.triggerEvidenceEnvelope!))).toMatchObject([{ t: 'plain', v: {
+                            homeViewCheck: { evidence: { t: 'plain', v: {
+                                value: 42, limit: 50, period: { from: due - hour, to: due },
+                            } } },
+                        } }]);
+                    } else {
+                        expect(runs).toEqual([]);
+                    }
+                    await db.automation.update({ where: { id }, data: { enabled: false } });
+                }
+                return;
             }
 
             async function alertOccurrence(scheduledFor: number, restartAfterNotice = false) {

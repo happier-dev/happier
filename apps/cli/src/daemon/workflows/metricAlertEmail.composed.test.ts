@@ -238,11 +238,17 @@ const catchUpHistoryScenarios = ([
   { name: 'no replay after unreadable reading', priorLook: 'unreadable',
     observed: [[-1, 40], [0, 25], [1, 40]] },
   { name: 'catch up after first breach', priorLook: 'first-breach',
-    observed: [[-1, 25], [0, 40], [1, 25]] },
+    observed: [[-1, 44], [0, 60], [1, 42]] },
   { name: 'tells on a fresh breach and skips its unconfirmed investigation', priorLook: 'fresh-breach',
     observed: [[-1, 70], [0, 70]] },
   { name: 'two bad days across unreadable history', priorLook: 'unreadable-streak',
-    observed: [[-1, 25], [0, 25]] },
+    observed: [[-1, 44], [0, 42]], streakLookOffsets: [0, 1] },
+  { name: 'investigates the second cold breach', priorLook: 'cold-streak',
+    observed: [[-1, 44], [0, 42]], streakLookOffsets: [0, 1], investigates: true },
+  { name: 'does not investigate across a missed day', priorLook: 'gap-streak',
+    observed: [[-1, 44], [1, 42]], streakLookOffsets: [0, 1, 2] },
+  { name: 'investigates the second breach after a healthy first look', priorLook: 'warm-streak',
+    observed: [[-1, 60], [0, 44], [1, 42]], streakLookOffsets: [0, 1, 2], investigates: true },
 ] as const).map(scenario => ({ ...scenario, kind: 'investigation', checks: [] }) as const);
 
 const sharedInboxScenario = {
@@ -402,8 +408,8 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
   const policy = 'priorLook' in scenario && scenario.priorLook === 'fresh-breach'
     ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 55, consecutiveReadings: 1 }
     : 'priorLook' in scenario || scenario === investigationWithUnreadableHistoryScenario
-    ? { kind: 'threshold' as const, direction: 'below' as const, threshold: 35,
-      consecutiveReadings: 'priorLook' in scenario && scenario.priorLook === 'unreadable-streak' ? 2 : 1 }
+    ? { kind: 'threshold' as const, direction: 'below' as const, threshold: 'streakLookOffsets' in scenario || ('priorLook' in scenario && scenario.priorLook === 'first-breach') ? 50 : 35,
+      consecutiveReadings: 'streakLookOffsets' in scenario ? 2 : 1 }
     : scenario.kind === 'hourly'
     ? { kind: 'threshold' as const, direction: 'below' as const, threshold: 50, consecutiveReadings: 1, severeThreshold: 30 }
     : scenario.kind === 'streak'
@@ -983,21 +989,21 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         await history.retainRoot('first-reading', 'available');
         expect(starts).toHaveLength(0);
         if (scenario.priorLook === 'first-breach') {
-          expect(checkReading).toMatchObject({ outcome: 'crossed', value: 25, limits: [35] });
+          expect(checkReading).toMatchObject({ outcome: 'crossed', value: 44, limits: [50] });
           const firstNotices = (await home.readInbox()).items;
           expect(firstNotices).toHaveLength(1);
           const firstNoticeId = firstNotices[0]!.id;
           expect(home.noticeWrites()).toBe(writesBeforeFirstReading + 1);
 
           await history.lookThroughHistory('good-reading', 1);
-          expect(checkReading).toMatchObject({ outcome: 'good', value: 40 });
+          expect(checkReading).toMatchObject({ outcome: 'good', value: 60 });
           expect(starts).toHaveLength(0);
           const noticesAfterGoodReading = (await home.readInbox()).items;
           const writesAfterGoodReading = home.noticeWrites();
           await history.retainRoot('good-reading', 'available');
 
           await history.lookThroughHistory('second-breach', 2);
-          expect(checkReading).toMatchObject({ outcome: 'crossed', value: 25, limits: [35],
+          expect(checkReading).toMatchObject({ outcome: 'crossed', value: 42, limits: [50],
             period: { from: jump + unit, to: jump + 2 * unit } });
           const secondNotices = (await home.readInbox()).items;
           expect(secondNotices).toHaveLength(noticesAfterGoodReading.length + 1);
@@ -1026,13 +1032,24 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           return;
         }
         expect((await home.readInbox()).items).toHaveLength(0);
-        if (scenario.priorLook === 'unreadable-streak') {
-          await history.lookThroughHistory('repeat-first-day', 0);
-          expect((await home.readInbox()).items).toHaveLength(0);
-          await history.retainRoot('repeat-first-day', 'lost');
-          await history.lookThroughHistory('second-bad-day', 1);
-          expect((await home.readInbox()).items).toHaveLength(1);
-          expect(starts).toHaveLength(0);
+        if ('streakLookOffsets' in scenario) {
+          if (scenario.priorLook === 'unreadable-streak') {
+            await history.lookThroughHistory('repeat-first-day', 0);
+            expect((await home.readInbox()).items).toHaveLength(0);
+            await history.retainRoot('repeat-first-day', 'lost');
+          }
+          const lastOffset = scenario.streakLookOffsets.at(-1)!;
+          for (const offset of scenario.streakLookOffsets.slice(1)) {
+            const runId = `look-${offset}`;
+            await history.lookThroughHistory(runId, offset);
+            await history.retainRoot(runId, 'available');
+            if (offset !== lastOffset) expect(starts).toHaveLength(0);
+          }
+          if (scenario.priorLook !== 'gap-streak') expect((await home.readInbox()).items).toHaveLength(1);
+          const due = jump + lastOffset * unit;
+          expect(starts).toEqual('investigates' in scenario ? [{ runId: `look-${lastOffset}`, input: [
+            expect.objectContaining({ value: 42, limit: 50, period: { from: due - unit, to: due } }),
+          ] }] : []);
           return;
         }
         if (scenario.priorLook === 'failed') {

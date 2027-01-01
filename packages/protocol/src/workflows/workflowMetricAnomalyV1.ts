@@ -717,7 +717,9 @@ export function foldWorkflowMetricAlertObservations(
     if (comparable && previousState?.signal === 'recovered' && decision.kind === 'deliver' && evaluation.kind === 'anomaly') {
       investigationCrossing = { period, value, limit: evaluation.crossedLimit ?? null, from: previousState.lastObservedPeriodTo };
     }
-    comparable = evaluation.kind === 'normal' || (comparable && evaluation.kind === 'anomaly');
+    // A complete first breach can be the baseline when the streak is still unconfirmed.
+    const firstUnconfirmedBreach = !previousState && decision.state.signal === 'recovered';
+    comparable = evaluation.kind === 'normal' || (evaluation.kind === 'anomaly' && (comparable || firstUnconfirmedBreach));
     if (evaluation.kind === 'anomaly' || evaluation.kind === 'normal') {
       if (latestReading && latestReading.kind !== 'recovery') earlierReadings.push(latestReading);
       latestReading = {
