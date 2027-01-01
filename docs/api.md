@@ -864,7 +864,9 @@ challenge material:
 3. **Redeem** — `POST /v1/auth`
    - Body: `{ "challengeId", "proofSuite", "publicKey", "signature" }` plus the optional
      `contentPublicKey`/`contentPublicKeySig` pair and `expectedAccountId`
-     (base64 strings; the content-key fields are only ever supplied together).
+     (base64 strings; the content-key fields are only ever supplied together,
+     and only beside an `ed25519` proof: a first sign-in registers them, a
+     sign-in proved with `ml-dsa-65` finds them stored).
    - The server rebuilds the expected signing input from the stored challenge,
      verifies the signature, enforces expiry, audience, and expected-account
      correspondence, consumes the challenge atomically, and returns
