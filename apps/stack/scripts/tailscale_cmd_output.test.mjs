@@ -110,6 +110,7 @@ test('tailscale url returns the relay-comparable ts.net URL when multiple serve 
         '  process.stdout.write("|-- / proxy http://127.0.0.1:8080\\n");',
         `  process.stdout.write('${relayUrl}\\n');`,
         `  process.stdout.write('|-- / proxy http://127.0.0.1:${relayPort}\\n');`,
+        `  process.stdout.write('|-- /relay proxy http://127.0.0.1:${relayPort}\\n');`,
         '  process.exit(0);',
         '}',
         'process.exit(0);',
@@ -142,6 +143,13 @@ test('tailscale url returns the relay-comparable ts.net URL when multiple serve 
     });
     assert.equal(overridden.code, 0, overridden.stderr);
     assert.equal(stripAnsi(overridden.stdout).trim(), otherUrl);
+
+    const mounted = await runNode([join(packageRoot, 'scripts', 'tailscale.mjs'), 'url', '--path=/relay'], {
+      cwd: repoRoot,
+      env,
+    });
+    assert.equal(mounted.code, 0, mounted.stderr);
+    assert.equal(stripAnsi(mounted.stdout).trim(), `${relayUrl}/relay`);
 
     const unmatched = await runNode([join(packageRoot, 'scripts', 'tailscale.mjs'), 'url'], {
       cwd: repoRoot,

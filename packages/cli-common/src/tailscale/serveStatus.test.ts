@@ -205,7 +205,9 @@ describe('tailscaleServeHttpsUrlForInternalServerUrlFromStatus', () => {
         '|-- /relay proxy http://127.0.0.1:3005',
       ].join('\n');
 
-      expect(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, target)).toBe(`${httpsUrl}/relay`);
+      expect.soft(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, target)).toBeNull();
+      expect(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, target, { servePath: '/relay' }))
+        .toBe(`${httpsUrl}/relay`);
     },
   );
 });

@@ -242,11 +242,11 @@ describe('createSecureAccessTailscaleHandler', () => {
             .mockResolvedValueOnce('') // initial inspect: not enabled
             .mockResolvedValueOnce([
                 'https://relay.tailf00.ts.net',
-                '|-- / proxy http://127.0.0.1:9999',
-            ].join('\n')) // first poll: wrong upstream
+                '|-- / proxy http://127.0.0.1:3005',
+            ].join('\n')) // first poll: wrong mount
             .mockResolvedValueOnce([
                 'https://relay.tailf00.ts.net',
-                '|-- / proxy http://127.0.0.1:3005',
+                '|-- /secure proxy http://127.0.0.1:3005',
             ].join('\n')); // second poll: approved
 
         tailscaleMocks.runTailscaleServeEnable.mockResolvedValueOnce({
@@ -262,7 +262,7 @@ describe('createSecureAccessTailscaleHandler', () => {
             }),
             input: {
                 upstreamUrl: 'http://127.0.0.1:3005',
-                servePath: '/',
+                servePath: '/secure',
                 loginPolicy: 'skip',
             },
         });
@@ -271,7 +271,7 @@ describe('createSecureAccessTailscaleHandler', () => {
         expect(tailscaleMocks.runTailscaleServeStatus).toHaveBeenCalledTimes(3);
         expect(result).toEqual(expect.objectContaining({
             serveEnabled: true,
-            shareableHttpsUrl: 'https://relay.tailf00.ts.net',
+            shareableHttpsUrl: 'https://relay.tailf00.ts.net/secure',
             requiresApproval: null,
         }));
     });

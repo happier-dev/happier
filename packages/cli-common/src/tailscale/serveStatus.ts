@@ -144,21 +144,17 @@ export function tailscaleServeHttpsUrlForInternalServerUrlFromStatus(
   if (!target) return null;
 
   const comparableTarget = comparableProxyTarget(target);
-  const wantedPath = options.servePath === undefined ? undefined : stripTrailingSlash(options.servePath) || '/';
-  let mounted: string | null = null;
+  // Automatic Happier endpoint discovery needs the root, where its API and socket routes are served.
+  const wantedPath = stripTrailingSlash(options.servePath ?? '/') || '/';
   for (const { url, handlers } of readServeSections(serveStatusText)) {
     if (url.protocol !== 'https:' || (options.httpsPort !== undefined && Number(url.port || 443) !== options.httpsPort)) continue;
     for (const handler of handlers) {
       const path = stripTrailingSlash(handler.path) || '/';
-      if (wantedPath !== undefined && path !== wantedPath) continue;
-      if (!handlerProxiesTarget(handler, comparableTarget)) continue;
-      const httpsUrl = normalizeHttpsUrl(url);
-      if (path === '/') return httpsUrl;
-      if (!mounted) {
-        url.pathname = path;
-        mounted = normalizeHttpsUrl(url);
-      }
+      if (path !== wantedPath || !handlerProxiesTarget(handler, comparableTarget)) continue;
+      const address = new URL(url);
+      address.pathname = path;
+      return normalizeHttpsUrl(address);
     }
   }
-  return mounted;
+  return null;
 }
