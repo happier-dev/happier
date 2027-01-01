@@ -2192,6 +2192,7 @@ export type WorkflowsActionResultById = {
         kind: 'invalid_input';
     } | {
         kind: 'needs_new_start';
+        blockId?: string | undefined;
     } | {
         kind: 'run_access_denied';
         reason?: 'credential_not_current' | undefined;
