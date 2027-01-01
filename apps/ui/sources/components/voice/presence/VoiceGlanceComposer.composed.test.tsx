@@ -191,9 +191,12 @@ describe('typing to Direct Voice', () => {
         }
     });
 
-    it('retries the saved Direct send through the Session queue with its original input identity', async () => {
+    it('retries the saved Direct send from the card as the same message until the Home takes it', async () => {
         const { view, target, field, sendButton, controller } = await renderDirectVoice('always');
         const words = 'Check once';
+        const refusal = t('session.pendingMessages.errors.sendFailed');
+        const refused = () => view.findAll(node => node.props?.text === refusal
+            && node.props?.testID?.endsWith('-composer-refusal'));
         try {
             await act(async () => { await controller.toggle(target); });
             localVoicePendingEnqueue.mockImplementation(async () => { throw new TypeError('Failed to fetch'); });
@@ -204,17 +207,34 @@ describe('typing to Direct Voice', () => {
             if (typeof first !== 'string') throw new Error('Expected the original attempted send');
             expect(field()?.props.textSource.getPrompt()).toBe('');
 
+            // Still unreachable: the same line stays. Refused: the line says so and keeps the way on.
+            const stillLost = vi.fn(async (): Promise<Response> => { throw new TypeError('Failed to fetch'); });
+            localVoicePendingEnqueue.mockImplementation(stillLost);
+            await view.pressByTestIdAsync('voice-glance-composer-retry');
+            await vi.waitFor(() => expect(stillLost).toHaveBeenCalled());
+            expect(waitingForHome(view)).not.toHaveLength(0);
+            localVoicePendingEnqueue.mockImplementation(async () => Response.json({ error: 'refused' }, { status: 400 }));
+            // The Home holds the message neither waiting nor in the Session, so its refusal is final.
+            setLocalVoiceHttpResponder(({ path, method }) => method !== 'GET' ? undefined
+                : path === '/v2/sessions/s1/pending' ? Response.json({ pendingVersion: 1, pending: [], discarded: [] })
+                : path.startsWith('/v2/sessions/s1/messages/by-local-id/') ? Response.json({ error: 'Message not found' }, { status: 404 })
+                : undefined);
+            await view.pressByTestIdAsync('voice-glance-composer-retry');
+            await vi.waitFor(() => expect(refused()).not.toHaveLength(0));
+            expect(waitingForHome(view)).toHaveLength(0);
+
+            setLocalVoiceHttpResponder(null);
             const retry = vi.fn(acknowledgeLocalVoicePendingEnqueue);
             localVoicePendingEnqueue.mockImplementation(async request => retry(request));
-            await act(async () => {
-                await sync.retryPendingMessageSend(target.sessionId, first, { serverId: target.serverId });
-            });
-            expect(retry).toHaveBeenCalledWith(expect.objectContaining({
-                body: expect.objectContaining({ localId: first }),
-            }));
-            await vi.waitFor(() => expect(waitingForHome(view)).toHaveLength(0));
+            await view.pressByTestIdAsync('voice-glance-composer-retry');
+            await vi.waitFor(() => expect(retry).toHaveBeenCalled());
+            expect(new Set(localVoicePendingEnqueue.mock.calls.map(([request]) => request.body.localId))).toEqual(new Set([first]));
+            await vi.waitFor(() => expect(view.findAll(node => node.props?.testID === 'voice-glance-composer-retry')).toHaveLength(0));
+            expect(waitingForHome(view)).toHaveLength(0);
+            expect(refused()).toHaveLength(0);
             expect(field()?.props.textSource.getPrompt()).toBe('');
         } finally {
+            setLocalVoiceHttpResponder(null);
             await view.unmount();
         }
     });

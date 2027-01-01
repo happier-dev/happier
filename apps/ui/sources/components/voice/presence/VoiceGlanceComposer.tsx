@@ -4,14 +4,17 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { AgentInput } from '@/components/sessions/agentInput';
 import type { AgentInputSendOptions } from '@/components/sessions/agentInput/agentInputSendOptions';
+import { executePendingRecovery } from '@/components/sessions/pending/executePendingRecovery';
 import { getPendingMessageVisualState } from '@/components/sessions/pending/pendingMessageVisualState';
 import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useVoiceConversationRuntimeStore } from '@/voice/runtime/machine/voiceConversationRuntimeStore';
@@ -20,6 +23,7 @@ import { submitVoiceComposerText } from '@/voice/binding/submitVoiceComposerText
 
 const NO_SUGGESTION_KINDS = [] as const;
 const noSuggestions = async () => [];
+const pendingRecoveryExecutor = { execute: createFrontDoorActionExecute() };
 
 /**
  * Typing to Voice from its card: the one composer (`AgentInput`) over the running conversation's own
@@ -41,6 +45,7 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
         if (draftKey) updateDraft(draftKey, typeof next === 'function' ? next : () => next);
     }, [draftKey, updateDraft]);
     const [sending, setSending] = React.useState(false);
+    const [retrying, setRetrying] = React.useState(false);
     const [feedback, setFeedback] = React.useState<string | {
         target: SessionAddress;
         localId: string;
@@ -59,15 +64,19 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
         if (row) {
             const visual = getPendingMessageVisualState(row, { session: state.sessions[pending.target.sessionId] });
             const reason = visual.deliveryBlockedPresentation;
-            if (reason) return { kind: 'refusal' as const, text: reason.message ?? t(reason.labelKey) };
+            const refused = visual.kind === 'send_failed';
+            if (reason || refused) {
+                return { kind: 'refusal' as const, canRetry: refused,
+                    text: reason ? reason.message ?? t(reason.labelKey) : t('session.pendingMessages.errors.sendFailed') };
+            }
             if (!pending.wakeFailureMessage && visual.kind === 'send_unconfirmed' && visual.statusLabelKey) {
-                return { kind: 'waiting' as const, text: t(visual.statusLabelKey) };
+                return { kind: 'waiting' as const, canRetry: true, text: t(visual.statusLabelKey) };
             }
         }
-        return pending.wakeFailureMessage ? { kind: 'refusal' as const, text: pending.wakeFailureMessage } : null;
+        return pending.wakeFailureMessage ? { kind: 'refusal' as const, canRetry: false, text: pending.wakeFailureMessage } : null;
     }), pendingSessionId ? { sessionPending: [pendingSessionId], sessions: [pendingSessionId] } : {});
     const feedbackLine = typeof feedback !== 'string' ? deliveryFeedback : {
-        kind: 'refusal' as const, text: computerOffline ? t('settingsProviders.errors.machineOfflineTitle') : feedback,
+        kind: 'refusal' as const, canRetry: false, text: computerOffline ? t('settingsProviders.errors.machineOfflineTitle') : feedback,
     };
 
     React.useEffect(() => {
@@ -97,6 +106,20 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
             setFeedback(voice.startRefusal?.reason ?? t('voicePresence.typedNotSent'));
         }
         return false;
+    });
+    // The waiting message itself goes out again, under its own ID, as Retry on the Session's page does.
+    const retry = useEventCallback(async () => {
+        if (!pending || retrying) return;
+        setRetrying(true);
+        try {
+            await executePendingRecovery({ executor: pendingRecoveryExecutor, actionId: 'session.pending.retry',
+                sessionId: pending.target.sessionId, scope: pending.account.scope,
+                message: { id: pending.localId, localId: pending.localId } });
+        } catch (error) {
+            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('session.pendingMessages.errors.sendFailed'));
+        } finally {
+            setRetrying(false);
+        }
     });
     const send = React.useCallback((options?: AgentInputSendOptions) => {
         const words = (options?.inputTextOverride ?? text).trim();
@@ -148,6 +171,10 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
                     tone={feedbackLine.kind === 'refusal' ? 'bad' : 'quiet'}
                     text={feedbackLine.text}
                     numberOfLines={0}
+                    busy={feedbackLine.canRetry && retrying}
+                    action={feedbackLine.canRetry ? {
+                        label: t('session.pendingMessages.actions.retryDelivery'), onPress: retry, testID: `${props.testID}-retry`,
+                    } : null}
                 />
             </View>}
         </View>
