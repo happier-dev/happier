@@ -8,6 +8,7 @@ import { encodeBase64 } from '../../crypto/base64.js';
 import { createWorkflowAccountRunActionOwner, type WorkflowAccountRunActionDeps } from './workflowRunActions.js';
 import { createWorkflowActionExecutor } from './workflowAccountActions.js';
 import { createActionExecutor } from '../actionExecutor.js';
+import { ActionRequestAttributionV1Schema } from '../actionRequestAttributionV1.js';
 import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
 import { normalizeActionsSettingsV1, setActionApprovalOverride, type ActionsSettingsV1 } from '../actionSettings.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
@@ -369,6 +370,29 @@ describe('Account review Actions', () => {
       const withoutChange = await answer(plain, token(answerId));
       expect(withoutChange.result).toMatchObject({ ok: true, result: { disposition: 'completed' } });
       expect(withoutChange.operations.some(row => row.operation === 'run-revisions.read')).toBe(false);
+    });
+
+    it('keeps a Session guest from adding a Saved Secret through a review answer', async () => {
+      const sessionId = 'shared-session';
+      const authorization = { admittedPermissionCeiling: 'safe-yolo',
+        principal: { kind: 'session', sessionId } } as const;
+      const h = harness({ definition, authorization, callerAccountId: 'owner' });
+      const actionCaller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } as const;
+      const actionRequestAttributionV1 = ActionRequestAttributionV1Schema.parse({ requestRef: 'guest-turn',
+        requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId }, origin: null });
+      const edited = WorkflowDefinitionV1Schema.parse({ ...definition, defaults: {
+        ...definition.defaults, secretReferenceOverlay: { v: 1, bindings: { API_KEY: { ref: 'happier:shared-secret:v1:example', revision: 1 } } },
+      } });
+      const input = { ...withUpdate, mode: 'use_result' as const, update: { ...withUpdate.update, definition: edited } };
+      const before = h.rows.get(heldId)!.contentEnvelope;
+      await expect(h.owner.execute({ actionId: answerId, input, context: {
+        ...agent, actionCaller, actionRequestAttributionV1, runtimeAccountId: 'owner',
+      } })).rejects.toMatchObject({ code: 'permission_denied', effectAttempted: false });
+      // The Run owner can answer, and even they cannot attach a new secret to an already admitted Run.
+      await expect(h.owner.execute({ actionId: answerId, input, context: actor }))
+        .rejects.toMatchObject({ code: 'unsupported_change' });
+      expect(h.rows.get(heldId)!.contentEnvelope).toBe(before);
+      expect(h.rows.get(heldId)!.index.lifecycle).toBe('waiting_for_review');
     });
 
     it('follows the stricter saved choice for the change when an Agent answers', async () => {

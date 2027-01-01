@@ -67,6 +67,8 @@ export const LOCAL_SERVICE_DATABASE_FINDING_ACTION_SPECS_V1 = lazyActionSpecArra
   title: 'Update Service database finding alerts',
   description: 'Deliver the starter’s updated finding context to an exact running Service launch.',
   approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'write', returnsContent: 'none',
+  // The admitted requester refreshes the finding context of their live Service launch.
+  changesAccount: false,
   requiredAuthority: 'account_automation', executionPlacement: 'machine',
   originalExecution: { daemonIngressSurfaces: ['ui'], machineAdmission: 'requester_use', requesterCredentials: 'none' },
   placements: [], surfaces: { ui: false, cli: false, agent: false, mcp: false, voice: false, rpc: false, api: false },
