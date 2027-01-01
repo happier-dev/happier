@@ -28,6 +28,13 @@ describe('W78 Web Cold Bundle & Chunk P1 cost contracts', () => {
         expect(DESIGN_HOME_ID).toBe('design-home');
     });
 
+    it('keeps @happier-dev/plugins-triage/manifest out of pluginSurfaceActionDispatch', async () => {
+        const dispatch = readSource('components/plugins/surfaces/pluginSurfaceActionDispatch.ts');
+        expect(hasValueImportFrom(dispatch, '@happier-dev/plugins-triage/manifest')).toBe(false);
+        const { TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1 } = await import('@happier-dev/protocol/actions/internalTaskActionIdsV1');
+        expect(TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1).toBe('tasks/copy-job-v1');
+    });
+
     it('W78-1a: eliminates native-only AppShell deferred runtimes (33 iOS widget/LA modules, expo-widgets, push priming) via .web.tsx siblings without perturbing AuthenticatedAppRuntimeMounts', async () => {
         for (const rel of [
             'activity/adapters/ios/runtime/ActivitySurfacesRuntime.web.tsx',
