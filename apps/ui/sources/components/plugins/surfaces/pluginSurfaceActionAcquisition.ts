@@ -11,7 +11,7 @@ import { readPluginAccountAvailability } from '@/sync/domains/plugins/availabili
 import type { PluginAccountExecutionAdmission } from '@/sync/domains/plugins/availability/reader';
 import { createPluginUiProjectedActionResolver, isPluginProjectedActionExecutable,
     type PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
-import { mergeInstalledPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
+import { mergeInstalledPluginUiProjections, readCurrentDaemonPluginActivationFailureCode } from '@/sync/domains/plugins/ui/projectionUnion';
 import { readEnvironmentTelemetryActionCarrier } from '@/sync/ops/machinePluginActionRequest';
 import { isMachineAvailabilityProjectionFailure } from '@/sync/ops/machineContributionRegistryProjection';
 import type { DispatchPluginSurfaceActionInput, PluginSurfaceContributedActionBinding } from './pluginSurfaceActionDispatch';
@@ -163,13 +163,18 @@ async function acquireProjectedMachineAction(input: DispatchPluginSurfaceActionI
     if (loaded?.kind === 'error' && isMachineAvailabilityProjectionFailure(loaded.reason)) return preInvocationFailure('unavailable', loaded.reason);
     if (loaded?.kind === 'unsupported' || (loaded?.kind === 'error' && loaded.retryAtMs === null)) return unavailable();
     if (loaded?.kind !== 'ready') return null;
-    if (!loaded.inputs.pluginUiProjection) return unavailable();
-    const projection = mergeInstalledPluginUiProjections(input.pluginUiProjection ? [input.pluginUiProjection] : [], loaded.inputs.pluginUiProjection);
+    const machineProjection = loaded.inputs.pluginUiProjection;
+    if (!machineProjection) return unavailable();
+    const machineAction = createPluginUiProjectedActionResolver(machineProjection.actionsById)(identity);
+    if (!isPluginProjectedActionExecutable(machineAction)) {
+        const activationFailureCode = readCurrentDaemonPluginActivationFailureCode(machineProjection, identity.pluginId);
+        return activationFailureCode ? preInvocationFailure('unavailable', activationFailureCode, { retryable: true }) : unavailable();
+    }
+    const projection = mergeInstalledPluginUiProjections(input.pluginUiProjection ? [input.pluginUiProjection] : [], machineProjection);
     if (!projection) return unavailable();
-    const resolveMachine = createPluginUiProjectedActionResolver(loaded.inputs.pluginUiProjection.actionsById);
     const resolveMerged = createPluginUiProjectedActionResolver(projection.actionsById);
     const acquired = { ...input, pluginUiProjection: projection,
         resolveContributedAction: (candidate: PluginContributionIdentityV1) => candidate.pluginId === identity.pluginId
-            && candidate.localId === identity.localId ? resolveMachine(candidate) : resolveMerged(candidate) };
+            && candidate.localId === identity.localId ? machineAction : resolveMerged(candidate) };
     return resolveProjectedContributedAction(acquired, identity) ? acquired : unavailable();
 }

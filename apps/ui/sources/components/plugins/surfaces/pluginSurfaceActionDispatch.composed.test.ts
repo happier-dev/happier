@@ -1507,6 +1507,45 @@ it.each(['its computer answers', 'its computer is away', 'the issue changed mean
         }
     });
 
+it.each([
+    { installed: true, retryable: true, reason: 'plugin_activation_failed' },
+    { installed: false, retryable: false, reason: 'plugin_surface_action_projection_unavailable' },
+])('acquires an unpublished Machine Action with the projection cause (installed $installed)', async ({ installed, retryable, reason }) => {
+    const { acquirePluginSurfaceMachineAction } = await import('./pluginSurfaceActionAcquisition');
+    const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const home = rpcHomes.get('server-client-action')!;
+    const accountLifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(home.id));
+    const machineId = 'unpublished-action-machine';
+    const action = { pluginId: 'example.tracker', localId: 'issue/read' };
+    await publishMachineInventoryForTest(accountLifetime.scope, [createHydratedPlainMachineFixture({
+        id: machineId, accountId: accountLifetime.scope.accountId, machine: { activeAt: Date.now() },
+    })]);
+    const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
+        ...(installed ? {
+            installedPackagesById: { [action.pluginId]: {
+                id: action.pluginId, displayName: 'Issue tracker', version: '0.0.0', enabled: true,
+                source: { kind: 'localPath', locator: '/plugins/tracker' },
+            } },
+            diagnostics: [{ version: 1, id: 'activation-diagnostic',
+                data: { code: 'plugin_activation_failed', severity: 'error' },
+                plugin: { id: action.pluginId, version: '0.0.0', source: 'development' }, stage: 'activation',
+                host: 'daemon', platform: 'linux', occurredAtMs: 1, resolution: { state: 'current' },
+            }],
+        } : {}),
+    });
+    daemonRpc.mockImplementation(async request => {
+        if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { protocolVersion: 1, projection };
+        }
+        throw new Error('Unexpected Machine RPC ' + request.method);
+    });
+
+    const outcome = await acquirePluginSurfaceMachineAction({ action, input: {} }, action,
+        { machineId, serverId: home.id, accountLifetime });
+    expect(outcome).toMatchObject({ ok: false, code: 'unavailable', reason, retryable, actionHandlerInvocation: 'notStarted' });
+});
+
 it('presents the checkout Ask from a confirmed mounted Start while its signed reply waits for the linked Session', async () => {
     const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
