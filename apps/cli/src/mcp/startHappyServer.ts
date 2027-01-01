@@ -123,6 +123,7 @@ export type HappyMcpSessionClient = {
     getActiveTurnAdmissionWitness?(): import('@/plugins/runtime/invocation/services/types').AgentInvocationTurnAdmissionWitness | null;
     returnedFollowAnswers?: Pick<import('@/agent/runtime/session/follow/returnedFollowAnswers').ReturnedFollowAnswers, 'wrapActionExecutor'>;
     getRuntimeLifetimeSignal?(): AbortSignal | null | undefined;
+    observeSessionReplyWait?(turnId: string, stop: () => void): (() => void) | undefined;
     /** Existing host prompt/turn cancellation scope; capture before asynchronous tool admission. */
     getHostTurnAbortSignal?(): AbortSignal | null | undefined;
     readDaemonPluginToolCatalog?: import('@/api/session/sessionClient').ApiSessionClient['readDaemonPluginToolCatalog'];

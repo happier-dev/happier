@@ -850,7 +850,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             const { followsSessionPolicy: _followsSessionPolicy, ...limited } = admitted;
             admitted = Object.freeze(limited);
         }
-        const steered = { ...authority, admitted, ...(accepted ? { source: correlation } : {}) };
+        const steered: NativeTurnAuthority = {
+            ...authority, admitted,
+            ...(accepted ? { source: correlation } : {}),
+            ...(accepted && correlation.inputId !== admitted.inputId ? { hasSteeredInput: true } : {}),
+        };
         if (authority === continuationTurnAuthority) continuationTurnAuthority = steered;
         else activeTurnAuthority = steered;
     };
@@ -2298,6 +2302,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         },
         readActiveTurnInputId() {
             return readActiveTurnAdmissionWitness()?.inputId ?? null;
+        },
+        hasOtherActiveTurnInputs() {
+            const active = readActiveTurnAuthority();
+            return active !== null && (active.hasSteeredInput === true || active.admitted.userMessageSeqs.length > 1);
         },
         readTurnStartingInputId(turnId: string) {
             return rollbackTurns.find((turn) => turn.turnId === turnId)?.localId ?? null;

@@ -286,6 +286,7 @@ export type RuntimeTurnOperations = Readonly<{
   readActiveTurnPermissionWitness?: () => RuntimeActiveTurnPermissionWitness | null;
   /** Exact local input identity that admitted the currently active parent turn. */
   readActiveTurnInputId?: () => string | null;
+  hasOtherActiveTurnInputs?: () => boolean;
   /** Exact initial native input for a canonical started turn; later steers cannot replace it. */
   readTurnStartingInputId?: (turnId: string) => string | null;
   /** Native owner selects the input supplying the currently enforced approval profile. */

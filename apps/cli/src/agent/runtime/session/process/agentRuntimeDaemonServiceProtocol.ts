@@ -15,6 +15,7 @@ import { MachineReachV1Schema, SessionAgentSpawnPolicyV1StrictSchema, WorkDepthL
 import { SessionAgentStartAllowListsV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS, RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS } from './executionRunSnapshotProtocol';
 import { FiniteCommandFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { SessionWorkCapacityAdmissionV1Schema } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
@@ -377,6 +378,15 @@ const ActionExecuteOperationSchema = z.strictObject({
   message: 'Action input must be present',
 }));
 
+// The source sends Stop back over its private daemon channel. The Home-facing
+// observation request only publishes inline/release.
+const SessionReplyStopOperationSchema = z.strictObject({
+  kind: z.literal(SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY_OBSERVE_V1),
+  operation: z.literal('stop'),
+  requestId: OpaqueIdSchema,
+  turnId: OpaqueIdSchema,
+});
+
 const SessionOpenAttestOperationSchema = z.strictObject({
   kind: z.literal('session.open.attest'),
   requestId: OpaqueIdSchema,
@@ -462,6 +472,7 @@ const ModelTransitionRefreshOperationSchema = z.strictObject({
 
 type SessionTurnOperationSchemas = readonly [
   typeof ActionExecuteOperationSchema,
+  typeof SessionReplyStopOperationSchema,
   typeof SessionOpenAttestOperationSchema,
   typeof TurnAdmissionAuthorizeOperationSchema,
   typeof ExecutionRunModelWithdrawalReadOperationSchema,
@@ -473,6 +484,7 @@ type SessionTurnOperationSchemas = readonly [
 
 const SESSION_TURN_OPERATIONS: SessionTurnOperationSchemas = [
   ActionExecuteOperationSchema,
+  SessionReplyStopOperationSchema,
   SessionOpenAttestOperationSchema,
   TurnAdmissionAuthorizeOperationSchema,
   ExecutionRunModelWithdrawalReadOperationSchema,
@@ -683,6 +695,11 @@ function createSessionIdentityResultSchemas(): AgentRuntimeDaemonServiceSessionI
 
 function createSessionTurnResultSchemas() {
   return [
+    z.strictObject({
+      kind: z.literal(SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY_OBSERVE_V1),
+      operation: z.literal('stop'),
+      requested: z.boolean(),
+    }),
     z.strictObject({
       kind: z.literal('action.execution'),
       requestId: OpaqueIdSchema,

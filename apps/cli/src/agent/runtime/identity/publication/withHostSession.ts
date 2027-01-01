@@ -128,6 +128,9 @@ function wrapRuntimeTurnOperationsWithPublication(params: Readonly<{
           },
         }
       : {}),
+    ...(params.runtime.hasOtherActiveTurnInputs
+      ? { hasOtherActiveTurnInputs: params.runtime.hasOtherActiveTurnInputs.bind(params.runtime) }
+      : {}),
     ...(typeof params.runtime.readTurnStartingInputId === 'function'
       ? {
           readTurnStartingInputId(turnId: string) {

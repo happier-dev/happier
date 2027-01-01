@@ -890,6 +890,7 @@ export class ApiSessionClient extends EventEmitter {
         'takeWorkerUpdate' | 'waitForWorkerUpdateChange' | 'prepareWorkerUpdates' | 'setWorkerUpdatePublisher'>
         & Partial<Pick<import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').ExecutionRunHostBridge,
             'restoreRetainedRunWaits' | 'deliverWorkflowRunReturn' | 'countWorkingDirectExecutionRuns' | 'readHelpersOut'
+            | 'observeSessionReplyWait' | 'stopSessionReplyWaits'
             | 'captureExclusivelyWaitedRuns'>> | null = null;
     private readonly pendingRequestSettlementAdmissions = new Set<Promise<void>>();
     private readonly pendingSessionTurnMutationUpdates = new Set<Promise<void>>();
@@ -5839,6 +5840,14 @@ export class ApiSessionClient extends EventEmitter {
         if (!source?.restoreRetainedRunWaits) return;
         const { createAttachedExecutionRunWaitRecovery } = await import('@/daemon/controlClient');
         await source.restoreRetainedRunWaits(createAttachedExecutionRunWaitRecovery(this.sessionId));
+    }
+
+    observeSessionReplyWait(turnId: string, stop: () => void): (() => void) | undefined {
+        return this.executionRunWorkerUpdateSource?.observeSessionReplyWait?.(this.sessionId, turnId, stop);
+    }
+
+    stopSessionReplyWaits(turnId: string): void {
+        this.executionRunWorkerUpdateSource?.stopSessionReplyWaits?.(this.sessionId, turnId);
     }
 
     captureExclusivelyWaitedRuns(requestLocalId: string): (() => ReadonlySet<string> | undefined) | undefined {

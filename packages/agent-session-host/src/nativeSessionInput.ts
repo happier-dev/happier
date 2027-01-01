@@ -38,6 +38,7 @@ export type NativeAgentNewTurnAdmissionWitness =
 export type NativeTurnAuthority = Readonly<{
     admitted: NativeAgentNewTurnAdmissionWitness;
     source?: NativeInputCorrelation;
+    hasSteeredInput?: true;
     admittedAuthorityInputId?: string;
 }>;
 

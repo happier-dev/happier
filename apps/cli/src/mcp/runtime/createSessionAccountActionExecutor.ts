@@ -5,7 +5,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginDevLoopActionIdV1, isSessionListActionId, isSessionUsageLimitDaemonControlActionIdV1, SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { getActionSpec, SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { resolveOriginalAccountActionPlacement } from '@/api/externalActionExecutionAuthorization';
@@ -274,6 +275,7 @@ export function createSessionAccountActionExecutor(params: Readonly<{
         if (publication) {
           try {
             await raceWithAbort(publication, signal);
+            if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
           } catch (error) {
             if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
             if (error instanceof SessionTurnPublicationRejectedError) {
@@ -283,13 +285,34 @@ export function createSessionAccountActionExecutor(params: Readonly<{
           }
         }
       }
+      const authority = { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
+        path, sessionId: params.client.sessionId };
+      const send = !executionRun && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+        ? SessionSendMessageInputSchema.safeParse(input) : undefined;
+      let stopRequest: Promise<unknown> | undefined;
+      const releaseReplyWait = send?.success && 'reply' in send.data && send.data.reply === 'wait'
+        ? params.client.observeSessionReplyWait?.(witness.turnId, () => {
+          stopRequest ??= dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
+            authority,
+            createRequest: token => ({ v: 1, context: { token, sessionId: params.client.sessionId },
+              operation: { kind: SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY_OBSERVE_V1, operation: 'stop',
+                requestId, turnId: witness.turnId },
+            }),
+          }).catch(() => undefined); // An older daemon can refuse the new operation.
+        }) : undefined;
+      const actionLifetime = releaseReplyWait && signal ? new AbortController() : undefined;
+      const abortAction = () => {
+        if (stopRequest) void stopRequest.then(() => actionLifetime?.abort(signal?.reason));
+        else actionLifetime?.abort(signal?.reason);
+      };
+      if (actionLifetime) signal?.addEventListener('abort', abortAction, { once: true });
+      const actionSignal = actionLifetime?.signal ?? signal;
       try {
         const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
-          authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
-            path, sessionId: params.client.sessionId },
+          authority,
           // The Action owns its lifetime; waiting for its user approval has no subordinate deadline.
           timeoutMs: null,
-          ...(signal ? { signal } : {}),
+          ...(actionSignal ? { signal: actionSignal } : {}),
           createRequest: (capability) => ({ v: 1,
             context: { token: capability, sessionId: params.client.sessionId },
             operation: { kind: 'action.execute', requestId, actionId, input, witness,
@@ -327,6 +350,9 @@ export function createSessionAccountActionExecutor(params: Readonly<{
         if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
         if (isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition(error)) return uncertain();
         throw error;
+      } finally {
+        signal?.removeEventListener('abort', abortAction);
+        releaseReplyWait?.();
       }
     };
   return { execute: (actionId, input, context) => execute(actionId, input, context) };

@@ -3873,6 +3873,20 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return this.runs.get(runId)?.latestToolResult ?? null;
   }
 
+  private readonly sessionReplyWaits = new Set<{ sessionId: string; turnId: string; stop: () => void }>();
+
+  observeSessionReplyWait(sessionId: string, turnId: string, stop: () => void): () => void {
+    const wait = { sessionId, turnId, stop };
+    this.sessionReplyWaits.add(wait);
+    return () => { this.sessionReplyWaits.delete(wait); };
+  }
+
+  stopSessionReplyWaits(sessionId: string, turnId: string): void {
+    for (const wait of this.sessionReplyWaits) {
+      if (wait.sessionId === sessionId && wait.turnId === turnId) wait.stop();
+    }
+  }
+
   observeRunWait(runId: string, starter: StartedByV1 | undefined): () => void {
     const wait = { starter };
     const active = this.activeRunWaits.get(runId) ?? new Set<typeof wait>();

@@ -720,8 +720,28 @@ export function createCliMessageActionDeps(
         const { projectTurnFailureSettlement, waitForSessionInputResult } = await import("@/session/services/sendSessionMessage");
         // The reply wait starts at admission and includes Pending delivery.
         // Observer mutations share the budget. The admitted input has its own lifetime.
-        const deadline = deadlineMs === undefined ? undefined : openSessionInputWaitDeadline(deadlineMs, signal);
-        const observationSignal = deadline?.signal ?? signal;
+        // Only this newly admitted Agent input belongs to the source's wait.
+        // Settle in the admitted requester's context even when its tool transport closes.
+        const stopSignal = admission.status === 'accepted' && sessionInputSource
+          && sent.sessionId !== sessionInputSource.sourceSessionId && recipient?.kind !== 'execution_run'
+          && !sentAsPerson && !replyCredentials.pressedWorkflowRun
+          ? context?.sessionReplyStopSignal : undefined;
+        const stop = stopSignal ? Promise.withResolvers<boolean>() : undefined;
+        const requestStop = () => stop?.resolve(true);
+        const cancelChild = stop?.promise.then(async requested => {
+          if (!requested) return;
+          const { cancelSessionInput } = await import('@/session/services/cancelSessionInput');
+          await cancelSessionInput({
+            credentials: replyCredentials, sessionId: sent.sessionId, localId: admission.localId,
+            onlyIfUnshared: true,
+            ...(resolvedSendSessionTarget ? { resolvedSessionTarget: resolvedSendSessionTarget } : {}),
+          });
+        }).catch(() => { /* Child Stop is best-effort. The original observation retains its result. */ });
+        if (stopSignal?.aborted) requestStop();
+        else stopSignal?.addEventListener('abort', requestStop, { once: true });
+        const waitSignal = stopSignal && signal ? AbortSignal.any([stopSignal, signal]) : stopSignal ?? signal;
+        const deadline = deadlineMs === undefined ? undefined : openSessionInputWaitDeadline(deadlineMs, waitSignal);
+        const observationSignal = deadline?.signal ?? waitSignal;
         const release = async () => {
           try { await observe('release', observationSignal); }
           catch { /* Accepted input and original progress survive an unavailable observer. */ }
@@ -841,6 +861,9 @@ export function createCliMessageActionDeps(
           return await failObservation(observationSignal?.aborted ? 'cancelled' : 'session_reply_unavailable');
         } finally {
           deadline?.dispose();
+          stopSignal?.removeEventListener('abort', requestStop);
+          stop?.resolve(false);
+          await cancelChild;
         }
       };
       // Local authority stays bound to its own Session. Standalone/other-Session

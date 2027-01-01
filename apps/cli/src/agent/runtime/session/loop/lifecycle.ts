@@ -1831,8 +1831,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       };
     },
   });
-  const captureWaitedRunsForStop = (turnId: string | null | undefined) => {
+  const captureWaitedWorkForStop = (turnId: string | null | undefined) => {
     if (turnId == null) return undefined;
+    // Initiate the authenticated Stop before interrupting the lead and its tool transports.
+    params.session.stopSessionReplyWaits?.(turnId);
     const witness = hookRuntimeForCallbacks.readActiveTurnAdmissionWitness?.();
     if (!witness || witness.turnId !== turnId) return undefined;
     const source = readTurnSourceInput(witness);
@@ -1842,7 +1844,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   const handleAbort = async (replacementInputIds?: readonly string[], stoppedByPerson = replacementInputIds === undefined) => {
     const stoppedTurnId = activeRuntimeTranscriptTurnId;
     const stoppedAt = Date.now();
-    const stopWaitedRuns = stoppedByPerson ? captureWaitedRunsForStop(stoppedTurnId) : undefined;
+    const stopWaitedRuns = stoppedByPerson ? captureWaitedWorkForStop(stoppedTurnId) : undefined;
     if (stoppedTurnId) requestedStop = { turnId: stoppedTurnId, byPerson: stoppedByPerson };
     params.permissionModeState.messageQueue.discardMatching((prompt, mode) =>
       mode.providerPromptAlreadyResolved === true && prompt.localId?.startsWith(planContinuationInputIdPrefix) === true);
@@ -2108,7 +2110,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         runtimeDisposeReason = stoppedByPerson ? 'session_closed' : resolveRunnerRuntimeDisposalReason(event);
         const stoppedTurnId = activeRuntimeTranscriptTurnId;
         const stoppedAt = Date.now();
-        const stopWaitedRuns = stoppedByPerson ? captureWaitedRunsForStop(stoppedTurnId) : undefined;
+        const stopWaitedRuns = stoppedByPerson ? captureWaitedWorkForStop(stoppedTurnId) : undefined;
         if (stoppedByPerson && stoppedTurnId) requestedStop = { turnId: stoppedTurnId, byPerson: true };
         shouldExit = true;
         const stopIntent = stoppedByPerson || event.kind === 'killSession'

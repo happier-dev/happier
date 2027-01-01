@@ -158,6 +158,7 @@ export type SessionRuntimeControls = {
   }>) => Promise<unknown> | unknown;
   /** Exact active-turn input correlation projected by the incumbent Session runtime. */
   readActiveTurnInputId?: () => string | null;
+  hasOtherActiveTurnInputs?: () => boolean;
   /** Exact-current Stop withdraws foreground requests; default cancellation preserves questions. */
   cancelActiveTurn?: (options?: Readonly<{ intent: 'stop'; stoppedByPerson?: boolean }>) => Promise<void> | void;
   handleUserMessage?: (
@@ -786,7 +787,8 @@ export function registerSessionControlHandlers(
         localId: parsed.data.localId,
       };
     }
-    if (activeInputId !== parsed.data.localId) {
+    if (activeInputId !== parsed.data.localId
+      || (parsed.data.onlyIfUnshared && opts.sessionRuntimeControls?.hasOtherActiveTurnInputs?.())) {
       return {
         ok: false,
         status: 'notCurrent',

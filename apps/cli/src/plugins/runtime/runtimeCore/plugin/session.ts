@@ -457,6 +457,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         getRuntimeLifetimeSignal: () => currentOperations.getRuntimeLifetimeSignal?.() ?? null,
         readActiveTurnPermissionWitness: () => currentOperations.readActiveTurnPermissionWitness?.() ?? null,
         readActiveTurnInputId: () => currentOperations.readActiveTurnInputId?.() ?? null,
+        hasOtherActiveTurnInputs: () => currentOperations.hasOtherActiveTurnInputs?.() ?? false,
         readTurnStartingInputId: (turnId: string) => currentOperations.readTurnStartingInputId?.(turnId) ?? null,
         readCurrentTurnAuthorityInput: () => currentOperations.readCurrentTurnAuthorityInput?.() ?? null,
         readActiveTurnAdmissionWitness: () => currentOperations.readActiveTurnAdmissionWitness?.() ?? null,

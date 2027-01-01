@@ -134,7 +134,7 @@ type AdmittedSessionRunOptions = Readonly<{
   tools?: Readonly<{
     /** An Account Action a Run's Agent hands to the daemon, after the daemon matched it to that Run. */
     executeAccountAction(operation: Extract<import('@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol')
-      .AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>): Promise<import('@happier-dev/protocol').ActionExecuteResult>;
+      .AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>, signal?: AbortSignal, sessionReplyStopSignal?: AbortSignal): Promise<import('@happier-dev/protocol').ActionExecuteResult>;
   }>;
   fork?: boolean;
   readAppliedChildSelection?: NonNullable<import('../runtime/openInputs').ExecutionRunAppliedParentSelectionReader>;
@@ -293,6 +293,8 @@ export type AdmittedSessionRunFixture = Readonly<{
   restartRunHost(whileStopped?: () => Promise<void>): Promise<ExecutionRunHostBridge>;
   replaceAgent(options: Readonly<{ profile?: boolean; resume?: boolean }>): Promise<void>;
   submitLeadPrompt(text: string): Promise<void>;
+  startMergedLeadTurn(localId: string): Promise<void>;
+  steerLeadTurn(text: string): Promise<void>;
   completeLeadTurn(): void;
   readLeadInputs(): ReturnType<Awaited<ReturnType<typeof import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit').startMcpRequesterParent>>['readProviderInputs']>;
   startAttachedFromLead(permissionMode?: 'read_only' | 'default', ioMode?: 'request_response' | 'streaming'): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
@@ -954,7 +956,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     ...(options?.nativeParentTurn ? { recordAgentRuntimeDaemonServiceAdmission: async child => tracked.includes(child) } : {}),
     agentRuntimeDaemonServices: { ...(options?.tools ? { authorizeExecutionRunAction: async () => true } : {}), dispatch: async (request, context) => {
       if (request.operation.kind === 'action.execute' && options?.tools) return { ok: true as const, result: { kind: 'action.execution' as const,
-        requestId: request.operation.requestId, outcome: await options.tools.executeAccountAction(request.operation) } };
+        requestId: request.operation.requestId, outcome: await options.tools.executeAccountAction(request.operation, context.signal, context.sessionReplyStopSignal) } };
       if (options?.nativeParentTurn && request.operation.kind === 'turn.admission.authorize') {
         const { authorizeRunnerAgentTurnAdmission } = await import('@/daemon/agentRuntime/runnerAgentTurnAdmission');
         return await authorizeRunnerAgentTurnAdmission({ retainedAgent: context.retainedAgent, witness: request.operation.witness });
@@ -1508,6 +1510,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       snapshot: accountSettings, pluginRuntimeRegistryLease: admittedFixture.lease,
       ...(options.nativeParentTurn ? {
         nativeParentSelection: true,
+        nativeParentSteer: options.steer,
         async authorizeNativeParentTurn(witness, { signal }) {
           const [{ dispatchCurrentAgentRuntimeDaemonServiceRequest }, { projectAgentRuntimeDaemonServiceTurnWitnessV1 }] = await Promise.all([
             import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient'),
@@ -1635,6 +1638,18 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           runningParent.completeCurrentTurn();
         },
         readLeadInputs: () => runningParent?.readProviderInputs() ?? [],
+        async startMergedLeadTurn(localId) {
+          if (!runningParent) throw new Error('Missing running lead Session');
+          await runningParent.submitNativePrompt('Two inputs in one turn.', localId, [101, 102]);
+          await vi.waitFor(() => {
+            expect(runningParent?.mcpSession.getActiveTurnAdmissionWitness?.())
+              .toMatchObject({ inputId: localId, userMessageSeqs: [101, 102] });
+          });
+        },
+        async steerLeadTurn(text) {
+          if (!runningParent) throw new Error('Missing running lead Session');
+          await runningParent.steerNativePrompt(text);
+        },
         async submitLeadPrompt(text) {
           if (!runningParent) throw new Error('Missing running lead Session');
           const previousProviderInputs = runningParent.readProviderInputs().length;

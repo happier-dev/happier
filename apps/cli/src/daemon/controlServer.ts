@@ -284,6 +284,7 @@ export type AgentRuntimeDaemonServiceRoutes = Readonly<{
       invocationContext: RunnerAgentInvocationContext;
       trackedSession?: TrackedSession;
       signal?: AbortSignal;
+      sessionReplyStopSignal?: AbortSignal;
       isCurrent(): Promise<boolean>;
     }>,
   ): Promise<AgentRuntimeDaemonServiceResponseV1>;
@@ -356,7 +357,8 @@ import {
   type SignedRootActionExecuteRequest,
 } from './externalActions/signedRootActionControl';
 import { PrivateActionInputContinuationV1Schema } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
-import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 const E2E_DAEMON_CONTROL_PORT_ENV_KEY = 'HAPPIER_E2E_DAEMON_CONTROL_PORT';
 const DAEMON_DIST_CLOSURE_FINGERPRINT_PATTERN = /^[a-f0-9]{16}$/;
@@ -3830,6 +3832,7 @@ export function createDaemonControlApp({
     return { ok: true as const, result: await localServicesActions.execute(request.body) };
   });
 
+  const activeReplyActions = new Map<string, AbortController>();
   typed.post(AGENT_RUNTIME_DAEMON_SERVICES_PATH, {
     serializerCompiler: serializeProjectedResponse,
     schema: {
@@ -3864,7 +3867,19 @@ export function createDaemonControlApp({
       reply.code(503);
       return { ok: false as const, errorCode: 'daemon_shutting_down' as const };
     }
+    const operation = request.body.operation;
+    const replyActionKey = (turnId: string, requestId: string) =>
+      JSON.stringify([request.body.context.sessionId, providedCapability, turnId, requestId]);
+    if (operation.kind === SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY_OBSERVE_V1) {
+      // The matching live Action has already been authorized for this runner.
+      const active = constantTimeEqualUtf8(providedCapability, request.body.context.token)
+        ? activeReplyActions.get(replyActionKey(operation.turnId, operation.requestId))
+        : undefined;
+      active?.abort();
+      return { ok: true as const, result: { kind: operation.kind, operation: operation.operation, requested: active !== undefined } };
+    }
     const requestLifetime = createDaemonControlRequestLifetime(request, reply);
+    let activeReplyActionKey: string | undefined;
     try {
     const serviceSessions = getChildren();
     const authorizedTracked = constantTimeEqualUtf8(
@@ -4189,6 +4204,13 @@ export function createDaemonControlApp({
       const dispatchSignal = request.body.operation.kind === 'external_session.follow.open'
         ? AbortSignal.any([requestLifetime.signal, admissionDrain.shutdownSignal])
         : requestLifetime.signal;
+      const key = operation.kind === 'action.execute' && operation.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+        ? replyActionKey(operation.witness.turnId, operation.requestId) : undefined;
+      const replyStop = key !== undefined && !activeReplyActions.has(key) ? new AbortController() : undefined;
+      if (key !== undefined && replyStop) {
+        activeReplyActions.set(key, replyStop);
+        activeReplyActionKey = key;
+      }
       result = await agentRuntimeDaemonServices.dispatch(
         request.body,
         trackedAuthority
@@ -4200,6 +4222,7 @@ export function createDaemonControlApp({
             trackedSession: trackedAuthority.tracked,
             ...(childActionInvocation ? { actionInvocation: childActionInvocation } : {}),
             signal: dispatchSignal,
+            ...(replyStop ? { sessionReplyStopSignal: replyStop.signal } : {}),
             isCurrent,
           }
           : {
@@ -4208,6 +4231,7 @@ export function createDaemonControlApp({
             retainedAgent: foregroundSubject!.retainedAgent,
             invocationContext: foregroundSubject!.invocationContext,
             signal: dispatchSignal,
+            ...(replyStop ? { sessionReplyStopSignal: replyStop.signal } : {}),
             isCurrent,
           },
       );
@@ -4363,6 +4387,7 @@ export function createDaemonControlApp({
     }
     return result;
     } finally {
+      if (activeReplyActionKey !== undefined) activeReplyActions.delete(activeReplyActionKey);
       requestLifetime.dispose();
     }
   });

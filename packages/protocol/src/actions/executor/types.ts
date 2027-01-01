@@ -732,6 +732,8 @@ export type RetainWorkflowBrowserRules = (
 ) => void;
 
 export type ActionExecutorContext = Readonly<{
+  /** Host-local signal from the source Session's explicit Stop for this send. */
+  sessionReplyStopSignal?: AbortSignal;
   /** Workspace prepared by the receiving daemon for this execution. */
   admittedArtifactWorkspace?: Readonly<{ sessionId: string; machineId: string; directory: string; requiresManagedTarget: boolean }>;
   /** Base source already chosen by the hosted Start before native Session placement. */

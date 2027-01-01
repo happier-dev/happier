@@ -31,6 +31,7 @@ export async function cancelSessionInput(params: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
   localId: string;
+  onlyIfUnshared?: true;
   /** Observed on this exact input by an already admitted caller on the Session's Machine. */
   failureIssue?: SessionRuntimeIssueV1;
   /** The same Session as its caller opened it moments ago. */
@@ -115,7 +116,11 @@ stopPressedStepRunner?: (sessionId: string) => Promise<StopSessionResult>,
       token: params.credentials.token,
       sessionId: transport.sessionId,
       method: `${transport.sessionId}:${SESSION_RPC_METHODS.SESSION_INPUT_CANCEL_EXACT_TURN_V1}`,
-      request: { sessionId: transport.sessionId, localId: params.localId },
+      request: {
+        sessionId: transport.sessionId,
+        localId: params.localId,
+        ...(params.onlyIfUnshared ? { onlyIfUnshared: params.onlyIfUnshared } : {}),
+      },
     };
     const response = transport.mode === 'plain'
       ? await callSessionRpc({ ...rpc, mode: 'plain' })

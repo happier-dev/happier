@@ -611,6 +611,7 @@ export type HostSessionRuntimeHookRuntime = SessionProviderInputOutcomePort & Re
   clearTerminalComposer?: SessionRuntimeControls['clearTerminalComposer'];
   interruptPendingInputAndRun?: SessionRuntimeControls['interruptPendingInputAndRun'];
   readActiveTurnInputId?: SessionRuntimeControls['readActiveTurnInputId'];
+  hasOtherActiveTurnInputs?: SessionRuntimeControls['hasOtherActiveTurnInputs'];
   handleUserMessage?: SessionRuntimeControls['handleUserMessage'];
 }> & RuntimeTurnOperations;
 
@@ -5331,6 +5332,9 @@ async function runHostedSessionRuntime(
         : {}),
       ...(typeof nativeRuntime.readActiveTurnInputId === 'function'
         ? { readActiveTurnInputId: nativeRuntime.readActiveTurnInputId.bind(nativeRuntime) }
+        : {}),
+      ...(nativeRuntime.hasOtherActiveTurnInputs
+        ? { hasOtherActiveTurnInputs: nativeRuntime.hasOtherActiveTurnInputs.bind(nativeRuntime) }
         : {}),
       ...(typeof nativeRuntime.readTurnStartingInputId === 'function'
         ? { readTurnStartingInputId: nativeRuntime.readTurnStartingInputId.bind(nativeRuntime) }
