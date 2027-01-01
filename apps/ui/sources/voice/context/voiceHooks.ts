@@ -170,6 +170,11 @@ function getVoiceContextPrefs(address: SessionAddress) {
   });
 }
 
+/** What the person asked for by name follows the Account's switches; update levels govern only unasked reports. */
+function getVoiceRequestedPrefs() {
+  return getVoiceContextFormatterPrefs({ settings: storage.getState().settings });
+}
+
 /**
  * The single host-authored context disclosure decision. A `current_ui_only`
  * sink attaches to an Agent runtime that already owns the conversation's
@@ -384,7 +389,7 @@ async function reportOwedSessionAnswer(address: SessionAddress, key: string, owe
   const sink = getVoiceContextSinkForSession(address.sessionId);
   if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')
     || !readVoicePrivacySettings(storage.getState().settings).shareRecentMessages) return false;
-  const prefs = getVoiceContextPrefs(address);
+  const prefs = getVoiceRequestedPrefs();
   const answer = prefs.voiceShareFilePaths ? result.result.text : redactVoicePathLikeString(result.result.text);
   voiceAttemptSessionWatches.delete(key);
   if (sink.announceAssistantText) announceAssistantText(sink, address.sessionId, answer);
@@ -597,11 +602,7 @@ export const voiceHooks = {
 
   /** The Session's name as far as the person shares names with Voice. */
   readSessionName(address: SessionAddress, disclosure: 'update' | 'requested' = 'update'): string {
-    // A name requested in the watch list follows the Account's title switch.
-    // Per-Session update levels govern the reports sent without a request.
-    const prefs = disclosure === 'requested'
-      ? getVoiceContextFormatterPrefs({ settings: storage.getState().settings })
-      : getVoiceContextPrefs(address);
+    const prefs = disclosure === 'requested' ? getVoiceRequestedPrefs() : getVoiceContextPrefs(address);
     return resolveVoiceSessionLabel(address, prefs, { fallbackLabel: t('voicePresence.sessionWatch.unnamed') });
   },
 

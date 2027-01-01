@@ -1007,6 +1007,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             if (order === 'ready after timeout') await voiceHooks.onReady(address);
             await vi.waitFor(() => expect(held.told).toHaveLength(2));
             expect(held.told[1]?.text).toContain(answer);
+            expect(held.told[1]?.text).toContain(TARGET_TITLE);
             expect(held.received).toHaveLength(1);
         },
     );
