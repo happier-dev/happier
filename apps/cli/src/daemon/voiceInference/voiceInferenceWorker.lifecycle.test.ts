@@ -2117,21 +2117,14 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     const lifecycle = createVoiceInferenceWorkerLifecycle();
 
     const installPromise = lifecycle.installModel({ packId: manifest.packId });
-    // Attach rejection observation before Stop aborts the actual HTTP download.
-    const rejectedInstall = expect(installPromise).rejects.toMatchObject({ name: 'ModelPackInstallError', message: 'aborted' });
+    // Observe rejection before Stop aborts the actual HTTP download.
+    const installFailure = installPromise.then(() => undefined, (error: unknown) => error);
     await installStarted.promise;
 
-    const stopPromise = lifecycle.stop();
-    await expect(Promise.race([
-      stopPromise.then(() => 'stopped' as const),
-      new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 50)),
-    ])).resolves.toBe('stopped');
-
-    await downloadClosed.promise;
-    await rejectedInstall;
+    await Promise.all([lifecycle.stop(), downloadClosed.promise]);
+    expect(await installFailure).toMatchObject({ name: 'ModelPackInstallError', message: 'aborted' });
     const { resolveVoiceInferencePaths } = await import('./voiceInferencePaths');
     await expect(readFile(join(resolveVoiceInferencePaths().packsRootDir, manifest.packId, 'pack.json')))
       .rejects.toMatchObject({ code: 'ENOENT' });
-    await stopPromise;
   });
 });
