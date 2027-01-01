@@ -4778,9 +4778,10 @@ function isTransientWorkflowFailure(row: WorkflowCoordinatorInvocation): boolean
   // approved execution. It cannot authorize a replacement.
   if (row.execution?.kind === 'action' && ActionApprovalRequestCreatedResultSchema.safeParse(row.execution.output).success) return false;
   if (row.reason === 'code_step_timeout' || row.reason === BROWSER_REQUEST_UNANSWERED) return true;
+  const sessionFailure = row.runtimeIssueV1?.failureCause;
   const { kind } = classifyServerEndpointError({
-    code: row.failureCause?.errorCode ?? row.reason,
-    status: row.failureCause?.httpStatus,
+    code: row.failureCause?.errorCode ?? sessionFailure?.providerErrorCode ?? row.reason,
+    status: row.failureCause?.httpStatus ?? sessionFailure?.httpStatus,
   }, { allowMessageHeuristics: false });
   return kind === 'network' || kind === 'timeout' || kind === 'server_error';
 }

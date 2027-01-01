@@ -187,6 +187,35 @@ describe('workflow coordinator', () => {
     expect(store.list().filter(row => row.blockId === 'profiles').map(row => row.lifecycle)).toEqual(lifecycles);
   });
 
+  it.each([
+    { httpStatus: 503, providerErrorCode: 'service_unavailable', state: 'succeeded', attempts: ['superseded', 'superseded', 'completed'] },
+    { httpStatus: 403, providerErrorCode: 'permission_denied', state: 'interrupted', attempts: ['failed'] },
+  ])('uses the typed Session failure to retry inventory ($httpStatus)', async ({ httpStatus, providerErrorCode, state, attempts }) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    let attempt = 0;
+    const coordinator = createWorkflowCoordinator({
+      store, resolveWorkspace,
+      executeStep: async params => {
+        await params.beforeInputAdmission();
+        await params.onInputAccepted({ kind: 'session', sessionId: 'inventory-session', localInputId: `inventory-${attempt}` });
+        if (++attempt === 3) return { kind: 'completed', result: 'Inventory refreshed.' };
+        return {
+          kind: 'failed',
+          code: 'acp_turn_failed',
+          runtimeIssueV1: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            code: 'acp_turn_failed', occurredAt: 1798811464584, agentId: 'custom-acp',
+            failureCause: { phase: 'turn', failureReason: 'unknown', providerErrorCode, httpStatus },
+          },
+        };
+      },
+    });
+    const inventory = { ...freshStep('inventory'), retry: { maxAttempts: 3, allowSideEffects: true } };
+    await expect(coordinator.run({ runId: 'inventory-refresh', definition: definition([inventory]),
+      inputs: {}, executionTarget, authorization })).resolves.toMatchObject({ state });
+    expect(store.list().filter(row => row.blockId === 'inventory').map(row => row.lifecycle)).toEqual(attempts);
+  });
+
   it('recovers a reclaimed policy read as an interrupted Run without dispatching the old invocation again', async () => {
     const credentials = { token: 'workflow-policy-read', encryption: null };
     const home = 'http://workflow-policy-read.test';
