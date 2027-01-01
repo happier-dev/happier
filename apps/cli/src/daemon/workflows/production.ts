@@ -112,7 +112,7 @@ import type { WorkflowRepositoryDefinitionGetResultV1 } from '@happier-dev/proto
 import { bindReviewWorkflowTurnScopeV1, readAdmittedReviewWorkflowDocumentV1, REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
-import { readFailedWorkflowSessionStartup } from './workflowSessionStartupFailure';
+import { readAutomaticWorkflowStartupAvailabilityWait, readFailedWorkflowSessionStartup, retryWorkflowSessionStartupForCapacity, WorkflowSessionCapacityRefusal } from './workflowSessionStartupFailure';
 import { placeWorkflowPoolRunV1, readWorkflowStepSessionCreationKey, prepareWorkflowReplacementWorkspaceV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1,
   WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, WorkflowWorkspaceResolutionV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -5353,17 +5353,26 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const directory = launch?.directory ?? (execution.execution.conversation?.kind === 'fresh'
         ? execution.execution.conversation.directory : undefined)
         ?? { kind: 'path' as const, path: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 };
-      const prepared = await params.execution.prepareFreshSessionTarget({
-        executionTarget: { serverId, machineId }, directory,
-        sessionCreationTag: deriveWorkflowSessionCreationTag(serverId, claim.runId, requestId),
-        signal: execution.signal,
-      });
-      if (!prepared.ok) {
+      const prepareTarget = params.execution.prepareFreshSessionTarget;
+      const recordWait = execution.onPoolCapacityWait;
+      const waitForTarget = recordWait && waitForCommittedPoolCapacity
+        ? (wait: MachinePoolCapacityWaitV1) => recordWait(wait, () => waitForCommittedPoolCapacity(wait, signal))
+        : undefined;
+      const availabilityWait = waitForTarget && readAutomaticWorkflowStartupAvailabilityWait(poolWorkerStart, machineId);
+      const sessionCreationTag = deriveWorkflowSessionCreationTag(serverId, claim.runId, requestId);
+      const target = await retryWorkflowSessionStartupForCapacity(async () => {
+        signal.throwIfAborted();
+        const prepared = await prepareTarget({ executionTarget: { serverId, machineId }, directory,
+          sessionCreationTag, signal: execution.signal });
+        if (prepared.ok) return prepared.preparedTarget;
+        if (availabilityWait && prepared.result.code === 'machine_offline' && prepared.result.effectAttempted === false) {
+          throw new WorkflowSessionCapacityRefusal(availabilityWait);
+        }
         const failure = projectSessionSpawnNewRefusalFailureV1(prepared.result);
         throw new WorkflowSessionCompositionError(failure.errorCode, failure.error,
           undefined, undefined, undefined, failure.failureCause);
-      }
-      return { workspace: { machineId, directory: prepared.preparedTarget.directory }, poolWorkerStart };
+      }, waitForTarget);
+      return { workspace: { machineId, directory: target.directory }, poolWorkerStart };
     };
     const { remoteSessionStartup } = params.execution;
     const freshConversation = createProductionFreshWorkflowSessionConversation({

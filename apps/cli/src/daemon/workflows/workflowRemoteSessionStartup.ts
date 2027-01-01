@@ -8,6 +8,7 @@ import { ActionOperationSnapshotV1Schema, type ActionOperationGetV1ResponseSchem
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
 import { SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readDeferredWorkflowSessionStartupApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { projectRequesterHomeReadFailure, readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import type { WorkflowRemoteSessionStartup } from './sessionStepExecutor';
 import { WorkflowSessionCompositionError } from './workflowConversation';
 import {
@@ -21,6 +22,7 @@ type StartupObservation = ReturnType<typeof ActionOperationGetV1ResponseSchema.p
 /** Observe the ordinary startup on the Machine that owns it. */
 export function createWorkflowRemoteSessionStartup(deps: Readonly<{
   accountId: string;
+  /** Once delivery starts, transport failures are returned as an unknown outcome. */
   dispatch: (request: StartupRequest) => Promise<ActionExecuteResult>;
   observe: (address: ActionCompletionOperation, mode: 'get' | 'review' | 'terminal', signal?: AbortSignal) => Promise<StartupObservation>;
   observeApproval?: (request: Readonly<{ artifactId: string; machineId: string; requestId: string; signal?: AbortSignal }>) => Promise<ActionExecuteResult>;
@@ -64,8 +66,20 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
     let address = request.retainedOperation;
     if (!address && !request.observationOnly) {
       signal?.throwIfAborted();
-      const result = await deps.dispatch(request);
+      const availabilityWait = request.automaticStartupAvailabilityWait;
+      const result = await deps.dispatch(request).catch(error => {
+        signal?.throwIfAborted();
+        // The installed dispatcher throws on preparation reads. A cut during
+        // delivery instead returns an unknown outcome and goes to discovery.
+        if (availabilityWait && readRequesterHomeActionFailure(projectRequesterHomeReadFailure(error))) {
+          throw new WorkflowSessionCapacityRefusal(availabilityWait);
+        }
+        throw error;
+      });
       if (!result.ok && !isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
+        if (availabilityWait && result.errorCode === 'machine_offline' && result.effectAttempted === false) {
+          throw new WorkflowSessionCapacityRefusal(availabilityWait);
+        }
         throwCapacityRefusal(result.details);
         throw new WorkflowSessionCompositionError(result.errorCode, result.error, undefined, undefined, undefined, result.failureCause);
       }

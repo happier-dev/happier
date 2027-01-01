@@ -55,7 +55,7 @@ import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/ac
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { rethrowWorkflowSessionStartupFailure, retryWorkflowSessionStartupForCapacity } from './workflowSessionStartupFailure';
+import { readAutomaticWorkflowStartupAvailabilityWait, rethrowWorkflowSessionStartupFailure, retryWorkflowSessionStartupForCapacity } from './workflowSessionStartupFailure';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isAnotherPersonsMachine } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
@@ -235,6 +235,7 @@ export type WorkflowRemoteSessionStartup = (request: Readonly<{
   retainedOperationSnapshot?: unknown;
   onObservation?: (operation: ActionOperationSnapshotV1) => Promise<void>;
   pendingPoolCapacityWait?: WorkflowProgressEnvelopeV1['poolCapacityWait'];
+  automaticStartupAvailabilityWait?: WorkflowProgressEnvelopeV1['poolCapacityWait'];
   waitForPoolCapacity?: (wait: NonNullable<WorkflowProgressEnvelopeV1['poolCapacityWait']>) => Promise<void>;
 }>) => Promise<string>;
 
@@ -523,7 +524,9 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         ...(observationOnly ? { observationOnly } : {}),
         ...(retainedStartupOperation ? { retainedOperation: retainedStartupOperation, retainedOperationSnapshot: retainedStartupOperationSnapshot } : {}),
         ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, serverId) } : {}),
-        ...(waitForPoolCapacity ? { pendingPoolCapacityWait, waitForPoolCapacity } : {}),
+        ...(waitForPoolCapacity ? { pendingPoolCapacityWait, waitForPoolCapacity,
+          automaticStartupAvailabilityWait: readAutomaticWorkflowStartupAvailabilityWait(poolWorkerStart, workspace.machineId),
+        } : {}),
       });
       await confirmDiscussionBinding(sessionId);
       return { sessionId, machineId: workspace.machineId, directory: workspace.directory, origin, workDepth: deps.workDepth + 1 };

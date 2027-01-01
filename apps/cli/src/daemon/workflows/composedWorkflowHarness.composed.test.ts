@@ -104,6 +104,10 @@ import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protoco
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { createWorkflowRemoteSessionStartup } from './workflowRemoteSessionStartup';
+import { projectRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { deliverExternalActionRequest } from '@/api/deliverExternalActionRequest';
+import { createPrepareSessionSpawnTarget } from '@/session/creation/prepareSessionSpawnTarget';
+import { createRpcCallError } from '@happier-dev/protocol/rpc/errors';
 import { findCommittedWorkflowStartupSession } from './invocationRecoveryObserver';
 import { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -1491,7 +1495,12 @@ it.each([
     refusal: { status: 400, data: { code: 'member_machine_not_eligible', machineIds: ['pool-worker'] }, code: 'member_machine_not_eligible' } },
   { count: 1, mode: 'plain', restart: false, stop: false, localRefusal: true },
   { count: 1, mode: 'plain', restart: false, stop: false, receiverRefuses: true, homeAlreadyHasRoom: true },
-] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, stop=$stop, receiver refuses=$receiverRefuses, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal)', async ({ count, mode, restart, stop, ...scenario }) => {
+  { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker offline' },
+  { count: 1, mode: 'plain', restart: false, stop: true, startupFault: 'worker offline' },
+  { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'Home offline' },
+  { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'target preparation offline' },
+  { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'reply lost before discovery' },
+] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, stop=$stop, receiver refuses=$receiverRefuses, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal, startup fault=$startupFault)', async ({ count, mode, restart, stop, ...scenario }) => {
   const directory = await projectDirectory();
   const runId = randomUUID();
   const poolId = randomUUID();
@@ -1524,6 +1533,7 @@ it.each([
   const batches: string[][] = [];
   const observers: AbortSignal[] = [];
   const receiverRefuses = 'receiverRefuses' in scenario;
+  const startupFault = 'startupFault' in scenario ? scenario.startupFault : undefined;
   const lostReply = 'lostReply' in scenario;
   const cutWait = 'cutWait' in scenario;
   const chosenWaitCut = 'chosenWaitCut' in scenario;
@@ -1532,10 +1542,18 @@ it.each([
   const poolEmptied = 'poolEmptied' in scenario;
   const homeAlreadyHasRoom = 'homeAlreadyHasRoom' in scenario;
   let room = receiverRefuses || localRefusal;
+  let deliveryAttempts = 0;
   let workerFull = localRefusal;
   const workers = createStartingMachinePoolWorkers({ machineId: () => receiver, readPressure: () => workerFull ? 'full' : 'room' });
   const roomAvailable = Promise.withResolvers<void>();
+  const receiverRecovered = Promise.withResolvers<void>();
   vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+    if (String(url).endsWith(`/${SESSION_SPAWN_NEW_ACTION_ID_V1}`)) {
+      deliveryAttempts++;
+      if (startupFault === 'reply lost before discovery') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      return { status: 409, data: { error: 'invalid_request', code: 'target_unavailable',
+        diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } };
+    }
     if (String(url).endsWith('/v1/machines/pools/resolve')) {
       throw new Error('automatic batch unexpectedly used the single placement endpoint');
     }
@@ -1555,10 +1573,14 @@ it.each([
         priorityTier: 0, poolWorkerStart })) : [capacityWait];
       return { status: 200, data: { kind: 'selected', results } };
     }
+    const waitingForReceiver = startupFault !== undefined && observers.length > 0;
     expect(body).toEqual({ operation: 'wait', poolId, blockers: capacityWait.blockers,
-      ...(receiverRefuses || localRefusal ? { allowedMachineIds: [receiver], committed: true } : {}) });
+      ...(receiverRefuses || localRefusal || waitingForReceiver ? { allowedMachineIds: [receiver], committed: true } : {}) });
     const signal = options?.signal as AbortSignal;
     observers.push(signal);
+    if (startupFault === 'Home offline' && observers.length === 2) {
+      throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    }
     if (refusal) {
       if (observers.length !== 1) throw new Error('Workflow retried a permanent Home refusal');
       return { status: refusal.status, data: refusal.data };
@@ -1571,7 +1593,7 @@ it.each([
     if (homeAlreadyHasRoom) return { status: 200, data: { kind: 'changed' } };
     const aborted = Promise.withResolvers<void>();
     signal.addEventListener('abort', () => aborted.resolve(), { once: true });
-    await Promise.race([roomAvailable.promise, aborted.promise]);
+    await Promise.race([waitingForReceiver ? receiverRecovered.promise : roomAvailable.promise, aborted.promise]);
     signal.throwIfAborted();
     return { status: 200, data: { kind: 'changed' } };
   });
@@ -1643,8 +1665,19 @@ it.each([
       expect(openRowProgress(kit, row!, runCrypto).workspace).toMatchObject({
         descriptor: { machineId: receiver, directory }, sessionCreationKey: requestId, poolWorkerStart,
       });
+      if (startupFault && startKeys.length === 1) {
+        if (startupFault === 'Home offline') throw projectRequesterHomeReadFailure(
+          Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+        );
+        if (startupFault === 'worker offline' || startupFault === 'reply lost before discovery') {
+          const envelope = { v: 1 as const, requestId, input: request.input };
+          return await deliverExternalActionRequest({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+            serverHttpBaseUrl: 'http://fixture-home.test', body: envelope, envelope, headers: {},
+            isCurrent: async () => true, signal: request.context.signal });
+        }
+      }
       const operationId = randomUUID();
-      const first = !refusals.has(requestId);
+      const first = !startupFault && !refusals.has(requestId);
       if (homeAlreadyHasRoom) {
         attemptTimes.push(performance.now());
         if (attemptTimes.length > 3) throw new Error('receiver retried without room');
@@ -1674,14 +1707,21 @@ it.each([
       ...request, credentials, serverId: 'server-1', serverIdentityId: 'stable-home',
     }),
   });
-  const prepareTarget = async () => ({ ok: true as const, preparedTarget: { ok: true as const, directory,
-    directoryKind: 'path' as const, directoryCreationRequired: false, checkout: null } });
+  let failedPreparation = false;
+  const prepareTarget = createPrepareSessionSpawnTarget({ credentials }, async () => {
+    if (startupFault === 'target preparation offline' && !failedPreparation) {
+      failedPreparation = true;
+      throw createRpcCallError({ error: 'target_unavailable', errorCode: 'target_unavailable', effectAttempted: false,
+        machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+    }
+    return { ok: true, directory, directoryKind: 'path', directoryCreationRequired: false, checkout: null };
+  });
   const sessionInput = sessionInputBoundary();
   let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
   const start = () => {
     const controller = new AbortController();
     const coordinate = workflowDaemonProcess({ storage: kit, directory, accountId: requester, credentials, encryption,
-      sessionInput, remoteSessionStartup: receiverRefuses ? remoteWithNativeReceipt() : remote,
+      sessionInput, remoteSessionStartup: receiverRefuses || startupFault ? remoteWithNativeReceipt() : remote,
       ...(localRefusal || selectLeadAfterWait ? { sessionStartup: local } : {}), prepareFreshSessionTarget: prepareTarget });
     const settled = coordinate({ runId, attempt: 0, expectedRevision: kit.run().revision,
       accountCurrentness: encryption.witness, acceptedEnvelope, signal: controller.signal,
@@ -1692,6 +1732,15 @@ it.each([
   const leaves = () => kit.rows().map(({ index }) => ({ index, progress: openRowProgress(kit, index, runCrypto) }))
     .filter(({ progress }) => progress.invocationPath.blockId === 'launch');
   let active = start();
+  const cancel = async () => {
+    await expect(kit.execute({ operation: 'cancel', runId, expectedRevision: kit.run().revision }))
+      .resolves.toMatchObject({ intent: 'cancel_requested' });
+    active.controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+    await expect(active.settled).resolves.toMatchObject({ value: { state: 'cancelled' } });
+    expect(kit.run()).toMatchObject({ state: 'cancelled' });
+    expect(observers.at(-1)?.aborted).toBe(true);
+    expect(dispatches.size).toBe(0);
+  };
   try {
     if (homeAlreadyHasRoom) {
       await expect(active.settled).resolves.toMatchObject({ value: { state: 'succeeded' } });
@@ -1738,15 +1787,9 @@ it.each([
       return;
     }
     expect(dispatches.size).toBe(0);
-    if (stop) {
-      await expect(kit.execute({ operation: 'cancel', runId, expectedRevision: kit.run().revision }))
-        .resolves.toMatchObject({ intent: 'cancel_requested' });
-      active.controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
-      await expect(active.settled).resolves.toMatchObject({ value: { state: 'cancelled' } });
-      expect(kit.run()).toMatchObject({ state: 'cancelled' });
-      expect(observers[0]?.aborted).toBe(true);
+    if (stop && !startupFault) {
+      await cancel();
       roomAvailable.resolve();
-      expect(dispatches.size).toBe(0);
       expect(batches).toHaveLength(1);
       return;
     }
@@ -1779,7 +1822,44 @@ it.each([
     room = true;
     workerFull = false;
     roomAvailable.resolve();
+    if (startupFault === 'reply lost before discovery') {
+      await expect(active.settled).resolves.toMatchObject({ value: { state: 'outcome_uncertain' } });
+      expect(leaves()[0]?.index.lifecycle).toBe('outcome_uncertain');
+      expect(observers).toHaveLength(1);
+      expect(startKeys).toHaveLength(1);
+      expect(deliveryAttempts).toBe(1);
+      expect(dispatches.size).toBe(0);
+      return;
+    }
+    if (startupFault) {
+      await Promise.race([
+        vi.waitFor(() => {
+          expect(observers).toHaveLength(startupFault === 'Home offline' ? 3 : 2);
+          expect(leaves()[0]?.index.lifecycle).toBe('waiting_for_capacity');
+        }, { timeout: 6000 }),
+        active.settled.then(outcome => {
+          throw new Error(`Workflow settled before the receiver recovered: ${JSON.stringify({
+            outcome, reason: leaves()[0]?.progress.reason,
+          })}`);
+        }),
+      ]);
+      expect(dispatches.size).toBe(0);
+      expect(startKeys).toHaveLength(startupFault === 'target preparation offline' ? 0 : 1);
+      if (stop) {
+        await cancel();
+        receiverRecovered.resolve();
+        expect(startKeys).toHaveLength(1);
+        expect(deliveryAttempts).toBe(1);
+        return;
+      }
+      receiverRecovered.resolve();
+    }
     await expect(active.settled).resolves.toMatchObject({ value: { state: 'succeeded' } });
+    if (startupFault) {
+      const key = readWorkflowStepSessionCreationKey(runId, leaves()[0]!.index.id);
+      expect(startKeys).toEqual(startupFault === 'target preparation offline' ? [key] : [key, key]);
+      expect(deliveryAttempts).toBe(startupFault === 'worker offline' ? 1 : 0);
+    }
     expect(batches.map(keys => keys.length)).toEqual(editWaiting ? [1, 1, 1] : receiverRefuses || localRefusal ? [count] : [count, count]);
     expect(dispatches.size).toBe(count);
     if (receiverRefuses || localRefusal) expect(startKeys.toSorted()).toEqual(leaves().flatMap(({ index }) => {
@@ -1806,6 +1886,7 @@ async function startWorkflowWithSelectedFreshSession(input: Readonly<{
   leadOwner: string;
   placement: 'participant' | 'pool';
   principal?: 'agent' | 'api';
+  offline?: true;
 }>) {
   const requester = 'workflow-requester';
   const receiver = 'requesters-worker';
@@ -1882,6 +1963,12 @@ async function startWorkflowWithSelectedFreshSession(input: Readonly<{
   const remote = vi.fn<NonNullable<Parameters<typeof workflowDaemonProcess>[0]['remoteSessionStartup']>>(async request => {
     const progress = openRowProgress(kit, rowFor(kit, 'launch', runCrypto)!, runCrypto);
     expect(progress.workspace).toMatchObject({ descriptor: { machineId: receiver, directory }, sessionCreationKey: request.input.creationKey });
+    if (input.offline) return await createWorkflowRemoteSessionStartup({
+      accountId: requester,
+      dispatch: async () => ({ ok: false, errorCode: 'machine_offline', effectAttempted: false }),
+      observe: async () => { throw new Error('unexpected_start_observation'); },
+      discover: async () => { throw new Error('unexpected_start_discovery'); },
+    })(request);
     return openStartedSession(request.input.executionTarget.machineId);
   });
   const local = vi.fn<WorkflowSessionStartup>(async () => ({ sessionId: openStartedSession(input.lead) }));
@@ -1935,6 +2022,16 @@ it('constrains an encrypted automatic Pool to the shared Run lead when the lead 
   expect(started.remote).not.toHaveBeenCalled();
   expect(started.local).toHaveBeenCalledOnce();
   expect(started.sessionInput.enqueue).toHaveBeenCalledWith(expect.objectContaining({ sessionId: started.startedSessionId, targetMachineId: lead }));
+});
+
+it('keeps the offline refusal for a named computer', async () => {
+  const refused = await startWorkflowWithSelectedFreshSession({ mode: 'plain', placement: 'participant',
+    lead: 'requesters-lead', leadOwner: 'workflow-requester', offline: true });
+  expect(refused.outcome).toMatchObject({ state: 'interrupted', reason: 'machine_offline' });
+  expect(refused.progress.reason).toMatchObject({ code: 'machine_offline' });
+  expect(refused.remote).toHaveBeenCalledOnce();
+  expect(refused.poolRequests).toEqual([]);
+  expect(refused.sessionInput.enqueue).not.toHaveBeenCalled();
 });
 
 it('still starts a remote Session owned by the Plain Run requester from a shared lead', async () => {

@@ -1,5 +1,5 @@
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import type { MachinePoolCapacityWaitV1 } from '@happier-dev/protocol/machines/pools/v1';
+import type { MachinePoolCapacityWaitV1, MachinePoolWorkerStartV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionFailurePresentation';
@@ -18,6 +18,15 @@ export class WorkflowSessionCapacityRefusal extends WorkflowSessionCompositionEr
   constructor(readonly wait: MachinePoolCapacityWaitV1) {
     super('waiting_for_capacity');
   }
+}
+
+// The Home checks both receiver reachability and room for this blocker.
+export function readAutomaticWorkflowStartupAvailabilityWait(
+  worker: MachinePoolWorkerStartV1 | undefined, machineId: string,
+): MachinePoolCapacityWaitV1 | undefined {
+  return worker?.startOrigin === 'automatic'
+    ? { kind: 'waiting_for_capacity', poolId: worker.poolId, blockers: [{ machineId, reason: 'machine_busy' }] }
+    : undefined;
 }
 
 /** Replay only a startup the creator refused before attempting the effect. */
