@@ -377,6 +377,8 @@ type NativeRun = { localInputId: string; value: JsonValue; intent: string; faile
 type Fixtures = {
   settleFinalActionReport?: Parameters<typeof createWorkflowCoordinator>[0]['settleFinalActionReport'];
   machineMaterialization?: ReturnType<typeof createWorkflowMaterializationHostV1>;
+  readWorkflowManagedDefaults?: import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1').WorkflowMaterializationEffectsV1['readScheduledRoleManagedDefaults'];
+  observeSessionStart?: (params: Parameters<WorkflowStepExecutor>[0]) => void;
   beforeInvocationCommit?: (fact: Parameters<ReturnType<typeof createInMemoryWorkflowCoordinatorStore>['commitFact']>[0]) => void;
   beforeGoalCheckPublish?: (batch: SessionGoalCheckBatchV1) => void | Promise<void>;
   /** Home's Reviews: outside this recipe, and read with their real owner in the Server's Review tests. */
@@ -631,6 +633,7 @@ function harness(fixtures: Fixtures = {}) {
       roleSelection: fixtures.noDefaultAgent ? {} : { defaultEngine: { agentTargetKey: engine },
         availableAgentTargetKeys: [engine, otherEngine, ...(fixtures.additionalEngine ? [fixtures.additionalEngine] : [])] },
       effects: {
+        readScheduledRoleManagedDefaults: fixtures.readWorkflowManagedDefaults,
         resolveTargetAvailability: fixtures.machineMaterialization
           ? (await fixtures.machineMaterialization(target)).effects.resolveTargetAvailability : async () => true,
         resolveSessionTarget: async value => value && typeof value === 'object'
@@ -1141,6 +1144,7 @@ function harness(fixtures: Fixtures = {}) {
       agentId: 'session-agent', serverId: 'home',
     }),
     prepareConversation: async (params) => {
+      fixtures.observeSessionStart?.(params);
       sessionStep = params;
       if (usesFreshOwnedConversation(params)) return freshConversations.prepare(params);
       const conversation = fixtures.workSessionId || fixtures.freshSessionId
@@ -3271,6 +3275,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const confirmReleased = Promise.withResolvers<void>();
     let round = 1;
     const accountId = 'experiment-starter';
+    const withSettings = target === 'same';
+    const settings = { coordinationHelperQuietReport: { afterMinutes: 2 } };
+    let teamQuietMinutes: number | undefined;
+    const builderQuiet: unknown[] = [];
     const reportHome = withReport ? createKeepingArtifactHome(accountId, {}) : undefined;
     const credentials = createRequesterHopFixture({ installed: { accountId: 'installed' }, requester: { accountId },
       foreign: { accountId: 'unrelated' }, sessionId: 'not-the-run-session' }).requester.credentials;
@@ -3303,6 +3311,19 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const inReportHome = <T>(fn: () => T) => runWithServerHttpBaseUrl({ serverId: reportHomeId, serverApiUrl: reportHomeUrl }, fn);
     const h = harness({
       accountId, noDefaultAgent: true, originalCommittedRevision: today, bypassCommandApprovals: true,
+      ...(withSettings ? {
+        readWorkflowManagedDefaults: async () => ({
+          memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 9 } } },
+          projectDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
+          ...(teamQuietMinutes === undefined ? {} : { teamName: 'Engineering', teamDefaults: {
+            team: { fixedSettings: { coordinationHelperQuietReport: { afterMinutes: teamQuietMinutes } } }, groups: {},
+          } }),
+        }),
+        observeSessionStart: ({ step, execution }) => {
+          if (step.id === 'build') builderQuiet.push(execution.helperQuietReport);
+        },
+        agentResult: { answers: [{ conditionId: 'page-still-works', status: 'met', reason: 'Opened the pricing page.' }] },
+      } : {}),
       settleFinalActionReport: reportSettlement && (input => inReportHome(() => reportSettlement(input))),
       session: async stepId => {
         const answer = { idea: 'Candidate', change: 'Changed the page',
@@ -3388,17 +3409,35 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const source = { kind: 'catalog', workflow: 'builtin:improve-through-experiments' } as const;
     const inputs = { objective: 'Reduce price page latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Price page latency',
       measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '12', precision: 2,
-      mustStay: false, proof: 'self' }], measurement: './latency-suite',
+      mustStay: false, proof: 'self' }, ...(withSettings ? [{ kind: 'qualitative', id: 'page-still-works',
+        name: 'Page still works', words: 'The pricing page opens.', mustStay: true, proof: 'independent' }] : [])], measurement: './latency-suite',
     mode: withReport ? 'keep_trying' : 'try_one_change', boldness: 'careful', maxTries: withReport ? 2 : 1, maxElapsedMs: 60_000 };
     const roleOverrides = [
       { roleId: 'builder', engine: { agentTargetKey: otherEngine } },
       { roleId: 'second_opinion', engine: { agentTargetKey: engine } },
     ];
-    await start({ runId: priorId, source, inputs, roleOverrides }, firstBirth);
+    await start({ runId: priorId, source, inputs, roleOverrides, ...(withSettings ? { settings } : {}) }, firstBirth);
+    const assertQuietSettings = (runId: string) => {
+      const expected = { source: 'request', value: { afterMinutes: 2 } };
+      expect(builderQuiet.splice(0)).toEqual([expect.objectContaining(expected)]);
+      const launches = h.launches.filter(({ request }) => request.intent === 'agent');
+      expect(launches.length).toBeGreaterThan(0);
+      expect(launches.map(({ request }) => request.tellLeadWhenQuietAfterMs))
+        .toEqual(launches.map(() => 120_000));
+      h.launches.length = 0;
+      const snapshot = h.openRetainedSnapshot(runId);
+      for (const id of ['build', ...Object.values(workflowExperimentCheckBlocks)]) {
+        expect(snapshot.materializedLeaves.find(leaf => leaf.blockId === id)?.selection.helperQuietReport).toMatchObject(expected);
+      }
+    };
     const first = await h.runRetained(priorId);
     expect(first, JSON.stringify(h.store.list().filter(row => row.lifecycle !== 'completed')
       .map(row => ({ blockId: row.blockId, reason: row.reason, issues: row.validationIssues }))))
       .toMatchObject({ state: 'succeeded' });
+    if (withSettings) {
+      assertQuietSettings(priorId);
+      teamQuietMinutes = 15;
+    }
     const original = await open(priorId);
     expect(original.run.machineId).toBe(workspace.machineId);
     expect(original.result).toMatchObject({ keptVersion: nothingKept ? { status: 'none' } : { status: 'kept', revision: keepEarlier ? later : kept } });
@@ -3531,6 +3570,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     } else {
       await second;
     }
+    if (withSettings) assertQuietSettings(newId);
     expect(observed).toEqual([
       ...priorSamples.map(row => ({ machineId: workspace.machineId, ...row })),
       ...expected.map(row => ({ machineId: newMachine, ...row })),
@@ -4405,9 +4445,18 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(servingVersion(kept)).toBe('B');
   });
 
-  it.each([true, false])('starts a catalog experiment without a Session only with its role agents (selected: %s)', async (selected) => {
+  it.each(['chosen', 'fixed', 'missing agents'])('starts a catalog experiment without a Session (%s)', async (scenario) => {
+    const selected = scenario !== 'missing agents';
+    const fixed = scenario === 'fixed';
     const accountId = 'experiment-starter';
-    const h = harness({ accountId, noDefaultAgent: true });
+    const h = harness({ accountId, noDefaultAgent: true, readWorkflowManagedDefaults: async () => ({
+      memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 9 } } },
+      projectDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
+      ...(fixed ? { teamName: 'Engineering', teamDefaults: {
+        team: { fixedSettings: { coordinationHelperQuietReport: { afterMinutes: 15 } } }, groups: {},
+      } } : {}),
+    }) });
+    const quiet = { value: { afterMinutes: fixed ? 15 : 2 }, source: fixed ? 'team' : 'request' };
     const runId = '00000000-0000-4000-8000-000000000ec0';
     const requestId = 'experiment-start';
     const target = { kind: 'machine', machineId: workspace.machineId,
@@ -4423,7 +4472,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '2', precision: 2,
         mustStay: false, proof: 'self' }], measurement: 'npm run bench -- --json',
         mode: 'keep_trying', boldness: 'careful', maxTries: 2, maxElapsedMs: 60_000 },
-      ...(selected ? { roleOverrides: [
+      ...(selected ? { settings: { coordinationHelperQuietReport: { afterMinutes: 2 } }, roleOverrides: [
         { roleId: 'builder', engine: { agentTargetKey: otherEngine } },
         { roleId: 'second_opinion', engine: { agentTargetKey: engine } },
       ] } : {}),
@@ -4449,12 +4498,14 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(snapshot.origin).not.toHaveProperty('originSessionId');
     expect(supportsWorkflowAnotherRoundV1(snapshot.authoredDefinition)).toBe(true);
     expect(snapshot.materializedLeaves.find(leaf => leaf.blockId === 'build')).toMatchObject({
-      role: { roleId: 'builder' }, selection: { agentTarget: otherAgentTarget },
+      role: { roleId: 'builder' }, selection: { agentTarget: otherAgentTarget,
+        helperQuietReport: quiet },
     });
     for (const blockId of Object.values(workflowExperimentCheckBlocks)) {
       expect(snapshot.materializedLeaves.find(leaf => leaf.blockId === blockId)).toMatchObject({
         role: { roleId: 'second_opinion' }, executionTarget: { kind: 'detached_run' },
-        selection: { agentTarget, conversation: { kind: 'fresh' }, permissionMode: 'read-only' },
+        selection: { agentTarget, conversation: { kind: 'fresh' }, permissionMode: 'read-only',
+          helperQuietReport: quiet },
       });
     }
   });

@@ -1,3 +1,4 @@
+import { readAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import axios from 'axios';
@@ -35,7 +36,14 @@ import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemo
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/engine';
 import { resolveSessionSpawnManagedDefaults } from './resolveSessionSpawnManagedDefaults';
+import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
+import { buildTrackedSessionFromMarker } from '@/daemon/sessions/trackedSessionFromMarker';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { keepSessionStartLimits } from '@/api/session/keepSessionStartLimits';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { ApiClient } from '@/api/api';
@@ -366,6 +374,136 @@ describe('Session spawn defaults at admission', () => {
     });
     expect(resolved.connectedServices.bindingsByServiceId).not.toHaveProperty(serviceId);
   });
+  it('uses the admitted Pool entry for the selected Agent, including an unavailable fallback for a missing entry', async () => {
+    const otherAgent = { pluginId: 'happier.agent.claude', localId: 'claude' };
+    const decision = { agent: target.identity, v: 1, decisions: { codexReasoningSummaries: {
+      value: 'disabled', decision: { status: 'available', source: 'team' },
+    } } } as const;
+    const other = { agent: otherAgent, v: 1, decisions: {} } as const;
+    const readPluginAccountSettings = vi.fn(async () => ({ values: { codexReasoningSummaries: 'enabled' } }));
+    const result = async (entries: Record<string, typeof decision | typeof other>, retained = false) => (await resolveSessionSpawnManagedDefaults({
+      executionTarget: { serverId: 'home', machineId: 'machine' }, agentTarget: target,
+      ...(retained ? { configuration: { providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'original' },
+        mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+        permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} } } : {}),
+    }, {
+      agentId: 'codex', organizationPolicy: { status: 'absent' }, accountSettings: {},
+      readPluginAccountSettings, preparedAgentAccountSettings: entries,
+    })).agentAccountSettings;
+    const entries = { [buildQualifiedPluginContributionKey(otherAgent)]: other };
+    const admitted = { ...entries, [buildQualifiedPluginContributionKey(target.identity)]: decision };
+    expect.soft(await result(admitted)).toEqual(decision);
+    expect.soft(await result(admitted, true)).toEqual(decision);
+    expect.soft(await result(entries, true)).toBeUndefined();
+    expect.soft((await result(entries))?.decisions.codexReasoningSummaries).toMatchObject({
+      value: 'default', decision: { status: 'unavailable', source: 'member', failure: { errorCode: 'requester_account_material_unavailable' } },
+    });
+    expect(readPluginAccountSettings).not.toHaveBeenCalled();
+  });
+  it('admits only the selected Agent’s settings with fixed Team, Preset and explicit Me provenance', async () => {
+    const field = 'codexReasoningSummaries';
+    const id = 'happier.agent.codex/settings/account/agent-settings/fields/codexReasoningSummaries';
+    const failure = { ok: false, effectAttempted: false, errorCode: 'permission_denied', error: 'Team defaults access denied' } as const;
+    const readPluginAccountSettings = vi.fn(async (_model: { identity: { pluginId: string } }) => ({ values: { [field]: 'enabled' } }));
+    const start = ({
+      fixed, preset, unreadable, agent = target.identity,
+    }: { fixed?: boolean; preset?: boolean; unreadable?: boolean; agent?: typeof target.identity }) => {
+      const currentTeam = team();
+      return resolveSessionSpawnManagedDefaults({
+        executionTarget: { serverId: 'home', machineId: 'machine' },
+        agentTarget: { kind: 'agent', identity: agent }, primaryTeamId: currentTeam.id,
+      }, {
+        agentId: agent.localId, organizationPolicy: { status: 'absent' }, accountSettings: {},
+        readPluginAccountSettings,
+        ...(preset ? { nearerSettings: [{ source: 'preset', settings: { [id]: 'default' } }] } : {}),
+        readTeam: async () => unreadable ? failure : { ...currentTeam, policy: { ...currentTeam.policy,
+          managedDefaults: { ...currentTeam.policy.managedDefaults,
+            team: { ...currentTeam.policy.managedDefaults?.team, ...(fixed ? { fixedSettings: { [id]: 'disabled' } } : {}) },
+          },
+        } },
+        readHome: async () => ({ homeDefaults: null }),
+      });
+    };
+    const result = async (choice: Parameters<typeof start>[0]) => (await start(choice)).agentAccountSettings?.decisions[field];
+
+    const fixed = await start({ fixed: true, preset: true });
+    expect(fixed.agentAccountSettings?.decisions[field]).toMatchObject({
+      decision: { status: 'available', source: 'team', lock: { organization: 'Team' } }, value: 'disabled',
+    });
+    const ownerMetadata = createSessionOwnerMetadataV1({
+      metadata: buildCommittedLaunchMetadata({ options: { agentAccountSettings: fixed.agentAccountSettings } }),
+    });
+    if (!ownerMetadata.ok) throw new Error(ownerMetadata.unsupportedFields.join(', '));
+
+    const { withAdmittedAgentAccountSettings } = await import('@/plugins/runtime/agentPluginSettings');
+    const signal = new AbortController().signal;
+    const runtime = createCodexAgentRuntime({ plugin: { id: target.identity.pluginId, version: '0.0.0' },
+      agent: { id: target.identity.localId }, signal });
+    const open = runtime.sessions?.open;
+    if (!open) throw new Error('Codex Session runtime is unavailable');
+    const providerArguments: string[][] = [];
+    const openAcp = async (_request: unknown, options: { transport: { args: readonly string[] } }) => {
+      providerArguments.push([...options.transport.args]);
+      return {
+        async send() { return { status: 'admitted' as const }; },
+        watch() { return { dispose() {} }; },
+        async dispose() {},
+      };
+    };
+    const services = createUnavailablePluginServices();
+    const accountService = services.settings.forScope({ kind: 'account' });
+    const currentAccountRead = vi.fn(async () => 'enabled');
+    const liveAccount = { ...accountService, get: currentAccountRead } as typeof accountService;
+    const context = (admission: typeof fixed.agentAccountSettings) => ({
+      signal,
+      protocols: { acp: { open: openAcp } },
+      services: { ...services,
+        exec: { ...services.exec, readEnvironment: () => ({}) },
+        connectedAccounts: { ...services.connectedAccounts, getBinding: async () => null, watch: () => ({ dispose() {} }) },
+        settings: { forScope: () => withAdmittedAgentAccountSettings(liveAccount, target.identity, admission) } },
+    } as unknown as AgentSessionRuntimeContext);
+    const launch = { sessionId: 'codex-session', cwd: '/repo',
+      launchEnvironment: { values: { HAPPIER_CODEX_BACKEND_MODE: 'acp' }, unset: [] } };
+    const fresh = await open({ ...launch, kind: 'create' }, context(fixed.agentAccountSettings));
+    await fresh.dispose();
+    const reopened = await open({ ...launch, kind: 'resume', providerSessionId: 'retained-codex-thread' },
+      context(readAgentAccountStartSettingsV1(ownerMetadata.ownerMetadata.work)));
+    await reopened.dispose();
+    expect(providerArguments.map(args => args.filter(arg => arg.startsWith('model_reasoning_summary='))))
+      .toEqual([['model_reasoning_summary="none"'], ['model_reasoning_summary="none"']]);
+    const fork = resolveForkInheritedOverridesFromMetadata(ownerMetadata.ownerMetadata, target);
+    const child = await open({ ...launch, sessionId: 'forked-codex-session', kind: 'create' },
+      context(fork.spawn.agentAccountSettings));
+    await child.dispose();
+    expect.soft(providerArguments.at(-1)?.filter(arg => arg.startsWith('model_reasoning_summary=')))
+      .toEqual(['model_reasoning_summary="none"']);
+    expect.soft(resolveForkInheritedOverridesFromMetadata(ownerMetadata.ownerMetadata, {
+      kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
+    }).spawn.agentAccountSettings).toBeUndefined();
+
+    const sessionKeyMetadata = keepSessionStartLimits(ownerMetadata.ownerMetadata, { work: undefined });
+    const tracked = buildTrackedSessionFromMarker({ startedByFallback: 'reattached', reattachedFromDiskMarker: true,
+      marker: { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, happySessionId: launch.sessionId,
+        happyHomeDir: '/tmp/happier', createdAt: 1, updatedAt: 1, metadata: sessionKeyMetadata } });
+    const afterRestart = await open({ ...launch, kind: 'resume', providerSessionId: 'reattached-codex-thread' },
+      context(tracked.agentAccountSettings));
+    await afterRestart.dispose();
+    expect.soft(providerArguments.at(-1)?.filter(arg => arg.startsWith('model_reasoning_summary=')))
+      .toEqual(['model_reasoning_summary="none"']);
+    expect(currentAccountRead).not.toHaveBeenCalled();
+    expect(await result({ preset: true })).toMatchObject({
+      decision: { status: 'available', source: 'preset' }, value: 'default',
+    });
+    expect(await result({})).toMatchObject({
+      decision: { status: 'available', source: 'member' }, value: 'enabled',
+    });
+    expect(await result({ unreadable: true, preset: true })).toMatchObject({
+      decision: { status: 'unavailable', source: 'team', failure }, value: 'default',
+    });
+    expect(await result({ agent: { pluginId: 'happier.agent.claude', localId: 'claude' } })).toBeUndefined();
+    expect(readPluginAccountSettings.mock.calls.map(([model]) => model.identity.pluginId)).toEqual([target.identity.pluginId]);
+  });
+
   it('keeps the typed Team failure without choosing the Account quiet value at Session birth', async () => {
     const failure = { ok: false, effectAttempted: false, errorCode: 'permission_denied', error: 'Team defaults access denied' } as const;
     const rawAccountSettings = { coordinationHelperQuietReport: { afterMinutes: 5 } };
@@ -378,6 +516,24 @@ describe('Session spawn defaults at admission', () => {
     });
     expect(resolved.quietReport).toMatchObject({ status: 'unavailable', source: 'team', failure });
     expect(resolved.unavailableDefaults).toContainEqual(failure);
+  });
+
+  it('uses only an authorized value when the requester Account settings are withheld', async () => {
+    const field = 'codexReasoningSummaries';
+    const id = 'happier.agent.codex/settings/account/agent-settings/fields/codexReasoningSummaries';
+    const requesterTeam = team();
+    const start = async (preset?: 'disabled') => (await resolveSessionSpawnManagedDefaults({
+      executionTarget: { serverId: 'home', machineId: 'borrowed-machine' }, agentTarget: target, primaryTeamId: requesterTeam.id,
+    }, {
+      agentId: 'codex', organizationPolicy: { status: 'absent' }, accountSettings: null,
+      ...(preset ? { nearerSettings: [{ source: 'preset', settings: { [id]: preset } }] } : {}),
+      readTeam: async () => requesterTeam, readHome: async () => ({ homeDefaults: null }),
+    })).agentAccountSettings?.decisions[field];
+
+    expect(await start('disabled')).toMatchObject({ decision: { status: 'available', source: 'preset' }, value: 'disabled' });
+    expect(await start()).toMatchObject({ decision: { status: 'unavailable', source: 'member', failure: {
+      errorCode: 'requester_account_material_unavailable', details: { requirement: 'requester_account_settings' },
+    } }, value: 'default' });
   });
 
   it('uses the admitted settings published while a cold purpose is loaded', async () => {

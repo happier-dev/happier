@@ -1,4 +1,5 @@
 import type { preparePrivateWorkflowRunStartV1, PrivateWorkflowRunStartReviewV1, WorkflowRepeatedEffectV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
@@ -359,6 +360,7 @@ export type WorkflowRunComposerProps = Readonly<{
     testSelection?: WorkflowTestSelectionRequestV1,
     resolvedTestStep?: ResolvedTestStep,
     workflowStartFormDisclosure?: WorkflowRunNowRequest['workflowStartFormDisclosure'],
+    settings?: WorkflowRunStartRequestV1['settings'],
   ) => void;
   definition?: WorkflowDefinitionV1;
   /** A draft can fail validation before it can produce a definition. */

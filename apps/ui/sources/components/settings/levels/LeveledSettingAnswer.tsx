@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierMaterialPlaneTransfer } from '@happier-dev/plugin-ui/presentation';
-import type { LeveledSettingIdV1, LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
@@ -17,8 +16,8 @@ import {
     isOwnLeveledSettingSource, type LeveledSettingNames, type LeveledSettingWords,
 } from './leveledSettingWords';
 
-type Answer<Id extends LeveledSettingIdV1> = Readonly<{
-    shown: LeveledSettingValueV1<Id> | undefined;
+type Answer<Value> = Readonly<{
+    shown: Value | undefined;
     unreadable: boolean;
     /** Whose value counts, in one quiet line; null while nobody chose anything. */
     source: string | null;
@@ -29,19 +28,19 @@ type Answer<Id extends LeveledSettingIdV1> = Readonly<{
     apart: readonly LeveledSettingSheet[];
     sentence: string;
     /** Your own choice, where something else goes before it. */
-    mine: LeveledSettingValueV1<Id> | undefined;
+    mine: Value | undefined;
 }>;
 
 /** Whose value counts and which ones it beats, in words and sheets: read once by the row and by the list before a start. */
-export function readLeveledSettingAnswer<Id extends LeveledSettingIdV1>(input: Readonly<{
-    state: LeveledSettingState<Id>;
-    words: LeveledSettingWords<LeveledSettingValueV1<Id>>;
+export function readLeveledSettingAnswer<Value>(input: Readonly<{
+    state: LeveledSettingState<Value>;
+    words: LeveledSettingWords<Value>;
     names: LeveledSettingNames;
     started?: boolean;
-}>): Answer<Id> {
+}>): Answer<Value> {
     const { state, words } = input;
     const { counts, next } = state;
-    type Candidate = LeveledSettingState<Id>['candidates'][number];
+    type Candidate = LeveledSettingState<Value>['candidates'][number];
     const shown = counts.status === 'available' ? counts.value : undefined;
     const said = (candidate: Candidate) => 'value' in candidate ? words.short(candidate.value) : null;
     const chose = (source: Candidate['source']) => state.candidates.find(candidate => candidate.source === source);
@@ -57,7 +56,7 @@ export function readLeveledSettingAnswer<Id extends LeveledSettingIdV1>(input: R
         && !(candidate.source === 'group' && (counts.groupConflict || candidate !== groups[0]))
         && !(candidate.source === 'member' && ownTwice)
         && !(candidate.source === 'default' && shown !== undefined && said(candidate) === words.short(shown)));
-    const sheet = (source: Candidate['source'], value: LeveledSettingValueV1<Id> | undefined, key: string, called = names): LeveledSettingSheet => ({
+    const sheet = (source: Candidate['source'], value: Value | undefined, key: string, called = names): LeveledSettingSheet => ({
         // Your own choice is the same sheet wherever you made it, unless there are two.
         key: source === 'personal-project' && (!everywhere || ownTwice) ? 'member' : key, source, place: describeLeveledSettingPlace(source, called),
         value: value === undefined ? null : words.short(value), figure: value === undefined ? null : words.figure?.(value) ?? null,
@@ -90,11 +89,11 @@ export function readLeveledSettingAnswer<Id extends LeveledSettingIdV1>(input: R
 export const QUIET_ICON_PX = 17;
 
 /** What opens under a setting: the sheets, one sentence and what this person may do about it here. */
-export function LeveledSettingAnswer<Id extends LeveledSettingIdV1>(props: Readonly<{
+export function LeveledSettingAnswer<Value>(props: Readonly<{
     testID: string;
-    state: LeveledSettingState<Id>;
-    answer: Answer<Id>;
-    words: LeveledSettingWords<LeveledSettingValueV1<Id>>;
+    state: LeveledSettingState<Value>;
+    answer: Answer<Value>;
+    words: LeveledSettingWords<Value>;
     names: LeveledSettingNames;
     /** Opens the field's menu; without it the answers already stand on the page. */
     onChooseMine?: () => void;

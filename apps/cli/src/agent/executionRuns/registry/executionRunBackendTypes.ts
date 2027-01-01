@@ -1,4 +1,5 @@
 export type ExecutionRunBackendStartContext = Readonly<{
+  agentAccountSettings?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').AdmittedAgentAccountSettingsV1;
   publishDetachedRunTranscript?: import('@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher').ExecutionRunTranscriptPublisher;
   /** The Run was previously admitted. A fresh Run with a provider session handle does not set this. */
   reopeningRetainedRun?: true;

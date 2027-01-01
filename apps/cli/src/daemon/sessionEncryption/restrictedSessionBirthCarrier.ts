@@ -31,7 +31,7 @@ type OpenedRestrictedSessionStart = Readonly<{
   workflowStep?: Readonly<WorkflowStepOrigin & {
     recipientFingerprint: string;
     sealOwnerMetadata?(dataKey: Uint8Array, selected: SessionStartApprovalProfile
-      & Pick<SessionOwnerMetadataV1, 'work'> & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'sessionMessageCollect'>):
+      & Pick<SessionOwnerMetadataV1, 'work' | 'workCapacityV1'> & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'sessionMessageCollect'>):
       RestrictedSessionBirthV1['ownerMetadata'];
     publish(sessionId: string): Promise<void>;
   }> | undefined;

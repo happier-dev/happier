@@ -13,6 +13,7 @@ import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessi
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { buildForkSessionMetadata } from '@/session/fork/providerNativeForkDispatch';
 import { applyAgentAuthoredSessionStateUpdatesToMetadata } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
+import { writeSessionStateFieldToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import type { SelectedForkDraft } from '@/session/fork/resolveForkCutoffSeqInclusive';
 
@@ -78,19 +79,21 @@ export async function createReplayForkSession(params: Readonly<{
     );
     const replayChildDirectory = replayForkContinuation?.directory ?? params.directory;
     const replayRuntimeDescriptorV1 = readRuntimeDescriptorV1FromMetadata(replayLaunchMetadata) ?? undefined;
+    // Replay commits the child row before attaching its runner. The attach carries no birth facts.
+    const { initialWorkCapacityLimit, agentAccountSettings, ...inheritedSpawn } = params.inheritedForkOverrides.spawn;
     const connectedServiceForkLaunchContext = createConnectedServiceForkLaunchContext({
-        inherited: params.inheritedForkOverrides,
+        inherited: { ...params.inheritedForkOverrides, spawn: inheritedSpawn },
     });
     const inheritedForkOverrides = connectedServiceForkLaunchContext.inherited;
     const createdAtMs = Date.now();
     const initialPrompt = params.firstPrompt ?? params.draftPrompt;
-    const extraMetadata = {
+    const extraMetadata = writeSessionStateFieldToMetadata({
         ...inheritedForkOverrides.metadata,
         ...params.forkBackendResolution.metadataOverlay,
         ...replayLaunchMetadata,
         ...(managedForkDirectory ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}),
         ...(initialPrompt ? { forkInitialPromptV1: { v: 1, createdAtMs, ...initialPrompt } } : {}),
-    };
+    }, 'intent.workCapacityLimit', initialWorkCapacityLimit ?? null);
     const recipeResult = params.firstPrompt ? { ok: true as const, recipe: { metadata: {
         ...extraMetadata,
         forkV1: {
@@ -167,6 +170,7 @@ export async function createReplayForkSession(params: Readonly<{
             ...(parentMachineId ? { machineId: parentMachineId } : {}),
             approvedNewDirectoryCreation: true,
             spawnNonce: params.spawnNonce,
+            ...(agentAccountSettings ? { agentAccountSettings } : {}),
             ...(params.inheritedForkOverrides.spawn.approvalProfileId !== undefined
                 ? { approvalProfileId: params.inheritedForkOverrides.spawn.approvalProfileId } : {}),
             ...(params.inheritedForkOverrides.spawn.approvalProfileTeamOrGroupDerived !== undefined

@@ -50,7 +50,7 @@ export function ExperimentStartForm(props: Readonly<{
     directionUnchosen?: boolean;
     strictComparators?: boolean;
     place?: React.ReactNode;
-    /** Which agent does each part, as a field of the start's owner. */
+    /** Which agent does each part and what counts while they work, as fields of the start's owner. */
     agents?: React.ReactNode;
     /** It can also be saved with days on which it starts. */
     canSchedule?: boolean;

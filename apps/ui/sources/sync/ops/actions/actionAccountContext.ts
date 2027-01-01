@@ -299,6 +299,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             withReconnectableReadRequest: unavailable,
             prepareAutomationArmingGrant: async (_input: ScopedAutomationArmingGrantInput, _signal?: AbortSignal) => null,
             readSettings: unavailable, readRawSettings: unavailable,
+            readObservedRawSettingsSnapshot: () => undefined,
             readRawSettingsSnapshot: unavailable,
             readLaunchProfiles: unavailable, readLaunchProfileSnapshot: unavailable,
             mutateRawSettings: async (_mutate: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown> | Promise<Record<string, unknown>>,
@@ -1477,10 +1478,14 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             assertCurrent();
             return readAiLaunchProfileCollection(rawProfiles, { artifactsById, includeShared: true });
         };
-        const readRawSettingsSnapshot = async () => {
+        const readObservedRawSettingsSnapshot = () => {
             assertCurrent();
             const observed = readObservedAccountSettingsRawSnapshot(scope, { request, credentials: currentCredentials });
-            if (observed) return { raw: observed.raw, version: observed.version };
+            return observed && { raw: observed.raw, version: observed.version };
+        };
+        const readRawSettingsSnapshot = async () => {
+            const observed = readObservedRawSettingsSnapshot();
+            if (observed) return observed;
             const { accountMode, encryption } = await resolveAccountEncryption();
             const baseline = await readAccountSettingsBaseline({ request, credentials: currentCredentials, encryption, accountMode });
             assertCurrent();
@@ -1521,6 +1526,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 return (await readLaunchProfileSnapshot(rawProfiles)).entries
                     .flatMap((entry) => entry.kind === 'opaque' ? [] : [entry.profile]);
             },
+            readObservedRawSettingsSnapshot,
             readRawSettingsSnapshot,
             readRawSettings: async () => (await readRawSettingsSnapshot()).raw,
             mutateRawSettings: createAccountSettingsMutation({ scope, credentials, endpointUrl: profile.serverUrl,

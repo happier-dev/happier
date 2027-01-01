@@ -279,6 +279,99 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             read.mockRestore();
         }
     });
+    it.each(['pool evidence', 'Resume', 'Check now', 'new message'] as const)(
+        'keeps the Ask Session on its own account for %s',
+        async action => {
+            vi.useFakeTimers();
+            vi.setSystemTime(1_000);
+            const resetAtMs = Date.now() + 60 * 60_000;
+            const groupId = 'fallbacks';
+            const sessionId = 'ask-session';
+            const serviceId = buildQualifiedPluginContributionKey(service);
+            const profileId = 'primary';
+            let currentGroup = group({ activeConnectedAccountId: profileId, generation: 7, runtimeStateRevision: 3 });
+            const coordinator = createPoolWakeCoordinator({
+                poolService: service, groupId, accountUsageStore: createProviderAccountUsageStore(),
+                readGroup: () => currentGroup, writeGroup: next => { currentGroup = next; },
+            });
+            const tracked = {
+                trackingKey: legacyPidSessionTrackingKey(112), pid: 112, startedBy: 'daemon', happySessionId: sessionId,
+                spawnOptions: { directory: '/repo' },
+            };
+            const classification: ConnectedServiceRuntimeFailureClassification = {
+                kind: 'usage_limit', usageLimitRecoveryPreference: 'ask', limitCategory: 'usage_limit',
+                serviceId, groupId, profileId, groupGeneration: 7, expectedCredentialRevision: primaryCredentialRevision,
+                resetsAtMs: resetAtMs, retryAfterMs: null, quotaScope: 'account',
+                action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+                runtimeIssueFingerprint: 'usage-limit:example:turn-1:1000:no-reset',
+            };
+            const requests: string[] = [];
+            const send = (accountId: string) => {
+                requests.push(accountId);
+                return Date.now() < resetAtMs && accountId === profileId ? classification : null;
+            };
+            const recover = (failure: ConnectedServiceRuntimeFailureClassification, retry = false) =>
+                handleConnectedServiceRuntimeAuthFailureForSession({
+                    getChildren: () => [tracked], sessionId, classification: failure,
+                    resolveRegisteredRuntimeAuthFailureSource: async () => ({
+                        serviceId, groupId, profileId, generation: 7, credentialRevision: primaryCredentialRevision,
+                    }),
+                    recoveryInvocationSource: retry ? 'scheduler_retry' : 'daemon_report',
+                    switchCoordinator: {
+                        switchAfterClassifiedFailure: input => coordinator.switchAfterClassifiedFailure({ ...input, serviceId: service }),
+                        observeCurrentGenerationForRecovery: input =>
+                            coordinator.observeCurrentGenerationForRecovery({ ...input, serviceId: service }),
+                    },
+                    continueAfterRuntimeAuthSwitch: ({ activeProfileId }) => { send(activeProfileId); },
+                });
+            const scheduler = new RuntimeAuthRecoveryScheduler({
+                nowMs: Date.now, recover: ({ classification: failure }) => recover(failure, true),
+            });
+            try {
+                const failure = send(profileId);
+                if (!failure) throw new Error('Expected the account to refuse the first request');
+                const intake = await scheduler.beginClassifiedFailure({
+                    reportId: 'runtime-auth-report:ask-limit', sessionId, classification: failure, resumePromptMode: 'standard',
+                });
+                if (intake.status !== 'scheduled' || !intake.attemptId) throw new Error('Expected Ask to hold the refused turn');
+                const result = await recover(failure);
+                expect(result).toMatchObject({ status: 'awaiting_limit_reset', followPoolOnly: true });
+                await scheduler.settleResultByKey({ sessionId, serviceId, groupId, profileId, expectedAttemptId: intake.attemptId,
+                    result, classificationFailureKind: failure.kind, classificationResetsAtMs: resetAtMs });
+                expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: null });
+
+                if (action === 'pool evidence') {
+                    const { selection } = await coordinator.readSelection({ serviceId: service, groupId });
+                    expect(selection.selected?.profileId).toBe('backup');
+                } else {
+                    const press = () => checkRuntimeAuthUsageLimitRecovery({
+                        scheduler, sessionId, attemptId: intake.attemptId,
+                        ...(action === 'Resume' ? { reportResumeWhenInputAdmitted: true } : {}),
+                    });
+                    if (action === 'Resume') {
+                        vi.setSystemTime(resetAtMs - 1);
+                        expect(await press()).toMatchObject({ ok: true, status: 'waiting' });
+                        expect(requests).toEqual([profileId]);
+                        expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: null });
+                    }
+                    vi.setSystemTime(resetAtMs);
+                    if (action === 'new message') {
+                        const { selection } = await coordinator.readSelection({ serviceId: service, groupId });
+                        const nextProfile = selection.selected?.profileId;
+                        if (!nextProfile) throw new Error('Expected an account for the new message');
+                        expect(send(nextProfile)).toBeNull();
+                    } else {
+                        await press();
+                    }
+                    expect(requests).toEqual([profileId, profileId]);
+                }
+                expect(currentGroup).toMatchObject({ activeConnectedAccountId: profileId, generation: 7 });
+            } finally {
+                scheduler.dispose();
+                vi.useRealTimers();
+            }
+        },
+    );
 
     it.each([
         { name: 'recovered attributed account', scope: 'account', meter: 'included', remaining: 70, reports: 1, move: false },

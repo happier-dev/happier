@@ -409,7 +409,7 @@ export async function openAutomationKeptStartMaterialV1(input: Readonly<{
   installationXWingSeed?: Uint8Array;
   sharedProjectId?: string;
 }>): Promise<(({ mode: 'plain'; material: AutomationKeptStartPlainMaterialV1 } | { mode: 'e2ee'; material: RetainedArmedWorkflowV1 })
-  & Readonly<{ savedWorkSettings?: KeptWorkflowWorkSettingsV1 }>) | null> {
+  & Readonly<{ savedWorkSettings?: KeptWorkflowWorkSettingsV1 | null }>) | null> {
   const { keptMaterial, holder, installationXWingSeed } = input;
   if (keptMaterial.mode === 'plain') {
     if (!belongsToRetainedHolder(keptMaterial.partA, holder)
@@ -424,7 +424,7 @@ export async function openAutomationKeptStartMaterialV1(input: Readonly<{
   if (!partA.success || !belongsToRetainedHolder(partA.data, holder)) return null;
   const { workSettings } = keptMaterial;
   if (input.sharedProjectId && !workSettings) return null;
-  let savedWorkSettings: KeptWorkflowWorkSettingsV1 | undefined;
+  let savedWorkSettings: KeptWorkflowWorkSettingsV1 | null | undefined;
   if (workSettings) {
     const seed = decodeBase64(partA.data.runKeySeed);
     const key = deriveKeptWorkSettingsKey(seed, partA.data.scope, input.sharedProjectId);
@@ -432,8 +432,9 @@ export async function openAutomationKeptStartMaterialV1(input: Readonly<{
     try {
       const opened = openAccountScopedJsonFrameV2(KEPT_WORK_SETTINGS_KIND, workSettings, () => key);
       const parsed = KeptWorkflowWorkSettingsV1Schema.safeParse(opened?.value);
-      if (!parsed.success) return null;
-      savedWorkSettings = parsed.data;
+      // A shared Project must be authenticated by the saved settings box.
+      if (!parsed.success && input.sharedProjectId) return null;
+      savedWorkSettings = parsed.success ? parsed.data : null;
     } finally { key.fill(0); }
   }
   if (keptMaterial.partB === null) return { mode: 'e2ee', material: joinKeptWorkflowParts(partA.data, null), savedWorkSettings };

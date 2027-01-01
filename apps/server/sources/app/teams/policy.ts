@@ -44,6 +44,8 @@ import { canManageTeamGroups, validateTeamGroupDefaultsTargetInTx } from "./grou
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { managedPlacementsAudienceInTx, type ManagedPlacementAudienceCheck } from "./managedPlacementAudience";
 import { readStoredTeamPolicyDocument, writeStoredTeamPolicyDocument } from './storedPolicyDocument';
+import { parsePluginSettingsFieldQualifiedId } from '@happier-dev/protocol/plugins/contributions/ui';
+import { validateLeveledPluginChoicesInTx, type LeveledPluginChoiceError } from '@/app/plugins/availability/validateLeveledPluginChoices';
 
 /**
  * Team policy and managed Session defaults, with named downstream consumers.
@@ -71,7 +73,8 @@ export type TeamPolicyError =
     | "team_authentication_unavailable"
     | "team_authentication_required"
     | "teams_unavailable"
-    | "managed_default_machine_not_member_usable";
+    | "managed_default_machine_not_member_usable"
+    | LeveledPluginChoiceError;
 
 export type TeamPolicyResult =
     | Readonly<{ ok: true; team: TeamSummaryV1 }>
@@ -149,9 +152,11 @@ async function managedDefaultsAreMemberUsableInTx(tx: Tx, teamId: string, defaul
 type LeveledSettingChoices = NonNullable<ManagedSessionDefaultsV1['settings']>;
 
 /** What the Team fixed follows its newer choice, and ends when the choice is taken out. Settings of a newer release stay. */
-function followTeamChoices(fixed: LeveledSettingChoices, settings: LeveledSettingChoices): LeveledSettingChoices {
-    return Object.fromEntries(Object.entries(fixed).flatMap(([id, value]) =>
-        !isLeveledSettingIdV1(id) ? [[id, value]] : Object.hasOwn(settings, id) ? [[id, settings[id]!]] : []));
+function followTeamChoices(fixed: LeveledSettingChoices, settings: LeveledSettingChoices, editedId?: string): LeveledSettingChoices {
+    return Object.fromEntries(Object.entries(fixed).flatMap(([id, value]) => {
+        if (editedId !== undefined ? editedId !== id : !isLeveledSettingIdV1(id)) return [[id, value]];
+        return Object.hasOwn(settings, id) ? [[id, settings[id]!]] : [];
+    }));
 }
 
 /** Policy fields owned by the Team. Scoped Group edits use Group management. */
@@ -277,13 +282,14 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
             return { ok: false, error: "team_conflict" };
         }
         const { settingId } = fixedEdit;
-        if (!isLeveledSettingIdV1(settingId) || !LEVELED_SETTINGS_V1[settingId].settingsTargets.includes('team')) {
+        const bundled = isLeveledSettingIdV1(settingId);
+        if (bundled ? !LEVELED_SETTINGS_V1[settingId].settingsTargets.includes('team') : !parsePluginSettingsFieldQualifiedId(settingId)) {
             return { ok: false, error: "invalid_team_input" };
         }
         const current: ManagedDefaultsV1 = stored?.defaults ?? { team: {}, groups: {} };
         const fixedSettings = { ...current.team.fixedSettings };
         if (fixedEdit.mode === 'fixed') {
-            if (!readLeveledSettingChoiceV1({ [settingId]: fixedEdit.value }, settingId)?.ok) {
+            if (isLeveledSettingIdV1(settingId) && !readLeveledSettingChoiceV1({ [settingId]: fixedEdit.value }, settingId)?.ok) {
                 return { ok: false, error: "invalid_team_input" };
             }
             fixedSettings[settingId] = fixedEdit.value;
@@ -304,10 +310,17 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         const currentDefaults: ManagedDefaultsV1 = stored?.defaults ?? { team: {}, groups: {} };
         const target = sparseEdit.target;
         const selected = target.kind === "team" ? currentDefaults.team : currentDefaults.groups[target.groupId];
-        if (!sameStrictJsonValue(selected?.settings ?? {}, sparseEdit.settings)) {
-            const edited = { ...selected, settings: sparseEdit.settings,
-                ...(target.kind === "team" && currentDefaults.team.fixedSettings !== undefined
-                    ? { fixedSettings: followTeamChoices(currentDefaults.team.fixedSettings, sparseEdit.settings) } : {}) };
+        const { settingId } = sparseEdit;
+        const settings = settingId === undefined ? sparseEdit.settings : { ...selected?.settings };
+        if (settingId !== undefined) {
+            if (Object.hasOwn(sparseEdit.settings, settingId)) settings[settingId] = sparseEdit.settings[settingId]!;
+            else delete settings[settingId];
+        }
+        const fixed = currentDefaults.team.fixedSettings;
+        const fixedSettings = target.kind === "team" && fixed !== undefined ? followTeamChoices(fixed, settings, settingId) : undefined;
+        if (!sameStrictJsonValue(selected?.settings ?? {}, settings)
+            || fixedSettings !== undefined && !sameStrictJsonValue(fixed, fixedSettings)) {
+            const edited = { ...selected, settings, ...(fixedSettings === undefined ? {} : { fixedSettings }) };
             managedDefaults = target.kind === "team"
                 ? { ...currentDefaults, team: edited }
                 : { ...currentDefaults, groups: { ...currentDefaults.groups, [target.groupId]: edited } };
@@ -338,7 +351,16 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         }
     }
     if (managedDefaults !== undefined && managedDefaults !== null) {
-        const audience = await managedDefaultsAreMemberUsableInTx(tx, input.teamId, managedDefaults, stored?.defaults ?? null);
+        const previous = stored?.defaults;
+        const error = await validateLeveledPluginChoicesInTx(tx, input.actorAccountId, [
+            { place: 'team', previous: previous?.team.settings, next: managedDefaults.team.settings },
+            { place: 'team', previous: previous?.team.fixedSettings, next: managedDefaults.team.fixedSettings },
+            ...Object.entries(managedDefaults.groups).map(([id, defaults]) => ({
+                place: 'group' as const, previous: previous?.groups[id]?.settings, next: defaults.settings,
+            })),
+        ]);
+        if (error) return { ok: false, error };
+        const audience = await managedDefaultsAreMemberUsableInTx(tx, input.teamId, managedDefaults, previous ?? null);
         if (!audience.ok) return audience;
     }
 

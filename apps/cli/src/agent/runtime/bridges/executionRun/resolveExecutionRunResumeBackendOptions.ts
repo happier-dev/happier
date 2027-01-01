@@ -90,6 +90,7 @@ export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
       ? { secretReferenceOverlay: launch.secretReferenceOverlay }
       : {}),
     start: {
+      ...(launch?.agentAccountSettings ? { agentAccountSettings: launch.agentAccountSettings } : {}),
       ...(launch?.reviewOutputSelection !== undefined
         ? { reviewOutputSelection: launch.reviewOutputSelection } : {}),
       ...(launch?.cwd ? { cwd: launch.cwd } : {}),

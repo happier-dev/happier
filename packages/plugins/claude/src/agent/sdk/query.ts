@@ -267,6 +267,7 @@ function buildClaudeArgs(prompt: QueryPrompt, options: QueryOptions = {}): strin
     const toolPolicyArgs = [...resolveClaudeLaunchSettingsOverlayArgs({
         args: pluginArgs,
         interactionKind: 'noninteractive_sdk', permissionMode: options.permissionMode ?? null, launchSettings: {},
+        nativeUsageLimitWaiting: options.nativeUsageLimitWaiting,
         skillOverrides,
         launchEnv: options.env,
         cwd: options.cwd,

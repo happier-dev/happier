@@ -11,7 +11,7 @@ import { configuration } from '@/configuration';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { projectBirthContextUnavailableMessage, resolveSessionBirthProjectPlacement, type SessionBirthProjectPlacement } from '@/workspaces/resolveSessionProjectKey';
 import { prepareProjectSetup, readProjectSetupNamespaceRefusal, type ProjectSetupPreparationInput, type ProjectSetupPreparationOutcome, type ProjectSetupReviewPresentation } from './projectSetupPreparation';
-import { resolveProjectSetupAcceptedWorkspace } from './projectSetupAcceptedWorkspace';
+import { resolveProjectSetupAcceptedWorkspace, type ProjectSetupAcceptedAssociation } from './projectSetupAcceptedWorkspace';
 import { projectNativeSystemIo } from './projectNativeSystemIo';
 import { readProjectEffectiveDefinition } from './projectEffectiveDefinition';
 import { resolveProjectRequesterSecretBindings, selectProjectRequesterSecretBindings } from './projectSetupRequesterInputs';
@@ -87,7 +87,8 @@ export const sessionBirthProjectPlacementRefusal = { kind: 'refused', code: 'pro
 /** Namespace preflight intentionally needs no materialized child-process launch values. */
 export async function preflightProjectAgentLaunch(input: ProjectAgentLaunchPreflightInput
     & Readonly<{ requireBirthPlacement?: true }>): Promise<
-    Readonly<{ kind: 'notAssociated' | 'ready'; projectPlacement?: SessionBirthProjectPlacement }>
+    Readonly<{ kind: 'notAssociated'; projectPlacement?: SessionBirthProjectPlacement }>
+    | Readonly<{ kind: 'ready'; association: ProjectSetupAcceptedAssociation; projectPlacement?: SessionBirthProjectPlacement }>
     | Readonly<{ kind: 'refused'; code: string; message?: string }>> {
     const observation: { rows?: Readonly<{ workspaceRefs: readonly WorkspaceRefV1[]; homeId: string }> } = {};
     let projectKey: string | null | undefined;
@@ -106,7 +107,7 @@ export async function preflightProjectAgentLaunch(input: ProjectAgentLaunchPrefl
             account: input.account, project: association.project, serverHttpBaseUrl: input.serverHttpBaseUrl, signal: input.signal });
         return await readProjectSetupNamespaceRefusal({ workspace: association.workspace,
             requester: { ...input.account, serverHttpBaseUrl: input.serverHttpBaseUrl }, signal: input.signal },
-        definition.effectiveDefinition.effectiveManifest) ?? { kind: 'ready', ...placement };
+        definition.effectiveDefinition.effectiveManifest) ?? { kind: 'ready', association, ...placement };
     } catch (error) {
         const code = readProjectAgentLaunchPreflightRefusalCode(error, input.signal);
         if (input.requireBirthPlacement && code !== 'cancelled') {

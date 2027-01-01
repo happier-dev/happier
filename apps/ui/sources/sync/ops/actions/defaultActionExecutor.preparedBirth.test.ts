@@ -21,6 +21,7 @@ import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accoun
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -113,17 +114,19 @@ afterEach(() => {
 
 it.each([
     { source: 'binding', target: 'host', explicit: undefined, expected: undefined, collect: null },
-    { source: 'binding', target: 'host', explicit: undefined, expected: undefined, collect: 7, requestCollect: 5 },
+    { source: 'binding', target: 'host', explicit: undefined, expected: undefined, collect: 7, requestCollect: 5, requestCapacity: 4 },
     { source: 'selection', target: 'host', explicit: undefined, expected: undefined, collect: undefined },
     { source: 'selection', target: 'guest', explicit: undefined, expected: 'off', collect: 7, unreadableTeam: true },
     { source: 'selection', target: 'guest', explicit: 'on', expected: 'on', collect: undefined },
-    { source: 'selection', target: 'guest', explicit: 'on', expected: 'on', collect: 3, fixedTeam: true },
+    { source: 'selection', target: 'guest', explicit: 'on', expected: 'on', collect: 3, fixedTeam: true, capacity: 4 },
 ] as const)('commits the browser Bot Team model and Codex sandbox ($source/$target/$explicit, start Collect=$requestCollect)', async ({ source, target, explicit, expected, collect, ...options }) => {
     const serverId = await addHomeWithoutRoleOverrides({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
         serverIdentityId: 'srv_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: 'plain' });
     answerBirthMachineRead(serverId, target === 'guest' ? { environment: 'managed-guest', provisionerId: 'happier.machine.lima/lima' } : undefined);
     homes.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: {
-        t: 'plain', v: collect === undefined ? {} : { sessionMessageCollect: { afterMinutes: collect } },
+        t: 'plain', v: { coordinationWorkAtOnce: { limit: 3 },
+            ...(collect === undefined ? {} : { sessionMessageCollect: { afterMinutes: collect } }),
+        },
     } } });
     const team = { teamId: 'team', resourceId: 'team-provider', expectedResourceRevision: 0, deliveryMode: 'brokered' };
     const model = { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-bot-model' };
@@ -139,7 +142,10 @@ it.each([
             options: { reasoning_effort: { value: 'minimal', updatedAtMs: 0 } },
             ...(explicit ? { nativeSandbox: explicit } : {}) },
         ...(source === 'binding' ? { teamCredentialBindings: [binding] } : { modelSelection: selection }),
-        ...('requestCollect' in options ? { startSettings: { sessionMessageCollect: { afterMinutes: options.requestCollect } } } : {}),
+        ...('requestCollect' in options ? { startSettings: {
+            sessionMessageCollect: { afterMinutes: options.requestCollect },
+            coordinationWorkAtOnce: { limit: options.requestCapacity },
+        } } : {}),
     });
     const boundary = createSessionMetadataHttpBoundary(() => ({}));
     let birthRequest: unknown;
@@ -164,16 +170,21 @@ it.each([
                 sessionCreationDefaults: { authoredChoices: {}, context: buildManagedSessionDefaultsContext({
                     context: 'fixedTeam' in options ? {
                         primaryTeamId: 'team',
-                        teamDefaults: { team: { fixedSettings: { sessionMessageCollect: { afterMinutes: 3 } } }, groups: {} },
+                        teamDefaults: { team: { fixedSettings: { sessionMessageCollect: { afterMinutes: 3 },
+                            ...('capacity' in options ? { coordinationWorkAtOnce: { limit: options.capacity } } : {}),
+                        } }, groups: {} },
                     } : {
                         readFailures: { team: { ok: false, effectAttempted: false, errorCode: 'team_not_found', error: 'Team unavailable' } },
                     },
-                    memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 7 } } },
+                    memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 7 }, coordinationWorkAtOnce: { limit: 3 } } },
                 }) },
             } } : {}),
             sessionCreationTag: SessionCreationTagV1Schema.parse(`create:v1:${'a'.repeat(43)}`),
         }, { beforeLaunch: async () => {}, hostOnboarding: { templateName: 'Helper', templateVersion: '1.0.0' } });
         expect(result).toMatchObject({ type: 'success', sessionId: 'browser-bot', initialInput: { status: 'accepted' } });
+        if ('unreadableTeam' in options) expect(birthRequest).not.toHaveProperty('ownerMetadata.v.workCapacityV1');
+        else expect(birthRequest).toHaveProperty('ownerMetadata.v.workCapacityV1.limit', 'capacity' in options ? options.capacity : 'requestCapacity' in options ? options.requestCapacity : 3);
+        expect(homes.requestsFor('/v2/sessions/lookup-by-tags')).toHaveLength(0);
         expect(birthRequest).toHaveProperty('teamCredentialBindings', [binding]);
         expect(birthRequest).toHaveProperty('ownerMetadata.v.system.sessionCreationCorrespondenceV1.recipe.modelSelection', selection);
         expect(birthRequest).toHaveProperty('ownerMetadata.v.runtime.modelSelectionIntentV2', selection);
@@ -186,6 +197,16 @@ it.each([
             expect(birthRequest).toHaveProperty('ownerMetadata.v.work.sessionStartSettingsV1.sessionMessageCollect', {
                 value: { afterMinutes }, source: 'request',
             });
+            expect(birthRequest).toHaveProperty('ownerMetadata.v.work.sessionStartSettingsV1.coordinationWorkAtOnce', {
+                value: { limit: options.requestCapacity }, source: 'request',
+            });
+        }
+        if ('capacity' in options) {
+            const reopened = boundary.handle('https://browser-birth.test/v2/sessions/browser-bot', {});
+            if (!reopened?.ok) throw new Error('Expected to reopen the persisted Session');
+            const detail: unknown = await reopened.json();
+            expect(detail).toHaveProperty('session.ownerMetadata.v.runtime.sessionMessageCollect', { afterMinutes: 3, fixedAtBirth: true });
+            expect(detail).toHaveProperty('session.ownerMetadata.v.workCapacityV1.limit', options.capacity);
         }
         expect(birthRequest).toHaveProperty('ownerMetadata.v.runtime.acpConfigOptionOverridesV1.overrides.reasoning_effort.value', 'minimal');
         if (expected) {
@@ -784,6 +805,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     if (mode === 'e2ee') await homes.switchAccount(serverId, 'recipient', credentials);
     // The E2EE Account's own secret seals its approval policy at the Home.
     if (requireApproval) await homes.requireUiApproval(serverId, 'template.instantiate');
+    else homes.answer(serverId, 'GET /v2/account/settings', { body: { content: null, version: 0 } });
     // Artifact custody on an e2ee Home seals to the Account's signed current recipient.
     homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
         body: mode === 'e2ee'
@@ -975,6 +997,11 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     } });
     const automations = createWorkflowAutomationHttpBoundary();
     const startRequests: unknown[] = [];
+    homes.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+    if (mode === 'e2ee') homes.answer(serverId, 'POST /v1/teams/get', { select: raw => {
+        expect(raw).toMatchObject({ teamId: 'team' });
+        return { body: teamSummaryFixture({ id: 'team' }) };
+    } });
     if (scopedAccess || preparedFirstText) {
         for (const path of ['/v3/automations', '/v3/automations/query']) homes.answer(serverId, `POST ${path}`, { select: async (_raw, http) => {
             const response = await automations.handle(new URL(http.url), http.init);
@@ -986,7 +1013,6 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     if (scopedAccess) {
         answerSessionRoutes();
         homes.answer(serverId, `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, { body: { status: 'absent' } });
-        homes.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
         homes.answer(serverId, 'GET /v1/machines/offline-template-machine/access', { body: {
             machineId: 'offline-template-machine', custodian: scopedAccess.custodian, canManage: false, grants: [], ownDirectGrant: false,
             access: { ...scopedAccess, effectiveAccessClass: 'restricted' }, ownAccessSources: [],

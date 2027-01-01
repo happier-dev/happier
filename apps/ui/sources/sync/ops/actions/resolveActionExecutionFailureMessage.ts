@@ -837,6 +837,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (nativeFailure) return nativeFailure;
     if (code === 'invalid_setting_value' || code === 'account_settings_mutation_invalid'
         || code === 'plugin_settings_invalid_value') return t('settings.writeValueRefused');
+    if (code === 'setting_declaration_unavailable') return t('leveledSettings.refused.notOffered');
+    if (code === 'setting_target_mismatch') return t('leveledSettings.refused.notHere');
     // The plugin Settings owner's typed refusals: the declaration or target moved before the write. Its storage-unavailable codes keep the caller's save-failed sentence.
     if (code === 'plugin_settings_unknown_key' || code === 'plugin_settings_target_not_current') return t('settings.writeContextChanged');
     if (code === 'account_settings_mutation_outcome_unknown') return t('settingsProviders.errors.mutationOutcomeUnknownDescription');

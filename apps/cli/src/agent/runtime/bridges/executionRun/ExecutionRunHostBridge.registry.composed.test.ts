@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { realpathSync } from 'node:fs';
+import { configuration } from '@/configuration';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -43,6 +44,7 @@ import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContri
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -795,6 +797,115 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       } finally { await fixture.bridge!.stop(started.runId); await fixture.bridge!.waitForTerminal(started.runId); }
     } });
   });
+  it('retains the Team fixed recovery choice on a Session Run without a Preset or Bot', async () => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true,
+      accountSettings: { usageLimitRecoverySettingsV1: { mode: 'auto_wait' } },
+      parentProject: { projectKey: 'work', defaults: {}, readByLead: {
+        primaryTeamId: 'team-one', teamName: 'Work',
+        teamDefaults: { team: { fixedSettings: { usageLimitRecoveryPreference: 'ask' } }, groups: {} },
+      } },
+      run: async fixture => {
+        const started = await fixture.start({ retentionPolicy: 'resumable' });
+        try {
+          expect(fixture.bridge!.get(started.runId)?.launch?.usageLimitRecoveryPreference).toBe('ask');
+          expect((await readRetainedExecutionRunRecord(started.runId))?.state.launch?.usageLimitRecoveryPreference).toBe('ask');
+        } finally {
+          await stop(fixture, started.runId);
+          await wait(fixture, started.runId);
+        }
+      },
+    });
+  });
+
+  it('starts a Session Run whose lead settings cannot be read, and holds only its recovery', async () => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true,
+      parentProject: { projectKey: 'work', defaults: {}, readByLead: new Error('The Home did not answer') },
+      run: async fixture => {
+        const started = await fixture.start({ retentionPolicy: 'resumable', tellLeadWhenQuietAfterMs: null });
+        try {
+          expect(fixture.bridge!.get(started.runId)?.launch?.usageLimitRecoveryPreference)
+            .toEqual({ status: 'unavailable', source: 'team' });
+        } finally {
+          await stop(fixture, started.runId);
+          await wait(fixture, started.runId);
+        }
+      },
+    });
+  });
+
+  it('retains company fixed recovery on a detached Run without requester credentials', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(configuration, 'organizationPolicy')!;
+    Object.defineProperty(configuration, 'organizationPolicy', { ...descriptor, value: {
+      status: 'loaded',
+      policy: { schemaVersion: 2, organization: 'Example', sessionDefaults: { locked: true,
+        values: { settings: { usageLimitRecoveryPreference: 'ask' } },
+      } },
+    } });
+    try {
+      await withAdmittedSessionRun({ directOwner: true, resume: true,
+        accountSettings: { usageLimitRecoverySettingsV1: { mode: 'auto_wait' } },
+        machineRunOwner: true, agentNativeHome: true,
+        run: async fixture => {
+          const started = await fixture.start({ sessionId: null, intent: 'agent', retentionPolicy: 'resumable',
+            promptCredentials: undefined, requesterWorkAttributionV1: undefined });
+          try {
+            expect(fixture.bridge!.get(started.runId)?.launch?.usageLimitRecoveryPreference).toBe('ask');
+          } finally {
+            await stop(fixture, started.runId);
+            await wait(fixture, started.runId);
+          }
+        },
+      });
+    } finally {
+      Object.defineProperty(configuration, 'organizationPolicy', descriptor);
+    }
+  });
+
+  it('retains the admitted kept Workflow choice in its detached Run', async () => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true, agentNativeHome: true,
+      machineRunAgentIsolation: requester => ({
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
+        read: () => undefined,
+      }),
+      run: async fixture => {
+        const bridge = fixture.bridge!;
+        const deps = createExecutionRunRpcActionDeps({
+          manager: bridge,
+          context: { cwd: fixture.directory, sessionId: null, serverId: fixture.requesterWorkAttributionV1.serverId,
+            serverUrl: fixture.serverHttpBaseUrl, readPromptCredentials: () => fixture.credentials },
+          isExecutionRunsEnabled: () => true,
+          policy: resolveExecutionRunPolicy(),
+        });
+        const workflowRunId = 'kept-workflow-run';
+        const workflowContext = {
+          surface: 'rpc',
+          actionCaller: {
+            kind: 'workflowRun',
+            runId: workflowRunId,
+            authorization: { admittedPermissionCeiling: 'yolo', principal: { kind: 'host' } },
+          },
+          admittedWorkflowStepStart: EXECUTION_RUN_START_ACTION_ID_V1,
+          executionRunWorkflowRunId: workflowRunId,
+          workflowUsageLimitRecoveryPreference: 'ask',
+        } as const;
+        const runtimeAccountContext = buildActionExecutorContextForRpc({
+          actionId: EXECUTION_RUN_START_ACTION_ID_V1, localActionContext: workflowContext,
+        });
+        const started = ExecutionRunStartResponseSchema.parse(await deps.executionRunStart!(null, {
+          sessionId: null, intent: 'agent', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+          instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded',
+          ioMode: 'request_response', modelSelection: null, connectedServices: null, workflowOwnsRunFailure: true,
+        }, { runtimeAccountContext, requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 }));
+        try {
+          expect(bridge.get(started.runId)?.launch?.usageLimitRecoveryPreference).toBe('ask');
+          expect((await readRetainedExecutionRunRecord(started.runId))?.state.launch?.usageLimitRecoveryPreference).toBe('ask');
+        } finally {
+          await bridge.stop(started.runId);
+          await bridge.waitForTerminal(started.runId);
+        }
+      } });
+  });
+
   it('reads the Machine isolation policy for a detached Run started through the registered handlers', async () => {
     await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
       let manager: ExecutionRunHostBridge | undefined;

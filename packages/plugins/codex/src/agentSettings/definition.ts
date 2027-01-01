@@ -94,6 +94,7 @@ export const CODEX_AGENT_SETTINGS_CONTRIBUTION = {
       },
       schema: { type: 'string', enum: CODEX_REASONING_SUMMARIES_OPTIONS.map(option => option.value) },
       default: 'default',
+      levels: { scope: 'agent', places: ['home', 'team', 'group', 'project'] },
       presentation: {
         control: 'select',
         options: CODEX_REASONING_SUMMARIES_OPTIONS.map(({ value, title, description }) => ({

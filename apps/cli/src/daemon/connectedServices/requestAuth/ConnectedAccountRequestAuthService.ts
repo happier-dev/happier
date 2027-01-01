@@ -1,3 +1,4 @@
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { RequesterSessionRuntimeContext } from '../../sessionEncryption/requesterSessionCredentials';
 import { createHash } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
@@ -78,6 +79,7 @@ export type ConnectedAccountRequestAuthSubject = Readonly<{
     parentSessionId?: string;
     /** The Session whose model requests are sent with this capability, by its Agent or a managed gateway. Says whose request was refused, never who may use an account. A Run has none: its refusals are not its parent Session's. */
     modelSourceSessionId?: string;
+    readUsageLimitRecoveryPreference?: () => UsageLimitRecoveryAdmissionV1 | undefined;
     /** Issued by the host, retained only in memory; never accepted from a capability document. */
     bindingAuthority?: ConnectedAccountRequestAuthBindingAuthority;
     /**

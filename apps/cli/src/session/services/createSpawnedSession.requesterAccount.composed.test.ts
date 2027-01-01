@@ -356,7 +356,7 @@ it.each([
 
 // A guest starts a Session on another person's Machine. Home answers the guest's signed Start and hides
 // the Session from the Machine owner's credential alone, as its Session detail route does.
-async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?: false; withholdKeyAfterLaunch?: true; homeKeyAfterLaunch?: true; retry?: true | 'unreadable' } = {}) {
+async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?: false; withholdKeyAfterLaunch?: true; homeKeyAfterLaunch?: true; retry?: true | 'unreadable'; guestCapacity?: { first: number; onRetry: number }; nativeResume?: true } = {}) {
   return await withRestrictedMachineStartupClient(async installed => {
     const [sessionId, machineId, homeId, serverHttpBaseUrl] = ['guest-session', 'owner-machine', 'srv_cliFixture', 'http://home.test'];
     const { installationId } = installed;
@@ -482,6 +482,13 @@ async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?
     };
     const start = () => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createSpawnedSession({ credentials, serverIdentityId: homeId,
       directory: '/repo', machineId, accountEncryptionCurrentness: null, sessionCreationTag: creationTag,
+      ...(options.nativeResume ? { resume: 'retained-provider-session' } : {}),
+      ...(options.guestCapacity ? {
+        startSettingsApplied: { coordinationWorkAtOnce: {
+          value: { limit: retrying ? options.guestCapacity.onRetry : options.guestCapacity.first }, source: 'request' as const,
+        } },
+        accountSettings: { coordinationWorkAtOnce: { limit: 9 } },
+      } : {}),
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       initialInput: { text: 'Start here.' },
       // The Start Action hands over only a root that carries the signed first-input tag.
@@ -499,8 +506,11 @@ async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?
         return { type: 'success', sessionId, sessionCreationOutcome: committed.session.sessionCreationOutcome };
       } } }));
     const retry = () => { launched = false; retrying = true; return start(); };
+    const first = await start();
+    const firstMetadata = bornSession?.ownerMetadata;
+    const retried = options.retry ? await retry() : undefined;
     return { sessionId, homeId, machineId, creationTag, authorization, dataKey, admitted, ownerReads,
-      first: await start(), retried: options.retry ? await retry() : undefined };
+      first, retried, firstMetadata, reopenedMetadata: bornSession?.ownerMetadata };
   });
 }
 
@@ -521,6 +531,23 @@ it.each(['plain', 'e2ee'] as const)("admits a guest's first message as the guest
   expect(f.admitted).toHaveLength(2);
   expect(f.admitted[1]!.request.requestEqualityEvidenceV1).toEqual(f.admitted[0]!.request.requestEqualityEvidenceV1);
   expect(f.ownerReads).toEqual([]);
+});
+
+it('leaves capacity absent when continuing a native Provider Session', async () => {
+  const birth = await startAsGuest('plain', { nativeResume: true, guestCapacity: { first: 3, onRetry: 7 } });
+  expect(birth.first).toMatchObject({ disposition: 'created' });
+  const metadata = birth.firstMetadata;
+  if (metadata?.t !== 'plain') throw new Error('Expected plain Session metadata');
+  expect(metadata.v).not.toHaveProperty('workCapacityV1');
+});
+
+it("keeps the guest's own initial capacity when reopening on another person's Machine", async () => {
+  const birth = await startAsGuest('plain', { retry: true, guestCapacity: { first: 3, onRetry: 7 } });
+  expect(birth.first).toMatchObject({ disposition: 'created' });
+  expect(birth.firstMetadata).toMatchObject({ t: 'plain', v: { workCapacityV1: { v: 1, limit: 3 } } });
+  expect(birth.retried).toMatchObject({ disposition: 'rejoined' });
+  expect(birth.reopenedMetadata).toEqual(birth.firstMetadata);
+  expect(birth.ownerReads).toEqual([]);
 });
 
 it.each(['plain', 'e2ee'] as const)("refuses a first message the guest did not sign instead of sending it as the Machine owner (%s)", async mode => {

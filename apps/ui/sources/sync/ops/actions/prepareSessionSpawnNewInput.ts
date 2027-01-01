@@ -127,7 +127,9 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             ...(captured?.startSettingsApplied ? { startSettingsApplied: captured.startSettingsApplied } : {}),
             ...(loaded.unavailableDefaults ? { unavailableDefaults: loaded.unavailableDefaults } : {}),
             ...(managedPresetAcquisition ? { managedPresetAcquisition } : {}),
-            ...(managedPresetControllerAccess ? { managedPresetControllerAccess } : {}) };
+            ...(managedPresetControllerAccess ? { managedPresetControllerAccess } : {}),
+            ...(captured?.agentAccountSettingsByAgentTargetKey
+                ? { agentAccountSettingsByAgentTargetKey: captured.agentAccountSettingsByAgentTargetKey } : {}) };
         const prepared = { ...input, executionTarget,
             ...(input.primaryTeamId === undefined && defaultsContext.primaryTeamId ? { primaryTeamId: defaultsContext.primaryTeamId } : {}),
             ...(acquiredTarget && input.sessionPlacement?.kind === 'managed' ? { sessionPlacement: input.sessionPlacement }
@@ -146,7 +148,9 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             const capabilitySelection = (documents?.crewId || input.crewRowId) && documents?.row?.capabilitySelection !== undefined
                 ? selected.readCapabilitySelectionWithoutParent() ?? undefined : prepared.capabilitySelection;
             const startProvenance = selected.presetProvenance && { ...selected.presetProvenance, target: 'account' as const };
-            return { input: { ...prepared, capabilitySelection }, defaults: { ...defaults, startProvenance } };
+            const nearerSettings = selected.readNearerSettings();
+            return { input: { ...prepared, capabilitySelection }, defaults: { ...defaults, startProvenance,
+                ...(nearerSettings.length ? { nearerSettings } : {}) } };
         }
 
         const agentTarget = selected.agentTarget
@@ -206,6 +210,7 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             ...(unavailableDefaults ? { unavailableDefaults } : {}),
             sessionMessageCollect: selection.sessionMessageCollect,
             startSettingsApplied: selection.startSettingsApplied ?? {}, quietReport: selection.quietReport,
+            ...(selection.managed?.nearerSettings.length ? { nearerSettings: selection.managed.nearerSettings } : {}),
             startProvenance: selection.provenance } };
     };
 }

@@ -1240,6 +1240,7 @@ export async function runPermissionModePromptLoop(opts: {
     let refusedPreparation: Readonly<{ error: unknown; localCommand?: true }> | null = null;
     try {
       if (await opts.session.refreshScopedModelBindingBeforeInput?.()) snapshotFreshForNextPromptBoundary = true;
+      await opts.session.captureUsageLimitRecoveryPreference?.(message.message);
     } catch (error) {
       refusedPreparation = { error };
     }

@@ -1,3 +1,4 @@
+import { readAgentAccountStartSettingsV1, retainAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
@@ -184,11 +185,16 @@ it.each([
         : { encryptionVariant: 'legacy' as const, encryptionKey: secret };
       const contentKeyFingerprint = mode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint);
+      const forkAgent = { pluginId: 'happier.agent.opencode', localId: 'opencode' };
+      const agentAccountSettings = { v: 1, agent: forkAgent, decisions: { fixture: {
+        value: 'disabled', decision: { status: 'available', source: 'team', lock: { organization: 'Team' }, groupConflict: false },
+      } } } as const;
       const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
         credentials, accountEncryptionMode: mode, storedContentMode: mode,
         ...(mode === 'e2ee' ? sourceEncryption : {}),
         metadata: { machineId, path: '/repo', lifecycleState: 'running', ...(forkMode ? { flavor: 'opencode',
           sessionModeOverrideV1: { v: 1, updatedAt: 5, modeId: 'plan', resumeModeId: 'ask-first' },
+          work: { sessionStartSettingsV1: retainAgentAccountStartSettingsV1(undefined, agentAccountSettings) },
           sessionConfigOptionOverridesV1: { v: 1, updatedAt: 5, overrides: { reasoning_effort: { updatedAt: 5, value: 'high' } } } } : {}) }, agentState: null });
       const machineKey = mode === 'e2ee' ? await createResourceDataKey({ suite: 'legacy', purpose: 'machine', credentials: { token, encryption: material }, mode }) : null;
       const session = { ...createSessionNotificationContextFixture(sessionId), active: true, encryptionMode: mode, metadataLayoutVersion: 1,
@@ -274,7 +280,7 @@ it.each([
           refusedMachineNoticeWrites();
           return { status: 503, data: { error: 'unavailable' } };
         }
-        if (forkMode && pathname === '/v1/account/project-rows/list') {
+        if (pathname === '/v1/account/project-rows/list') {
           return { status: 200, data: { status: 'listed', rows: [], coverage: 'complete' } };
         }
         if (pathname.startsWith('/v1/actions/')) {
@@ -310,6 +316,9 @@ it.each([
             expect(childOwner).toMatchObject({ ok: true, ownerMetadata: { history: { forkV1: {
               parentSessionId: sessionId, parentCutoffSeqInclusive: 2, strategy: 'replay',
             } } } });
+            expect.soft(childOwner.ok && readAgentAccountStartSettingsV1(childOwner.ownerMetadata.work)).toEqual(agentAccountSettings);
+            expect.soft(opened.invocation?.sessionCreationDefaults?.agentAccountSettingsByAgentTargetKey)
+              .toEqual({ [`${forkAgent.pluginId}/${forkAgent.localId}`]: agentAccountSettings });
             expect(JSON.stringify(body)).not.toContain(sessionId);
             const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
             const child = openExternalActionRequestV2({ envelope, binding, material: opened.material,
@@ -506,7 +515,6 @@ it.each([
         ['Agent resumes a Run', ...resumeRun, agent],
         ['person starts a Run', 'execution.run.start', { sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Look', permissionMode: 'read_only',
           retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' }, person],
-        // As in the app, their own device makes one Run of this, and only that Run is asked of the Session.
         ['person delegates a task', 'subagents.delegate.start', { sessionId, backendTargetKeys: ['agent:claude'], instructions: 'Look' }, person],
         ['person asks for a plan', 'subagents.plan.start', { sessionId, backendTargetKeys: ['agent:claude'], instructions: 'Look' }, person],
       ] as const;

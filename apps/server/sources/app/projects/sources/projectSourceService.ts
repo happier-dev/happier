@@ -938,7 +938,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     const reviewPolicyChanged = !isDeepStrictEqual(loaded.requiredReviewerAccountIds, requiredReviewerAccountIds);
     const changed = reviewPolicyChanged || !isDeepStrictEqual(source, next);
     const defaults = patch.sessionDefaults ? await prepareProjectSourceSessionDefaultsInTx(tx, {
-        sourceId: source.id, patch: patch.sessionDefaults,
+        sourceId: source.id, actorAccountId, patch: patch.sessionDefaults,
         audience: async () => (await resolveProjectSourceAudiencesInTx(tx, [next]))[0] ?? [],
     }) : null;
     if (defaults && !defaults.ok) return defaults;

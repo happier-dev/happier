@@ -16,7 +16,7 @@ import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnected
   QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
 
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
-import { openAutomationKeptStartMaterialV1, prepareAutomationKeptStartGrantV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { openAutomationKeptStartMaterialV1, prepareAutomationKeptStartGrantV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
 import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readKeptSignInsForStart } from '../connectedServices/sessionGrants/lendConnectedAccounts';
@@ -25,6 +25,8 @@ import { createWorkflowDetachedExecutionRunStepExecutor } from '../workflows/exe
 import { bindKeptStartToCredentials, bindPressedRestrictedStartToCredentials, openClaimedPlainWorkflowSignIns } from '../workflows/restrictedWorkflowRunClaimPlaintext';
 import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -155,8 +157,8 @@ async function admitEncryptedGuestStart(input: Readonly<{ happyHomeDir: string;
     dispose: async () => { await prepared.cleanupOnFailure(); await opened.dispose(); } };
 }
 
-type SealedWorkflowStart = Readonly<{ kind: 'kept' | 'pressed'; empty?: true; reopened?: true }>;
-type WorkflowStart = SealedWorkflowStart | Readonly<{ kind: 'full'; selection: 'shared' | 'personal' | 'profile' }>;
+type SealedWorkflowStart = Readonly<{ kind: 'kept' | 'pressed'; empty?: true; reopened?: true; moveOn?: 'plain' | 'e2ee' }>;
+type WorkflowStart = SealedWorkflowStart | Readonly<{ kind: 'full'; selection: 'shared' | 'personal' | 'profile'; moveOn?: undefined }>;
 const modelId = 'claude-haiku-4-5';
 const workflowRunId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
 const agentTarget = { kind: 'agent', identity: { pluginId: service.pluginId, localId: 'claude' } } as const;
@@ -177,16 +179,44 @@ async function prepareWorkflowStart(start: SealedWorkflowStart, installation: Pa
   if (start.kind === 'kept') {
     const automationId = 'saved-workflow';
     const holder = { ...installed, accountId, automationId };
-    const grant = await prepareAutomationKeptStartGrantV1({
-      mode: 'plain', computer: holder, armingGrantId: randomUUID(), keepStartContent: false,
+    const authoring = {
+      armingGrantId: randomUUID(), keepStartContent: false,
       settings: AccountSettingsSchema.parse({}), start: { automationId, templateVersion: 1,
         content: AutomationStoredWorkflowDefinitionV2Schema.parse({ inlineDefinition: {
           version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'approval', execution: {},
             document: { text: 'Work', references: [], attachments: [] } }],
         }, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } }),
         workflowCopy: { children: {} }, signIns },
-    });
-    const keptMaterial = grant.keptMaterial;
+    };
+    if (start.moveOn === 'e2ee') {
+      const installationXWingSeed = await readOrCreateInstallationXWingSeed(installation);
+      const recipient = await createXWingDraft11Recipient(installationXWingSeed);
+      const owner = await createXWingDraft11Recipient(nacl.randomBytes(32));
+      const accountCurrentness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'fixture-content-root' };
+      const { keptMaterial } = await prepareAutomationKeptStartGrantV1({
+        ...authoring, mode: 'e2ee', contentRoot: nacl.randomBytes(32), randomBytes: nacl.randomBytes,
+        computer: { ...holder, installationXWingPublicKey: encodeBase64(recipient.publicKey, 'base64url') },
+        runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: accountCurrentness,
+          ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(owner.publicKey),
+            bindingFingerprint: computeContentPublicKeyFingerprint(owner.publicKey) } },
+      });
+      if (keptMaterial.mode !== 'e2ee' || keptMaterial.partB === 'keep_saved') throw new Error('Expected the saved encrypted material');
+      const saved = { ...keptMaterial, partB: keptMaterial.partB };
+      return async () => {
+        const opened = await openAutomationKeptStartMaterialV1({ keptMaterial: saved, holder, installationXWingSeed });
+        if (opened?.mode !== 'e2ee') throw new Error('Expected the kept encrypted start');
+        const bound = await useArmedWorkflowRunClaimV1({
+          material: opened.material, runId: workflowRunId, accountCurrentness, randomBytes: nacl.randomBytes,
+          use: async claim => bindKeptStartToCredentials(credentials, workflowRunId, accountId, {
+            mode: 'e2ee', homeId, start: { ...claim,
+              signIns: claim.signIns && readKeptSignInsForStart(claim.signIns, Date.now(), false) },
+          }),
+        });
+        if (!bound) throw new Error('Expected the kept Run key');
+        return bound;
+      };
+    }
+    const { keptMaterial } = await prepareAutomationKeptStartGrantV1({ ...authoring, mode: 'plain', computer: holder });
     if (keptMaterial.mode !== 'plain' || keptMaterial.partB === 'keep_saved') throw new Error('Expected the saved start material');
     return async () => {
       const opened = await openAutomationKeptStartMaterialV1({ keptMaterial, holder });
@@ -273,7 +303,7 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const requestUrl = new URL(String(url));
     const account = accountOf(config?.headers?.Authorization);
-    const mode = encryptedStart && account === 'guest' ? 'e2ee' : 'plain';
+    const mode = (encryptedStart || workflowStart?.moveOn === 'e2ee') && account === 'guest' ? 'e2ee' : 'plain';
     switch (requestUrl.pathname) {
       case '/v1/account/encryption': return { status: 200, data: { mode, updatedAt: 1 } };
       case '/v1/account/profile': return { status: 200, data: { id: account } };
@@ -391,7 +421,7 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
   try {
     const attribution = { serverId, accountId: 'guest', machineId, installationId: fixture.installation!.installationId };
     bootstrap = { attribution, credentials: guestCredentials, serverHttpBaseUrl: homeUrl, getBoundSessionId: () => null,
-      accountEncryptionMode: 'plain', allowNativeAccountCredentials: false,
+      accountEncryptionMode: workflowStart?.moveOn ?? 'plain', allowNativeAccountCredentials: false,
       savedSecretOperationContext: { credentials: guestCredentials, readSnapshot: () => ({ settings: {} }), subscribeAccountSettings: () => () => {} },
       isCurrent: async () => guestHere() } as unknown as AdmittedRequesterSessionBootstrap;
     if (encryptedStart) {
@@ -411,13 +441,16 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
       let personalKey: string | undefined;
       let providerBinding: Awaited<ReturnType<typeof prepareExecutionRunProviderLaunch>>['providerBinding'];
       let localInputId = '';
+      let admittedPreference: unknown;
+      let recovery: unknown;
       const execute = createWorkflowDetachedExecutionRunStepExecutor({
         workDepth: 0,
+        ...(workflowStart.moveOn ? { usageLimitRecoveryPreference: 'switch_then_wait' as const } : {}),
         startHost: { machineId, installation: fixture.installation!, serverHttpBaseUrl: homeUrl, credentials },
         buildActionContext: () => ({ surface: 'agent', authority: 'account_automation', callerPermissionMode: 'workspace_write',
           causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'workspace_write' }, machineAdmission: {
           actorAccountId: 'guest', custodianAccountId: 'owner', machineId, installationId: attribution.installationId,
-          role: 'use', encryptionMode: 'plain',
+          role: 'use', encryptionMode: workflowStart.moveOn ?? 'plain',
         }, ...(workflowStart.kind === 'full' ? { requesterSessionBootstrap: bootstrap! } : {}) }),
         resolveSharedRunConversation: async () => null,
         resolveProducerConversation: async () => null,
@@ -435,7 +468,9 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
           if (actionId !== EXECUTION_RUN_START_ACTION_ID_V1) throw new Error('Expected the Agent launch');
           const start = ExecutionRunStartInputSchema.parse(input);
           localInputId = start.localInputId ?? '';
-          const checkpoint = { ...state, originWorkflowRunId: context?.executionRunWorkflowRunId };
+          admittedPreference = context?.workflowUsageLimitRecoveryPreference;
+          const checkpoint = { ...state, originWorkflowRunId: context?.executionRunWorkflowRunId,
+            launch: { cwd: directory, usageLimitRecoveryPreference: context?.workflowUsageLimitRecoveryPreference } };
           await retainExecutionRunState(checkpoint, undefined, attribution);
           if (workflowStart.kind !== 'full' && workflowStart.reopened) {
             await releaseRetainedExecutionRunHost(checkpoint);
@@ -471,6 +506,16 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
             error: materialized.errorMessage ?? 'Account unavailable', details: { runCreation: 'noRunCreated' } };
           usedLentAccount = materialized.env?.ANTHROPIC_API_KEY === 'lent-fixture-key';
           personalKey = materialized.env?.ANTHROPIC_API_KEY;
+          if (workflowStart.moveOn) {
+            recovery = await routes.recoverConnectedServiceRuntimeFailureForExecutionRun!({
+              runId, runnerPid: process.pid, activationId: materialized.activationId,
+              nativeResumeId: 'native-conversation', interruptedOriginId: 'interrupted',
+              classification: { kind: 'usage_limit', serviceId, profileId: 'backup', groupId: 'main',
+                groupGeneration: 7, expectedCredentialRevision: revision, limitCategory: 'usage_limit',
+                quotaScope: 'account', providerLimitId: null, retryAfterMs: null, resetsAtMs: 60_000,
+                planType: null, rateLimits: null, source: 'structured_provider_error' },
+            }, new AbortController().signal);
+          }
           return { ok: true, result: { runId, callId: state.callId, sidechainId: state.sidechainId } };
         } },
       });
@@ -489,7 +534,7 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
         beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
       });
       if (discoveryError) throw discoveryError;
-      return { result, usedLentAccount, groupReads, liveCredentialReads, personalKey, providerBinding };
+      return { result, usedLentAccount, groupReads, liveCredentialReads, personalKey, providerBinding, admittedPreference, recovery, accountLists };
     }
     if (plainStart === 'shared') {
       const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
@@ -658,3 +703,11 @@ it.each(['shared', 'personal', 'profile'] as const)(
     }
   }, 120_000,
 );
+
+it.each(['plain', 'e2ee'] as const)('uses only lent accounts when a %s kept Workflow asks to Move on', async moveOn => {
+  const outcome = await recoverGuestRun({ owner: 'standard', guest: 'standard' }, undefined, undefined, { kind: 'kept', moveOn });
+  expect(outcome).toMatchObject({
+    result: { kind: 'completed', result: 'Done' }, admittedPreference: 'switch_then_wait', usedLentAccount: true,
+    recovery: { status: 'failed', reason: 'runtime_recovery_stale' }, groupReads: [], liveCredentialReads: [], accountLists: [],
+  });
+}, 120_000);

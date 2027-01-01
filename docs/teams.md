@@ -645,6 +645,14 @@ not collect messages. An encrypted guest start keeps the inherited Collect value
 of the person who asked, even when the receiving computer's company policy fixes
 another one. A different value chosen for that start is refused.
 
+In 0.3 development, an eligible Account-scoped plugin field can opt into
+managed work settings. The existing Team, Group, Home and Project owners keep
+its choice under the field's qualified id, using the same rights and precedence
+as bundled work settings. A missing declaration leaves the saved choice
+unavailable and resettable. For an Agent field, a start keeps the chosen value
+and source for reopening. If the deciding level is unreadable, the start uses
+the field's declared default and retains the failure source.
+
 An approval-profile default references a readable `approval-profile.v1` Artifact;
 sharing the profile uses its existing Artifact grants. The committed 0.3 development
 applier supports tightening the member's own approvals (Off > Ask first > Allowed)

@@ -57,6 +57,7 @@ import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/prot
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectMachineActionRpcFailure, readActionFailureEnvelope, readMachineActionRpcFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -271,7 +272,8 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
       requiredMachineKind: 'persistent', ...(signal ? { signal } : {}) });
   if (!target.access) return null;
   const profile = await profilePromise;
-  const pool = params.context?.sessionCreationDefaults?.multiProviderPool;
+  const creationDefaults = params.context?.sessionCreationDefaults;
+  const pool = creationDefaults?.multiProviderPool;
   if (target.access.custodian.accountId === profile.id && !params.requireTargetAction && !pool && !params.poolAuthoring && !reservation) return null;
   // An Agent, a connected assistant or a program isn't the person. This computer has already applied the person's own
   // settings to it, and their sign-in stays here.
@@ -289,7 +291,17 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   const endSignIn = startsWithoutSignIn && presetCustodian && presetCustodian.accountId !== profile.id && params.context
     ? params.followAdmittedStartSignIn?.(requestId, params.context) : undefined;
   const execution = await dispatchOriginalAccountAction({ credentials: params.credentials, actionId: 'session.spawn_new',
-    resolvedSessionAgent: readSessionCreationAgentTools(params.context?.sessionCreationDefaults),
+    resolvedSessionAgent: readSessionCreationAgentTools(creationDefaults),
+    ...(creationDefaults ? {
+      prepareAgentAccountSettings: async agent => {
+        const admitted = creationDefaults.agentAccountSettingsByAgentTargetKey?.[buildQualifiedPluginContributionKey(agent)];
+        if (admitted) return admitted;
+        const { admitAgentAccountSettings } = await import('@/session/creation/admitAgentAccountSettings');
+        const { resolveBuiltInContributions } = await import('@/plugins/projection/registry/resolveBuiltInContributions');
+        const declarations = resolveBuiltInContributions({ pluginIds: [agent.pluginId] }).settings ?? [];
+        return admitAgentAccountSettings({ agent, context: creationDefaults.context, nearer: creationDefaults.nearerSettings, declarations });
+      },
+    } : {}),
     input: params.poolAuthoring ?? projectSessionSpawnNewActionInputV2(parsed.data), target: { kind: 'machine', machineId }, serverHttpBaseUrl: params.serverUrl,
     serverIdentityId: params.serverIdentityId, requestId,
     // The person's answer, or their "allow", was already given here. The Preset's computer can't ask them again.

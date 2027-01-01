@@ -4,7 +4,7 @@ import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessi
 import { randomUUID } from 'node:crypto';
 
 import { HOME_PICTURE_CUSTODY_LOCAL_ID_META_KEY, HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
-import { buildSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
+import { matchesSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
 import { isApprovalResultLocalIdV1 } from "@happier-dev/protocol/approvals/approvalRequestV1";
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/spawnSession';
 import { restoreRestrictedSessionSignInInTx } from '@/app/auth/accountSignIns';
@@ -1116,6 +1116,7 @@ type PendingMessageAdmissionContext =
         targetMachineId: string;
         verifiedSignedSenderAccountId?: string;
         collectionAccountId: string;
+        verifiedSessionSpawnFirstInput?: true;
         restrictedQuotaContinuation?: RestrictedQuotaContinuation;
         scopedSessionFollowInput?: ScopedSessionFollowInput;
         inputAdmissionReceipt: Extract<SessionInputAdmissionReceiptV1, { issuer: "authenticatedMachine" }>;
@@ -1131,7 +1132,7 @@ async function withEmbedVisitorSenderInTx(tx: Tx, input: Readonly<{
 }>): Promise<SessionInputAdmissionReceiptV1> {
     const { receipt } = input;
     // Only a start with a creation tag records the token it came with.
-    if (input.localId !== buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: input.sessionTag })) return receipt;
+    if (!matchesSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: input.sessionTag, localId: input.localId })) return receipt;
     const token = await tx.accountApiToken.findUnique({ where: { id: input.createdByApiTokenId },
         select: { parentTokenId: true, accessGrant: true, parent: { select: { embedConfig: true } } } });
     const sentByEmbedVisitor = token ? readEmbedVisitorSender({ parentTokenId: token.parentTokenId, embedConfig: token.parent?.embedConfig }) : undefined;
@@ -1821,8 +1822,15 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                             verifiedSignedSenderAccountId: admission.verifiedSignedSenderAccountId,
                             sessionOwnerAccountId: admittedTarget.accountId,
                         }) : undefined;
+                    const firstSpawnInput = admission.kind === 'machine' && targetExecutionRunId === null
+                        && requestedAction.kind === 'send_now'
+                        && (admission.verifiedSessionSpawnFirstInput === true
+                            || (admission.sourceMachineId === admittedTarget.machineId
+                                && admission.sourceInstallationId === admittedTarget.installationId
+                                && matchesSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: session.tag, localId })));
                     inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
                         ...inputAdmissionReceipt, admittedTarget, ...signedSender,
+                        ...(firstSpawnInput ? { sessionSpawnFirstInput: true } : {}),
                     });
                 }
                 transactionAdmittedTarget = admittedTarget;
@@ -2880,6 +2888,8 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     /** Verified by the Machine ingress, independent of present-person attribution. */
     collectionAccountId?: string;
     mayWait?: SessionPendingEnqueueByMachineRequestV1['mayWait'];
+    /** Home verified the signed Machine proof for the original Session spawn input. */
+    verifiedSessionSpawnFirstInput?: true;
     /** Requester from the original Action's verified signed person proof. */
     verifiedSignedSenderAccountId?: string;
     restrictedQuotaContinuation?: RestrictedQuotaContinuation;
@@ -2981,6 +2991,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
         targetMachineId: params.targetMachineId,
         verifiedSignedSenderAccountId: params.verifiedSignedSenderAccountId,
         collectionAccountId: params.collectionAccountId ?? params.accountId,
+        verifiedSessionSpawnFirstInput: params.verifiedSessionSpawnFirstInput,
         restrictedQuotaContinuation: params.restrictedQuotaContinuation,
         scopedSessionFollowInput: params.scopedSessionFollowInput,
         inputAdmissionReceipt,

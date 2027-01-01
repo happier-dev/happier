@@ -1,3 +1,4 @@
+import { UsageLimitRecoveryAdmissionV1Schema } from '@happier-dev/protocol/teams/managedDefaults';
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
@@ -153,6 +154,7 @@ function readConnectedServiceRecovery(value: unknown): ConnectedServiceRuntimeFa
 
 export function sanitizeConnectedServiceRuntimeFailureClassification(
   value: unknown,
+  options: Readonly<{ retainAdmittedPreference?: true }> = {},
 ): ConnectedServiceRuntimeFailureClassification | null {
   if (!isRecord(value)) return null;
   const kind = readKind(value.kind);
@@ -184,6 +186,8 @@ export function sanitizeConnectedServiceRuntimeFailureClassification(
   const recoveryAction = readRecoveryAction(value.recoveryAction);
   const connectedServiceRecovery = readConnectedServiceRecovery(value.connectedServiceRecovery);
 
+  const usageLimitRecoveryPreference = options.retainAdmittedPreference && kind === 'usage_limit'
+    ? UsageLimitRecoveryAdmissionV1Schema.safeParse(value.usageLimitRecoveryPreference) : null;
   const rejectedInput = isRecord(value.rejectedInput) ? value.rejectedInput : null;
   const rejectedLocalId = readPendingLocalId(rejectedInput?.localId);
   const refusalTime = rejectedInput?.occurredAt;
@@ -192,6 +196,7 @@ export function sanitizeConnectedServiceRuntimeFailureClassification(
 
   return {
     kind,
+    ...(usageLimitRecoveryPreference?.success ? { usageLimitRecoveryPreference: usageLimitRecoveryPreference.data } : {}),
     ...(rejectedLocalId && typeof refusalTime === 'number'
       ? { rejectedInput: { localId: rejectedLocalId, occurredAt: refusalTime } } : {}),
     ...(kind === 'auth_expired' && source === 'structured_provider_error' && value.providerAccessWithdrawn === true

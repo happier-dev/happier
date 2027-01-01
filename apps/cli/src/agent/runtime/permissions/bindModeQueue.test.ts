@@ -387,7 +387,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
         discussionAddressing, replyIntent: { mode: 'return' } }) : SessionInputRequestV2Schema.parse({ v: 2,
         producer: 'workflow', caller: { kind: 'host' }, permission: {},
         workflow: { purpose: 'invocation', runId: 'workflow', invocationRecordId: `invocation-${index}` },
-        discussionAddressing, replyIntent: { mode: 'wait' } });
+        discussionAddressing, replyIntent: { mode: 'wait' }, usageLimitRecoveryPreference: index === 0 ? 'wait' : 'ask' });
       const inputAdmissionReceipt = { v: 1 as const, issuer: 'authenticatedMachine' as const, discussionAddressing,
         admittedTarget: { homeId: 'home', accountId: 'owner', sessionId: 'receiver', machineId: 'machine', installationId: 'installation' } };
       const authority = request.v === 1 ? settleSessionInputRequestV1({ request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt })
@@ -406,6 +406,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
       expect(first?.message.inputContextBlock).toContain('reply_action="session.message.reply"');
       expect(first?.message.inputContextBlock).toContain('request_local_id="input-0"');
       expect(first?.message.inputContextBlock).toContain('reply_mode="wait"');
+      expect(first?.message.admittedUsageLimitRecoveryPreference).toBe('wait');
     }
     const second = await queue.waitForMessagesAndGetAsString();
     expect(second).toMatchObject({ isolate: true, message: { localId: 'input-1', discussionAddressing: { messageId: 'question-1', throughSeq: 3 } } });

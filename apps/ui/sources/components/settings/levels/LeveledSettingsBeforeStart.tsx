@@ -106,11 +106,11 @@ export const LeveledSettingsBeforeStart = React.memo(function LeveledSettingsBef
             <Text accessibilityRole="header" variant="heading" emphasis="semiBold" style={styles.title}>{t(all ? 'leveledSettings.start.all' : 'leveledSettings.start.title')}</Text>
         </View>}
         {props.refusal ? <Text testID="before-start.refusal" variant="body" style={styles.refusal}>{`${props.refusal} ${t('leveledSettings.start.takeBack')}`}</Text> : null}
-        <ScrollView style={styles.lines} contentContainerStyle={styles.linesEnd} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-            {all ? LEVELED_SETTING_GROUPS.map(group => ({ group, ids: OFFERED_LEVELED_SETTING_IDS.filter(id => (OFFERED_LEVELED_SETTINGS[id].group ?? 'works') === group) }))
-                .filter(({ ids }) => ids.length > 0).map(({ group, ids }, index) => <View key={group}>
+        {/* Two lists: each one opens at its own top. */}
+        <ScrollView key={all ? 'all' : 'set'} style={styles.lines} contentContainerStyle={styles.linesEnd} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            {all ? LEVELED_SETTING_GROUPS.map(({ id: group, settings }, index) => <View key={group}>
                     <Text variant="meta" emphasis="medium" style={[styles.group, index === 0 ? styles.groupFirst : null]}>{t(`leveledSettings.start.groups.${group}`)}</Text>
-                    {list(ids)}
+                    {list(settings)}
                 </View>)
                 : set.length > 0 ? list(set) : <Text testID="before-start.nobody" variant="body" style={styles.nobody}>{t('leveledSettings.start.nobody')}</Text>}
         </ScrollView>

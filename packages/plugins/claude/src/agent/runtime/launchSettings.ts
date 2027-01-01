@@ -180,6 +180,7 @@ function resolveSharedNativeTranscriptRetention(
 }
 
 type ClaudeLaunchSettingsOverlayInput = Readonly<{
+  nativeUsageLimitWaiting?: false;
   args: readonly string[];
   cwd?: string;
   interactionKind: 'interactive_terminal' | 'noninteractive_sdk';
@@ -249,7 +250,7 @@ function buildClaudeLaunchSettingsOverlayArgs(
 ): readonly string[] {
   const args = resolveClaudeNativeToolPolicyArgs(input.args, input);
   const roleAsks = input.workspaceWrites === 'ask';
-  const poolNativeWaiting = readClaudePoolNativeWaitingPreferenceFromEnv(input.launchEnv);
+  const nativeUsageLimitWaiting = input.nativeUsageLimitWaiting ?? readClaudePoolNativeWaitingPreferenceFromEnv(input.launchEnv);
   const mcpPolicies = Object.entries(input.mcpToolPolicy ?? {}).filter(([server]) => server !== 'happier');
 
 
@@ -259,7 +260,7 @@ function buildClaudeLaunchSettingsOverlayArgs(
   // protocols where Claude's ordinary permission/question handling remains authoritative.
   const launchSettings: Record<string, unknown> = {
     ...input.launchSettings,
-    ...(poolNativeWaiting === undefined ? {} : { autoContinueAtUsageLimit: poolNativeWaiting }),
+    ...(nativeUsageLimitWaiting === undefined ? {} : { autoContinueAtUsageLimit: nativeUsageLimitWaiting }),
     ...(input.interactionKind === 'interactive_terminal' && input.idleCompaction
       ? { idleCompaction: input.idleCompaction.enabled } : {}),
     ...(input.unlistedTools !== 'deny' && input.interactionKind === 'interactive_terminal' && input.permissionMode === 'bypassPermissions'
@@ -336,7 +337,7 @@ function buildClaudeLaunchSettingsOverlayArgs(
     && input.nativeSandbox === undefined
     && input.providerSettingsEnv === undefined && input.unlistedTools !== 'deny'
     && Object.keys(input.skillOverrides ?? {}).length === 0 && mcpPolicies.length === 0
-    && poolNativeWaiting === undefined && sharedNativeRetention === undefined && sharedNativeMemory === undefined) {
+    && nativeUsageLimitWaiting === undefined && sharedNativeRetention === undefined && sharedNativeMemory === undefined) {
     if (existingSettingsValue === null) return args;
     argsWithoutSettings.splice(firstSettingsIndex ?? argsWithoutSettings.length, 0, '--settings', existingSettingsValue);
     return argsWithoutSettings;

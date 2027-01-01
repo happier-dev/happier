@@ -119,6 +119,7 @@ import { readDeploymentEnvironmentOperandV1, readDeploymentPromotionSourceEnviro
 import { readRepositoryWorkflowTriggerKindRefusalV1, readTriggerTargetV1, resolveScheduledRepositoryWorkflowCheckoutV1, usesExistingRepositoryWorkflowCheckoutV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { readWorkflowReviewUpdateAttributionV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, workflowStoredContentReadErrorCodeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, openWorkflowRunRevisionRangeV1, openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { projectUsageLimitRecoveryAdmissionV1, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID } from '@happier-dev/protocol/teams/managedDefaults';
 import { TeamSessionCreationPolicyV1Schema, type TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
@@ -5270,6 +5271,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const detachedRunDeps: WorkflowDetachedExecutionRunStepExecutorDeps = {
       ...params.execution.detachedRun,
       workDepth: accepted.workDepth,
+      usageLimitRecoveryPreference: projectUsageLimitRecoveryAdmissionV1(
+        accepted.startSettingsApplied?.[USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID]?.usageLimitRecoveryDecision,
+      ),
       resolveRoleInstructions,
       buildActionContext: async (executionParams) => {
         const role = resolveFrozenRole(executionParams);

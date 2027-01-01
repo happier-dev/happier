@@ -383,6 +383,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       ...buildScopedSessionBirthMetadata(machineId, {
         ...sessionInput, directory, accountSettings: heldWorkflowRun.birth.launchFacts,
         sessionMessageCollect: collect,
+        startSettingsApplied: input.admission.startSettingsApplied,
       }),
       ...(ownAgent ? { acpConfiguredBackendV1: buildAcpConfiguredBackendV1({
         backendId: ownAgent.definition.id,
@@ -451,6 +452,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
             return sealWorkflowStepSessionOwnerFactsV1({ runDataKey: key, sessionId, dataKey, randomBytes,
               ownerMetadata: {
                 ...owner.ownerMetadata,
+                ...(selected.workCapacityV1 === undefined ? {} : { workCapacityV1: selected.workCapacityV1 }),
                 ...(startSettings ? { work: { ...owner.ownerMetadata.work, sessionStartSettingsV1: startSettings } } : {}),
                 runtime: {
                   ...owner.ownerMetadata.runtime,

@@ -11,7 +11,6 @@ import {
     type TeamPolicySetInputV1,
 } from '@happier-dev/protocol/teams';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { LeveledSettingIdV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type {
@@ -217,7 +216,7 @@ export function setTeamPolicy(params: Readonly<{
 export async function editTeamWorkSetting(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
-    settingId: LeveledSettingIdV1;
+    settingId: string;
     edit: Readonly<{ kind: 'choose' | 'fix'; value: JsonValue } | { kind: 'take_out' | 'free' }>;
 }>): Promise<TeamMutationOutcome> {
     const { scope, address, settingId, edit } = params;

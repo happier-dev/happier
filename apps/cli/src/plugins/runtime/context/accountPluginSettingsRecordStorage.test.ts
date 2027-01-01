@@ -11,7 +11,16 @@ import {
     type AccountScopedCryptoMaterial,
 } from '@happier-dev/protocol';
 
-import type { StoredCredentials } from '@/persistence';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
+import axios from '@/api/client/credentialAxios';
+import { resolveActiveHomeHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
+import {
+    notePluginAccountSettingsChangeFeedRunning,
+    publishPluginAccountSettingsWatchInvalidation,
+} from './pluginAccountSettingsChangeBroker';
 import { projectRunnerDaemonPluginServiceOperationFailure } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
 import { projectExecutionRunError, sanitizeExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import {
@@ -32,6 +41,11 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountXWingSeedV1, deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+
+vi.mock('@/persistence', async original => ({
+    ...await original<typeof import('@/persistence')>(),
+    readStoredCredentials: vi.fn(),
+}));
 
 const model = {
     identity: { pluginId: 'example.tasks', qualifiedId: 'example.tasks/settings/account' },

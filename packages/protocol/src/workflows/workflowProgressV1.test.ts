@@ -739,6 +739,7 @@ describe('workflow progress v1', () => {
     // A step that continues a conversation carries no quiet choice of its own.
     expect(areWorkflowRetainedRuntimeSelectionsEqualV1({ ...reordered,
       helperQuietReport: { value: { afterMinutes: 3 }, source: 'step', lock: null, groupConflict: false } }, selected)).toBe(true);
+    expect(areWorkflowRetainedRuntimeSelectionsEqualV1(selected, { ...reordered, startSettingsApplied: {} })).toBe(true);
   });
 
   it('keeps container recovery state scalar and row-local', () => {

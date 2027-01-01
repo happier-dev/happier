@@ -89,6 +89,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         testSelection?: WorkflowTestSelectionRequestV1,
         resolvedTestStep?: Parameters<WorkflowRunComposerModalProps['onRun']>[5],
         workflowStartFormDisclosure?: WorkflowRunNowRequest['workflowStartFormDisclosure'],
+        settings?: WorkflowRunNowRequest['settings'],
     ) => {
         const isCurrent = () => mounted.current && selected.lifetime.isCurrent() && pendingRef.current === selected;
         if (!isCurrent() || params.project === null) return;
@@ -106,6 +107,7 @@ export function useWorkflowComposerStart(params: Readonly<{
             subject: selected.subject,
             metadata: { title: entry.title },
             ...(inputs === undefined ? {} : { inputs: { ...inputs } }),
+            ...(settings === undefined ? {} : { settings }),
             ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }),
             ...(testSelection === undefined ? {} : { testSelection }),
             project: selected.project,
@@ -269,9 +271,10 @@ export function useWorkflowComposerStart(params: Readonly<{
         onRun: (inputs: Readonly<Record<string, JsonValue>> | undefined, roleOverrides?: readonly RoleOverrideV1[], visibleTeamId?: string,
             _directory?: string, testSelection?: WorkflowTestSelectionRequestV1,
             resolvedTestStep?: Parameters<WorkflowRunComposerModalProps['onRun']>[5],
-            workflowStartFormDisclosure?: WorkflowRunNowRequest['workflowStartFormDisclosure']) => {
+            workflowStartFormDisclosure?: WorkflowRunNowRequest['workflowStartFormDisclosure'],
+            settings?: WorkflowRunNowRequest['settings']) => {
             const selected = pendingRef.current;
-            if (selected) void admit(selected, inputs, roleOverrides, visibleTeamId, testSelection, resolvedTestStep, workflowStartFormDisclosure);
+            if (selected) void admit(selected, inputs, roleOverrides, visibleTeamId, testSelection, resolvedTestStep, workflowStartFormDisclosure, settings);
         },
         onCancel: cancel,
         retainedRequest,

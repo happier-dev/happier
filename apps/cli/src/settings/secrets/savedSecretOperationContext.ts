@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError, type RequesterAccountMaterialUnavailableDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteFailure, type RequesterAccountMaterialUnavailableDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -82,10 +82,10 @@ export function captureInvocationSecretMaterial(
     ? { ...resource, resourceDataKey: new Uint8Array(resource.resourceDataKey) } : resource) };
 }
 
-export function createRequesterSettingsUnavailableError(requirement: RequesterAccountMaterialUnavailableDetailsV1['requirement'],
-  reason?: typeof REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1) {
+export function createRequesterSettingsUnavailableFailure(requirement: RequesterAccountMaterialUnavailableDetailsV1['requirement'],
+  reason?: typeof REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1): ActionExecuteFailure {
   const errorCode = 'requester_account_material_unavailable';
-  return createActionExecuteFailureError({
+  return {
     ok: false, errorCode, error: errorCode, details: { requirement }, effectAttempted: false,
     failureCause: {
       phase: 'requester.settings',
@@ -94,7 +94,12 @@ export function createRequesterSettingsUnavailableError(requirement: RequesterAc
       httpStatus: null,
       nativeErrorReason: reason ?? requirement,
     },
-  });
+  };
+}
+
+export function createRequesterSettingsUnavailableError(requirement: RequesterAccountMaterialUnavailableDetailsV1['requirement'],
+  reason?: typeof REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1) {
+  return createActionExecuteFailureError(createRequesterSettingsUnavailableFailure(requirement, reason));
 }
 
 export function createInvocationSavedSecretOperationContextV1(input: Readonly<{

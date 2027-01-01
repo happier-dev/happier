@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsV2UpdateRequestSchema, accountSettingsParse, type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
-import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { createCliSettingsDeclarationAction } from './settingsDeclarationAction';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { SettingsDeclarationActionOutputSchemasV1, type SettingsDeclarationDescriptorV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
@@ -61,7 +61,7 @@ describe('public Settings reset parity', () => {
       mutationSnapshot: {}, accountScope: { serverId: 'parity-home', accountId: 'second' } });
     const one = executor(first.settingsDeclarationAction);
     const two = executor(second.settingsDeclarationAction);
-    const context = { surface: 'ui', authority: 'present_user' } as const;
+    const context = { surface: 'ui', authority: 'present_user' } satisfies ActionExecutorContext;
     const set = { ...context, presentUserConfirmation: { actionId: 'settings.set' } } as const;
     const reset = { ...context, presentUserConfirmation: { actionId: 'settings.reset' } } as const;
 
@@ -82,6 +82,37 @@ describe('public Settings reset parity', () => {
     expect(await one.execute('settings.reset', { anchor }, reset)).toMatchObject({ ok: true,
       result: { unset: true, settingsVersion: 4 } });
     expect(first.readStoredSettings()).toEqual({ favoriteMachines: ['first'] });
+  });
+
+  it('discovers the work capacity preference on both hosts and writes only its explicit Account choice', async () => {
+    const anchor = 'coordination.workAtOnce';
+    const initial = { coordinationHelperQuietReport: { afterMinutes: 5 } };
+    const host = uiHarness.createSettingsResetParityHost({ initial, mutationSnapshot: initial });
+    const app = executor(host.settingsDeclarationAction);
+    const cli = executor(createCliSettingsDeclarationAction({}));
+    const context = { surface: 'ui', authority: 'present_user' } satisfies ActionExecutorContext;
+
+    const hosts: { owner: typeof app; surface: ActionExecutorContext['surface'] }[] = [
+      { owner: app, surface: 'ui' },
+      { owner: cli, surface: 'cli' },
+    ];
+    for (const { owner, surface } of hosts) {
+      const discovered = await owner.execute('settings.list', { pageId: 'coordination' }, { surface });
+      expect(discovered).toMatchObject({ ok: true, result: { items: expect.arrayContaining([
+        expect.objectContaining({ anchor: 'coordination.helperQuietReport' }),
+        expect.objectContaining({ anchor, targetKinds: ['home', 'project', 'team', 'group'] }),
+      ]) } });
+    }
+    const saved = await app.execute('settings.set', { anchor, value: { limit: 3 } }, {
+      ...context, presentUserConfirmation: { actionId: 'settings.set' },
+    });
+    expect(saved).toMatchObject({ ok: true, result: { anchor, value: { limit: 3 }, settingsVersion: 2,
+      effective: { status: 'available', value: { limit: 3 }, source: 'member' } } });
+    expect(host.readStoredSettings()).toEqual({ ...initial, coordinationWorkAtOnce: { limit: 3 } });
+    expect(await app.execute('settings.get', { anchor }, context)).toMatchObject(saved);
+    expect(await app.execute('settings.set', { anchor, value: { limit: 0 } }, {
+      ...context, presentUserConfirmation: { actionId: 'settings.set' },
+    })).toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
   });
 
   it('distinguishes captured Home, private Project and shared Project choices in a Settings read', async () => {

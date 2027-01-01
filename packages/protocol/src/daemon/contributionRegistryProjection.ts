@@ -149,6 +149,7 @@ import {
   readPluginSettingSecretCustody,
   PluginSettingAnalyticsV2Schema,
   PluginSettingFieldIdV2Schema,
+  PluginSettingLevelsV1Schema,
   PluginSettingFieldPresentationV2Schema,
   PluginSettingFieldSchemaV2Schema,
   PluginSettingManagedServiceOriginV1Schema,
@@ -1520,6 +1521,7 @@ export const PluginProjectedSettingsFieldV2Schema = lazyZodSchema(() => z.strict
   kind: z.literal('settings.field'),
   version: z.string().check(z.trim(), z.minLength(1)),
   valueSchema: PluginSettingFieldSchemaV2Schema,
+  levels: zMini.optional(PluginSettingLevelsV1Schema),
   valueType: z.enum(['string', 'boolean', 'number', 'integer', 'object', 'array', 'null']),
   control: z.enum([
     'auto',
@@ -1759,6 +1761,7 @@ function projectPluginSettingsFieldV2(params: Readonly<{
     kind: 'settings.field',
     version: '1.0.0',
     valueSchema: params.field.schema,
+    ...(params.field.levels ? { levels: params.field.levels } : {}),
     valueType,
     control,
     ...(params.field.required === true ? { required: true } : {}),

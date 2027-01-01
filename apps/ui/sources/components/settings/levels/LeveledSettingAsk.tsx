@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_MENU_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
-import type { LeveledSettingIdV1, LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
@@ -51,12 +50,12 @@ export type LeveledSettingAsk = Readonly<{
  * Asking whoever can change a value the Team fixed. It lives with the setting's row, so what was written and that it
  * was sent stay while the sheets close and open; who can change it is looked up only while they are open.
  */
-export function useLeveledSettingAsk<Id extends LeveledSettingIdV1>(input: Readonly<{
-    state: LeveledSettingState<Id>;
+export function useLeveledSettingAsk<Value>(input: Readonly<{
+    state: LeveledSettingState<Value>;
     title: string;
-    words: LeveledSettingWords<LeveledSettingValueV1<Id>>;
+    words: LeveledSettingWords<Value>;
     /** Your own choice that waits: the question names it. */
-    mine: LeveledSettingValueV1<Id> | undefined;
+    mine: Value | undefined;
     open: boolean;
 }>): LeveledSettingAsk {
     const { mine, open, state, title, words } = input;

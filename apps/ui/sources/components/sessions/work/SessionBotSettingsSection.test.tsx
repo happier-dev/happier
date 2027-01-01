@@ -7,7 +7,7 @@ import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
+import { chooseDropdownMenuItem, dismissDropdownMenu } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -47,11 +47,12 @@ async function renderBot(source?: string) {
     }
     const metadata = { path: '/repo', host: 'host', bot: { kind: 'bot' as const }, ...(source ? { machineId: 'computer' } : {}) };
     let record = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, metadata, metadataVersion: 4 });
-    const home = { refuses: false };
+    const home = { refuses: false, writes: 0 };
     for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET /v2/sessions/${sessionId}${suffix}`, {
         select: () => ({ body: { session: record } }),
     });
     homes.answer(serverId, `PATCH /v2/sessions/${sessionId}`, { select: input => {
+        home.writes += 1;
         if (home.refuses) return { status: 503, body: { error: 'unavailable' } };
         const patch = SessionMetadataOwnerPatchV1Schema.parse(input);
         record = { ...record, metadata: patch.sharedMetadata.ciphertext, metadataVersion: record.metadataVersion + 1,
@@ -73,12 +74,21 @@ async function renderBot(source?: string) {
     return { screen: await renderScreen(<Info />), reopen: () => renderScreen(<Info />), stored, home };
 }
 
-it('stores each setting of a Bot at once, and takes it out again', async () => {
-    const { screen, stored } = await renderBot();
+it('stores each answer for a Bot at once, nothing before one is chosen, and takes it out again', async () => {
+    const { screen, stored, home } = await renderBot();
     expect(screen.findByTestId(row)).toBeNull();
 
     await chooseDropdownMenuItem(screen, 'session-bot-settings-add', id);
+    expect(screen.findByTestId(row)).toBeTruthy();
+    await dismissDropdownMenu(screen, row);
+    await screen.pressByTestIdAsync(`${row}.takeOut`);
+    expect(screen.findByTestId(row)).toBeNull();
+    expect(home.writes).toBe(0);
+
+    await chooseDropdownMenuItem(screen, 'session-bot-settings-add', id);
+    await chooseDropdownMenuItem(screen, row, '10');
     await act(async () => { await vi.waitFor(() => expect(stored()).toEqual({ [id]: { afterMinutes: 10 } })); });
+    expect(home.writes).toBe(1);
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(row)?.props.disabled).toBeFalsy()); });
 
     await chooseDropdownMenuItem(screen, row, 'never');
@@ -95,6 +105,7 @@ it('keeps how long a Bot collects messages from other sessions after reopening, 
     const collectRow = `session-bot-settings-${collectId}`;
     const { screen, reopen, stored } = await renderBot();
     await chooseDropdownMenuItem(screen, 'session-bot-settings-add', collectId);
+    await chooseDropdownMenuItem(screen, collectRow, '2');
     await act(async () => { await vi.waitFor(() => expect(stored()).toEqual({ [collectId]: { afterMinutes: 2 } })); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(collectRow)?.props.disabled).toBeFalsy()); });
     await chooseDropdownMenuItem(screen, collectRow, 'off');
@@ -108,18 +119,19 @@ it('keeps how long a Bot collects messages from other sessions after reopening, 
     await act(async () => { await vi.waitFor(() => expect(again.findByTestId(collectRow)).toBeNull()); });
 });
 
-it.each([['automaticFixRounds', '0', { maxRounds: 0 }], ['coordinationAutonomousCheckIn', 'never', { afterTurns: null }]])('stores the Bot’s own %s', async (settingId, option, value) => {
+it.each([['automaticFixRounds', '0', { maxRounds: 0 }], ['usageLimitRecoveryPreference', 'wait', 'wait'], ['coordinationAutonomousCheckIn', 'never', { afterTurns: null }]])('stores the Bot’s own %s', async (settingId, option, value) => {
     const { screen, stored } = await renderBot();
     await chooseDropdownMenuItem(screen, 'session-bot-settings-add', settingId);
-    await act(async () => { await vi.waitFor(() => expect(stored()).toHaveProperty(settingId)); });
-    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(`session-bot-settings-${settingId}`)?.props.disabled).toBeFalsy()); });
     await chooseDropdownMenuItem(screen, `session-bot-settings-${settingId}`, option);
     await act(async () => { await vi.waitFor(() => expect(stored()).toEqual({ [settingId]: value })); });
 });
 
 it('calls the Project what its lists do, not what its shared source is called', async () => {
-    const { screen } = await renderBot('Storefront');
+    const { screen, home } = await renderBot('Storefront');
     await chooseDropdownMenuItem(screen, 'session-bot-settings-add', id);
+    await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain('Use the project’s 20 minutes')); });
+    expect(home.writes).toBe(0);
+    await chooseDropdownMenuItem(screen, row, '20');
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(`${row}.source`)).not.toBeNull()); });
     await screen.pressByTestIdAsync(`${row}.source`);
     const layOut = () => screen.findByTestId(`${row}.sheets`)?.props.onLayout?.({ nativeEvent: { layout: { width: 664, height: 150, x: 0, y: 0 } } });
@@ -128,24 +140,25 @@ it('calls the Project what its lists do, not what its shared source is called', 
     expect(screen.getTextContent()).not.toContain('Storefront');
 });
 
-it('says that an added setting wasn’t stored, and stores it with Retry', async () => {
+it('keeps an added setting whose answer wasn’t stored, says so, and stores it with Retry', async () => {
     const { screen, stored, home } = await renderBot();
     home.refuses = true;
     await chooseDropdownMenuItem(screen, 'session-bot-settings-add', id);
-    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('session-bot-settings-add.failure')).toBeTruthy(), { timeout: 20_000 }); });
-    expect(screen.findByTestId(row)).toBeNull();
+    await chooseDropdownMenuItem(screen, row, '10');
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(`${row}.failure`)).toBeTruthy(), { timeout: 20_000 }); });
     expect(stored()).toBeUndefined();
 
     home.refuses = false;
-    await screen.pressByTestIdAsync('session-bot-settings-add.failure-action');
+    await screen.pressByTestIdAsync(`${row}.failure-action`);
     await act(async () => { await vi.waitFor(() => expect(stored()).toEqual({ [id]: { afterMinutes: 10 } })); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(row)).toBeTruthy()); });
-    expect(screen.findByTestId('session-bot-settings-add.failure')).toBeNull();
+    expect(screen.findByTestId(`${row}.failure`)).toBeNull();
 }, 40_000);
 
 it('goes back to what is stored when the Home refuses a change, and says so', async () => {
     const { screen, stored, home } = await renderBot();
     await chooseDropdownMenuItem(screen, 'session-bot-settings-add', id);
+    await chooseDropdownMenuItem(screen, row, '10');
     await act(async () => { await vi.waitFor(() => expect(stored()).toEqual({ [id]: { afterMinutes: 10 } })); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(row)?.props.disabled).toBeFalsy()); });
     home.refuses = true;

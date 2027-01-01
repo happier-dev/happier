@@ -681,6 +681,7 @@ type _SessionHostServicesMustStayNarrowAndProviderNeutral = AssertTrue<
     | 'bindTurnUsage'
     | 'sessionHooks'
     | 'nativeLaunch'
+    | 'readNativeUsageLimitWaiting'
     | 'startsRemote'
     | 'adoptsHeldAgent'
     | 'transcripts'

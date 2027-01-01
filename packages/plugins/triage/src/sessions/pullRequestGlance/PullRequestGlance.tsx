@@ -468,7 +468,7 @@ export function PullRequestGlance(props: PullRequestGlanceProps): ReactElement {
           </Row>
         </Stack>
       ) : null}
-      {model.watch.kind === 'exhausted' && props.onContinueFixing ? (
+      {model.watch.kind === 'exhausted' && props.binding.watch.fixAttemptLimit !== 0 && props.onContinueFixing ? (
         <Stack gap="small" testID="pr-glance.exhausted">
           <Text variant="body" tone="secondary" value={text('plugins.triage.prGlance.exhaustedDetail',
             'Watching continues. {agent} won’t start another fix on this PR until you decide; a push from someone else starts a fresh count.',

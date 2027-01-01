@@ -4,7 +4,7 @@ import type { ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protoco
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
-import type { ReadHomeSessionDefaults } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { readObservedHomeSessionDefaults, type ReadHomeSessionDefaults } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
@@ -167,7 +167,12 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
           if (failure.success && failure.data.errorCode === 'unsupported_action') return { homeDefaults: null };
           return HomeSessionDefaultsProjectionV1Schema.parse(governanceValue(raw));
         };
-        if (!requesterHome) return await readSigned(input.signal);
+        if (!requesterHome) {
+          const observed = privateAccountAvailable ? readObservedHomeSessionDefaults({
+            token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal,
+          }, input.serverIdentityId ?? input.serverId, readSigned) : null;
+          return await (observed ?? readSigned(input.signal));
+        }
         if (!await requesterHome.isCurrent()) throw createRequesterAccountContextRetiredError();
         const value = await requesterHome.read(requesterHome.homeId, readSigned, input.signal);
         if (!await requesterHome.isCurrent()) throw createRequesterAccountContextRetiredError();

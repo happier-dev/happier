@@ -31,6 +31,7 @@ export const SessionBotSettingsSection = React.memo(function SessionBotSettingsS
     const [edit, setEdit] = React.useState<Edit | null>(null);
     const [failed, setFailed] = React.useState<Readonly<{ edit: Edit; failure: ActionExecuteFailure }> | null>(null);
     const [saving, setSaving] = React.useState(false);
+    const [adding, setAdding] = React.useState(false);
     React.useEffect(() => { setEdit(null); }, [storedKey]);
     const settings = edit?.settings ?? stored;
 
@@ -46,7 +47,7 @@ export const SessionBotSettingsSection = React.memo(function SessionBotSettingsS
         setFailed({ edit: next, failure: result });
     }, [serverId, session.id]);
 
-    const { ownerMetadata, read, projectRead, projectSelection, scope } = useSessionManagedDefaults({ session, serverId, enabled: Object.keys(settings ?? {}).length > 0 || failed !== null });
+    const { ownerMetadata, read, projectRead, projectSelection, scope } = useSessionManagedDefaults({ session, serverId, enabled: adding || Object.keys(settings ?? {}).length > 0 });
     const projectName = useProjectNameOnPage({ project: projectSelection.project, path: ownerMetadata?.path, sourceName: projectRead.data?.source?.name });
     const groupNames = useLeveledSettingGroupNames(scope, read.context, OFFERED_LEVELED_SETTING_IDS);
     const openTeam = useOpenTeamDefaults(serverId, read.context.primaryTeamId);
@@ -61,6 +62,7 @@ export const SessionBotSettingsSection = React.memo(function SessionBotSettingsS
         },
         write: { id: failed?.edit.id ?? null, saving, failure: failed?.failure ?? null, retry: async () => { if (failed) await save(failed.edit); } },
         mark: face ? <SessionBotFace facts={face} size={FACE_PX} motion={false} /> : undefined,
+        onAdd: () => setAdding(true),
     };
     return <LeveledSettingPlacesContext.Provider value={places}><AuthoredLeveledSettings testID="session-bot-settings" title={t('leveledSettings.bot.title')} settings={settings} bot={bot}
         onChange={(next, id) => { if (!saving) void save({ settings: next, id }); }} /></LeveledSettingPlacesContext.Provider>;

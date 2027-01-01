@@ -132,7 +132,7 @@ type HarnessOptions = Readonly<{
   taskPendingInput?: boolean;
   issueMachineId?: string;
   taskHomeId?: string;
-  destinationCodexSettings?: { scopedMode: 'acp' | null };
+  destinationCodexSettings?: { scopedMode: 'acp' | null; reasoningSummaries?: 'disabled' };
 }>;
 let currentHarnessOptions: HarnessOptions | undefined;
 async function createHarness() {
@@ -143,6 +143,7 @@ async function createHarness() {
   const temporaryDestinationCredentials: HomeCredentialWriteRollback[] = [];
   const sessionReadRequests: string[] = [];
   const sessionMetadataWrites: string[] = [];
+  const destinationPluginSettingsReads: string[] = [];
   let temporaryDestinationToken: string | null = null;
   const artifactBoundary = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
   let promptLibraryBoundary = createPromptLibraryCatalogBoundary();
@@ -204,9 +205,13 @@ async function createHarness() {
       if (path === '/v1/home/governance/get' && JSON.parse(String(init?.body)).projection === 'session_defaults') return Response.json({ homeDefaults: null });
       if (target.origin === 'https://server-b' && path === '/v1/account/plugin-settings/happier.agent.codex'
         && currentHarnessOptions?.destinationCodexSettings) {
-        const { scopedMode } = currentHarnessOptions.destinationCodexSettings;
-        return Response.json(scopedMode ? { status: 'present', revision: 1,
-          content: { t: 'plain', v: { v: 1, values: { codexBackendMode: scopedMode } } },
+        destinationPluginSettingsReads.push(path);
+        const { scopedMode, reasoningSummaries } = currentHarnessOptions.destinationCodexSettings;
+        return Response.json(scopedMode || reasoningSummaries ? { status: 'present', revision: 1,
+          content: { t: 'plain', v: { v: 1, values: {
+            ...(scopedMode ? { codexBackendMode: scopedMode } : {}),
+            ...(reasoningSummaries ? { codexReasoningSummaries: reasoningSummaries } : {}),
+          } } },
         } : { status: 'absent' });
       }
       if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
@@ -341,6 +346,7 @@ async function createHarness() {
       for (const write of temporaryDestinationCredentials.splice(0).reverse()) await write.rollback();
       await account.dispose();
     },
+    destinationPluginSettingsReads,
     seedOwnedSession(sessionId: string) {
       createdSessions.set(sessionId, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }));
     },
@@ -371,6 +377,7 @@ async function createHarness() {
       temporaryDestinationToken = null;
       sessionReadRequests.length = 0;
       sessionMetadataWrites.length = 0;
+      destinationPluginSettingsReads.length = 0;
       artifactBoundary.clear();
       promptLibraryBoundary = createPromptLibraryCatalogBoundary();
       currentHarnessOptions = options;
@@ -927,7 +934,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     await act(async () => { void handleCreateSession?.(); });
 
     await vi.waitFor(() => expect(sessionSpawnNewRpcSpy, JSON.stringify(modalAlertSpy.mock.calls)).toHaveBeenCalledWith(
-      expect.objectContaining({ initialInput: { text: 'hello' } }),
+      expect.objectContaining({ initialInput: expect.objectContaining({ text: 'hello' }) }),
     ));
   });
 
@@ -997,7 +1004,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
       },
       agentModeId: 'plan',
-      initialInput: { text: 'hello' },
+      initialInput: expect.objectContaining({ text: 'hello' }),
     }));
     expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].creationKey).toMatch(/^manual:.+/);
     expect(sendMessageSpy).not.toHaveBeenCalled();
@@ -3836,9 +3843,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     { scopedMode: 'acp', focusedMode: 'appServer', withSnapshot: true },
     { scopedMode: null, focusedMode: 'acp', withSnapshot: false },
   ] as const)('launches Codex with the destination Home preference ($scopedMode, snapshot $withSnapshot)', async ({ scopedMode, focusedMode, withSnapshot }) => {
-    const { useCreateNewSession, sessionSpawnNewRpcSpy, seedTemporaryDestination } = await setupHarness({
+    const { useCreateNewSession, sessionSpawnNewRpcSpy, seedTemporaryDestination, destinationPluginSettingsReads } = await setupHarness({
       storageState: { settings: { codexBackendMode: focusedMode } },
-      destinationCodexSettings: { scopedMode },
+      destinationCodexSettings: { scopedMode, ...(withSnapshot ? { reasoningSummaries: 'disabled' } : {}) },
     });
     const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
     const target = await seedTemporaryDestination('sess_new', 'srv_codex_destination');
@@ -3851,7 +3858,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
     const declaration = getBundledAgentDeclaration('codex')!;
     const group = declaration.accountSettings.find(group => group.fields.some(field => field.id === 'codexBackendMode'))!;
-    const field = group.fields.find(field => field.id === 'codexBackendMode')!;
+    const fields = group.fields.filter(field => field.id === 'codexBackendMode' || field.id === 'codexReasoningSummaries');
     const agentId = `${declaration.identity.pluginId}/${declaration.identity.localId}`;
     const projectionInputs = publishDaemonMergedProjectionInputs({ projection: PluginProjectionV2Schema.parse({
       v: 2, generation: 1,
@@ -3862,8 +3869,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       settingsById: { [group.id]: {
         id: group.id, pluginId: declaration.identity.pluginId, version: group.version, title: group.title,
         scope: { kind: 'account' }, presentation: group.presentation, target: { kind: 'agent', agent: declaration.identity },
-        fields: [{ id: field.id, kind: 'settings.field', version: '1', valueSchema: field.schema,
-          valueType: 'string', control: 'select', secretCustody: null, displayKey: field.title, defaultValue: field.default }],
+        fields: fields.map(field => ({ id: field.id, kind: 'settings.field', version: '1', valueSchema: field.schema,
+          valueType: 'string', control: 'select', secretCustody: null, displayKey: field.title, defaultValue: field.default,
+          ...(field.levels ? { levels: field.levels } : {}) })),
       } },
     }) });
     const { storage } = await import('@/sync/domains/state/storageStore');
@@ -3891,6 +3899,20 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       try {
         await vi.waitFor(() => expect(hook.getCurrent().pluginSettings.ready).toBe(true));
         expect(hook.getCurrent().pluginSettings.snapshot?.account?.codexBackendMode).toBe(scopedMode ?? 'appServer');
+        if (withSnapshot) {
+          const { prepareBorrowedAgentAccountSettings } = await import('@/sync/ops/actions/prepareBorrowedAgentAccountSettings');
+          const { buildManagedSessionDefaultsContext } = await import('@happier-dev/protocol/teams/managedDefaults');
+          const settings = { agent: declaration.identity, mounted: hook.getCurrent().pluginSettings.startSettingsSource,
+            defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} } };
+          expect(destinationPluginSettingsReads).toHaveLength(1);
+          await expect(prepareBorrowedAgentAccountSettings({ ...settings, scope: target })).resolves.toMatchObject({
+            agent: declaration.identity, decisions: { codexReasoningSummaries: { decision: { source: 'member', status: 'available' }, value: 'disabled' } },
+          });
+          await expect(prepareBorrowedAgentAccountSettings({ ...settings, scope: { ...target, accountId: 'account-a' } })).resolves.toMatchObject({
+            agent: declaration.identity, decisions: { codexReasoningSummaries: { decision: { source: 'member', status: 'unavailable' }, value: 'default' } },
+          });
+          expect(destinationPluginSettingsReads).toHaveLength(1);
+        }
         await act(async () => { await hook.getCurrent().launch.handleCreateSession(); });
         expect(sessionSpawnNewRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
           executionTarget: { serverId: target.serverId, machineId: 'm1' },

@@ -145,6 +145,33 @@ describe('ConnectedAccountRequestAuthRecovery', () => {
         });
     });
 
+    it.each([
+        [undefined, 'switch_account'],
+        ['inherit', 'switch_account'],
+        ['ask', 'none'],
+        ['wait', 'none'],
+        [{ status: 'repair_required', source: 'project' }, 'none'],
+        ['switch_then_wait', 'switch_account'],
+        ['legacy_ask', 'switch_account'],
+        ['legacy_auto_wait', 'switch_account'],
+    ] as const)('handles a usage limit on the active pool account with the admitted %s choice', async (usageLimitRecoveryPreference, effect) => {
+        let active = resolved.account.accountId;
+        const result = await applyConnectedAccountRequestAuthRecovery({
+            ...recoveryInput({
+                failure: { class: 'quota', evidence: { httpStatus: 429, resetAtMs: 1_791_763_200_000,
+                    limitCategory: 'usage_limit', quotaScope: 'account', evidenceSource: { kind: 'structured' } } },
+                switchAfterClassifiedFailure: async () => {
+                    active = 'second';
+                    return { status: 'switched', activeProfileId: active };
+                },
+            }),
+            usageLimitRecoveryPreference,
+        });
+        expect({ effect: result.effect, active }).toEqual({
+            effect, active: effect === 'switch_account' ? 'second' : resolved.account.accountId,
+        });
+    });
+
     // Codes as the managed runtime reports them from OpenRouter's documented refusals:
     // https://openrouter.ai/docs/api_reference/limits.md#handling-402-errors
     it.each([

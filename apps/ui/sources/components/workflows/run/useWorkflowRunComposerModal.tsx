@@ -38,6 +38,7 @@ export type WorkflowRunComposerModalProps = React.ComponentProps<typeof Workflow
     /** Only the start of an experiment compares versions. */
     offeredVersions?: ExperimentOfferedVersions;
     experimentSeed?: ExperimentStartSeed;
+    experimentSettings?: Parameters<React.ComponentProps<typeof WorkflowRunComposerComponent>['onRun']>[7];
 }>;
 
 function WorkflowRunComposerModal(
@@ -47,7 +48,7 @@ function WorkflowRunComposerModal(
     }>,
 ): React.ReactElement {
     // The modal owns dismissal (`onRequestClose`); the anchored composer has no Cancel row.
-    const { keyboardContext, accountLifetime, offeredVersions: _offeredVersions, experimentSeed: _experimentSeed, onClose, setChrome, ...composerProps } = props;
+    const { keyboardContext, accountLifetime, offeredVersions: _offeredVersions, experimentSeed: _experimentSeed, experimentSettings: _experimentSettings, onClose, setChrome, ...composerProps } = props;
     const gutter = useFlowSheetGutterPx();
     // A finished Run used again is a question of its own window (lab agents-at-work, story 4).
     const reviews = composerProps.reuseReview !== undefined;

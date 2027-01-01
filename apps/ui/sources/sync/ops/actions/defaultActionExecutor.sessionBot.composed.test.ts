@@ -84,7 +84,10 @@ it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as 
     if (!loaded) expect(getStorage().getState().sessions[sessionId]).toBeUndefined();
 });
 
-it('keeps a concurrent role and pause when saving a private Bot choice', async () => {
+it.each([
+    { id: 'coordinationHelperQuietReport', value: { afterMinutes: null } },
+    { id: 'coordinationWorkAtOnce', value: { limit: 3 } },
+])('keeps a concurrent role and pause when saving $id', async ({ id, value }) => {
     const credentials = { token: createAccountTokenForTests('bot-owner', { currentAccount: true }) };
     const serverUrl = 'https://bot-settings.test';
     const serverId = await homes.addHome({ name: 'Bot Settings Home', serverUrl,
@@ -134,7 +137,7 @@ it('keeps a concurrent role and pause when saving a private Bot choice', async (
     const executor = createDefaultActionExecutor();
     const context = { surface: 'ui', authority: 'present_user', serverId } as const;
     const target = { sessionId, bot, expectedBot: bot };
-    const settings = { coordinationHelperQuietReport: { afterMinutes: null } };
+    const settings = { [id]: value };
     expect(await executor.execute('session.bot.set', { ...target, settings }, context)).toMatchObject({ ok: true });
     expect(row.ownerMetadata).toMatchObject({ t: 'plain', v: { work: {
         settings: { ...neighbouringSettings, ...settings }, sessionRolesV1: concurrentRole,
@@ -142,12 +145,12 @@ it('keeps a concurrent role and pause when saving a private Bot choice', async (
     expect(JSON.parse(row.metadata)).not.toHaveProperty('work.settings');
     expect(row.botPausedAt).toBe(1234);
     expect(await executor.execute('session.bot.set', {
-        ...target, settings: { coordinationHelperQuietReport: null },
+        ...target, settings: { [id]: null },
     }, context)).toMatchObject({ ok: true });
     expect(row.ownerMetadata).toMatchObject({ t: 'plain', v: { work: {
         settings: neighbouringSettings, sessionRolesV1: concurrentRole,
     } } });
-    expect(row.ownerMetadata).not.toHaveProperty('v.work.settings.coordinationHelperQuietReport');
+    expect(row.ownerMetadata).not.toHaveProperty(['v', 'work', 'settings', id]);
     for (const [choice, effective] of [[{ afterMinutes: 11 }, 11], [{ afterMinutes: null }, null], [null, 5]] as const) {
         expect(await executor.execute('session.bot.set', {
             ...target, settings: { sessionMessageCollect: choice },

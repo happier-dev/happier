@@ -15,8 +15,9 @@ import {
 } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { handleConnectedServiceRuntimeAuthFailure, applyConnectedServiceRuntimeAuthFailureSourceBinding, prepareConnectedServiceRuntimeCredentialRecovery } from './handleConnectedServiceRuntimeAuthFailure';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
+import { resolveAutomaticUsageLimitWait } from '@/session/usageLimitRecoveryControls/buildUsageLimitRecoveryIntent';
 import { readScopedSessionAutomaticUsageLimitWait } from '../../sessionEncryption/requesterSessionAccountContextCustody';
-import { decideConnectedServiceRecovery, isCredentialOwnedLimitScope, readConnectedServiceAccountRecoveryRefusal } from './ConnectedServiceRecoveryPolicy';
+import { decideConnectedServiceRecovery, isCredentialOwnedLimitScope, readConnectedServiceAccountRecoveryRefusal, readUsageLimitPoolHold, resolveUsageLimitPoolHoldObservation, readUsageLimitAskHoldGeneration } from './ConnectedServiceRecoveryPolicy';
 import type {
   ConnectedServiceCredentialRefreshResult,
   ConnectedServiceRuntimeAuthCredentialRefreshResult,
@@ -281,7 +282,10 @@ function settleScopedRuntimeAuthFailure(
   if (classification.kind === 'usage_limit' && classification.quotaScope === 'account' && !requestedSwitch
     && !classification.rejectedInput && !classification.providerAccessWithdrawn && expectedCredentialRevision != null
     && (matchesLent || matchesAccess) && (!matchesAccess || access.expiresAtMs > nowMs())
-    && readScopedSessionAutomaticUsageLimitWait(tracked) === true) {
+    && resolveAutomaticUsageLimitWait(
+      readScopedSessionAutomaticUsageLimitWait(tracked) === true ? 'auto_wait' : 'ask',
+      classification.usageLimitRecoveryPreference,
+    )) {
     return { status: 'authorized', tracked, inactive: null, scopedQuotaWait: true };
   }
   if (classification.kind !== 'auth_expired' && classification.kind !== 'refresh_failed') return { status: 'not_classified' };
@@ -979,7 +983,9 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
   settleSupersedingRuntimeGroupGeneration?: RuntimeAuthSupersedingGenerationSettlement | null;
   continueAfterRuntimeAuthSwitch?: RuntimeAuthSwitchContinuation | null;
 }>): Promise<Readonly<{ status: 'switch_attempted'; result: ConnectedServiceAuthGroupSwitchResult }>
+  | Readonly<{ status: 'awaiting_limit_reset'; followPoolOnly: true }>
   | Readonly<{ status: 'switch_coordinator_unavailable'; blocker: 'CLI has no connected-service auth-group load/commit API in this branch.' }>> {
+  const hold = readUsageLimitPoolHold(input.classification);
   let result: ConnectedServiceAuthGroupSwitchResult | undefined = input.replacementGeneration;
   if (!result) {
     if (!input.switchCoordinator?.observeCurrentGenerationForRecovery) {
@@ -991,6 +997,7 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
       serviceId: input.selection.serviceId, groupId: input.selection.groupId,
       sessionId: input.sessionId, installedGeneration: input.authorizedSource,
       observedProfileId: normalizeNullableProfileId(input.classification.profileId),
+      ...resolveUsageLimitPoolHoldObservation(hold, input.classification.allowUnprovenUsageLimitRetry),
       ...(modelId ? { modelId } : {}),
       // Provider capacity/throttle is not evidence against the failed account.
       ...((input.classification.kind === 'capacity' || input.classification.kind === 'temporary_throttle')
@@ -1004,6 +1011,9 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
           planType: input.classification.planType,
         } }),
     });
+  }
+  if (readUsageLimitAskHoldGeneration(hold, result) !== undefined) {
+    return { status: 'awaiting_limit_reset', followPoolOnly: true };
   }
   if (result.status === 'observed_generation' || result.status === 'superseded_after_apply') {
     const source = input.authorizedSource;
@@ -1067,6 +1077,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
   requestedSwitch?: true;
 }>): Promise<
   | Awaited<ReturnType<typeof handleConnectedServiceRuntimeAuthFailure>>
+  | Readonly<{ status: 'awaiting_limit_reset'; followPoolOnly: true }>
   | Readonly<{ status: 'session_not_found' }>
   | Readonly<{
       status: 'switch_coordinator_unavailable';
@@ -1164,7 +1175,8 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
     });
   }
 
-  if (sourceAuthorization.pinnedTeamPool && input.readPinnedTeamPoolGroup && input.recoverAfterPoolExhaustion) {
+  const holdPool = !input.requestedSwitch && readUsageLimitPoolHold(classification);
+  if (!holdPool && sourceAuthorization.pinnedTeamPool && input.readPinnedTeamPoolGroup && input.recoverAfterPoolExhaustion) {
     const { selection, sourceMetadata } = sourceAuthorization.pinnedTeamPool;
     const readGroup = input.readPinnedTeamPoolGroup;
     const recover = input.recoverAfterPoolExhaustion;
@@ -1210,7 +1222,18 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
     : directProfileBinding
       ? { kind: 'profile', serviceId: directProfileBinding.serviceId, profileId: directProfileBinding.profileId }
       : resolvedRecoverySelection;
-  const groupSelection = selection?.kind === 'group' ? selection : null;
+  const pinnedPool = sourceAuthorization.pinnedTeamPool?.selection;
+  const groupSelection = selection?.kind === 'group' ? selection
+    : holdPool && pinnedPool && classification.profileId
+      ? { kind: 'group' as const, serviceId: pinnedPool.serviceId, groupId: pinnedPool.groupId,
+          activeProfileId: classification.profileId, fallbackProfileId: classification.profileId }
+      : null;
+  if (holdPool && groupSelection) {
+    return await continueRuntimeAuthRecoveryOnCurrentGroup({
+      ...input, tracked, inactive, selection: groupSelection, classification,
+      authorizedSource: authorizedBinding, replacementGeneration: sourceAuthorization.replacementGeneration,
+    });
+  }
   // Only a Session without a pool comes here; pools continue below.
   const handleOrdinaryRecovery = () => handleConnectedServiceRuntimeAuthFailure({
     scope: { kind: 'session', sessionId: input.sessionId },

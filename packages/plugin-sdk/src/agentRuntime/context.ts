@@ -781,6 +781,8 @@ export type AgentSessionSubagentObservationPublisher = Readonly<{
  * bag rather than duplicating it.
  */
 export type AgentSessionHostServices = Readonly<{
+  /** Host-supplied native launch override for the admitted job. */
+  readNativeUsageLimitWaiting?: () => false | undefined;
   /** Local storage for this Session's active Happier Home, when the host owns it. */
   activeServerDir?: string;
   /** Optional, content-free Session progress detail through the existing awareness publication. */
@@ -834,6 +836,8 @@ export type AgentSessionHostServices = Readonly<{
  * projections deliberately remain absent.
  */
 export type AgentExecutionRunHostServicesV1 = Readonly<{
+  /** Host-supplied native launch override for the admitted job. */
+  readNativeUsageLimitWaiting?: () => false | undefined;
   nativeLaunch?: AgentNativeLaunchQualifier;
   /** Publishes a typed event to this Run's own transcript. */
   publishRunNotice?: AgentTranscriptSessionEventPublisher['publishSessionEvent'];

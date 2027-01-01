@@ -289,6 +289,8 @@ export type ScopedPluginSettingsAccountRecordBoundary = Readonly<{
 export type ScopedPluginSettingsAccountTransport = Readonly<{
     read(input: ScopedPluginSettingsAccountReadInput): Promise<ScopedPluginSettingsReadResult>;
     write(input: ScopedPluginSettingsAccountWriteInput): Promise<ScopedPluginSettingsWriteResult>;
+    resetStoredField(input: Omit<ScopedPluginSettingsAccountWriteInput, 'fields' | 'mutation' | 'expectedRevision'>
+        & Readonly<{ expectedRevision?: number | 'absent' }>): Promise<ScopedPluginSettingsWriteResult>;
 }>;
 
 export type ScopedPluginSettingsAdapterDependencies = Readonly<{
@@ -642,77 +644,96 @@ export function createAccountScopedPluginSettingsTransport(
         }
     }
 
+    async function update(
+        input: Omit<ScopedPluginSettingsAccountWriteInput, 'mutation' | 'expectedRevision'> & Readonly<{
+            mutation: Extract<ScopedPluginSettingsMutation, { kind: 'set' | 'delete' }>;
+            expectedRevision?: ScopedPluginSettingsAccountWriteInput['expectedRevision'];
+        }>,
+        skipAbsentDelete = false,
+    ): Promise<ScopedPluginSettingsWriteResult> {
+        try {
+            if (input.isCurrent && !input.isCurrent()) return { status: 'unavailable', reason: 'transport' };
+            const current = await boundary.readRecord({
+                pluginId: input.pluginId,
+                target: input.target,
+                signal: input.signal,
+            });
+            if (input.isCurrent && !input.isCurrent()) return { status: 'unavailable', reason: 'transport' };
+            const expectedRevision = accountRecordExpectedRevision(current);
+            if (expectedRevision === null) return { status: 'unavailable', reason: 'transport' };
+            if (input.expectedRevision && input.expectedRevision.value !== expectedRevision) {
+                return accountRecordToConflictResult({ record: current, input });
+            }
+            const values = { ...accountRecordValues(current) };
+            if (!haveBoundedPerActiveServerValues(values, input.fields)) {
+                return { status: 'unavailable', reason: 'invalid-value' };
+            }
+            if (input.mutation.kind === 'delete') {
+                if (skipAbsentDelete && !Object.hasOwn(values, input.fieldId)) {
+                    const snapshot = accountRecordToScopedResult({ record: current, input });
+                    return snapshot.status === 'ready' ? snapshot : { status: 'unavailable', reason: 'transport' };
+                }
+                delete values[input.fieldId];
+            } else {
+                values[input.fieldId] = input.mutation.value;
+            }
+            if (!haveBoundedPerActiveServerValues(values, input.fields)) {
+                return { status: 'unavailable', reason: 'invalid-value' };
+            }
+            const result = await boundary.writeRecord({
+                pluginId: input.pluginId,
+                target: input.target,
+                expectedRevision,
+                values,
+                isCurrent: input.isCurrent,
+            });
+            if (result.status === 'updated') {
+                return {
+                    status: 'ready',
+                    snapshot: {
+                        scope: { kind: 'account' },
+                        target: input.target,
+                        revision: { kind: 'account', value: result.revision },
+                        values: projectSafeScopedPluginSettingsValues({ values, fields: input.fields }),
+                    },
+                };
+            }
+            if (result.status === 'conflict') {
+                // A conflict refreshes the authoritative record exactly once;
+                // the user's mutation is never replayed against new content.
+                const refreshed = await read(input);
+                return refreshed.status === 'ready'
+                    ? { status: 'conflict', snapshot: refreshed.snapshot }
+                    : { status: 'conflict' };
+            }
+            if (result.status === 'outcomeUnknown') {
+                // The transport owner established possible dispatch. It
+                // gets one canonical readback, never a CAS replay.
+                const refreshed = await read(input);
+                return refreshed.status === 'ready'
+                    ? { status: 'outcomeUnknown', snapshot: refreshed.snapshot }
+                    : { status: 'outcomeUnknown' };
+            }
+            return { status: 'unavailable', reason: 'transport' };
+        } catch {
+            return { status: 'unavailable', reason: 'transport' };
+        }
+    }
+
     return Object.freeze({
         read,
-        async write(input): Promise<ScopedPluginSettingsWriteResult> {
-            if (input.mutation.kind !== 'set' && input.mutation.kind !== 'delete') {
+        async write(input) {
+            if ((input.mutation.kind !== 'set' && input.mutation.kind !== 'delete')
+                || !isWritableAccountField(input.fieldId, input.fields)) {
                 return { status: 'unavailable', reason: 'scope-mismatch' };
             }
-            if (!isWritableAccountField(input.fieldId, input.fields)) {
-                return { status: 'unavailable', reason: 'scope-mismatch' };
-            }
-            try {
-                if (input.isCurrent && !input.isCurrent()) return { status: 'unavailable', reason: 'transport' };
-                const current = await boundary.readRecord({
-                    pluginId: input.pluginId,
-                    target: input.target,
-                });
-                if (input.isCurrent && !input.isCurrent()) return { status: 'unavailable', reason: 'transport' };
-                const expectedRevision = accountRecordExpectedRevision(current);
-                if (expectedRevision === null) return { status: 'unavailable', reason: 'transport' };
-                if (input.expectedRevision.value !== expectedRevision) {
-                    return accountRecordToConflictResult({ record: current, input });
-                }
-                const values = { ...accountRecordValues(current) };
-                if (!haveBoundedPerActiveServerValues(values, input.fields)) {
-                    return { status: 'unavailable', reason: 'invalid-value' };
-                }
-                if (input.mutation.kind === 'delete') {
-                    delete values[input.fieldId];
-                } else {
-                    values[input.fieldId] = input.mutation.value;
-                }
-                if (!haveBoundedPerActiveServerValues(values, input.fields)) {
-                    return { status: 'unavailable', reason: 'invalid-value' };
-                }
-                const result = await boundary.writeRecord({
-                    pluginId: input.pluginId,
-                    target: input.target,
-                    expectedRevision,
-                    values,
-                    isCurrent: input.isCurrent,
-                });
-                if (result.status === 'updated') {
-                    return {
-                        status: 'ready',
-                        snapshot: {
-                            scope: { kind: 'account' },
-                            target: input.target,
-                            revision: { kind: 'account', value: result.revision },
-                            values: projectSafeScopedPluginSettingsValues({ values, fields: input.fields }),
-                        },
-                    };
-                }
-                if (result.status === 'conflict') {
-                    // A conflict refreshes the authoritative record exactly once;
-                    // the user's mutation is never replayed against new content.
-                    const refreshed = await read(input);
-                    return refreshed.status === 'ready'
-                        ? { status: 'conflict', snapshot: refreshed.snapshot }
-                        : { status: 'conflict' };
-                }
-                if (result.status === 'outcomeUnknown') {
-                    // The transport owner established possible dispatch. It
-                    // gets one canonical readback, never a CAS replay.
-                    const refreshed = await read(input);
-                    return refreshed.status === 'ready'
-                        ? { status: 'outcomeUnknown', snapshot: refreshed.snapshot }
-                        : { status: 'outcomeUnknown' };
-                }
-                return { status: 'unavailable', reason: 'transport' };
-            } catch {
-                return { status: 'unavailable', reason: 'transport' };
-            }
+            return update({ ...input, mutation: input.mutation });
+        },
+        resetStoredField({ expectedRevision, ...input }) {
+            return update({
+                ...input, fields: [], mutation: { kind: 'delete' },
+                ...(expectedRevision === undefined ? {} : { expectedRevision: { kind: 'account', value: expectedRevision } }),
+            }, true);
         },
     });
 }

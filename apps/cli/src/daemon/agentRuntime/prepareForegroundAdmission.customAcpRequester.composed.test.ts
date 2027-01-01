@@ -52,7 +52,7 @@ function definition(id: string, title: string, command: string, env: Record<stri
 
 it('carries an owned configured Agent launch through target-only foreground admission and claim', async () => {
   await withRealForegroundAdmissionFixture({ runtimeOptions: { pluginIds: ['happier.agent.custom-acp'] } }, async fixture => {
-    const credentials = { token: accountToken('owner'), encryption: null } as const;
+    const credentials = { token: accountToken('owner'), encryption: null, credentialProvenance: 'stored_session' } as const;
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     const command = await writeExecutableShim({ dir: fixture.directory, fileName: process.platform === 'win32' ? 'owned-acp.cmd' : 'owned-acp',
       contents: process.platform === 'win32' ? '@exit /b 0\r\n' : '#!/bin/sh\nexit 0\n' });
@@ -65,6 +65,14 @@ it('carries an owned configured Agent launch through target-only foreground admi
       acpCatalog: { status: 'ready', revision: 1, record: catalog } });
 
     const home = fastify();
+    const settingsReads: string[] = [];
+    home.addHook('onRequest', async request => {
+      const path = request.url;
+      if (path === '/v1/home/governance/get' || path.startsWith('/v1/teams/')
+          || path.startsWith('/v1/account/plugin-settings/') || path.endsWith('/session-defaults')) {
+        settingsReads.push(path);
+      }
+    });
     home.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
     home.get('/v1/account/encryption/currentness', async () => ({
       mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
@@ -82,10 +90,12 @@ it('carries an owned configured Agent launch through target-only foreground admi
       );
       if (!agent) throw new Error('Configured Agent contribution unavailable');
       const agentTarget = { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'owned' } as const;
-      const admitted = await fixture.prepare({ agentId: agent.id, agentTarget,
+      const admitted = await fixture.prepare({ agentId: agent.id, agentTarget, sessionBirth: { primaryTeamId: 'team-1' },
         backendTarget: projectResolvedAgentBackendTarget(agentTarget, agent.id) });
       expect(admitted.ok, admitted.ok ? undefined : JSON.stringify(admitted.error)).toBe(true);
       if (!admitted.ok) throw new Error(admitted.error.code);
+      expect(admitted.prepared.agentAccountSettings).toBeUndefined();
+      expect(settingsReads).toEqual(['/v1/teams/get']);
 
       const bootstrapText = await readFile(admitted.prepared.authorization.bootstrapFilePath, 'utf8');
       const bootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse(JSON.parse(bootstrapText));

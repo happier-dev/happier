@@ -232,6 +232,15 @@ export function readObservedAccountEncryptionCurrentness(scope: Readonly<{
     return connectedHeld ? connectedHeld.read(scope.signal) : null;
 }
 
+/** Reuse the installed Account's existing live observation without opening another feed. */
+export function readObservedHomeSessionDefaults(scope: Readonly<{
+    token: string; serverBaseUrl: string; signal?: AbortSignal;
+}>, homeId: string, read: Parameters<ReadHomeSessionDefaults>[1]): ReturnType<ReadHomeSessionDefaults> | null {
+    const observed = admittedObservation(scope);
+    return observed ? readAdmittedObservation(observed, scope, () =>
+        observed.readHomeSessionDefaults(scope.token, homeId, read, scope.signal)) : null;
+}
+
 /** Borrow the existing live fact through the authenticated credential without initiating a read. */
 export function peekObservedAccountEncryptionCurrentness(scope: Readonly<{
     token: string; serverBaseUrl: string;
@@ -1151,21 +1160,35 @@ function createObservation(scope: Scope): SharedObservation {
                 attached = false;
                 feedOwners--;
                 // Wakes are this observer's again; read anything the owner had not handed over.
-                if (feedOwners === 0) syncFollowChanges();
+                if (feedOwners === 0) {
+                    if (!hasFollowDemand()) {
+                        followCursorAcknowledged = false;
+                        invalidateHomeDefaults();
+                    }
+                    syncFollowChanges();
+                }
             };
         },
         consumeOwnedFeedPage(feed) {
-            if (disposed || !connected || !hasFollowDemand()) return;
-            // Already classified through this cursor (the owner caught up from an older checkpoint).
-            if (followCursorAcknowledged && !followSyncPending && feed.nextCursor <= followCursor) return;
-            // Only an exact continuation of this cursor can be classified as-is; anything else reads itself.
-            if (followSyncPending || !followCursorAcknowledged || feed.after !== followCursor) {
-                syncFollowChanges(feed.nextCursor);
-                return;
+            const followDemand = hasFollowDemand();
+            if (disposed || !connected || (!followDemand && feedOwners === 0)) return;
+            if (followDemand) {
+                // Already classified through this cursor (the owner caught up from an older checkpoint).
+                if (followCursorAcknowledged && !followSyncPending && feed.nextCursor <= followCursor) return;
+                // Active Follow readers catch up if this is not an exact continuation.
+                if (followSyncPending || !followCursorAcknowledged || feed.after !== followCursor) {
+                    syncFollowChanges(feed.nextCursor);
+                    return;
+                }
+            } else if (followCursorAcknowledged && feed.after !== followCursor) {
+                // With only the Machine's feed attached, discard any projection that
+                // spanned a gap and use this consumed page as the next live baseline.
+                invalidateHomeDefaults();
             }
             const page = newFollowPageEffects(false);
             classifyFollowPage(feed.changes, page);
             followCursor = feed.nextCursor;
+            followCursorAcknowledged = true;
             publishFollowPageEffects(page);
         },
         subscribeEnvironmentAccess(listener) {
@@ -1247,9 +1270,9 @@ function createObservation(scope: Scope): SharedObservation {
         async readHomeSessionDefaults(token, homeId, readSigned, signal) {
             const callerSignal = signal ?? retirement.signal;
             callerSignal.throwIfAborted();
-            // The signed reader still admits membership on cold or standalone paths.
-            // Only reuse a projection on an already demanded, caught-up exact bearer feed.
-            if (token !== activeToken || !references.has(token) || !connected || !hasFollowDemand()) {
+            // Cold readers still use the Home's membership check. Reuse requires
+            // an already running, caught-up feed for the exact bearer.
+            if (token !== activeToken || !references.has(token) || !connected || (!hasFollowDemand() && feedOwners === 0)) {
                 return await waitForObservation(readSigned(callerSignal), callerSignal);
             }
             const captured = lifetime;

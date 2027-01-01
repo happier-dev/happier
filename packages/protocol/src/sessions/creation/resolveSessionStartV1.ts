@@ -21,7 +21,7 @@ import { resolvePermissionPrivilegeOrdinal } from '../../actions/permissionPrivi
 import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import type { AgentSessionConfigurationSnapshotV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import { isManagedSessionStartChoiceSourceV1, prepareTargetKeyedManagedSessionDefaults, type LeveledSettingNearerLayerV1, type ManagedDefaultDecision, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
-import type { LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
+import { USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID, type LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
 import type { ManagedConnectedServiceDefaultV1, ManagedSessionPlacementV1 } from '../../teams/managedSessionDefaultsV1.js';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '../../projects/projectSessionDefaultsSelectionV1.js';
 import type { SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
@@ -276,7 +276,10 @@ function prepareSessionStartSettingsV1(input: ResolveSessionStartV1Input) {
     const target = parseBackendTargetKeyV2(parsed.data);
     return target.kind === 'agent' ? { target, key: parsed.data } : undefined;
   };
-  const authoredSettings = Object.fromEntries(input.nearerSettings?.map(({ source, settings }) => [source, { settings }]) ?? []);
+  const presetUsageId = USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID;
+  const presetUsageChoice = (preset ?? (row?.id ? row : undefined))?.settings?.[presetUsageId];
+  const authoredSettings = Object.fromEntries(input.nearerSettings?.map(({ source, settings, agentLocal }) =>
+    [source, { settings, agentLocal }]) ?? []);
   const managed = prepareTargetKeyedManagedSessionDefaults({ ...input.managed,
     agentTargetKey: account.target?.key ?? '',
     nearerChoices: {
@@ -285,8 +288,13 @@ function prepareSessionStartSettingsV1(input: ResolveSessionStartV1Input) {
         defaultAgentTarget: composer.target?.target,
         placement: composer.placement ?? (composer.executionTarget && { kind: 'machine' as const, target: composer.executionTarget }),
         settings: composer.settings ?? authoredSettings.request?.settings,
+        agentLocal: composer.settings === undefined ? authoredSettings.request?.agentLocal : undefined,
       },
-      preset: { defaultAgentTargetKey: setupTargetKey(preset), placement: fixedPlacement(preset), settings: preset?.settings },
+      preset: {
+        defaultAgentTargetKey: setupTargetKey(preset),
+        placement: fixedPlacement(preset),
+        settings: presetUsageChoice === undefined ? preset?.settings : { ...preset?.settings, [presetUsageId]: presetUsageChoice },
+      },
       'crew-row': { defaultAgentTargetKey: setupTargetKey(row), placement: fixedPlacement(row), settings: row?.settings },
       role: { defaultAgentTargetKey: role?.engine?.agentTargetKey, settings: input.role?.settings },
       parent: {
@@ -333,6 +341,7 @@ function prepareSessionStartSettingsV1(input: ResolveSessionStartV1Input) {
     admittedSessionMessageCollect?: Parameters<typeof managed.complete>[0]['admittedSessionMessageCollect'];
     admittedStartSettingsApplied?: Parameters<typeof managed.complete>[0]['admittedStartSettingsApplied'];
     readWorkStart?: boolean;
+    workStartDecisions?: Parameters<typeof managed.complete>[0]['workStartDecisions'];
   }> = {}) => {
     const checkout = readSessionStartCheckoutChoiceV1({
       composer: composer.checkout, preset: preset?.checkout, row: row?.checkout,
@@ -400,6 +409,7 @@ function prepareSessionStartSettingsV1(input: ResolveSessionStartV1Input) {
       admittedSessionMessageCollect: facts.admittedSessionMessageCollect,
       admittedStartSettingsApplied: facts.admittedStartSettingsApplied,
       readWorkStart: facts.readWorkStart,
+      workStartDecisions: facts.workStartDecisions,
       nearerChoices: {
         request: keyedChoices(facts.modelSelection === undefined ? composer.modelSelection : facts.modelSelection,
           composer.permissionMode, composer.approvalProfileId, [...setupBindings('request'), ...composer.connectedServices ?? []].reverse()),
@@ -464,6 +474,7 @@ function prepareSessionStartSettingsV1(input: ResolveSessionStartV1Input) {
         } } : {}),
       } : configured;
     return { ok: true as const, role, provenance, managed: active, quietReport: active.quietReport,
+      usageLimitRecoveryPreference: active.usageLimitRecoveryPreference,
       startSettingsApplied: active.startSettingsApplied, sessionMessageCollect: active.sessionMessageCollect, connected, fields: {
       agentTarget: target.target, modelSelection: active.model.value === undefined ? account.modelSelection : active.model.value,
       configuration: effectiveConfiguration, permissionMode: active.permissionMode.value ?? account.permissionMode,
@@ -480,7 +491,8 @@ function prepareSessionStartSettingsV1(input: ResolveSessionStartV1Input) {
     } };
   };
   return { ok: true as const, agentTarget: managed.agentTarget.value ?? account.target?.target, placement,
-    readCapabilitySelectionWithoutParent: () => resolveCapabilities(false), workspaceWrites, presetProvenance, complete };
+    readCapabilitySelectionWithoutParent: () => resolveCapabilities(false),
+    readNearerSettings: managed.readNearerSettings, workspaceWrites, presetProvenance, complete };
 }
 
 export function mergeSessionStartAutomationsV1(authored: readonly SessionInitialTriggerV1[] | undefined,

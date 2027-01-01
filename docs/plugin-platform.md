@@ -3003,6 +3003,13 @@ Missing host attribution or unexpected host
 failures remain errors. This is development-source behavior; loaded-runtime
 validation is a separate check.
 
+In 0.3 development, a non-secret Account setting targeting an Agent may declare
+`levels: { scope: 'agent', places }` to use the managed work-settings chooser. The
+existing qualified settings field id, schema, default and display metadata
+apply. Secret fields, daemon fields and server-specific bindings are
+ineligible. Agent runtimes read the admitted value through their usual Account
+Settings service, including when a Session or Run reopens.
+
 The daemon's existing generation-scoped build cache retains these selected
 registry projections separately from full replies. It shares output-equivalent
 host contexts, but full replies still distinguish locale, Host UI API and

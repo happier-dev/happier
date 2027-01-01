@@ -2097,6 +2097,8 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                             ...(options.verifiedPresentPendingInput ? {
                                 fromPendingInput: options.verifiedPresentPendingInput === 'owner' ? true : 'editor',
                             } : {}),
+                            ...(options.usageLimitRecoveryPreference
+                                ? { usageLimitRecoveryPreference: options.usageLimitRecoveryPreference } : {}),
                         },
                     }),
                 });

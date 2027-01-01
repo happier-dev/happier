@@ -12,6 +12,8 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { projectTemporaryThrottleRecoveryMetadata } from './projection/temporaryThrottleRecoveryMetadata';
 import { GENERIC_CONTINUATION_RESUME_PROMPT } from '../continuation/continuationResumePrompt';
 import { connectedServiceRecoveryScopeKey } from '../runtimeRegistry/target';
+import { createProviderAccountUsageStore } from '../accountUsage/store';
+import type { QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
 
 function createMemoryStore() {
   const persisted = new Map<string, unknown>();
@@ -63,6 +65,58 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       await scheduler.finishRun('waiting-progress');
       await expect(pending).resolves.toEqual({ status: 'cancelled' });
     } finally { releaseWrite(); await scheduler.finishRun('waiting-progress'); scheduler.dispose(); }
+  });
+
+  it('parks an Ask Run across reopen until its own pool commits a newer account', async () => {
+    const memory = createMemoryStore();
+    const accountStore = createProviderAccountUsageStore();
+    const otherAccountStore = createProviderAccountUsageStore();
+    const scope = { kind: 'run' as const, runId: 'ask' };
+    const sessionId = connectedServiceRecoveryScopeKey(scope);
+    const serviceId = 'happier.agent.claude/anthropic';
+    const pool = { serviceId, groupId: 'pool' };
+    const start = () => new ConnectedServiceTemporaryThrottleRetryScheduler({
+      nowMs: () => 1_000, store: memory.store, resume: async () => ({ status: 'continued' }),
+    });
+    const keepOpen = new AbortController();
+    const restoredSignal = new AbortController();
+    const continuation = { interruptedOriginId: 'turn', resumePromptMode: 'standard' as const,
+      customResumePrompt: null, recoveryKind: 'usage_limit' as const };
+    let generation = 7;
+    let activeConnectedAccountId = 'member';
+    const quotaWake = {
+      store: accountStore, isCurrent: () => true,
+      readGroup: async () => ({ generation, activeConnectedAccountId }) as QualifiedConnectedAccountGroupV4,
+    };
+    let scheduler = start();
+    try {
+      const waiting = Promise.withResolvers<SessionUsageLimitRecoveryV1>();
+      const parked = scheduler.waitForRecovery({ scope, ...pool, profileId: 'member', issueFingerprint: 'weekly-quota',
+        followPoolAfterGeneration: 7, continuation, quotaWake,
+      }, keepOpen.signal, waiting.resolve);
+      await expect(waiting.promise).resolves.toMatchObject({ status: 'waiting', nextCheckAtMs: null });
+      expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: null });
+      // Closing this daemon interrupts the waiter and leaves the parked Run durable.
+      scheduler.dispose();
+      await expect(parked).resolves.toEqual({ status: 'cancelled' });
+      scheduler = start();
+      const reopened = scheduler.restoreRunWait({ runId: scope.runId, signal: restoredSignal.signal, quotaWake });
+      await scheduler.wakeMatchingQuotaRecoveries({ store: accountStore, fetchedAtMs: 2_000, matches: async () => true });
+      expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: null });
+      generation = 8;
+      await scheduler.wakeMatchingPoolRecoveries({ store: accountStore, ...pool });
+      expect(scheduler.read(sessionId)?.status).toBe('waiting');
+      activeConnectedAccountId = 'replacement';
+      await scheduler.wakeMatchingPoolRecoveries({ store: otherAccountStore, ...pool });
+      await scheduler.wakeMatchingPoolRecoveries({ store: accountStore, ...pool, groupId: 'other-pool' });
+      expect(scheduler.read(sessionId)?.status).toBe('waiting');
+      await scheduler.wakeMatchingPoolRecoveries({ store: accountStore, ...pool });
+      await expect(reopened).resolves.toEqual({ status: 'resumed', input: GENERIC_CONTINUATION_RESUME_PROMPT });
+    } finally {
+      keepOpen.abort();
+      restoredSignal.abort();
+      scheduler.dispose();
+    }
   });
 
   it('does not publish a recovery change when Stop cancels an absent durable intent', async () => {

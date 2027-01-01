@@ -31,6 +31,7 @@ import type {
   RunnerAgentInvocationContext, TrackedSession,
 } from '@/daemon/types';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
+import type { SessionBirthWorkCapacityDecisionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { SessionAgentIsolationAccountSource } from '@/daemon/agentIsolation/sessionPreparation';
 import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
@@ -70,6 +71,10 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   initialTriggerDrafts?: readonly SessionInitialTriggerV1[];
   workspaceWrites?: RoleWorkspaceWritesV1;
   sessionMessageCollect?: import('@happier-dev/protocol/teams/leveledSettingsV1').SessionMessageCollectBirthV1;
+  agentAccountSettings?: SpawnSessionOptions['agentAccountSettings'];
+  initialWorkCapacityLimit?: number | null;
+  workCapacityUnavailable?: Extract<SessionBirthWorkCapacityDecisionV1,
+    { status: 'unavailable' | 'repair_required' }>;
   /** Team slot bindings admitted for the daemon’s Session birth. */
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
   reservedEnvironmentVariableNames: readonly string[];

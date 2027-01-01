@@ -14,6 +14,7 @@ import { prepareActivePromptLibraryRecord } from '@/settings/prompts/hydrateProm
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { configuration } from '@/configuration';
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/actions/actionSettings';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS, readAutonomousExchangeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
@@ -462,6 +463,99 @@ describe('ApiSessionClient live account settings convergence', () => {
         clients.add(client);
         return { client, sessionSocket, userSocket };
     }
+
+    it('retains the admitted quota choice for a retried input and reads a new choice on the next Send', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        const { client } = createClient();
+        const publish = (mode: 'ask' | 'auto_wait', version: number) => {
+            const rawSettings = { usageLimitRecoverySettingsV1: { v: 1, mode } };
+            setActiveAccountSettingsSnapshot({
+                source: 'network', rawSettings, settings: accountSettingsParse(rawSettings), settingsVersion: version,
+                loadedAtMs: version, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+            });
+        };
+        const input = { localId: 'original', text: 'Work' };
+        const http = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: {} });
+        publish('auto_wait', 1);
+        await client.captureUsageLimitRecoveryPreference?.(input);
+        expect(client.readAdmittedUsageLimitRecoveryPreference?.()).toBe('legacy_auto_wait');
+
+        publish('ask', 2);
+        await client.captureUsageLimitRecoveryPreference?.(input);
+        expect(client.readAdmittedUsageLimitRecoveryPreference?.()).toBe('legacy_auto_wait');
+        await client.captureUsageLimitRecoveryPreference?.({ ...input, localId: 'new-send' });
+        expect(client.readAdmittedUsageLimitRecoveryPreference?.()).toBe('legacy_ask');
+
+        const rawSettings = { usageLimitRecoveryPreference: 'unreadable', usageLimitRecoverySettingsV1: { mode: 'auto_wait' } };
+        setActiveAccountSettingsSnapshot({
+            source: 'network', rawSettings, settings: accountSettingsParse(rawSettings), settingsVersion: 3,
+            loadedAtMs: 3, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        });
+        await client.captureUsageLimitRecoveryPreference?.({ ...input, localId: 'unreadable-send' });
+        expect(client.readAdmittedUsageLimitRecoveryPreference?.()).toEqual({ status: 'repair_required', source: 'member' });
+        expect(http.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v2/account/settings')).toBe(false);
+    });
+
+    it('applies Bot quota changes on the next Send and honors a fixed Team choice', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        const rawSettings = { usageLimitRecoveryPreference: 'ask' };
+        setActiveAccountSettingsSnapshot({
+            source: 'network', rawSettings, settings: accountSettingsParse(rawSettings), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        });
+        const session = createMockSession();
+        const bot = { ...session.metadata, work: { ...session.metadata.work, bot: { kind: 'bot' as const } } };
+        const { client, userSocket } = createClient({ readManagedDefaults: async () => ({}) }, session.id, credentials.token, bot);
+        const first = { localId: 'original', text: 'Work' };
+        await client.captureUsageLimitRecoveryPreference(first);
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toBe('ask');
+
+        const edited = writeSessionBotSettingsV1(bot, { settings: { usageLimitRecoveryPreference: 'wait' } });
+        userSocket.trigger('update', update({ t: 'update-session', id: session.id, metadata: {
+            version: 1, value: encodeBase64(encrypt(session.encryptionKey, session.encryptionVariant, edited)),
+        } }, 'bot-setting'));
+        await client.captureUsageLimitRecoveryPreference(first);
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toBe('ask');
+        await client.captureUsageLimitRecoveryPreference({ ...first, localId: 'next-send' });
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toBe('wait');
+
+        const { client: teamBot } = createClient({
+            readManagedDefaults: async () => ({ teamName: 'Engineering',
+                teamDefaults: { team: { fixedSettings: { usageLimitRecoveryPreference: 'switch_then_wait' } }, groups: {} },
+            }),
+        }, 'team-bot', credentials.token, edited);
+        await teamBot.captureUsageLimitRecoveryPreference({ localId: 'team-send', text: 'Work' });
+        expect(teamBot.readAdmittedUsageLimitRecoveryPreference()).toBe('switch_then_wait');
+    });
+
+    it("uses the Project quota choice ahead of the member choice on the next Send", async () => {
+        const credentials = { token: "fake-token", encryption: null } as const;
+        const rawSettings = { usageLimitRecoveryPreference: "ask" };
+        setActiveAccountSettingsSnapshot({
+            source: "network", rawSettings, settings: accountSettingsParse(rawSettings), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        });
+        const { client } = createClient({
+            readManagedDefaults: async () => ({ projectDefaults: { settings: { usageLimitRecoveryPreference: "wait" } } }),
+        });
+        await client.captureUsageLimitRecoveryPreference({ localId: "project-send", text: "Work" });
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toBe("wait");
+    });
+
+    it('honors the installed company quota lock when the Session settings read fails', async () => {
+        const previousPolicy = configuration.organizationPolicy;
+        Object.defineProperty(configuration, 'organizationPolicy', { configurable: true, value: {
+            status: 'loaded', policy: { schemaVersion: 2, organization: 'Example',
+                sessionDefaults: { locked: true, values: { settings: { usageLimitRecoveryPreference: 'wait' } } } },
+        } });
+        try {
+            const { client } = createClient({ readManagedDefaults: async () => { throw new Error('Home unreachable'); } });
+            await client.captureUsageLimitRecoveryPreference?.({ localId: 'company-send', text: 'Work' });
+            expect(client.readAdmittedUsageLimitRecoveryPreference?.()).toBe('wait');
+        } finally {
+            Object.defineProperty(configuration, 'organizationPolicy', { configurable: true, value: previousPolicy });
+        }
+    });
 
     it('reads the originating Discussion check-in choice under current Account authority', async () => {
         const credentials = { token: 'fake-token', encryption: null } as const;

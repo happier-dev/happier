@@ -3048,6 +3048,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         holdsOnlyRunKey: 'heldRun' in enc && enc.heldRun !== undefined,
         ...(ingressContext ? { ingressContext } : {}),
         roleOverrides,
+        requestSettings: input.settings,
         ...(executionSeed?.kind === 'test_step' ? { testStepPath: executionSeed.fromOccurrencePath } : {}),
         ...(recordedTriggerEventValues === undefined ? {} : { recordedTriggerEventValues }),
         ...(replaySnapshot && replayRequest ? { replay: { snapshot: replaySnapshot, reviewScope: replayRequest.scope,

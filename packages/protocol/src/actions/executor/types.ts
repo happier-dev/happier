@@ -806,6 +806,8 @@ export type ActionExecutorContext = Readonly<{
   reviewNewRoundChoicesReceipt?: string;
   /** Host-local continuation of Improve's source Session read. Never included in Session status output. */
   captureReviewSessionStartSettings?: (setting: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartSettingsV1[string] | undefined) => void;
+  /** Host-local owner read of the Session repair allowance. Never Action/RPC input or output. */
+  captureSessionAutomaticFixRounds?: (rounds: number | null) => void;
   /** Host-local: automatic work reads a Run it then acts on only under a key the Account made. Never Action/RPC input. */
   accountMadeRunContentOnly?: true;
   /** Host-local retained Workflow read used by deployment target role admission. */
@@ -1328,6 +1330,8 @@ export type ActionExecutorContext = Readonly<{
 
   /** Host-owned: the start an admitted Workflow step makes from its frozen selection. A step's own Action call never has it. */
   admittedWorkflowStepStart?: 'session.spawn_new' | 'execution.run.start';
+  /** In-process only. The accepted kept Workflow's decision for its detached Agent step. */
+  workflowUsageLimitRecoveryPreference?: import('../../teams/managedDefaults.js').UsageLimitRecoveryAdmissionV1;
   /** Preset provenance captured by admission for this Workflow Session start. */
   admittedWorkflowSessionPreset?: Readonly<{ profileId: string;
     revision: import('../../profiles/launchProfileRevisionV1.js').LaunchProfileRevisionV1 }>;
@@ -1403,6 +1407,8 @@ export type ActionExecutorContext = Readonly<{
     defaultPermissionMode?: SessionSpawnNewInputV2['permissionMode'];
     startSettingsApplied?: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartSettingsV1;
     startProvenance?: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartProvenanceV1;
+    agentAccountSettingsByAgentTargetKey?: Readonly<Record<string, import('../../sessions/creation/sessionStartProvenanceV1.js').AdmittedAgentAccountSettingsV1>>;
+    nearerSettings?: readonly import('../../teams/managedDefaults.js').LeveledSettingNearerLayerV1[];
     multiProviderPool?: import('../../connect/multiProviderPoolV1.js').MultiProviderPoolV1 | null;
     unavailableDefaults?: readonly ActionExecuteFailure[];
     managedPresetAcquisition?: import('../../machines/managed/actionsV1.js').ManagedAcquireInputV1;

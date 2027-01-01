@@ -96,6 +96,7 @@ export function createCliSessionStatusActionDeps(
         : undefined;
       const read = () => getSessionStatus({
         credentials, idOrPrefix: sessionId, live: live === true,
+        captureSessionAutomaticFixRounds: context?.captureSessionAutomaticFixRounds,
         captureReviewSessionStartSettings: context?.captureReviewSessionStartSettings,
         exactSessionMaterial: scopedSession ? { sessionId, material: scopedSession.material } : exactSessionMaterial,
         ...(readProjectFromSessionStart && scopedSession ? { acceptedWorkspaceFromSessionStart: true as const } : {}),

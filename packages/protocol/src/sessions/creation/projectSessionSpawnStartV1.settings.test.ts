@@ -15,7 +15,11 @@ import {
 const agentTarget = { kind: 'agent', identity: { pluginId: 'test.agent', localId: 'agent' } } as const;
 const key = buildBackendTargetKeyV2(agentTarget);
 const routingFor = (candidate: string) => candidate === key ? { target: agentTarget, key } : undefined;
-const startSettings = { coordinationHelperQuietReport: { afterMinutes: 3 }, coordinationCoordinatorKeep: 'none' };
+const startSettings = {
+  coordinationHelperQuietReport: { afterMinutes: 3 },
+  coordinationCoordinatorKeep: 'none',
+  coordinationWorkAtOnce: { limit: 4 },
+};
 const collectChoice = { afterMinutes: 5 };
 const directory = { kind: 'path', path: '/test' } as const;
 const executionTarget = { serverId: 'test-server', machineId: 'test-machine' };
@@ -239,12 +243,14 @@ describe('work settings at Session start', () => {
   it('carries authored values through the Action and records the request and member sources', () => {
     const result = projectStart({ memberDefaults: { settings: {
       coordinationHelperQuietReport: { afterMinutes: 21 }, coordinationCoordinatorSuggestProjectRule: false,
+      coordinationWorkAtOnce: { limit: 9 },
     } } }, startSettings);
     expect(result).toMatchObject({ ok: true,
       quietReport: { status: 'available', value: { afterMinutes: 3 }, source: 'request' },
       startSettingsApplied: {
         coordinationHelperQuietReport: { value: { afterMinutes: 3 }, source: 'request' },
         coordinationCoordinatorKeep: { value: 'none', source: 'request' },
+        coordinationWorkAtOnce: { value: { limit: 4 }, source: 'request' },
         coordinationCoordinatorSuggestProjectRule: { value: false, source: 'member' },
       },
     });

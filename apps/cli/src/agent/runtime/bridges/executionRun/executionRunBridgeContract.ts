@@ -48,17 +48,20 @@ import type { stopExecutionRun } from './executionRunStop';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import type { ExecutionRunPermissionRespondInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { DetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 
 import type { ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
-export type ExecutionRunIngressStartParams = Omit<ExecutionRunManagerStartParams, 'backendTarget'> &
+export type ExecutionRunIngressStartParams = Omit<ExecutionRunManagerStartParams, 'backendTarget' | 'usageLimitRecoveryPreference'> &
   Partial<Pick<ExecutionRunManagerStartParams, 'backendTarget'>>
   & Readonly<{ /** Saved Secrets the Run's Preset names; the start adds them to its overlay. */ presetSecretReferences?: Readonly<Record<string, string>> }>;
 type RequestedBy = Readonly<{ requestedBy: ExecutionRunRequestedBy }>;
 export type ExecutionRunRequestedStartParams = ExecutionRunIngressStartParams & RequestedBy;
 export type ExecutionRunStartCaller = Pick<ActionExecutorContext,
   'callerInputConstraints' | 'externalActionCredential' | 'admittedWorkflowStepStart'> & Readonly<{
+    /** Null identifies a parent that was admitted before a preference was carried. */
+    parentUsageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1 | null;
     /** The direct agent caller is the exact Session hosting this attached Run. */
     directLeadSessionCaller?: true;
     saveAndTakeTask?: (runId: string) => Promise<void | SettleDelegatedRunTask>;

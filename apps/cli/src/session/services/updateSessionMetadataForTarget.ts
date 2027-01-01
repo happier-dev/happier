@@ -1,3 +1,4 @@
+import { SESSION_OWNER_METADATA_REFUSAL_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { StoredCredentials } from '@/persistence';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import {
@@ -59,7 +60,7 @@ export async function updateSessionMetadataForTarget(params: Readonly<{
 
   // This writer reseals the owner's private part, which the Home never serves to a guest.
   if (readSessionAccessProjectionRoleV1(sessionTarget.rawSession) === 'recipient') {
-    return { ok: false, code: 'forbidden', effectAttempted: false, error: 'Only the Session owner can change this here. Ask the Session owner to change it.' };
+    return { ...SESSION_OWNER_METADATA_REFUSAL_V1, code: SESSION_OWNER_METADATA_REFUSAL_V1.errorCode };
   }
 
   const result = await updateSessionMetadataWithRetry({

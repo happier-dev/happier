@@ -30,11 +30,17 @@ export function resolveWorkStartPreferencesV1(input: Readonly<{
   context: ManagedSessionDefaultsContext;
   nearer?: readonly LeveledSettingNearerLayerV1[];
 }>): WorkStartPreferencesV1 | undefined {
-  const scope = { ...input.context, nearer: input.nearer };
-  return projectWorkStartPreferencesV1({
+  return projectWorkStartPreferencesV1(resolveWorkStartSettingDecisionsV1(input.context, input.nearer));
+}
+
+export function resolveWorkStartSettingDecisionsV1(
+  context: ManagedSessionDefaultsContext, nearer?: readonly LeveledSettingNearerLayerV1[],
+): WorkStartSettingDecisionsV1 {
+  const scope = { ...context, nearer };
+  return {
     coordinationBigWork: resolveLeveledSettingV1({ ...scope, id: 'coordinationBigWork' }),
     coordinationSaveAsTasks: resolveLeveledSettingV1({ ...scope, id: 'coordinationSaveAsTasks' }),
-  });
+  };
 }
 
 export type WorkStartSettingDecisionsV1 = {

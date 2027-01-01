@@ -16,6 +16,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { readSessionMessageCollectV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
+import { resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -426,10 +428,17 @@ describe('reopening a stopped Session of another person', () => {
   });
 
   it.each([
-    { label: 'fixed seven minutes', sessionMessageCollect: { afterMinutes: 7, fixedAtBirth: true }, tellLeadWhenQuietAfterMs: 180_000 },
-    { label: 'Off and Quiet Never', sessionMessageCollect: { afterMinutes: null }, tellLeadWhenQuietAfterMs: null },
-  ] satisfies readonly (Required<BirthWorkSettings> & { label: string })[])('keeps guest birth work settings for the next message after stop ($label)', async ({ label: _label, ...birthSettings }) => {
-    await stopGuestSession({ birthSettings });
+    { label: 'fixed seven minutes', sessionMessageCollect: { afterMinutes: 7, fixedAtBirth: true }, tellLeadWhenQuietAfterMs: 180_000, limit: 4 },
+    { label: 'Off and Quiet Never', sessionMessageCollect: { afterMinutes: null }, tellLeadWhenQuietAfterMs: null, limit: null },
+  ] satisfies readonly (Required<BirthWorkSettings> & { label: string; limit: number | null })[])('keeps guest birth work settings for the next message after stop ($label)', async ({ label: _label, limit, ...birthSettings }) => {
+    const admitted = resolveSessionBirthSettingsV1({
+      nearer: [{ source: 'request', settings: { coordinationWorkAtOnce: { limit } } }],
+    }, {}, { record: {} });
+    if (!admitted.startSettingsApplied) throw new Error('Expected the admitted start settings');
+    await stopGuestSession({ birthSettings, startValues: { sessionStartSettings: {
+      quietReport: admitted.quietReport, sessionMessageCollect: admitted.sessionMessageCollect,
+      startSettingsApplied: admitted.startSettingsApplied,
+    } } });
     answer = () => detail({});
     pending = [waitingRow('next-message', 30)];
 
@@ -438,7 +447,10 @@ describe('reopening a stopped Session of another person', () => {
     expect(started).toHaveLength(1);
     const [reopened] = started;
     expect(reopened.scopedSessionReopen?.waitingMessageId).toBe('next-message');
-    const metadata = keepSessionStartLimits(buildCommittedLaunchMetadata({ options: reopened }), {});
+    expect(reopened.startSettingsApplied?.coordinationWorkAtOnce).toEqual({ value: { limit }, source: 'request' });
+    const birthMetadata = buildCommittedLaunchMetadata({ options: reopened });
+    expect(readSessionWorkCapacityV1(birthMetadata)?.limit ?? null).toBe(limit);
+    const metadata = keepSessionStartLimits(birthMetadata, {});
     expect.soft(readSessionMessageCollectV1(metadata)).toBe(birthSettings.sessionMessageCollect.afterMinutes);
     expect.soft(metadata).toHaveProperty('sessionMessageCollect', birthSettings.sessionMessageCollect);
     expect(metadata).toHaveProperty('tellLeadWhenQuietAfterMs', birthSettings.tellLeadWhenQuietAfterMs);

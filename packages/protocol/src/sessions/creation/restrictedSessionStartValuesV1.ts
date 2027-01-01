@@ -1,3 +1,4 @@
+import { readSessionWorkCapacityV1, SessionWorkCapacityLimitV1Schema } from '../work/workCapacityV1.js';
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { RoleWorkspaceWritesV1Schema } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema } from '../../providers/selection/v1.js';
@@ -40,6 +41,7 @@ import { REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1, StartProjectV1Schema, 
 import type { PreparedStartProjectV1 } from '../../projects/projectRequestRowsV1.js';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '../../projects/projectSetupV1.js';
 import { prepareRestrictedStartPromptsV1, RestrictedStartPromptsV1Schema, type RestrictedStartPromptPortsV1, type RestrictedStartPromptsV1 } from './restrictedStartPromptsV1.js';
+import type { AdmittedAgentAccountSettingsV1 } from './sessionStartProvenanceV1.js';
 import { readStartAgentSecretsV1, RestrictedStartAgentV1Schema, splitStartAgentSecretsV1, type RunOwnAgentV1 } from './restrictedStartAgentV1.js';
 import { listStartToolKeysV1, prepareRestrictedStartToolServersV1, RestrictedStartToolServersV1Schema, type RestrictedStartToolServersInputV1 } from './restrictedStartToolServersV1.js';
 import type { SessionTeamCredentialBindingIntentListV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
@@ -421,18 +423,23 @@ export type CopiedSessionStart = ReturnType<typeof projectCopiedSessionStart>;
 
 export function projectCopiedSessionStart(source: RecapSource & Readonly<{
   sessionId: string;
+  sourceMetadata: unknown;
   upToSeqInclusive: number;
   requestId: string;
   createdAtMs: number;
   draft?: Readonly<{ text: string; sourceMessageId?: string }>;
+  agentAccountSettings?: AdmittedAgentAccountSettingsV1;
 }> & (Readonly<{ firstPrompt: true }> | Readonly<{ firstPrompt: false; dataKey: Uint8Array }>)) {
   const { sessionId, upToSeqInclusive, requestId, createdAtMs, firstPrompt, draft } = source;
+  const workCapacityLimit = readSessionWorkCapacityV1(source.sourceMetadata)?.limit;
   const recap: SessionRecap | undefined = firstPrompt ? undefined : {
     ...projectSessionStartRecap(source),
     copies: { sessionId, upToSeqInclusive, sessionKeyDigest: digestScopedSessionKey(sessionId, source.dataKey) },
   };
   return {
     ...(recap ? { recap } : {}),
+    ...(source.agentAccountSettings ? { agentAccountSettings: source.agentAccountSettings } : {}),
+    ...(workCapacityLimit === undefined ? {} : { workCapacityLimit }),
     ownerMetadata: {
       forkV1: { v: 1 as const, parentSessionId: sessionId, parentCutoffSeqInclusive: upToSeqInclusive, createdAtMs,
         strategy: firstPrompt ? FIRST_PROMPT_FORK_STRATEGY : 'replay', requestId },

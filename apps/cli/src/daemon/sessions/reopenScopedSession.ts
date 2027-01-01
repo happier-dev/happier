@@ -292,6 +292,7 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
       nativeSandbox: limits.nativeSandbox ?? undefined, workspaceWrites: limits.workspaceWrites ?? undefined,
       approvalProfileId: limits.approvalProfileId, approvalProfileTeamOrGroupDerived: limits.approvalProfileTeamOrGroupDerived ?? undefined,
       sessionMessageCollect: limits.sessionMessageCollect, tellLeadWhenQuietAfterMs: limits.tellLeadWhenQuietAfterMs } : {}),
+    ...(requester.startValues?.sessionStartSettings ? { startSettingsApplied: requester.startValues.sessionStartSettings.startSettingsApplied } : {}),
     ...(followedApprovalProfile !== undefined ? { approvalProfileId: followedApprovalProfile?.id ?? null } : {}),
     ...(role ? { initialSessionRolesV1: role } : {}),
     ...(tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs }),

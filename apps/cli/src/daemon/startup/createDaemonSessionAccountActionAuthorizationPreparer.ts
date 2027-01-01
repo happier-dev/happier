@@ -23,6 +23,7 @@ import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/ma
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ACTION_INVOKE_ACTION_ID_V1, MACHINES_COMMAND_RUN_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
+import { readBotSettingActionTargetV1 } from '@happier-dev/protocol/actions/settingsDeclarationGetInputV1';
 import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { readAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectExternalActionRequesterInvocationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -243,7 +244,9 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
       ? resolveExternalActionTargetFromInputV1(operation.actionId, operation.input, {
         surface: operation.surface ?? 'agent', actionCaller: sessionActionOrigin.caller,
       }) : undefined;
-    const target: ExternalActionTargetV1 = resultTarget?.kind === 'session' ? resultTarget
+    const botTarget = readBotSettingActionTargetV1(operation.actionId, operation.input);
+    const target: ExternalActionTargetV1 = botTarget ? { kind: 'session', sessionId: botTarget.sessionId }
+      : resultTarget?.kind === 'session' ? resultTarget
       : addressedDrive?.target.kind === 'session' ? addressedDrive.target
       : sessionTargetFraming === 'caller' ? { kind: 'session', sessionId: sessionActionOrigin.caller.sessionId }
       : workflowTarget ?? { kind: 'machine', machineId: selectedMachineId };

@@ -1171,6 +1171,34 @@ describe('session input admission metadata', () => {
     })).toThrow('Account admission');
   });
 
+  it('settles the start limit choice only with the authenticated first-input receipt', () => {
+    const request = protocol.SessionInputRequestV1Schema.parse({
+      v: 1,
+      producer: 'sessionAction',
+      caller: { kind: 'host' },
+      usageLimitRecoveryPreference: 'wait',
+      permission: {},
+    });
+    const admission = { request, currentSessionPermissionCeiling: 'default' };
+    const admittedTarget = {
+      accountId: 'account-1', sessionId: 'session-1', machineId: 'machine-1', installationId: 'installation-1', homeId: 'home-1',
+    };
+    const ordinaryMachineReceipt = { v: 1, issuer: 'authenticatedMachine', admittedTarget };
+    const receipt = { ...ordinaryMachineReceipt, sessionSpawnFirstInput: true };
+    const authority = protocol.settleSessionInputRequestV1({ ...admission, inputAdmissionReceipt: receipt });
+    expect(protocol.readAdmittedSessionSpawnUsageLimitRecoveryPreferenceV1(authority)).toBe('wait');
+    expect(protocol.assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt: receipt }))
+      .toEqual(receipt);
+    expect(() => protocol.assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt: ordinaryMachineReceipt }))
+      .toThrow('first input');
+    expect(() => protocol.settleSessionInputRequestV1({ ...admission, inputAdmissionReceipt: ordinaryMachineReceipt }))
+      .toThrow('first input');
+    expect(() => protocol.settleSessionInputRequestV1({
+      ...admission,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'account-1', sessionRelationship: 'owner' },
+    })).toThrow('Account admission');
+  });
+
   it('classifies machine-only admission once at the Protocol owner', () => {
     expect(protocol.requiresAuthenticatedMachineAdmissionForSessionInputV1({
       v: 1,

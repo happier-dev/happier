@@ -224,7 +224,7 @@ describe('createReplayForkSession', () => {
     { strategy: 'auto', effectAttempted: false, replays: true },
     { strategy: 'native', effectAttempted: false, replays: false },
     { strategy: 'auto', effectAttempted: undefined, replays: false },
-  ] as const)('uses the child open refusal for $strategy with effectAttempted=$effectAttempted', async ({
+  ] as const)('preserves the source limit and follows the child open refusal for $strategy with effectAttempted=$effectAttempted', async ({
     strategy, effectAttempted, replays,
   }) => {
     setActiveAccountSettingsSnapshot({
@@ -236,6 +236,7 @@ describe('createReplayForkSession', () => {
     fetchSessionByIdCompatMock.mockResolvedValue({
       id: parentSessionId, seq: 3, encryptionMode: 'plain', metadata: JSON.stringify({
         flavor: 'kiro', path: '/tmp/parent', machineId: 'machine',
+        workCapacityV1: { v: 1, limit: 3, workflowShares: { 'active-run': 2 }, requestedWorkflowShares: { 'active-run': 1 } },
         nativeResumeIdentityV1: { v: 1, vendorResumeId: 'provider-parent' },
         agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionFork: { conversation: 'supported' } } },
       }),
@@ -280,12 +281,18 @@ describe('createReplayForkSession', () => {
     });
     if (replays) {
       expect(result).toMatchObject({ ok: true, result: { childSessionId: 'child-session' } });
+      expect(getOrCreateSessionByTagMock).toHaveBeenCalledWith(expect.objectContaining({
+        metadata: expect.objectContaining({ workCapacityV1: { v: 1, limit: 3 } }),
+      }));
+      expect(spawnSession.mock.calls[1]?.[0]).toMatchObject({ existingSessionId: 'child-session' });
+      expect(spawnSession.mock.calls[1]?.[0]).not.toHaveProperty('initialWorkCapacityLimit');
     } else {
       expect(result).toMatchObject({ ok: false, errorCode: 'agent_session_fork_unavailable' });
       if (effectAttempted === false) expect(result).toHaveProperty('effectAttempted', false);
       else expect(result).not.toHaveProperty('effectAttempted');
       expect(getOrCreateSessionByTagMock).not.toHaveBeenCalled();
     }
+    expect(spawnSession.mock.calls[0]?.[0]).toHaveProperty('initialWorkCapacityLimit', 3);
   });
 
   it('uses provider replay child launch directory hints for spawning', async () => {

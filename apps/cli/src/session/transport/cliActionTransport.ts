@@ -40,7 +40,7 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 import type { CliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
 import { readOwnEmbedComposerCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionTransportContext, resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readActionSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 export function projectSessionResumeActionFailure(failure: Extract<InactiveSessionResumeResult, { ok: false }>) {
   return {
@@ -134,8 +134,7 @@ export function createCliSessionActionTransport(
   // Another person's work runs only as their own admitted Account; the installed Account never stands in.
   // Without their custody the refusal names that cause, as the Session's own lifecycle owner does.
   const credentialsForRequester = (context?: ActionExecutorContext) => {
-    const requester = readRequesterAccountActionTransportContext(context?.externalActionExecutionAuthorization)
-      ?? resolveReceivedSessionRequester(context);
+    const requester = readActionSessionRequester(context);
     return requester === 'unavailable'
       ? { credentials: null, code: 'requester_session_custody_unavailable' } as const
       : { credentials: requester?.credentials ?? params.credentials ?? null, code: 'not_authenticated' } as const;

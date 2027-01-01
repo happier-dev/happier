@@ -54,7 +54,7 @@ export function decideWorkSetting<Id extends WorkflowSettingId>(id: Id, input: R
     const decision = resolveLeveledSettingV1({ ...input.reading?.context, id, nearer: input.nearer });
     if (decision.status !== 'available') return { state: 'unreadable' };
     // The work's own choice stands before every place that could be missing.
-    const authored = decision.source === 'step' || decision.source === 'workflow';
+    const authored = decision.source === 'request' || decision.source === 'step' || decision.source === 'workflow';
     return authored || (input.reading && input.complete !== false)
         ? { state: 'known', value: decision.value, source: decision.source } : { state: 'unknown' };
 }
@@ -69,7 +69,8 @@ export const hasOwnWorkSetting = (settings: LeveledSettingChoicesV1 | undefined,
 export function describeWorkSettingDecision<Id extends WorkflowSettingId>(id: Id, decision: WorkSettingDecision<Id>): string {
     const { work } = WORKFLOW_SETTINGS[id];
     if (decision.state === 'known') return chipWords(id, decision.value);
-    return decision.state === 'unreadable' ? `${t(work.title)}: ${t('leveledSettings.source.unreadable')}` : t(work.unset);
+    if (decision.state === 'unknown' && work.unset) return t(work.unset);
+    return `${t(work.title)}: ${t(decision.state === 'unknown' ? 'common.default' : 'leveledSettings.source.unreadable')}`;
 }
 
 /** What the work itself says, for a closed group's summary. Nothing where it says nothing. */

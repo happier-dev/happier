@@ -317,7 +317,7 @@ it.each([
 ])('carries the receiving Session’s $source collection choice without the Account snapshot (unreadable Team: $unreadableTeam)', async ({ unreadableTeam, manager, rawSettings, source, afterMinutes }) => {
   const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test',
-    isCurrent: async () => true, snapshot: { settings: accountSettingsParse(rawSettings), rawSettings, settingsVersion: 987654321,
+    isCurrent: async () => true, snapshot: { settings: accountSettingsParse(rawSettings), rawSettings: { ...rawSettings, usageLimitRecoveryPreference: 'wait' }, settingsVersion: 987654321,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
       scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   vi.spyOn(axios, 'request').mockImplementation(async config =>
@@ -349,6 +349,8 @@ it.each([
       ? { status: 'unavailable', source }
       : { status: 'available', source, value: { afterMinutes } },
   });
+  expect(invocation?.sessionCreationDefaults?.startSettingsApplied?.usageLimitRecoveryPreference?.usageLimitRecoveryDecision)
+    .toMatchObject(unreadableTeam ? { status: 'unavailable', source: 'team' } : { status: 'available', value: 'wait' });
   expect(readSessionCreationAccountSettingsContext(invocation?.sessionCreationDefaults)).toBeUndefined();
   expect(JSON.stringify({ input: prepared.input, defaults: prepared.defaults })).not.toContain('987654321');
 });
@@ -570,7 +572,7 @@ it('inherits signed Account Home defaults without a Project selection or request
       target, installationId: 'installed', requestId: 'birth', method: String(config.method).toUpperCase(),
       path, body: config.data, publicKey: keys.publicKey,
       signature: String(config.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) })).toBe(true);
-    return { status: 200, data: { homeDefaults: { approvalProfileId: 'home-profile', subagentsCrewId: 'home-list' } } };
+    return { status: 200, data: { homeDefaults: { approvalProfileId: 'home-profile', subagentsCrewId: 'home-list', settings: { usageLimitRecoveryPreference: 'ask' } } } };
   });
   const prepare = createPrepareSessionSpawnInput({ credentials: { token, encryption: null }, token, mode: 'plain',
     sessionId: '', ctx: null, rawSession: {}, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',
@@ -587,6 +589,7 @@ it('inherits signed Account Home defaults without a Project selection or request
   expect(prepared.defaults.unavailableDefaults ?? []).toEqual([]);
   expect(resolveManagedSessionDefaults({ ...prepared.defaults.context, agentTargetKey: '' }).approvalProfileId)
     .toMatchObject({ value: 'home-profile', source: 'home' });
+  expect(prepared.defaults.startSettingsApplied?.usageLimitRecoveryPreference).toMatchObject({ value: 'ask', source: 'home' });
   expect(await defaultSubagentsList).toEqual({ crewId: 'home-list', source: { kind: 'home' } });
 });
 

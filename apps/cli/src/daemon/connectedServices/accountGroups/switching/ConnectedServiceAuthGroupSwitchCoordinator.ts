@@ -1795,6 +1795,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         installedGeneration?: InstalledRecoveryGeneration | null;
         /** An unregistered recipient may follow a replacement but cannot handle the failed sign-in. */
         replacementOnly?: true;
+        /** Retain the current account and recheck its readiness without selecting another member. */
+        currentAccountOnly?: true;
         failure?: Pick<ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity>,
             'reason' | 'retryAtMs' | 'retryAfterMs' | 'resetsAtMs' | 'replayedFailureObservedAtMs'
             | 'usageLimitRecoveryStartedAtMs' | 'allowUnprovenUsageLimitRetry' | 'limitCategory' | 'quotaScope' | 'providerLimitId' | 'planType'>;
@@ -1803,19 +1805,19 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         const refusedAccount = readRefusedUsageLimitAccount(request);
         const startedAtMs = this.deps.nowMs();
         let initial = await this.deps.loadState(input);
-        if (input.replacementOnly) {
-            return readReplacementGeneration(initial, input.observedProfileId)
-                ?? { status: 'stale_context', generation: initial.generation };
-        }
         // A Session already on the pool's current generation owns the wait. If
         // that account is exhausted too, the usual selection includes all members.
-        if (input.sessionId && refusedAccount && !request.allowUnprovenUsageLimitRetry
+        if (!input.replacementOnly && !input.currentAccountOnly && input.sessionId && refusedAccount && !request.allowUnprovenUsageLimitRetry
             && isInstalledRecoveryGeneration(initial, input.installedGeneration)) {
             return this.switchSelection({ ...request, allowCurrentProfileRetry: true }, 'classified_failure', input.installedGeneration);
         }
         if (input.failure && !input.failure.allowUnprovenUsageLimitRetry && input.observedProfileId && this.deps.recordObservedFailureState) {
             await this.deps.recordObservedFailureState({ ...input, ...input.failure, loaded: initial });
-            initial = await this.deps.loadState(input);
+            if (!input.replacementOnly) initial = await this.deps.loadState(input);
+        }
+        if (input.replacementOnly) {
+            return readReplacementGeneration(initial, input.observedProfileId)
+                ?? { status: 'stale_context', generation: initial.generation };
         }
         const { loaded, probeResult } = !initial.activeProfileId || (refusedAccount && refusedAccount !== initial.activeProfileId)
             ? { loaded: initial, probeResult: undefined }

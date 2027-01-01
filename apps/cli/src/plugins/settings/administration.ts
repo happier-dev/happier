@@ -2,10 +2,16 @@ import { randomUUID } from 'node:crypto';
 
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginSecretDeleteResponseSchema, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PluginSettingsAdministrationActionInputSchemasV1, PluginSettingsAdministrationActionOutputV1Schema, readDaemonPluginSecretConflictDetailsV1, resolvePluginSettingsAdministrationTargetV1 } from '@happier-dev/protocol/plugins/settingsAdministration';
+import { createStablePluginSettingsModel, parsePluginSettingsFieldQualifiedId, projectPluginLeveledSettingDescriptorV1 } from '@happier-dev/protocol/plugins/contributions/ui';
+import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { LeveledActionSettingV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { ACCOUNT_SETTING_ARTIFACTS } from '@happier-dev/protocol/account/settings/accountSettings';
+import { ownsReleasedFlatAgentSettingV1, readReleasedFlatAgentSettingValueV1 } from '@happier-dev/protocol/account/settings/releasedFlatPluginSettings';
 import { selectPluginAccountReleaseV1 } from '@happier-dev/protocol/plugins/availability';
 import { readPluginSettingBoundValueV1, resolvePluginSettingBoundSetV1, resolvePluginSettingBoundResetV1 } from '@happier-dev/protocol/plugins/contributions/settings';
-import type { PluginProjectedSettingsFieldV2, PluginProjectedSettingsV2, PluginSettingFieldV2, PluginSettingsAdministrationActionIdV1, PluginSettingsAdministrationActionOutputV1, PluginSettingsAdministrationDaemonTargetV1, PluginSettingsAdministrationTargetV1, ActionExecuteFailure } from '@happier-dev/protocol';
+import type { PluginProjectedSettingsFieldV2, PluginProjectedSettingsV2, PluginSettingFieldV2, PluginSettingsContributionV2, PluginSettingsAdministrationActionIdV1, PluginSettingsAdministrationActionOutputV1, PluginSettingsAdministrationDaemonTargetV1, PluginSettingsAdministrationTargetV1, ActionExecuteFailure } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isPluginError, PluginError, type JsonValue, type PluginSettingDescriptor } from '@happier-dev/plugin-sdk';
@@ -18,7 +24,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readCurrentAccountPluginIntent, type AccountReadBinding } from '@/plugins/availability/accountReads';
 import { createAccountPluginSecretCustodyRouter, readPublishedAccountPluginSecretStatus } from '@/plugins/runtime/context/accountPluginSecretCustody';
 import { collectDeclaredPluginSecrets } from '@/plugins/runtime/context/declaredPluginSecrets';
@@ -64,7 +70,10 @@ type PluginSettingsAdministrationActionParams = Readonly<{
 type AccountSettingsBinding = Omit<AccountReadBinding, 'signal'> & Readonly<{
   isCurrent?: () => boolean | Promise<boolean>;
 }>;
-type RequestingAccount = AccountSettingsBinding & Readonly<{ canUseActiveSecretPublication: boolean }>;
+type RequestingAccount = AccountSettingsBinding & Readonly<{
+  canUseActiveSecretPublication: boolean;
+  readRequesterSettings?: (signal?: AbortSignal) => Promise<Readonly<Record<string, unknown>> | null>;
+}>;
 
 export type ExecutePluginSettingsAdministrationAction = (
   (params: PluginSettingsAdministrationActionParams) => Promise<PluginSettingsAdministrationActionOutputV1>
@@ -118,7 +127,7 @@ function assertCurrent(signal?: AbortSignal): void {
   signal?.throwIfAborted();
 }
 
-function readSafePluginErrorCode(error: unknown): string | null {
+export function readSafePluginErrorCode(error: unknown): string | null {
   if (error instanceof PluginSettingsAdministrationError) return error.code;
   if (isPluginError(error)) return error.code;
   return null;
@@ -166,7 +175,7 @@ async function normalizeFailure(error: unknown): Promise<Readonly<{ code: string
 }
 
 async function resolveRequestingAccount(
-  params: PluginSettingsAdministrationActionParams,
+  params: PluginSettingsAdministrationActionParams | Pick<PluginSettingsAdministrationActionParams, 'account' | 'context' | 'signal'>,
   administersSecrets = false,
 ): Promise<RequestingAccount> {
   const context = params.context;
@@ -194,7 +203,7 @@ async function resolveRequestingAccount(
     && requester.authorization.binding.accountId === requester.authorization.binding.custodianAccountId))
     && normalizeServerHttpBaseUrl(account.serverUrl) === resolveActiveHomeHttpBaseUrl();
   if (administersSecrets && !canUseActiveSecretPublication
-    && resolvePluginSettingsAdministrationTargetV1(params.actionId, params.input).kind === 'account') {
+    && 'actionId' in params && resolvePluginSettingsAdministrationTargetV1(params.actionId, params.input).kind === 'account') {
     administrationError('permission_denied', 'The requesting Account has no active secret publication.');
   }
   assertCurrent(params.signal);
@@ -202,7 +211,13 @@ async function resolveRequestingAccount(
     administrationError('plugin_settings_target_not_current', 'The requesting Account is no longer current.');
   }
   assertCurrent(params.signal);
-  return { ...account, canUseActiveSecretPublication };
+  const readRequesterSettings = requester && (async (signal?: AbortSignal) => {
+    if (requester.readAccountSettings) return requester.readAccountSettings(signal);
+    const requesterContext = readRequesterAccountActionContext(authorization);
+    return requesterContext && await requesterContext.refreshAccountSettings(signal)
+      ? requesterContext.savedSecretOperationContext.readSnapshot()?.rawSettings ?? null : null;
+  });
+  return { ...account, canUseActiveSecretPublication, ...(readRequesterSettings ? { readRequesterSettings } : {}) };
 }
 
 function accountStorageDependencies(account: AccountSettingsBinding) {
@@ -539,6 +554,7 @@ async function accountSettingsService(params: Readonly<{
   service: ScopedSettingsService;
   hiddenFieldIds: ReadonlySet<string>;
   fieldsById: ReadonlyMap<string, PluginSettingFieldV2>;
+  accountContributions: readonly PluginSettingsContributionV2[];
 }>> {
   assertCurrent(params.signal);
   const { account } = params;
@@ -590,9 +606,100 @@ async function accountSettingsService(params: Readonly<{
   return Object.freeze({
     service: service.forScope({ kind: 'account' }),
     hiddenFieldIds,
+    accountContributions: declarations.filter(({ contribution }) => contribution.scope === 'account')
+      .map(({ contribution }) => contribution),
     fieldsById: new Map(declarations.filter(({ contribution }) => contribution.scope === 'account')
       .flatMap(({ contribution }) => contribution.fields.map(field => [field.id, field] as const))),
   });
+}
+
+function unavailableLeveledPluginSetting(
+  account: RequestingAccount,
+  key: NonNullable<ReturnType<typeof parsePluginSettingsFieldQualifiedId>>,
+  signal?: AbortSignal,
+) {
+  return {
+    status: 'unavailable' as const,
+    async reset(expectedRevision?: number | 'absent'): Promise<number | 'absent'> {
+      const storage = createAccountPluginSettingsRecordStorage({
+        ...accountStorageDependencies(account),
+        isCurrentAccount: () => account.isCurrent?.() ?? true,
+      });
+      const access = await storage.bindOperation({ signal });
+      const recordKey = { identity: { pluginId: key.pluginId } };
+      const current = await access.readRecord(recordKey, { signal });
+      if (current.status === 'unavailable') {
+        if (current.error) throw current.error;
+        administrationError('plugin_settings_persistence_unavailable', 'The Account setting is unavailable.');
+      }
+      const revision = current.status === 'absent' ? 'absent' : current.revision;
+      if (expectedRevision !== undefined && expectedRevision !== revision) {
+        administrationError('plugin_settings_revision_conflict', 'The Account setting revision has changed.');
+      }
+      if (current.status !== 'present' || !Object.hasOwn(current.values, key.fieldId)) return revision;
+      const values = { ...current.values };
+      delete values[key.fieldId];
+      const result = await access.writeRecord(recordKey, { expectedRevision: revision, values }, { signal });
+      if (result.status === 'updated') return result.revision;
+      if (result.status === 'conflict') administrationError('plugin_settings_revision_conflict', 'The Account setting revision has changed.');
+      if (result.status === 'outcomeUnknown') administrationError('plugin_settings_outcome_unknown', 'The Account setting reset outcome is unknown.');
+      if (result.error) throw result.error;
+      administrationError('plugin_settings_persistence_unavailable', 'The Account setting is unavailable.');
+    },
+  };
+}
+
+export async function openCliLeveledPluginSetting(params: Pick<PluginSettingsAdministrationActionParams, 'account' | 'context' | 'signal'>
+  & Readonly<{ id: string; key: NonNullable<ReturnType<typeof parsePluginSettingsFieldQualifiedId>> }>) {
+  const { id, key } = params;
+  let account: RequestingAccount | undefined;
+  let owner: Awaited<ReturnType<typeof accountSettingsService>>;
+  try {
+    account = await resolveRequestingAccount(params);
+    owner = await accountSettingsService({ pluginId: key.pluginId, account, signal: params.signal });
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    const failure = parseActionExecuteFailure(error);
+    if (failure) return { status: 'refused' as const, failure };
+    const code = readSafePluginErrorCode(error);
+    if (code === 'plugin_settings_unavailable' && account) return unavailableLeveledPluginSetting(account, key, params.signal);
+    if (code) return { status: 'refused' as const, failure: {
+      ok: false as const, errorCode: code, error: error instanceof Error ? error.message : code,
+    } };
+    throw error;
+  }
+  const contribution = owner.accountContributions.find(contribution => contribution.id === key.contributionId);
+  const field = contribution && createStablePluginSettingsModel({ pluginId: key.pluginId, contribution }).fields
+    .find(field => field.qualifiedId === id);
+  if (!field) return unavailableLeveledPluginSetting(account, key, params.signal);
+  if (!field.descriptor.levels) return { status: 'ordinary' as const };
+  const descriptor = projectPluginLeveledSettingDescriptorV1(field, compilePluginJsonSchema);
+  if (!descriptor) return unavailableLeveledPluginSetting(account, key, params.signal);
+  const alias = { pluginId: key.pluginId, target: field.descriptor.target, localId: key.fieldId,
+    hostDefaults: ACCOUNT_SETTING_ARTIFACTS.defaults, defaultValue: descriptor.defaultValue };
+  return {
+    status: 'available' as const,
+    setting: { anchor: id, id, descriptor, targetKinds: descriptor.settingsTargets } satisfies LeveledActionSettingV1,
+    localId: key.fieldId,
+    service: owner.service,
+    readReleasedChoice: ownsReleasedFlatAgentSettingV1(alias) ? async (signal?: AbortSignal) => {
+      let settings: Readonly<Record<string, unknown>> | null;
+      if (account.readRequesterSettings) {
+        settings = await account.readRequesterSettings(signal);
+      } else {
+        const { readAccountSettingsV2Raw } = await import('@/settings/accountSettings/updateAccountSettingsV2WithRetry');
+        settings = await runWithServerHttpBaseUrl(account.serverUrl,
+          async () => (await readAccountSettingsV2Raw({ credentials: account.credentials, signal })).raw);
+      }
+      signal?.throwIfAborted();
+      if (!settings) administrationError('account_settings_content_unavailable', 'The requesting Account Settings are unavailable.');
+      const value = readReleasedFlatAgentSettingValueV1({ ...alias, settings });
+      if (value === undefined) return undefined;
+      const parsed = StrictJsonValueSchema.safeParse(value);
+      if (!parsed.success) administrationError('plugin_settings_record_invalid', 'The released setting value is unreadable.');
+      return parsed.data;
+    } : undefined,
+  };
 }
 
 async function readLocalAccountSettingsDeclaration(

@@ -1,3 +1,4 @@
+import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
@@ -336,7 +337,7 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { readExternalActionBindingAuthority, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/src/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createDaemonSessionAccountActionAuthorizationPreparer } from '../../../../../../cli/src/daemon/startup/createDaemonSessionAccountActionAuthorizationPreparer';
-import { createExternalActionAuthorizedRequestHeaders, prepareExternalActionRequesterAccountAuthorization, projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { createExternalActionAuthorizedRequestHeaders, prepareExternalActionRequesterAccountAuthorization, prepareExternalActionRequesterAccountAuthorizationResult, projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { admitRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliApprovalsArtifactStore } from '../../../../../../cli/src/session/actions/approvals/artifactStore';
 import { createHookManagementComposition } from './sessionHookApproval.composed.testkit';
@@ -16117,6 +16118,90 @@ describe("external Action execution authorization", () => {
                     expect(read.statusCode, `${effectActionId} ${admitted}`).toBe(admitted ? 200 : 401);
                 }
                 expect(await readMemoryRefs(otherSession.id)).toEqual([]);
+            });
+        } finally {
+            restoreEnv(envBefore);
+            reloadConfiguration();
+            await app.close();
+            await rm(cliHome, { recursive: true, force: true });
+        }
+    });
+
+    it("reads, sets and resets a Bot work choice as its signed Agent", async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const credentials = { token, encryption: null };
+        const createBotSession = async () => {
+            const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+                credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+                metadata: createTestMetadata({ machineId: fixture.machine.id, bot: { kind: 'bot' }, work: { memoryEnabled: true } }) });
+            return db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(), encryptionMode: 'plain',
+                metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+                ownerMetadata: JSON.stringify(fields.ownerMetadata), agentState: fields.agentState } });
+        };
+        const session = await createBotSession();
+        await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
+            sessionId: session.id, data: 'opaque-source-key' } });
+        const { registerAutomationActionIndexRoutes } = await import('@/app/api/routes/automations/registerAutomationActionIndexRoutes');
+        const { app } = await createApp(fixture.team.id, false, async () => fixture.machine.id, undefined, false, routes => {
+            registerSessionPatchRoute(routes);
+            registerAutomationActionIndexRoutes(routes);
+        });
+        const envBefore = snapshotEnv();
+        const cliHome = await mkdtemp(join(tmpdir(), 'happier-bot-settings-'));
+        try {
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            applyEnvValues({ HAPPIER_HOME_DIR: cliHome, HAPPIER_ACTIVE_SERVER_ID: 'bot-settings', HAPPIER_SERVER_URL: serverHttpBaseUrl });
+            reloadConfiguration();
+            const homeId = await getOrCreateServerIdentityId();
+            await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                const { updateAccountSettingsV2WithRetry } = await importTestModule<
+                    typeof import('../../../../../../cli/src/settings/accountSettings/updateAccountSettingsV2WithRetry')
+                >('../../../../../../cli/src/settings/accountSettings/updateAccountSettingsV2WithRetry');
+                const savedPolicy = await updateAccountSettingsV2WithRetry({ credentials, mutation: { operations: [
+                    { key: 'actionsSettingsV1', op: 'set', value: ActionsSettingsV1Schema.parse({ v: 1,
+                        approvalWaivedSurfaces: { 'settings.set': ['agent'], 'settings.reset': ['agent'] } }) },
+                ] } });
+                expect(savedPolicy.status).toBe('applied');
+                await bootstrapAccountSettingsContext({ credentials, mode: 'blocking' });
+                const execute = createDaemonSessionAccountActionExecutor({ credentials, token, serverId: 'bot-settings',
+                    serverHttpBaseUrl, machineId: fixture.machine.id,
+                    prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin, isCallerCurrent }) => {
+                        const target = resolveExternalActionTargetFromInputV1(operation.actionId as ActionId, operation.input);
+                        if (!target) return null;
+                        const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({ actionId: operation.actionId,
+                            input: operation.input, requestId: operation.requestId, target, machineId: fixture.machine.id,
+                            sourceMachineId: fixture.machine.id, accountId: fixture.account.id, accountEncryptionMode: 'plain',
+                            tokenEpochHint: fixture.account.tokenEpoch, token, serverId: 'bot-settings', serverIdentityId: homeId,
+                            serverHttpBaseUrl, installationId: fixture.machine.installationId!, privateKey: fixture.keyPair.secretKey,
+                            sessionActionOrigin, isCurrent: isCallerCurrent });
+                        if ('ok' in prepared) throw new Error(JSON.stringify(prepared));
+                        const { authorization } = prepared;
+                        authorizationRequests.set(authorization.token, { target,
+                            installationId: fixture.machine.installationId!, requestId: operation.requestId });
+                        const admitted = await projectRequesterAccountActionAuthorization({ authorization, serverIdentityId: homeId,
+                            bootstrap: { credentials, serverHttpBaseUrl, isCurrent: isCallerCurrent, getBoundSessionId: () => session.id,
+                                attribution: { serverId: 'bot-settings', accountId: fixture.account.id, machineId: fixture.machine.id,
+                                    installationId: fixture.machine.installationId! } } });
+                        return admitted ? { authorization: admitted, target } : null;
+                    },
+                    createExecutor: () => createCliActionExecutorFromCredentials({ credentials, serverId: 'bot-settings',
+                        serverApiUrl: serverHttpBaseUrl, serverIdentityId: homeId, machineId: fixture.machine.id,
+                        externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+                        externalActionMachineInstallationId: fixture.machine.installationId!, pluginActionExecutionOwner: 'current_process' }),
+                });
+                const write = (actionId: string, input: unknown) => execute({ kind: 'action.execute', actionId, input, requestId: crypto.randomUUID(),
+                    witness: { turnId: 'settings-turn', inputId: crypto.randomUUID(), userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
+                        agentStartCaller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } } },
+                    { sessionId: session.id, isCurrent: async () => true });
+                const target = { kind: 'bot', serverId: homeId, sessionId: session.id };
+                const input = { anchor: 'coordination.sessionMessageCollect', target };
+                const read = await write('settings.get', input);
+                expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: { unset: true } });
+                const saved = await write('settings.set', { ...input, value: { afterMinutes: 7 } });
+                expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, result: { value: { afterMinutes: 7 } } });
+                const reset = await write('settings.reset', input);
+                expect(reset, JSON.stringify(reset)).toMatchObject({ ok: true, result: { unset: true } });
             });
         } finally {
             restoreEnv(envBefore);

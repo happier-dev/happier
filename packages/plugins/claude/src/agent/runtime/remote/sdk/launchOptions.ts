@@ -24,6 +24,7 @@ export async function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTur
     fallbackModel: string | null;
     effort: string | null;
     ultracode: boolean;
+    nativeUsageLimitWaiting?: false;
     hookPluginDir: string | null;
     mcpServers: ClaudeAgentSdkTurnOperationsParams['mcpServers'];
     skillOverrides: Readonly<Record<string, 'off'>>;
@@ -75,6 +76,7 @@ export async function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTur
             ...(state.onMcpElicitation ? { onMcpElicitation: state.onMcpElicitation } : {}),
             ...(state.getOAuthToken ? { getOAuthToken: state.getOAuthToken } : {}),
             ...advancedOptions,
+            nativeUsageLimitWaiting: state.nativeUsageLimitWaiting,
             ...(params.enableFileCheckpointing ? { enableFileCheckpointing: true } : {}),
             allowedTools: params.allowedTools, unlistedTools: params.unlistedTools,
             settingSources: params.unlistedTools === 'deny' && !state.hookPluginDir ? [] : params.settingSources,

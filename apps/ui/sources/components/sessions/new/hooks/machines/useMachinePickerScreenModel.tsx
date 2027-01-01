@@ -127,7 +127,7 @@ export function useMachinePickerScreenModel() {
         const dataId = typeof params.dataId === 'string' ? params.dataId.trim() : '';
         return dataId ? peekTempData<NewSessionData>(dataId)?.projectContext : undefined;
     }, [params.dataId]);
-    const projectContext = useNewSessionProjectContext(suppliedProjectContext, savedDraft, draftScope);
+    const { selection: projectContext } = useNewSessionProjectContext(suppliedProjectContext, savedDraft, draftScope);
     const project = React.useMemo(() => ({ selection: projectContext }), [projectContext]);
     const requestedServerId = typeof params.spawnServerId === 'string' ? params.spawnServerId.trim() : null;
     const activeServerId = activeServerSource.activeServerId;

@@ -202,6 +202,9 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
         };
     }
     const providerRetryAtMs = resolveEarliestFutureWaitCandidateMs([resolveRuntimeAuthRecoveryProviderFloorMs(input)], input.nowMs);
+    if (outer?.status === 'awaiting_limit_reset' && outer.followPoolOnly === true) {
+        return { kind: 'durable_wait', reason: outer.status, nextRetryAtMs: null };
+    }
     if (outer?.status === 'awaiting_limit_reset' && input.singleAccountUsageLimit) {
         return { kind: 'terminal', reason: outer.status,
             ...(providerRetryAtMs === null ? {} : { nextRetryAtMs: providerRetryAtMs }) };

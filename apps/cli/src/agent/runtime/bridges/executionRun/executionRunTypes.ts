@@ -3,6 +3,7 @@ import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/
 import type { SharedRunWorkspaceDraft } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 import type { NativeSessionDirectoryResult } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import type {
@@ -53,6 +54,9 @@ export type ExecutionRunNativeOfferedModelReader = (request: Readonly<{
 }>, signal?: AbortSignal) => Promise<AgentProbeModel | undefined>;
 
 export type ExecutionRunManagerStartParams = Readonly<{
+  agentAccountSettings?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').AdmittedAgentAccountSettingsV1;
+  prepareAgentAccountSettings?: (nearer?: readonly import('@happier-dev/protocol/teams/managedDefaults').LeveledSettingNearerLayerV1[])
+    => Promise<ExecutionRunManagerStartParams['agentAccountSettings']>;
   poolWorkerStart?: import('@happier-dev/protocol/machines/pools/v1').MachinePoolWorkerStartV1;
   prepareSharedWorkspace?: (
     runId: string, prepareWorkspaceTarget?: PrepareExecutionRunWorkspaceTarget,
@@ -212,6 +216,7 @@ export type ExecutionRunManagerStartParams = Readonly<{
   approvalProfileTeamOrGroupDerived?: boolean;
   /** Host-captured creation choice, retained independently of later defaults. */
   nativeSandbox?: AgentSessionConfigurationSnapshotV1['nativeSandbox'];
+  usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
   workspaceWrites?: RoleWorkspaceWritesV1;
   workflowTriggerAsk?: true;
   retentionPolicy: 'ephemeral' | 'resumable';
@@ -377,11 +382,13 @@ export type ExecutionRunState = Readonly<{
    * env values, or closures. Dev materializes the selection daemon-side (fail-closed) at resume.
    */
   launch?: Readonly<{
+    agentAccountSettings?: ExecutionRunManagerStartParams['agentAccountSettings'];
     projectRef?: ProjectSessionDefaultsContextSelectionV1['projectRef'];
     projectSourceRef?: NonNullable<ExecutionRunManagerStartParams['projectContext']>['sourceRef'];
     reviewOutputSelection?: ExecutionRunManagerStartParams['reviewOutputSelection'];
     codingPromptBehaviorOverrides?: ExecutionRunManagerStartParams['admittedRunPromptBehaviorOverrides'];
     nativeSandbox?: AgentSessionConfigurationSnapshotV1['nativeSandbox'];
+    usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
     selectionSource?: 'explicit' | 'inherited' | 'independent' | 'retained';
     modelSelectionSource?: AgentSessionConfigurationSnapshotV1['model']['selectionSource'];
     cwd?: string;

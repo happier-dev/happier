@@ -4,7 +4,6 @@ import Svg, { Rect } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS, HappierPageRowFieldLayoutContext, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { LeveledSettingIdV1, LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -12,7 +11,6 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { projectNameOnPage } from '@/hooks/projects/projectNameOnPage';
 import type { LeveledSettingState } from '@/hooks/settings/useLeveledSetting';
@@ -35,31 +33,26 @@ const FIELD_UNDER_CROSS_REACH = { top: 2.5, bottom: 2.5 };
 const STACKED_LINE_LAYOUT = Object.freeze({ maxWidthPx: null, stacked: true });
 const LINE_REACH = { top: 2.5, bottom: 11.5 };
 
-/** A change that wasn't stored, with the way to try it again: below its row, or as a line of its section. */
-export function LeveledSettingFailure({ testID, failure, retry, section }: Readonly<{
-    testID: string; failure: ActionExecuteFailure; retry: () => Promise<void>; section?: boolean;
-}>) {
-    const line = {
-        testID: `${testID}.failure`,
-        title: resolveActionExecutionErrorMessage(failure, t('common.saveError'), { closedCodesOnly: true }),
-        action: { label: t('common.retry'), onPress: retry },
-    };
-    return section ? <SurfaceStateCard {...line} kind="error" size="line" /> : <LeveledSettingFailureLine {...line} />;
+/** A change that wasn't stored, with the way to try it again, below its row. */
+export function LeveledSettingFailure({ testID, failure, retry }: Readonly<{ testID: string; failure: ActionExecuteFailure; retry: () => Promise<void> }>) {
+    return <LeveledSettingFailureLine testID={`${testID}.failure`}
+        title={resolveActionExecutionErrorMessage(failure, t('common.saveError'), { closedCodesOnly: true })}
+        action={{ label: t('common.retry'), onPress: retry }} />;
 }
 
 /**
  * One work setting on one page: its field, one quiet line with whose value counts, and the sheets behind that line.
  * `shared` is a page that sets a value for everybody (the shared Project, a Team): it shows only what stands there.
  */
-export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly<{
+export function LeveledSettingRow<Value>(props: Readonly<{
     testID: string; title: string; subtitle?: string; shared?: boolean;
     /** What the page calls its Project. Its shared source can have another name; the page keeps to its own title. */
     projectName?: string;
-    state: LeveledSettingState<Id>;
-    options: readonly Readonly<{ id: string; value: LeveledSettingValueV1<Id>; icon?: React.ReactNode; category?: string }>[];
-    words: LeveledSettingWords<LeveledSettingValueV1<Id>>;
+    state: LeveledSettingState<Value>;
+    options: readonly Readonly<{ id: string; value: Value; icon?: React.ReactNode; category?: string }>[];
+    words: LeveledSettingWords<Value>;
     /** The mark a value has beside its words in the field. */
-    mark?: (value: LeveledSettingValueV1<Id>) => React.ReactNode;
+    mark?: (value: Value) => React.ReactNode;
     /** The values to choose from couldn't be read. */
     optionsFailure?: Readonly<{ title: string; retry: () => void }> | null;
     /** The page's own control instead of the list of choices (a switch, picture tiles, a stepper), while the value is known and can be changed. */
@@ -82,6 +75,10 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
     const [whyOpen, setWhyOpen] = React.useState(false);
     const [bindingOpen, setBindingOpen] = React.useState(false);
     const { state, takeOut, words, testID, shared = false } = props;
+    // Just added and nothing chosen yet: its answers open at once, and the field says what counts until one is taken.
+    const added = takeOut !== undefined && state.status === 'ready' && state.own.state === 'unset';
+    const opensAtOnce = React.useRef(added);
+    React.useEffect(() => { if (opensAtOnce.current) setMenuOpen(true); }, []);
     const names = { ...state.names, projectName: projectNameOnPage(props.projectName, state.names.projectName) };
     const answer = readLeveledSettingAnswer({ state, words, names, started: props.started });
     const source = shared ? null : answer.source;
@@ -91,11 +88,13 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
 
     const { counts, own } = state;
     const shown = shared ? own.state === 'chosen' ? own.value : undefined : answer.shown;
+    // What a shared document leaves open depends on whoever uses it, so no value is named there.
+    const unset = added && state.canEdit ? shared || state.next.status !== 'available' ? t('leveledSettings.work.useDefault') : answer.backTitle : null;
     const unreadable = shared ? own.state === 'unreadable' : answer.unreadable;
-    const detail = shown !== undefined ? words.field(shown) : unreadable ? t('leveledSettings.source.unreadable') : t('leveledSettings.notSet');
+    const detail = unset ?? (shown !== undefined ? words.field(shown) : unreadable ? t('leveledSettings.source.unreadable') : t('leveledSettings.notSet'));
     const chosen = own.state === 'chosen' ? own.value : undefined;
     // Two Roles can share a name, so the value itself decides first. Other values that say the same are the same choice.
-    const optionId = (value: LeveledSettingValueV1<Id> | undefined) => value === undefined ? undefined
+    const optionId = (value: Value | undefined) => value === undefined ? undefined
         : (props.options.find(option => option.value === value) ?? props.options.find(option => words.short(option.value) === words.short(value)))?.id;
     // A value from another release or an Action still shows as the chosen line, though the menu doesn't offer it.
     const extra = chosen !== undefined && optionId(chosen) === undefined ? [{ id: 'own', value: chosen }] : [];
@@ -140,16 +139,16 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
         </HappierPageRowFieldLayoutContext.Provider> : undefined} />;
     const cross = takeOut ? <TakeOutCross testID={`${testID}.takeOut`} at={takeOut.at} name={props.title} disabled={state.saving} onPress={state.reset} /> : null;
     const crossByField = takeOut?.at === 'field' ? CROSS_PX + CROSS_GAP_PX : undefined;
-    const selectedId = (shared ? optionId(chosen) : optionId(shown)) ?? extra[0]?.id ?? null;
+    const selectedId = unset !== null ? null : (shared ? optionId(chosen) : optionId(shown)) ?? extra[0]?.id ?? null;
 
     return <Item testID={editable ? undefined : testID} title={props.title} subtitle={props.subtitle} subtitleLines={0} mode="info" showChevron={false}
         contentAlign="start" accessoryLayout={props.started || takeOut?.at === 'title' ? 'stacked' : 'adaptive'} fieldAccessory bottomElement={below} bottomElementOutsidePressable
         {...(takeOut?.at === 'title' ? { titleMeta: cross, titleLines: 0 } : {})} fieldAccessorySiblingPx={crossByField}
         rightElement={<FieldColumn beside={takeOut?.at === 'field' ? cross : null}>
-            {editable ? <LeveledSettingField testID={testID} title={props.title} subtitle={props.subtitle} detail={detail} quiet={shown === undefined}
-                secondary={!shared && counts.source === 'default' && !unreadable ? t('common.default') : null}
+            {editable ? <LeveledSettingField testID={testID} title={props.title} subtitle={props.subtitle} detail={detail} quiet={shown === undefined || unset !== null}
+                secondary={unset === null && !shared && counts.source === 'default' && !unreadable && detail !== t('common.default') ? t('common.default') : null}
                 options={options.map(({ value, ...option }) => ({ ...option, title: words.field(value) }))} selectedId={selectedId}
-                leading={shown === undefined ? undefined : props.mark?.(shown)}
+                leading={shown === undefined || unset !== null ? undefined : props.mark?.(shown)}
                 // Where the cross takes a choice out of the list, and nothing is known to come back, the menu holds only values.
                 back={own.state === 'unset' || shared && takeOut ? undefined : shared
                     ? { title: t('leveledSettings.notSet'), subtitle: t('leveledSettings.everybodyKeepsTheirs'), onBack: state.reset }

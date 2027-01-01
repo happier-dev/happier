@@ -28,6 +28,7 @@ import {
 
 import type {
     PluginAccountSettingsRecordAdapter,
+    PluginAccountSettingsRecordKey,
     PluginAccountSettingsRecordAccess,
     PluginAccountSettingsRecordRead,
     PluginAccountSettingsRecordWriteResult,
@@ -227,7 +228,7 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
         }
 
         async function readRecord(
-            model: StablePluginSettingsModel,
+            model: PluginAccountSettingsRecordKey,
             options?: Readonly<{ signal?: AbortSignal; reuseHeld?: boolean }>,
         ): Promise<PluginAccountSettingsRecordRead> {
             const held = holdsReads() ? heldRecordReadsFor(subscribeChanges) : null;
@@ -245,7 +246,7 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
         }
 
         async function readRecordFromServer(
-            model: StablePluginSettingsModel,
+            model: PluginAccountSettingsRecordKey,
             options?: Readonly<{ signal?: AbortSignal }>,
         ): Promise<PluginAccountSettingsRecordRead> {
             if (!credentials) return unavailableRead(persistenceFailure('plugin_settings_credentials_unavailable', 'record read'));
@@ -286,7 +287,7 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
         }
 
         async function writeRecord(
-            model: StablePluginSettingsModel,
+            model: PluginAccountSettingsRecordKey,
             request: Readonly<{
                 expectedRevision: number | 'absent';
                 values: Readonly<Record<string, JsonValue>>;
@@ -310,7 +311,7 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
         }
 
         async function writeRecordToServer(
-            model: StablePluginSettingsModel,
+            model: PluginAccountSettingsRecordKey,
             request: Readonly<{
                 expectedRevision: number | 'absent';
                 values: Readonly<Record<string, JsonValue>>;

@@ -1,3 +1,4 @@
+import { SessionStartSettingsV1Schema } from '../sessions/creation/sessionStartProvenanceV1.js';
 import { HostedRunStartedByV1Schema } from '../sessions/relations/startedByV1.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { RegistryCopyLineageV1Schema, StorePublishedAsV1Schema } from '../registries/registryCopyLineageSchemasV1.js';
@@ -261,6 +262,9 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
   actionInput: z.optional(z.record(z.string(), StrictJsonValueSchema)),
 }));
 export type WorkflowMaterializedLeafV1 = z.infer<typeof WorkflowMaterializedLeafV1Schema>;
+/** An interface keeps its name in declarations; written out, this list is most of every snapshot type that holds it. */
+export interface WorkflowMaterializedLeavesV1SchemaType extends z.ZodMiniArray<typeof WorkflowMaterializedLeafV1Schema> {}
+const WorkflowMaterializedLeavesV1Schema: WorkflowMaterializedLeavesV1SchemaType = lazyZodSchema(() => z.array(WorkflowMaterializedLeafV1Schema));
 export const WorkflowFrozenChildrenV1Schema = lazyZodSchema(() => z.record(WorkflowDefinitionRefV1StringSchema, WorkflowDefinitionV1Schema));
 
 
@@ -316,6 +320,7 @@ export type WorkflowMorningDigestSpanV1 = z.infer<typeof WorkflowMorningDigestSp
 const workflowRunSealedTeam = () => z.optional(z.string().check(z.minLength(1)));
 
 const workflowMaterializationFields = () => ({
+  startSettingsApplied: z.optional(SessionStartSettingsV1Schema),
   keepPassedTestFilms: z.optional(z.literal(true)),
   testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
   triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),
@@ -328,7 +333,7 @@ const workflowMaterializationFields = () => ({
   workCapacityShareV1: z.optional(z.number().check(z.int(), z.nonnegative())),
   roleOverrides: z.optional(WorkflowRoleOverridesV1Schema),
   authoredDefinition: WorkflowDefinitionV1Schema,
-  materializedLeaves: z.array(WorkflowMaterializedLeafV1Schema),
+  materializedLeaves: WorkflowMaterializedLeavesV1Schema,
   frozenChildren: WorkflowFrozenChildrenV1Schema,
   /** Who saved each saved Workflow or repository file inside this one, null when nobody is named. Absent when there is none. */
   frozenChildrenSavedBy: z.optional(z.record(WorkflowDefinitionRefV1StringSchema, z.nullable(WorkflowDefinitionSavedByV1Schema))),

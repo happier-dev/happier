@@ -1,12 +1,19 @@
-import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { PluginSettingsAdministrationActionInputSchemasV1, PluginSettingsAdministrationActionOutputV1Schema,
     PluginSettingsAdministrationFailureDetailsV1Schema,
     resolvePluginSettingsAdministrationTargetV1,
     type PluginSettingsAdministrationActionOutputV1, type PluginSettingsAdministrationFailureDetailsV1 } from '@happier-dev/protocol/plugins/settingsAdministration';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { resolvePluginSettingBoundSetV1, resolvePluginSettingBoundResetV1 } from '@happier-dev/protocol/plugins/contributions/settings';
+import { ownsReleasedFlatAgentSettingV1, readReleasedFlatAgentSettingValueV1 } from '@happier-dev/protocol/account/settings/releasedFlatPluginSettings';
+import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { readPluginSettingBoundValueV1, resolvePluginSettingBoundSetV1, resolvePluginSettingBoundResetV1 } from '@happier-dev/protocol/plugins/contributions/settings';
+import {
+    projectPluginLeveledSettingDescriptorV1, type parsePluginSettingsFieldQualifiedId,
+} from '@happier-dev/protocol/plugins/contributions/ui';
+import type { LeveledActionSettingV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import type { PluginProjectionEditableSettingsGroup } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { projectScopedPluginSettingsField, projectScopedPluginSettingsFields, readScopedPluginSettingsDeclaredFieldValue } from '@/sync/domains/plugins/settings/scopedPluginSettingsProjection';
 import { formatPluginSettingsAdministrationRevision, type ScopedPluginSettingsAdapter, type ScopedPluginSettingsTarget,
     type ScopedPluginSettingsSnapshot } from '@/sync/domains/plugins/settings/scopedPluginSettingsAdapter';
@@ -22,6 +29,31 @@ type AdministrationScope = Readonly<{
 }>;
 
 type AdministrationDeclarationScope = Pick<AdministrationScope, 'target' | 'groups' | 'assertCurrent'>;
+
+type WorkSettingRevision = number | 'absent';
+type WorkSettingFailure = ActionExecuteFailure;
+type WorkSettingSnapshot = Readonly<{ ok: true; value: JsonValue | undefined; revision: WorkSettingRevision }>;
+type OpenWorkSettingResult =
+    | Readonly<{ status: 'ordinary' }>
+    | Readonly<{
+        status: 'unavailable';
+        reset?(expectedRevision?: WorkSettingRevision):
+            Promise<Readonly<{ ok: true; revision: WorkSettingRevision }> | WorkSettingFailure>;
+    }>
+    | Readonly<{ status: 'refused'; failure: WorkSettingFailure }>
+    | Readonly<{
+        status: 'available';
+        setting: LeveledActionSettingV1;
+        read(): Promise<WorkSettingSnapshot | WorkSettingFailure>;
+        readReleasedChoice?(): Promise<Readonly<{ ok: true; value: JsonValue | undefined }> | WorkSettingFailure>;
+        update(value: JsonValue | undefined, expectedRevision?: WorkSettingRevision):
+            Promise<Readonly<{ ok: true; revision: WorkSettingRevision }> | WorkSettingFailure>;
+    }>;
+
+function workSettingFailure(errorCode: string): WorkSettingFailure {
+    return { ok: false, errorCode, error: errorCode };
+}
+
 
 function resolveDeclaredInput(params: AdministrationRequest & AdministrationDeclarationScope) {
     params.context.signal?.throwIfAborted();
@@ -202,7 +234,7 @@ export const executeScopedPluginSettingsAdministrationAction = Object.assign(exe
 
 export function createUiPluginSettingsAdministrationAction(
     account: LazyActionAccountContext,
-): NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']> {
+) {
     const resolveScope = async (request: AdministrationRequest): Promise<AdministrationDeclarationScope | null> => {
         let assertDeclarationCurrent = () => {};
         const assertCurrent = () => {
@@ -307,6 +339,123 @@ export function createUiPluginSettingsAdministrationAction(
         const { executePluginSettingsAdministrationStorageAction } = await import('@/sync/domains/plugins/settings/scopedPluginSettingsRuntime');
         return executePluginSettingsAdministrationStorageAction({ ...request, ...scope });
     }, {
+        async openWorkSetting(id: string, key: NonNullable<ReturnType<typeof parsePluginSettingsFieldQualifiedId>>,
+            context: ActionExecutorContext): Promise<OpenWorkSettingResult> {
+            const input = {
+                pluginId: key.pluginId, localId: key.fieldId,
+                scope: { kind: 'account' }, target: { kind: 'account' },
+            } as const;
+            const request = { actionId: 'plugins.settings.get', input, context } as const;
+            try {
+                const { serverIdentityId } = account;
+                const unavailable: OpenWorkSettingResult = !serverIdentityId ? { status: 'unavailable' } : {
+                    status: 'unavailable',
+                    async reset(expectedRevision) {
+                        const { resetUndeclaredPluginWorkSetting } = await import('@/sync/domains/plugins/settings/scopedPluginSettingsRuntime');
+                        const result = await resetUndeclaredPluginWorkSetting({
+                            target: { kind: 'account', serverIdentityId },
+                            accountLifetime: account.accountLifetime, pluginId: key.pluginId, fieldId: key.fieldId,
+                            expectedRevision, signal: context.signal,
+                            isCurrent: () => {
+                                try {
+                                    account.assertCurrent();
+                                    return !context.signal?.aborted && context.isPluginSettingsIntentCurrent?.() !== false;
+                                } catch {
+                                    return false;
+                                }
+                            },
+                        });
+                        if (result.status === 'ready' || result.status === 'applied') {
+                            const revision = result.status === 'ready' ? result.snapshot.revision : result.revision;
+                            if (revision.kind === 'account') return { ok: true, revision: revision.value };
+                        }
+                        return workSettingFailure(result.status === 'conflict' ? 'plugin_settings_revision_conflict'
+                            : result.status === 'outcomeUnknown' ? 'plugin_settings_outcome_unknown' : 'plugin_settings_unavailable');
+                    },
+                };
+                const scope = await resolveScope(request);
+                if (!scope || scope.target.kind !== 'account') return unavailable;
+                const group = scope.groups.find(group => group.scope.kind === 'account' && group.id === key.contributionId);
+                const field = group?.fields.find(field => field.key === key.fieldId);
+                if (!group || !field) return unavailable;
+                if (!field.levels) return { status: 'ordinary' };
+                const resolved = resolveDeclaredInput({ ...scope, ...request });
+                if (!resolved.ok) return { status: 'refused', failure: workSettingFailure(resolved.errorCode) };
+                const { levels, valueSchema: schema, defaultValue } = field;
+                const descriptor = projectPluginLeveledSettingDescriptorV1({
+                    descriptor: { levels, schema, ...(defaultValue === undefined ? {} : { default: defaultValue }) },
+                }, compilePluginJsonSchema);
+                if (!descriptor) return unavailable;
+                const storage = await import('@/sync/domains/plugins/settings/scopedPluginSettingsRuntime');
+                const storageField = projectScopedPluginSettingsField(field);
+                const released = { pluginId: key.pluginId, target: group.target, localId: key.fieldId,
+                    hostDefaults: settingsDefaults, defaultValue };
+                return {
+                    status: 'available',
+                    setting: { anchor: id, id, descriptor, targetKinds: descriptor.settingsTargets },
+                    readReleasedChoice: ownsReleasedFlatAgentSettingV1(released) ? async () => {
+                        try {
+                            scope.assertCurrent();
+                            const settings = await account.readRawSettings();
+                            scope.assertCurrent();
+                            const value = readReleasedFlatAgentSettingValueV1({ ...released, settings });
+                            if (value === undefined) return { ok: true, value };
+                            const parsed = StrictJsonValueSchema.safeParse(value);
+                            return parsed.success ? { ok: true, value: parsed.data } : workSettingFailure('plugin_settings_record_invalid');
+                        } catch (error) {
+                            scope.assertCurrent();
+                            const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+                                ? error.code : 'account_settings_content_unavailable';
+                            return workSettingFailure(code);
+                        }
+                    } : undefined,
+                    async read() {
+                        try {
+                            scope.assertCurrent();
+                            const result = await storage.readPluginWorkSettingOwnSnapshot({
+                                pluginId: key.pluginId, scope: input.scope, target: scope.target,
+                                fields: [storageField], signal: context.signal,
+                            });
+                            scope.assertCurrent();
+                            if (result.status !== 'ready' || result.snapshot.revision.kind !== 'account') {
+                                return workSettingFailure('plugin_settings_unavailable');
+                            }
+                            const value = readPluginSettingBoundValueV1({
+                                values: result.snapshot.values, field: storageField, serverIdentityId: null,
+                            });
+                            const parsed = StrictJsonValueSchema.safeParse(value);
+                            return {
+                                ok: true, revision: result.snapshot.revision.value,
+                                value: parsed.success ? parsed.data : undefined,
+                            };
+                        } catch (error) {
+                            const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+                                ? error.code : 'plugin_settings_target_not_current';
+                            return workSettingFailure(code);
+                        }
+                    },
+                    async update(value, expectedRevision) {
+                        const expected = expectedRevision === undefined ? undefined
+                            : formatPluginSettingsAdministrationRevision({ kind: 'account', value: expectedRevision });
+                        const result = await storage.executePluginSettingsAdministrationStorageAction({
+                            ...scope, context, groups: [{ ...group, fields: [field] }],
+                            actionId: value === undefined ? 'plugins.settings.reset' : 'plugins.settings.set',
+                            input: { ...input, ...(expected === undefined ? {} : { expectedRevision: expected }),
+                                ...(value === undefined ? {} : { value }) },
+                        });
+                        if (!result.ok) return result;
+                        return { ok: true, revision: result.data.revision === '0' ? 'absent' : Number(result.data.revision) };
+                    },
+                };
+            } catch (error) {
+                context.signal?.throwIfAborted();
+                const failure = parseActionExecuteFailure(error);
+                if (failure) return { status: 'refused', failure };
+                const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+                    ? error.code : 'plugin_settings_target_not_current';
+                return { status: 'refused', failure: workSettingFailure(code) };
+            }
+        },
         async admitInput(request: AdministrationRequest) {
             try {
                 const scope = await resolveScope(request);

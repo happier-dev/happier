@@ -136,6 +136,7 @@ export function deserializeNativeForkSourceV1(value: string): NativeForkSource {
  */
 export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   /** Birth-only private provenance; never an existing Session mutation. */
+  agentAccountSettings?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').AdmittedAgentAccountSettingsV1;
   startProvenance?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartProvenanceV1;
   startSettingsApplied?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartSettingsV1;
   authoringOrigin?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedOriginV1;
@@ -227,6 +228,7 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   /** Retained on the helper at birth. Null disables quiet reports. */
   tellLeadWhenQuietAfterMs?: number | null;
   sessionMessageCollect?: SessionMessageCollectBirthV1;
+  initialWorkCapacityLimit?: number | null;
   /** Host-resolved role selection and complete lead snapshot, seeded in fresh owner metadata only. */
   initialSessionRolesV1?: SessionRolesV1;
   /** Requester-admitted, secret-free definition written to protected owner metadata at birth. */

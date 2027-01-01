@@ -13,6 +13,9 @@ import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, ArtifactKeyHandoffDetailsV1Schema } f
 export const TeamErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'invalid_team_input',
   'managed_default_machine_not_member_usable',
+  'setting_declaration_unavailable',
+  'setting_target_mismatch',
+  'invalid_setting_value',
   'invalid_team_cursor',
   'invalid_team_authentication_policy',
   'team_forbidden',
@@ -221,6 +224,9 @@ export function teamErrorHttpStatusV1(code: TeamErrorCodeV1): 400 | 403 | 404 | 
   switch (code) {
     case 'invalid_team_input':
     case 'managed_default_machine_not_member_usable':
+    case 'setting_declaration_unavailable':
+    case 'setting_target_mismatch':
+    case 'invalid_setting_value':
     case 'invalid_team_cursor':
     case 'invalid_team_authentication_policy':
       return 400;

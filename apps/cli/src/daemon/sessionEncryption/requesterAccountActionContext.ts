@@ -325,6 +325,11 @@ export function readRequesterAccountActionTransportContext(authorization?: Exter
   return readRequesterAccountCarrierContext(authorization);
 }
 
+export function readActionSessionRequester(context?: Parameters<typeof resolveReceivedSessionRequester>[0]) {
+  return readRequesterAccountActionTransportContext(context?.externalActionExecutionAuthorization)
+    ?? resolveReceivedSessionRequester(context);
+}
+
 /**
  * Whose Account a received Session control runs as: the admitted requester's custody, null for
  * the installed Account, or 'unavailable' when another person arrived without their own.

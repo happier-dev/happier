@@ -385,6 +385,7 @@ export type ForegroundAgentRuntimeJoinRequestV1 = ReturnType<typeof foregroundJo
   runnerManagedDependencyRetentionV1?: import('@/plugins/runtime/runner/runnerManagedDependencyRetention').RunnerManagedDependencyRetentionV1;
   respawn: import('@/daemon/processSupervision/sessionRunnerRespawnDescriptor').SessionRunnerRespawnDescriptorV1;
   secretReferenceOverlay?: SecretReferenceOverlayV1;
+  agentAccountSettings?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').AdmittedAgentAccountSettingsV1;
   agentCliLaunch?: import('@/packagedRuntime/managedTools/agentCliLaunchSpec').BoundAgentCliLaunchSpec;
 }>;
 export const ForegroundAgentRuntimeJoinResponseV1Schema = z.discriminatedUnion('ok', [

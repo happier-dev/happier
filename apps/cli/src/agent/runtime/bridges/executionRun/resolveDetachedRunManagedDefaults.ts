@@ -1,6 +1,7 @@
 import { getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { isScopedReviewStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { SCOPED_RUN_DEFAULTS_UNAVAILABLE } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { loadManagedSessionDefaultsContextV1, SCOPED_RUN_DEFAULTS_UNAVAILABLE } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
@@ -13,6 +14,8 @@ import { configuration } from '@/configuration';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createCliManagedSessionDefaultsContextLoader } from '@/session/creation/cliManagedSessionDefaultsContext';
 import { resolveSessionSpawnManagedDefaults } from '@/session/creation/resolveSessionSpawnManagedDefaults';
+import { createAgentPluginAccountSettingsReader } from '@/session/creation/admitAgentAccountSettings';
+import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
 import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
 import { createSpawnConnectedServicesTeamResourceCatalogResolver,
   requireSessionSpawnConnectedServicesPurposeCatalog, withSessionSpawnConnectedServicesDefaultContext } from '@/session/services/spawnConnectedServicesDefaults';
@@ -67,7 +70,7 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
   agentSandbox?: Pick<ManagedAgentSandboxContext, 'machineIsolation' | 'machineIsolationPolicy' | 'nativeSandboxAvailable'>;
   engineRegistry?: Pick<ResolvedCliEngineRegistry, 'contributions'>;
 }>) {
-  if (params.retainedProjectContext) return null;
+  const { retainedProjectContext } = params;
   const defaultsUnavailable = () => createExecutionRunCodedError(
     SCOPED_RUN_DEFAULTS_UNAVAILABLE.errorCode, SCOPED_RUN_DEFAULTS_UNAVAILABLE.error,
   );
@@ -75,6 +78,7 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
   const authorization = params.requesterExecutionAuthorization ?? ingressAuthorization;
 
   if (params.sessionId === null && authorization && isScopedDetachedRunAuthorization(authorization)) {
+    if (retainedProjectContext) return null;
     const { agentId, agentTarget, spawnSelections } = readManagedSpawnSelections(params);
     const signIns = readScopedRunSignIns(authorization);
     const connectedServices = readBackgroundRunAccountsV1({
@@ -82,13 +86,14 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
       connectedServicesDefaultServiceIds: params.connectedServicesDefaultServiceIds,
     }, signIns);
     // Reviews use their own admitted runner rather than the detached Run's requester choices.
-    if (isScopedReviewStartBindingV1(authorization.binding)) return { scoped: true as const, connectedServices };
+    if (isScopedReviewStartBindingV1(authorization.binding)) return { scoped: true as const, connectedServices,
+      leveledSettingsContext: { policyDefaults: getOrganizationPolicySessionDefaults(configuration.organizationPolicy) } };
     if (!signIns?.managedDefaults) throw defaultsUnavailable();
     const resolved = await resolveSessionSpawnManagedDefaults({
       ...spawnSelections, executionTarget: { serverId: authorization.binding.serverIdentityId, machineId: authorization.binding.machineId },
       connectedServices: connectedServices ?? null,
     }, {
-      agentId, accountSettings: null, capturedContext: signIns.managedDefaults,
+      agentId, accountSettings: null, capturedContext: signIns.managedDefaults, deferAgentAccountSettings: true,
       organizationPolicy: configuration.organizationPolicy, ...host.agentSandbox,
       ...(params.signal ? { signal: params.signal } : {}),
     });
@@ -113,7 +118,32 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
     ?? transport?.authorization.binding.serverIdentityId;
   const serverHttpBaseUrl = bootstrap?.serverHttpBaseUrl ?? transport?.serverHttpBaseUrl ?? scope?.serverHttpBaseUrl;
   const machineId = host.machineId ?? bootstrap?.attribution.machineId ?? params.requesterWorkAttributionV1?.machineId;
-  if (!credentials || !serverId || !serverHttpBaseUrl || !machineId) {
+  if (!credentials || !serverId || !serverHttpBaseUrl) {
+    if (!retainedProjectContext && (params.projectContext || host.sessionProjectKey)) throw defaultsUnavailable();
+    return null;
+  }
+  const requesterHome = bootstrap?.homeServerIdentityId && bootstrap.readHomeSessionDefaults
+    ? { homeId: bootstrap.homeServerIdentityId, read: bootstrap.readHomeSessionDefaults,
+        isCurrent: () => bootstrap.isCurrent(params.signal) }
+    : requester?.credentials.token === credentials.token && requester.serverHttpBaseUrl === serverHttpBaseUrl
+      && requester.readHomeSessionDefaults
+      ? { homeId: requester.authorization.binding.serverIdentityId, read: requester.readHomeSessionDefaults,
+          isCurrent: requester.isCurrent }
+      : undefined;
+  const loader = createCliManagedSessionDefaultsContextLoader({ credentials, serverId, serverHttpBaseUrl, requesterHome,
+    ...(transport && params.sessionId !== null ? {
+      serverIdentityId: transport.authorization.binding.serverIdentityId,
+      context: { externalActionExecutionAuthorization: authorization },
+    } : {}),
+    ...(params.signal ? { signal: params.signal } : {}) });
+  if (retainedProjectContext) {
+    // A fresh round can read current recovery settings without reselecting its runner.
+    const { context } = await loadManagedSessionDefaultsContextV1({
+      ...retainedProjectContext, policyDefaults: getOrganizationPolicySessionDefaults(configuration.organizationPolicy),
+    }, loader);
+    return { leveledSettingsContext: context, connectedServices: undefined };
+  }
+  if (!machineId) {
     if (params.projectContext || host.sessionProjectKey) throw defaultsUnavailable();
     return null;
   }
@@ -123,22 +153,8 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
   // The person's own device names the account of a Run on another person's computer, which can't look up their default.
   const connectedServices = readBackgroundRunAccountsV1({ agentTargetKey: buildBackendTargetKeyV2(agentTarget),
     connectedServices: params.connectedServices, connectedServicesDefaultServiceIds: params.connectedServicesDefaultServiceIds }, transport?.runSignIns);
-  const requesterHome = bootstrap?.homeServerIdentityId && bootstrap.readHomeSessionDefaults
-    ? { homeId: bootstrap.homeServerIdentityId, read: bootstrap.readHomeSessionDefaults,
-        isCurrent: () => bootstrap.isCurrent(params.signal) }
-    : requester?.credentials.token === credentials.token && requester.serverHttpBaseUrl === serverHttpBaseUrl
-      && requester.readHomeSessionDefaults
-      ? { homeId: requester.authorization.binding.serverIdentityId, read: requester.readHomeSessionDefaults,
-          isCurrent: requester.isCurrent }
-      : undefined;
   const projectContext = spawnSelections.projectContext ?? (host.sessionProjectKey
     ? { projectRef: { serverId, projectKey: host.sessionProjectKey } } : undefined);
-  const loader = createCliManagedSessionDefaultsContextLoader({ credentials, serverId, serverHttpBaseUrl, requesterHome,
-    ...(transport && params.sessionId !== null ? {
-      serverIdentityId: transport.authorization.binding.serverIdentityId,
-      context: { externalActionExecutionAuthorization: authorization },
-    } : {}),
-    ...(params.signal ? { signal: params.signal } : {}) });
   const home = createAccountServerActionDeps({ credentials, token: credentials.token, serverId, serverHttpBaseUrl });
   const accountId = readAccountIdFromToken(credentials.token);
   return runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
@@ -146,7 +162,10 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
       ...spawnSelections, projectContext, executionTarget: { serverId, machineId },
       ...(connectedServices !== undefined ? { connectedServices } : {}),
     }, {
-      agentId,
+      agentId, deferAgentAccountSettings: true, requesterSettingsWithheld: operationContext?.settingsWithheld,
+      ...(operationContext && !operationContext.settingsWithheld ? { readPluginAccountSettings: createAgentPluginAccountSettingsReader(
+        createRequesterPluginSettingsSource({ bootstrap: { credentials, serverHttpBaseUrl, savedSecretOperationContext: operationContext },
+          isCurrent: () => operationContext.isCurrent(params.signal), signal: params.signal }), params.signal) } : {}),
       // Another person's encrypted Settings and accounts stay closed here; their own device named what this Run uses.
       accountSettings: operationContext?.settingsWithheld ? null : accountSettingsContext?.rawSettings ?? accountSettingsContext?.settings ?? params.accountSettings,
       rawAccountSettings: operationContext?.settingsWithheld ? undefined

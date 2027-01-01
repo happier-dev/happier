@@ -198,6 +198,8 @@ it('keeps the selected Saved Secret over the Preset default when the daemon join
     ...authorityScope, path, sessionId: h.sessionId, runner: h.runner, retainedAgent: h.retainedAgent, httpPort: 43129,
   });
 
+  const agentAccountSettings = { v: 1 as const, agent: { pluginId: 'acme.project-launch', localId: 'agent' },
+    decisions: { tone: { value: 'calm', decision: { status: 'available' as const, source: 'team' as const, lock: null, groupConflict: false, value: 'calm' } } } };
   const controlToken = 'foreground-join-test';
   const app = createDaemonControlApp({ ...boundary.control!, controlToken });
   try {
@@ -205,8 +207,10 @@ it('keeps the selected Saved Secret over the Preset default when the daemon join
     const target = { pid: process.pid, httpPort: Number(new URL(url).port), controlToken };
     await expect(joinDaemonForegroundAgentRuntime({
       v: 1, accountId, machineId: 'machine', canonicalSessionId: h.sessionId, foregroundPid: h.runner.pid,
-      authorityFilePath: path, capabilityDigest, respawn, secretReferenceOverlay,
+      authorityFilePath: path, capabilityDigest, respawn, secretReferenceOverlay, agentAccountSettings,
     }, { target })).resolves.toEqual({ ok: true });
+
+    expect(h.tracked.agentAccountSettings).toEqual(agentAccountSettings);
 
     expect(h.tracked.runnerAgentInvocationContext).toMatchObject({ profileId: preset.id, secretReferenceOverlay });
     expect(h.tracked.spawnOptions).toMatchObject({ profileId: preset.id, secretReferenceOverlay });

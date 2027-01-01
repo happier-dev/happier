@@ -2898,6 +2898,8 @@ async function runHostedSessionRuntime(
       if (!classification?.profileId || classification.connectedServiceRecovery === 'unavailable'
         || (classification.kind !== 'auth_expired'
           && (classification.kind !== 'usage_limit' || classification.quotaScope !== 'account'))) return;
+      const usageLimitRecoveryPreference = classification.kind === 'usage_limit'
+        ? session.readAdmittedUsageLimitRecoveryPreference() : undefined;
       const signal = readHostTurnAbortSignal?.() ?? startupRegistrationLifetime.signal;
       const clear = inputConsumer
         ? holdProviderInputForRecovery(inputConsumer, {
@@ -2924,6 +2926,7 @@ async function runHostedSessionRuntime(
             sessionId,
             signal,
             resumePromptMode: 'off',
+            ...(usageLimitRecoveryPreference ? { usageLimitRecoveryPreference } : {}),
             classification: { ...classification, rejectedInput: { localId: outcome.localId, occurredAt: outcome.occurredAt } },
           });
           const reconnect = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;

@@ -2326,6 +2326,8 @@ async function executeClientContributedAction(
                         } : childHost;
                         const artifactBinaryTransfer = typeof action === 'string' && isArtifactLocalBinaryTransferActionIdV1(action)
                             ? options.artifactBinaryTransfer : undefined;
+                        const captureSessionAutomaticFixRounds = action === 'session.status.get'
+                            ? options.captureSessionAutomaticFixRounds : undefined;
                         const cloudSocialPost = typeof action === 'string' && isSocialScheduledPostActionIdV1(action)
                             ? options.cloudSocialPost
                             : action === WORKFLOW_TRIGGER_ADD_ACTION_ID && socialSchedulePress && options.cloudSocialPost?.prepareSchedule
@@ -2357,9 +2359,10 @@ async function executeClientContributedAction(
                             [startedByPersonPress]: childPersonPress,
                             machineAvailability: options.machineAvailability ?? input.machineAvailability,
                             ...(options.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
-                            ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer || cloudSocialPost || mountedWriteApprovalIsCurrent || presentUserArtifactUpdate
+                            ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer || cloudSocialPost || mountedWriteApprovalIsCurrent || presentUserArtifactUpdate || captureSessionAutomaticFixRounds
                                 ? { ...hostAction, context: { ...hostAction.context, ...(artifactBinaryTransfer ? { artifactBinaryTransfer } : {}),
                                     ...(cloudSocialPost ? { cloudSocialPost } : {}),
+                                    ...(captureSessionAutomaticFixRounds ? { captureSessionAutomaticFixRounds } : {}),
                                     ...(presentUserArtifactUpdate ? { presentUserArtifactUpdate: true as const } : {}),
                                     ...(mountedWriteApprovalIsCurrent ? { mountedWriteApprovalIsCurrent } : {}) } } : hostAction }),
                             ...(input.contributedAction ? { contributedAction: input.contributedAction } : {}),

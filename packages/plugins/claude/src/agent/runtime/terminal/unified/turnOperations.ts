@@ -419,6 +419,7 @@ function sanitizeTurnEndProbeDelaysMs(delays: readonly number[] | undefined): re
 const MAX_RECENT_PROVIDER_PROMPT_SUBMISSIONS = 64;
 
 export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
+  readNativeUsageLimitWaiting?: () => false | undefined;
   ctx: ClaudeUnifiedTerminalContext;
   activeInput?: Pick<
     AgentSessionRuntimeContext['session']['services']['activeInput'],
@@ -2258,6 +2259,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       const resumeId = requestedResumeProviderSessionId ?? state.providerSessionId
         ?? params.knownProviderSession?.providerSessionId;
       launchArgsForSpawn = materializeClaudeMcpConfigArgsForSpawn(await resolveClaudeSessionLaunchSettingsOverlayArgs({
+        nativeUsageLimitWaiting: params.readNativeUsageLimitWaiting?.(),
         args: [
           ...nativeLaunchArgs.read(Boolean(resumeId)),
           ...(resumeId ? ['--resume', resumeId] : []),

@@ -493,12 +493,14 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
     const accountSettings = rawSettings ? settingsParse(rawSettings) : await account.readSettings();
     account.assertCurrent();
     const admitted = args.context?.admittedSessionBirthSettings ?? defaults;
+    const admitsCapacity = !input.manager && !input.sourceContext
+        && readRetainedProviderSessionIdV1(input.configuration?.providerSessionResume) === undefined;
     const birthSettings = resolveSessionBirthSettingsV1({
         ...(defaults?.context ?? buildManagedSessionDefaultsContext({
             memberDefaults: { settings: projectStoredAccountLeveledSettingsV1(rawSettings) },
         })),
         nearer: [{ source: 'request', settings: input.startSettings }],
-    }, admitted ?? {}, { record: { admitted: admitted?.startSettingsApplied } });
+    }, { ...admitted, ...(admitsCapacity ? {} : { workCapacity: null }) }, { record: { admitted: admitted?.startSettingsApplied } });
     const metadata = buildCommittedLaunchMetadata({ options: {
         machineId: input.executionTarget.machineId, sessionCreationCorrespondence: correspondence, manager: input.manager,
         identity: input.identity, memoryEnabled: input.memoryEnabled, approvalProfileId: input.approvalProfileId,

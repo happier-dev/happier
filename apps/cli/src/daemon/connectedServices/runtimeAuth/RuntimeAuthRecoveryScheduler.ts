@@ -42,6 +42,7 @@ import {
 } from './resolveRuntimeAuthRecoveryResultDisposition';
 import { DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS, resolvePostResetQuotaCheckAtMs } from './runtimeAuthRecoveryBackoff';
 import type { ConnectedServiceSessionAuthSwitchCore } from './connectedServiceSessionAuthSwitchCore';
+import { readUsageLimitPoolHold } from './ConnectedServiceRecoveryPolicy';
 import { sanitizeConnectedServiceDiagnosticString } from './sanitizeConnectedServiceDiagnosticString';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import { readRuntimeAuthFailureReportSourceIdentity } from './runtimeAuthFailureReportIdentity';
@@ -318,7 +319,7 @@ export function normalizeRuntimeAuthRecoveryIntent(value: unknown): RuntimeAuthR
   if (typeof record.attemptCount !== 'number' || !Number.isFinite(record.attemptCount)) return null;
   if (typeof record.maxAttempts !== 'number' || !Number.isFinite(record.maxAttempts)) return null;
   if (record.nextRetryAtMs !== null && typeof record.nextRetryAtMs !== 'number') return null;
-  const classification = sanitizeConnectedServiceRuntimeFailureClassification(record.classification);
+  const classification = sanitizeConnectedServiceRuntimeFailureClassification(record.classification, { retainAdmittedPreference: true });
   if (!classification) return null;
   if (record.lastError !== null && typeof record.lastError !== 'string') return null;
   if (record.lastErrorClassification !== null && !isServerWorkErrorClassification(record.lastErrorClassification)) {
@@ -2214,7 +2215,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     await this.#wakeUsageLimitWaits({
       sessionIds: [...this.#recoveryKeysBySessionId.keys()],
       reason: 'quota_observed',
-      eligible: intent => intent.armedAtMs <= input.fetchedAtMs,
+      eligible: intent => intent.armedAtMs <= input.fetchedAtMs && readUsageLimitPoolHold(intent.classification) !== 'ask',
       owns: input.owns,
       matches: input.matches,
     });
@@ -2818,7 +2819,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     usageLimitContinuation?: boolean;
     inputLocalId?: string;
   }>): Promise<RuntimeAuthRecoveryScheduleResult> {
-    const classification = sanitizeConnectedServiceRuntimeFailureClassification(input.classification);
+    const classification = sanitizeConnectedServiceRuntimeFailureClassification(input.classification, { retainAdmittedPreference: true });
     if (!classification) {
       this.#emit({
         event: 'runtime_auth_recovery_terminal',

@@ -1017,7 +1017,7 @@ describe('runner Agent session runtime source', () => {
             sealedGitIdentityV1: 'sealed-name',
             inputId: 'input-2',
             turnId: 'turn-2',
-        }, { signal });
+        }, { signal, usageLimitRecoveryPreference: 'wait' });
         expect(factory).toHaveBeenCalledOnce();
         expect(mocks.dispatch).toHaveBeenCalledTimes(2);
         expect(admissionRequests.every((request) => (
@@ -1029,6 +1029,8 @@ describe('runner Agent session runtime source', () => {
                 witness: daemonWitness,
             }),
         }));
+        expect(admissionRequests[1]).toHaveProperty('operation.usageLimitRecoveryPreference', 'wait');
+        expect(admissionRequests[1]).not.toHaveProperty('operation.witness.usageLimitRecoveryPreference');
         // For the daemon alone: the witness itself is repeated by later operations of the turn.
         expect(admissionRequests[1]).toMatchObject({ operation: { sealedGitIdentityV1: 'sealed-name' } });
         expect(JSON.stringify(admissionRequests[1]).match(/sealed-name/g)).toHaveLength(1);

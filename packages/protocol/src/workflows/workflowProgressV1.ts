@@ -497,8 +497,9 @@ export function areWorkflowRetainedRuntimeSelectionsEqualV1(
   const retainedSelection = WorkflowRetainedRuntimeSelectionV1Schema.safeParse(retained);
   const requestedSelection = WorkflowRetainedRuntimeSelectionV1Schema.safeParse(requested);
   if (!retainedSelection.success || !requestedSelection.success) return false;
-  const { helperQuietReport: _retainedReport, modelSelection: retainedModel, ...retainedRuntime } = retainedSelection.data;
-  const { helperQuietReport: _requestedReport, modelSelection: requestedModel, ...requestedRuntime } = requestedSelection.data;
+  // What a step started with belongs to that start; a step that continues it doesn't choose again.
+  const { helperQuietReport: _retainedReport, startSettingsApplied: _retainedStart, modelSelection: retainedModel, ...retainedRuntime } = retainedSelection.data;
+  const { helperQuietReport: _requestedReport, startSettingsApplied: _requestedStart, modelSelection: requestedModel, ...requestedRuntime } = requestedSelection.data;
   // Pool members are launch facts; the authored binding identifies the pool itself.
   if (retainedRuntime.connectedServices) {
     retainedRuntime.connectedServices = projectConnectedServiceBindingsForChild(retainedRuntime.connectedServices);

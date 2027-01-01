@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { logger } from '@/ui/logger';
 
 import { SessionContinuationResumePromptModeV1Schema } from '@happier-dev/protocol/sessions/continuation/recoveryV1';
 import type { SessionContinuationResumePromptModeV1 } from '@happier-dev/protocol';
@@ -14,6 +15,8 @@ import {
 } from '../recoveryScheduler/DurableBackoffRecoveryScheduler';
 import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
 import type { ConnectedAccountServiceKey, QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
+import { projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { readActiveSharedPoolMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ProviderAccountUsageStore } from '../accountUsage/store';
 import type { ConnectedServiceAccountLimitAnswer } from '../quotas/ConnectedServiceQuotasCoordinator';
 import { resolvePostResetQuotaCheckAtMs } from './runtimeAuthRecoveryBackoff';
@@ -52,6 +55,7 @@ export type ConnectedServiceTemporaryThrottleRetryIntent = Readonly<{
   lastError: string | null;
   continuation: ConnectedServiceTemporaryThrottleContinuationIntent | null;
   capacityFailureCount?: number;
+  followPoolAfterGeneration?: number;
 }>;
 
 type ConnectedServiceTemporaryThrottleRetrySchedulerDeps = Readonly<{
@@ -84,6 +88,7 @@ type EnableTemporaryThrottleRetryInput = Readonly<{
   issueFingerprint: string;
   retryAfterMs?: number | null;
   resetAtMs?: number | null;
+  followPoolAfterGeneration?: number;
   continuation?: ConnectedServiceTemporaryThrottleContinuationIntent | null;
 }>;
 
@@ -168,6 +173,7 @@ function normalizeIntent(value: unknown): ConnectedServiceTemporaryThrottleRetry
   const attemptCount = normalizeNonNegativeInteger(record.attemptCount);
   const maxAttempts = normalizeNonNegativeInteger(record.maxAttempts);
   const continuation = normalizeContinuationIntent(record.continuation);
+  const followPoolAfterGeneration = normalizeNonNegativeInteger(record.followPoolAfterGeneration);
   const rawScope = record.scope;
   const scope = rawScope && typeof rawScope === 'object' && !Array.isArray(rawScope)
     ? rawScope as Record<string, unknown> : null;
@@ -203,6 +209,8 @@ function normalizeIntent(value: unknown): ConnectedServiceTemporaryThrottleRetry
     maxAttempts: 0,
     lastError: normalizeString(record.lastError) || null,
     continuation,
+    ...(scope && record.groupId && record.profileId && continuation?.recoveryKind === 'usage_limit' && followPoolAfterGeneration !== null
+      ? { followPoolAfterGeneration } : {}),
     ...(normalizeNonNegativeInteger(record.capacityFailureCount) !== null
       ? { capacityFailureCount: normalizeNonNegativeInteger(record.capacityFailureCount)! }
       : {}),
@@ -462,6 +470,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     const nowMs = this.#nowMs();
     const retryAfterMs = normalizeNonNegativeInteger(input.retryAfterMs);
     const resetAtMs = normalizeNonNegativeInteger(input.resetAtMs);
+    const followPoolAfterGeneration = input.followPoolAfterGeneration;
     const intent: ConnectedServiceTemporaryThrottleRetryIntent = {
       v: 1,
       sessionId,
@@ -472,7 +481,8 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       status: 'waiting',
       issueFingerprint,
       armedAtMs: nowMs,
-      nextRetryAtMs: resolveInitialRetryAtMs({
+      ...(followPoolAfterGeneration !== undefined ? { followPoolAfterGeneration } : {}),
+      nextRetryAtMs: followPoolAfterGeneration !== undefined ? null : resolveInitialRetryAtMs({
         nowMs,
         retryAfterMs,
         resetAtMs,
@@ -489,6 +499,11 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       sessionId,
       intent,
       merge: (previous, next) => {
+        if (next.followPoolAfterGeneration !== undefined) {
+          if (previous?.issueFingerprint === next.issueFingerprint && previous.followPoolAfterGeneration === next.followPoolAfterGeneration
+            && previous.serviceId === next.serviceId && previous.groupId === next.groupId && previous.profileId === next.profileId) return previous;
+          return next;
+        }
         const sameAccount = previous?.serviceId === next.serviceId
           && previous.profileId === next.profileId && previous.groupId === next.groupId;
         // A new refusal after a retry increases the wait unless the provider named a time.
@@ -546,7 +561,8 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     matches(intent: ConnectedServiceTemporaryThrottleRetryIntent, context: RunQuotaWake): Promise<boolean>;
   }>): Promise<void> {
     const eligible = (intent: ConnectedServiceTemporaryThrottleRetryIntent | null): intent is ConnectedServiceTemporaryThrottleRetryIntent =>
-      isRestorableRunWait(intent) && intent.continuation?.recoveryKind === 'usage_limit' && intent.armedAtMs <= input.fetchedAtMs;
+      isRestorableRunWait(intent) && intent.followPoolAfterGeneration === undefined
+      && intent.continuation?.recoveryKind === 'usage_limit' && intent.armedAtMs <= input.fetchedAtMs;
     const wakes = [];
     for (const [sessionId, waiter] of this.#runWaiters) {
       const context = waiter.quotaWake;
@@ -563,6 +579,54 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       })());
     }
     await Promise.all(wakes);
+  }
+
+  /** A change notice prompts one authoritative read per named pool for the Account's parked Runs. */
+  async wakeMatchingPoolRecoveries(input: Readonly<{
+    store: ProviderAccountUsageStore;
+    serviceId?: ConnectedAccountServiceKey;
+    groupId?: string;
+  }>): Promise<void> {
+    const groups = new Map<string, Promise<QualifiedConnectedAccountGroupV4 | null>>();
+    const waiters = [...this.#runWaiters].filter(([, waiter]) => waiter.quotaWake?.store === input.store && !waiter.signal.aborted);
+    const read = this.#scheduler.readSnapshot(waiters.map(([sessionId]) => sessionId), { schedule: false });
+    await Promise.all(waiters.flatMap(([sessionId, waiter]) => {
+      const intent = read(sessionId);
+      if (!intent?.groupId || (input.serviceId && input.serviceId !== intent.serviceId)
+        || (input.groupId && input.groupId !== intent.groupId)) return [];
+      return [this.#wakeRunAfterPoolReplacement(sessionId, waiter, intent, groups)];
+    }));
+  }
+
+  async #wakeRunAfterPoolReplacement(
+    sessionId: string,
+    waiter: RunRecoveryWaiter,
+    intent: ConnectedServiceTemporaryThrottleRetryIntent,
+    groups = new Map<string, Promise<QualifiedConnectedAccountGroupV4 | null>>(),
+  ): Promise<void> {
+    const context = waiter.quotaWake;
+    const { followPoolAfterGeneration, serviceId, groupId, profileId } = intent;
+    const isCurrent = () => this.#runWaiters.get(sessionId) === waiter && !waiter.signal.aborted && context?.isCurrent();
+    if (!context || !isCurrent() || intent.status !== 'waiting' || followPoolAfterGeneration === undefined || !groupId) return;
+    const poolKey = `${serviceId}\0${groupId}`;
+    const read = groups.get(poolKey) ?? context.readGroup({ serviceId, groupId });
+    groups.set(poolKey, read);
+    const group = await read;
+    if (!group || group.generation <= followPoolAfterGeneration) return;
+    const activeShared = group.activeTeamCredentialMemberKey ? readActiveSharedPoolMemberV4(group) : undefined;
+    const activeProfileId = activeShared
+      ? projectQualifiedConnectedAccountGroupSelectorMembersV4(group.members).find(({ member }) => member === activeShared)?.profileId
+      : group.activeConnectedAccountId;
+    if (!activeProfileId || activeProfileId === profileId) return;
+    // The committed account already exists. Release the retained input through the same durable outcome as a timed wait.
+    await this.#scheduler.transact({ sessionId, transaction: current => {
+      if (!isCurrent() || current?.status !== 'waiting' || current.issueFingerprint !== intent.issueFingerprint
+        || current.armedAtMs !== intent.armedAtMs || current.followPoolAfterGeneration !== followPoolAfterGeneration
+        || current.serviceId !== serviceId || current.groupId !== groupId || current.profileId !== profileId) {
+        return { intent: current, result: undefined };
+      }
+      return { intent: { ...current, status: 'awaiting_outcome', nextRetryAtMs: null }, result: undefined };
+    } });
   }
 
   async finishRun(runId: string, options?: Readonly<{ preserveWaiting?: boolean }>): Promise<void> {
@@ -616,7 +680,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       quotaWake: input.quotaWake,
       signal,
       onWaiting: (intent) => {
-        if (!onRecoveryWaiting || signal.aborted || intent.nextRetryAtMs === null) return;
+        if (!onRecoveryWaiting || signal.aborted || (intent.nextRetryAtMs === null && intent.followPoolAfterGeneration === undefined)) return;
         const metadata = projectTemporaryThrottleRecoveryMetadata({}, intent, null);
         const recovery = metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY] as SessionUsageLimitRecoveryV1 | undefined;
         if (recovery) onRecoveryWaiting(recovery);
@@ -642,8 +706,14 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
         const enabled = await this.enable({ ...input, sessionId });
         armed = this.read(sessionId);
         if (enabled.status === 'unsupported' || enabled.status === 'cancelled' || enabled.status === 'exhausted') settle({ status: 'unavailable' });
+        else if (armed?.followPoolAfterGeneration !== undefined && enabled.status === 'awaiting_outcome') settle({ status: 'resumed' });
       }
       if (signal.aborted) cancel();
+      else if (armed?.followPoolAfterGeneration !== undefined) {
+        // Catch a commit that preceded the durable park or arrived while the daemon was down.
+        void this.#wakeRunAfterPoolReplacement(sessionId, waiter, armed).catch(() =>
+          logger.warn('[DAEMON RUN] Could not check the current pool for a waiting Run'));
+      }
       return await completed;
     } finally {
       signal.removeEventListener('abort', cancel);
@@ -695,6 +765,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       } });
     }
     if (intent?.status === 'awaiting_outcome') return { status: 'awaiting_outcome' };
+    if (intent?.status === 'waiting' && intent.followPoolAfterGeneration !== undefined) return { status: 'waiting' };
     if (intent?.status === 'waiting' && isTemporaryProviderRetry(intent) && this.#nowMs() < providerRetryFloorMs(intent)) {
       return { status: 'waiting' };
     }

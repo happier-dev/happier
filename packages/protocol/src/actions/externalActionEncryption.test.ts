@@ -442,6 +442,11 @@ describe('whole external Action encryption', () => {
     const { quietReportHomeRead, ...withoutHome } = quiet;
     expect(open(withoutHome)).toBeNull();
 
+    const capacityInput = { ...input, anchor: 'coordination.workAtOnce' };
+    const capacity = seal(capacityInput);
+    expect(capacity.quietReportHomeRead).toEqual({ serverId: input.target.serverId });
+    expect(open(capacity)).toEqual({ input: capacityInput });
+
     const ordinaryInput = { ...input, anchor: 'profile.appearance' };
     const ordinary = seal(ordinaryInput);
     expect(ordinary.quietReportHomeRead).toBeUndefined();

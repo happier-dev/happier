@@ -111,8 +111,9 @@ export function projectSessionInputAdmissionReceipt(
         }
     }
     const receipt = getStoredReceiptSchema().parse(publicReceipt);
-    if (!options?.nativeAdmission && receipt.issuer === 'authenticatedMachine' && receipt.startedWorkReturn !== undefined) {
-        const { startedWorkReturn: _privateStartedWorkReturn, ...attribution } = receipt;
+    if (!options?.nativeAdmission && receipt.issuer === 'authenticatedMachine'
+        && (receipt.startedWorkReturn !== undefined || receipt.sessionSpawnFirstInput !== undefined)) {
+        const { startedWorkReturn: _privateStartedWorkReturn, sessionSpawnFirstInput: _privateSessionSpawnFirstInput, ...attribution } = receipt;
         return { inputAdmissionReceipt: attribution };
     }
     return { inputAdmissionReceipt: receipt };

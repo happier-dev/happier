@@ -1,6 +1,7 @@
 import { ReviewTaskHandoverBindingV1Schema } from '../../reviews/reviewRoundAddressV1.js';
 import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchSettings } from '../../connect/multiProviderPoolV1.js';
 import { MachinePoolWorkerStartV1Schema } from '../../machines/pools/v1.js';
+import { SessionStartSettingsV1Schema } from './sessionStartProvenanceV1.js';
 import { SessionMessageCollectV1Schema } from '../../teams/leveledSettingsV1.js';
 import { VoiceConversationBirthV1Schema } from '../../voice/voiceConversationBirthV1.js';
 import { readAgentSessionCloudLaunchV1 } from '../../runtime/agentSessionConfigurationV1.js';
@@ -357,6 +358,7 @@ function sessionSpawnNewHomeInputShape() {
     recordAssociationKey: z.optional(SessionRecordAssociationKeyV1Schema),
     /** The encrypted Account's saved personal choice, opened by the App for this Home birth. */
     sessionMessageCollect: z.optional(SessionMessageCollectV1Schema),
+    startSettingsApplied: z.optional(SessionStartSettingsV1Schema),
     permissionMode,
     allowedTools,
     unlistedTools,
@@ -390,7 +392,7 @@ function checkSessionSpawnNewHomeInput(
     } else {
       refineCloudSessionFirstInput(input.brokerRetryOf ? input.initialInput : applyFirstMessageTitle(input).initialInput, context, true);
     }
-    if (input.brokerRetryOf && (input.creationKey || input.initialTriggers || input.organizationPlacement || input.sessionMessageCollect || input.startSettings)) {
+    if (input.brokerRetryOf && (input.creationKey || input.initialTriggers || input.organizationPlacement || input.sessionMessageCollect || input.startSettings || input.startSettingsApplied)) {
       context.addIssue({ code: 'custom', ...actionInputRefinementMessage('A Start retry addresses an existing Session', ['brokerRetryOf']) });
     }
     if (input.homePictureUploadIds && !input.creationKey && !input.brokerRetryOf) {

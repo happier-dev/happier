@@ -189,6 +189,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   placementOrigin?: MachinePoolSelectionOriginV1;
   /** Run the Agent inside one of the person's managed targets (admitted by the Action approval owner). */
   managedTargetPlacement?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionManagedTargetPlacementV1;
+  agentAccountSettings?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').AdmittedAgentAccountSettingsV1;
   startProvenance?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartProvenanceV1;
   startSettingsApplied?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartSettingsV1;
   authoringOrigin?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedOriginV1;
@@ -700,6 +701,7 @@ async function dispatchCommittedSpawn(args: Readonly<{
     manager: _creationOwnedManager,
     tellLeadWhenQuietAfterMs: _creationOwnedQuietInterval,
     sessionMessageCollect: _creationOwnedMessageCollect,
+    initialWorkCapacityLimit: _creationOwnedWorkCapacity,
     initialSessionRolesV1: _creationOwnedRoles,
     identity: _creationOwnedIdentity,
     memoryEnabled: _creationOwnedMemoryEnabled,
@@ -1162,6 +1164,10 @@ async function createSpawnedSessionInTransportScope(
       ...(params.signal ? { signal: params.signal } : {}),
     });
   };
+  const { coordinationWorkAtOnce: _capacity, ...nonCapacitySettings } = params.startSettingsApplied ?? {};
+  const startSettingsApplied = params.resume || params.replaySeededCreation || params.sourceContext || params.manager
+    ? nonCapacitySettings
+    : params.startSettingsApplied;
   let spawnRequestInput = {
     ...pickSessionCreateOriginFields(params),
     ...(params.poolWorkerStart ? { poolWorkerStart: params.poolWorkerStart } : {}),
@@ -1175,7 +1181,7 @@ async function createSpawnedSessionInTransportScope(
     ...(params.manager !== undefined ? { manager: params.manager } : {}),
     ...(params.initialSessionRolesV1 !== undefined ? { initialSessionRolesV1: params.initialSessionRolesV1 } : {}),
     ...(params.resumeOnly !== true && params.startProvenance ? { startProvenance: params.startProvenance } : {}),
-    ...(params.resumeOnly !== true && params.startSettingsApplied ? { startSettingsApplied: params.startSettingsApplied } : {}),
+    ...(params.resumeOnly !== true && params.startSettingsApplied ? { startSettingsApplied } : {}),
     ...(params.authoringOrigin !== undefined ? { authoringOrigin: params.authoringOrigin } : {}),
     ...(params.primaryTeamId !== undefined ? { primaryTeamId: params.primaryTeamId } : {}),
     ...(params.teamCredentialBindings !== undefined ? { teamCredentialBindings: params.teamCredentialBindings } : {}),
@@ -1666,6 +1672,7 @@ async function createSpawnedSessionInTransportScope(
     }
   }
   const birthSpawnRequestInput = { ...spawnRequestInput, ...birthContext,
+    ...(params.agentAccountSettings ? { agentAccountSettings: params.agentAccountSettings } : {}),
     ...(preparedFinalSessionId ? { preparedFinalSessionId } : {}),
     ...(preparedInitialTriggers !== undefined ? { initialTriggers: preparedInitialTriggers } : {}) };
   const birthSpawnRequest = params.deferLaunch ? birthSpawnRequestInput : parseDaemonSpawnRequest(birthSpawnRequestInput);

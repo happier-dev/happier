@@ -100,7 +100,8 @@ import { createSessionTranscriptStoredContentUnavailableError } from './sessionT
 import { TranscriptOpenedAgentStateV1Schema, TranscriptOpenedSharedMetadataV1Schema } from '@happier-dev/protocol/actions/actionSpecs';
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
 import { SessionSharedAgentPresentationV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataPresentationSchemasV1';
-import { projectSessionSharedMetadataV1, readSessionOwnLeveledSettingV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionBotSettingsV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { projectSessionSharedMetadataV1, readSessionOwnLeveledSettingV1, readSessionStartLeveledSettingV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { TranscriptOpenedSharedMetadataV1 } from '@happier-dev/protocol';
 import { isExecutionRunActive, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
@@ -276,8 +277,19 @@ import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTIT
 import { isProjectSourceAccountChangeEntityIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { createLeveledSettingStartErrorV1, readLeveledSettingStartValueV1, resolveLeveledSettingV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
-import { LEVELED_SETTINGS_V1, projectStoredAccountLeveledSettingsV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1, type LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import {
+    createLeveledSettingStartErrorV1, readLeveledSettingStartValueV1,
+    projectUsageLimitRecoveryAdmissionV1, resolveLeveledSettingV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1,
+    type ManagedSessionDefaultsContext, type UsageLimitRecoveryAdmissionV1,
+} from '@happier-dev/protocol/teams/managedDefaults';
+import {
+    LEVELED_SETTINGS_V1, projectStoredAccountLeveledSettingsV1, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID,
+    type LeveledSettingChoicesV1, type LeveledSettingIdV1, type LeveledSettingValueV1,
+} from '@happier-dev/protocol/teams/leveledSettingsV1';
+import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
+import { isContinuationLocalId } from '@/daemon/connectedServices/continuation/continuationLocalId';
+import { matchesSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions/references';
 import { SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT, SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SessionPublisherAuthorityCheckAckSchema, SessionPublisherAuthorityCheckRequestSchema, SessionRuntimeActivityCloseAckSchema, SessionRuntimeActivityCloseRequestSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -347,7 +359,7 @@ import type {
     SessionRouteModelTransitionDividerV2,
 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority, type SessionInputWorkflowRunReturnV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { deriveSessionInputActionRequestAttributionV1, isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema,
     SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1, SessionMessageReplySourceTurnReleaseV1Schema,
     SessionMessageReplySourceTurnReleaseResultV1Schema,
@@ -733,6 +745,10 @@ export class ApiSessionClient extends EventEmitter {
     private ownConversationAddress: OwnConversationAddress | null = null;
     private observedQuestionManagerSessionId: string | null;
     private rolePromptOrganization: Pick<import('@happier-dev/protocol').V2SessionByIdResponse['session'], 'manager' | 'origin'>;
+    private admittedUsageLimitChoice?: Readonly<{
+        localId?: string;
+        preference?: UsageLimitRecoveryAdmissionV1;
+    }>;
     private hostCurrentTurnFacts: Readonly<{ turnId: string; facts: import('@happier-dev/protocol').SessionTurnFactsV1;
         beginEnqueued?: Promise<void> }> | null = null;
     /** Describes the current turn's own answer. Kept past the turn's end: its last answer row can follow. */
@@ -5520,6 +5536,60 @@ export class ApiSessionClient extends EventEmitter {
         return this.rolePromptOrganization;
     }
 
+    /** Capture the runner's decision once for this input and its in-process continuation. */
+    async captureUsageLimitRecoveryPreference(input: PermissionModeQueuedPrompt): Promise<void> {
+        if (input.localId && this.admittedUsageLimitChoice?.localId === input.localId) return;
+        if (isContinuationLocalId(input.localId)) return;
+        const retain = (preference?: UsageLimitRecoveryAdmissionV1) => {
+            this.admittedUsageLimitChoice = { localId: input.localId ?? undefined, preference };
+        };
+        if (input.admittedUsageLimitRecoveryPreference !== undefined) {
+            retain(input.admittedUsageLimitRecoveryPreference);
+            return;
+        }
+        const sessionCreationTag = this.ownerMetadata?.system?.sessionCreationCorrespondenceV1?.sessionCreationTag ?? null;
+        // Only the start admission can supply the choice for its first input.
+        if ((input.localId && matchesSessionSpawnInitialInputLocalIdV1({ sessionCreationTag, localId: input.localId }))
+            || input.hostContextOnly?.kind === 'workflow_step' || input.inputProvenance?.kind === 'workflow_invocation'
+            || isFromAnotherPersonV1(input.actionRequestAttributionV1, this.ownAccountId)
+            || this.getProtectedSessionSettings() !== undefined) {
+            retain();
+            return;
+        }
+        const defaults = await this.readAutonomousCheckInDefaults();
+        const credentials = await this.readCurrentOwnerCredentials();
+        const snapshot = getActiveAccountSettingsSnapshot();
+        if (this.closed || !this.hasOwnerMetadataAuthority()) {
+            retain();
+            return;
+        }
+        const accountReadable = credentials?.token === this.token && this.accountSettingsSyncBarrier === null
+            && snapshot?.source === 'network' && snapshot.scopeKey === resolveAccountSettingsScopeKey(credentials)
+            && snapshot.rawSettings !== undefined;
+        const started = readSessionStartLeveledSettingV1(this.metadata, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID);
+        const decision = resolveLeveledSettingV1({
+            ...defaults,
+            id: USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID,
+            nearer: [{ source: 'bot', settings: readSessionBotSettingsV1(this.metadata) }],
+            sessionStartSetting: started?.source === 'bot' ? undefined : started,
+            policyDefaults: defaults?.policyDefaults ?? getOrganizationPolicySessionDefaults(configuration.organizationPolicy),
+            ...(accountReadable ? {
+                memberDefaults: { ...defaults?.memberDefaults, settings: projectStoredAccountLeveledSettingsV1(snapshot.rawSettings) },
+            } : {
+                readFailures: { ...defaults?.readFailures, member: defaults?.readFailures?.member ?? {
+                    ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable',
+                } },
+            }),
+        });
+        retain(defaults === null && decision.lock === null
+            ? { status: 'unavailable', source: 'default' }
+            : projectUsageLimitRecoveryAdmissionV1(decision));
+    }
+
+    readAdmittedUsageLimitRecoveryPreference(): UsageLimitRecoveryAdmissionV1 | undefined {
+        return this.admittedUsageLimitChoice?.preference;
+    }
+
     /** Projection of the host lifecycle's exact begin facts for Action/MCP callers. */
     observeHostTurnFacts(input: Readonly<{ turnId: string; facts: SessionTurnFactsV1 | null; beginEnqueued?: Promise<void>;
         describeAnswer?: DescribeTurnAnswer }>): void {
@@ -6357,6 +6427,7 @@ export class ApiSessionClient extends EventEmitter {
         if (mutation.action === 'cancel' && mutation.reason === 'question_withdrawn') {
             return this.enqueueWaitingTurnSettlement(mutation);
         }
+        const usageLimitRecoveryPreference = mutation.action === 'fail' ? this.readAdmittedUsageLimitRecoveryPreference() : undefined;
         const observed = this.observeSessionTurnMutationForCachedTurnStatus(mutation);
         if (observed.isTerminal) {
             if (mutation.action === 'complete' || mutation.action === 'wait'
@@ -6383,7 +6454,7 @@ export class ApiSessionClient extends EventEmitter {
             ? persistedUpdate.then(async () => {
                 await this.durableMutationOutbox.flush('flush');
                 if (mutation.action === 'fail') {
-                    void this.usageLimitRecoveryRuntime.observeFailure(mutation.issue)
+                    void this.usageLimitRecoveryRuntime.observeFailure(mutation.issue, usageLimitRecoveryPreference)
                         .catch(this.usageLimitRecoveryRuntime.reportError);
                 } else if (mutation.action === 'complete' || mutation.action === 'cancel') {
                     void this.usageLimitRecoveryRuntime.observeSupersession(mutation)

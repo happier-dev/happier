@@ -52,6 +52,8 @@ export type DeferredApiSessionTarget = Readonly<{
   getProjectKey?: () => Session['projectKey'];
   readCurrentManagedDefaults?: ApiSessionClient['readCurrentManagedDefaults'];
   readRestrictedSessionDetail?: ApiSessionClient['readRestrictedSessionDetail'];
+  readAdmittedUsageLimitRecoveryPreference?: ApiSessionClient['readAdmittedUsageLimitRecoveryPreference'];
+  captureUsageLimitRecoveryPreference?: ApiSessionClient['captureUsageLimitRecoveryPreference'];
   isTranscriptKeptOutsideHome?: () => boolean;
   setOwnConversationAddress?: ApiSessionClient['setOwnConversationAddress'];
   getProtectedSessionSettings?: ApiSessionClient['getProtectedSessionSettings'];
@@ -527,6 +529,16 @@ export class DeferredApiSessionClient {
 
   getProjectKey(): Session['projectKey'] {
     return this.target?.getProjectKey?.();
+  }
+
+  readAdmittedUsageLimitRecoveryPreference(): ReturnType<ApiSessionClient['readAdmittedUsageLimitRecoveryPreference']> {
+    return this.target?.readAdmittedUsageLimitRecoveryPreference?.();
+  }
+
+  async captureUsageLimitRecoveryPreference(
+    input: Parameters<ApiSessionClient['captureUsageLimitRecoveryPreference']>[0],
+  ): Promise<void> {
+    await this.target?.captureUsageLimitRecoveryPreference?.(input);
   }
 
   async readCurrentManagedDefaults(): ReturnType<ApiSessionClient['readCurrentManagedDefaults']> {

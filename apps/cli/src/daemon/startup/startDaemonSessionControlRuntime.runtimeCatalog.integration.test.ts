@@ -339,6 +339,7 @@ import {
     resolveQualifiedPurposeBindingSnapshotForAgentSpawn,
 } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import {
+    AGENT_RUNTIME_DAEMON_SERVICES_PATH,
     AgentRuntimeDaemonServiceRequestV1Schema,
 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import {
@@ -8674,6 +8675,8 @@ describe('startDaemonSessionControlRuntime', () => {
         refuseCurrentAccount: (resetsAtMs?: number, request?: RefusedRequest) => Promise<unknown>; reportFailedTurn: (sessionId?: string, input?: { text: string; localId: string }, savedChoice?: 'second') => Promise<unknown>;
         /** Sends a request on the pool's current key; the vendor refuses it only when the returned call runs. */
         sendRequest: (sessionId: string) => Promise<() => Promise<unknown>>;
+        authorizePoolInput: (inputId: string, usageLimitRecoveryPreference?: 'ask' | 'switch_then_wait'
+            | Readonly<{ status: 'unavailable'; source: 'project' }>) => Promise<unknown>;
         readSingleAccountRefusal: (turnId: string, resetAtMs: number) => Promise<unknown>;
         reachSingleAccountReset: (resetAtMs: number) => Promise<void>;
         finishTurn: () => Promise<unknown>;
@@ -9703,8 +9706,53 @@ describe('startDaemonSessionControlRuntime', () => {
                 }
                 return { answer: null, requests, memberStates, recoveries };
             };
+            const poolRunnerDispatchContext = {
+                sessionId: 'pool-session', trackedSession: tracked,
+                runner: { pid: tracked.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:pool' },
+                retainedAgent: createAgentSessionRunnerFactoryBinding({
+                    v: 1, pluginId: 'happier.agent.opencode', pluginVersion: '1.0.0', agentId: 'opencode', localAgentId: 'opencode',
+                    sourceCustody: { kind: 'managed', immutableGenerationId: 'single', installSource: 'localPath' },
+                    locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+                    normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+                }),
+                invocationContext: { cwd: requestAuthDirectory, environment: {}, providerBindingActive: false },
+                isCurrent: async () => true,
+            };
+            const poolRunnerCapability = 'e'.repeat(43);
             try {
                 await run({ staged, readActive: () => active, askClaudePool,
+                    authorizePoolInput: async (inputId, usageLimitRecoveryPreference) => {
+                        if (!tracked.agentRuntimeDaemonServiceAuthorityFilePath) {
+                            const place = { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing };
+                            const path = await createAgentRuntimeDaemonServiceAuthorityPath(place);
+                            onTestFinished(async () => await rm(path, { force: true }));
+                            const { runner, retainedAgent, invocationContext } = poolRunnerDispatchContext;
+                            const authority = await publishAgentRuntimeDaemonServiceAuthority({
+                                ...place, path, sessionId: 'pool-session', runner, retainedAgent, httpPort: 43_123,
+                                capability: poolRunnerCapability, readPluginHardRevocationRevision: async () => 0,
+                            });
+                            Object.assign(tracked, {
+                                processStartTimeMs: runner.processStartTimeMs,
+                                processCommandHash: runner.processCommandHash,
+                                runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
+                                runnerAgentInvocationContext: invocationContext,
+                                agentRuntimeDaemonServiceAuthorityFilePath: path,
+                                agentRuntimeDaemonServiceCapabilityHash: authority.capabilityDigest,
+                            });
+                        }
+                        const seq = ++turn;
+                        const reply = await control.inject({
+                            method: 'POST', url: AGENT_RUNTIME_DAEMON_SERVICES_PATH,
+                            headers: { 'x-happier-daemon-token': poolRunnerCapability },
+                            payload: {
+                                v: 1, context: { token: poolRunnerCapability, sessionId: 'pool-session' },
+                                operation: { kind: 'turn.admission.authorize', requestId: 'admit-' + seq, keepsGitName: true,
+                                    ...(usageLimitRecoveryPreference ? { usageLimitRecoveryPreference } : {}),
+                                    witness: { turnId: 'turn-' + seq, inputId, userMessageSeq: seq, userMessageSeqs: [seq] } },
+                            },
+                        });
+                        return reply.json();
+                    },
                     settlePiOpeningInput: async () => {
                         if (!runner) throw new Error('Expected the opened Pi Session');
                         await expect.poll(() => piOpeningRequests.length).toBe(1);
@@ -9785,18 +9833,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             AgentRuntimeDaemonServiceRequestV1Schema.parse({
                                 v: 1, context: { token: 'e'.repeat(43), sessionId: 'pool-session' },
                                 operation: { kind: 'provider_broker.refusal.read', requestId: turnId, turnId },
-                            }), {
-                                sessionId: 'pool-session', trackedSession: tracked,
-                                runner: { pid: tracked.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:pool' },
-                                retainedAgent: createAgentSessionRunnerFactoryBinding({
-                                    v: 1, pluginId: 'happier.agent.opencode', pluginVersion: '1.0.0', agentId: 'opencode', localAgentId: 'opencode',
-                                    sourceCustody: { kind: 'managed', immutableGenerationId: 'single', installSource: 'localPath' },
-                                    locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
-                                    normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
-                                }),
-                                invocationContext: { cwd: requestAuthDirectory, environment: {}, providerBindingActive: false },
-                                isCurrent: async () => true,
-                            });
+                            }), poolRunnerDispatchContext);
                         if (reply.ok && reply.result.kind === 'provider_broker.refusal' && reply.result.requestAuthUsageLimit) {
                             runtimeIssue = { v: 1, scope: 'primary_session', agentId: 'opencode', agentTurnId: turnId,
                                 status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: Date.now(),
@@ -10264,6 +10301,36 @@ describe('startDaemonSessionControlRuntime', () => {
 
         const readSwitchedSessions = (staged: readonly unknown[]) => readNotices(staged)
             .filter(([, type]) => type === 'connected-service-account-switch').map(([sessionId]) => sessionId).sort();
+
+        it('keeps the active account when a potentially winning usage-limit choice was unreadable', async () => {
+            await withSessionsOnPool('gateway', false, async ({ authorizePoolInput, readActive, refuseCurrentAccount }) => {
+                expect(await authorizePoolInput('first-input', { status: 'unavailable', source: 'project' })).toMatchObject({
+                    ok: true, result: { kind: 'turn.admission', status: 'admitted' },
+                });
+                await refuseCurrentAccount();
+                expect(readActive()).toBe('first');
+            });
+        });
+
+        it('publishes the usage-limit choice only for a recorded runner turn and clears it on the next input', async () => {
+            await withSessionsOnPool('gateway', false, async ({ authorizePoolInput, readActive, refuseCurrentAccount }) => {
+                const admitted = { ok: true, result: { kind: 'turn.admission', status: 'admitted' } };
+                expect(await authorizePoolInput('first-input', 'ask')).toMatchObject(admitted);
+                expect(await authorizePoolInput('first-input', 'switch_then_wait')).toMatchObject(admitted);
+
+                updateSessionMarkerActiveTurnMock.mockResolvedValueOnce(false);
+                expect(await authorizePoolInput('unrecorded-input')).toMatchObject({ ok: false, error: {
+                    code: 'agent_runtime_daemon_service_admission_custody_unavailable',
+                } });
+
+                await refuseCurrentAccount();
+                expect(readActive()).toBe('first');
+
+                expect(await authorizePoolInput('later-input')).toMatchObject(admitted);
+                await refuseCurrentAccount();
+                expect(readActive()).toBe('second');
+            });
+        });
 
         it('repeats only the message that was refused', async () => {
             await withSessionsOnPool('gateway', false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn, finishTurn, readWait }) => {

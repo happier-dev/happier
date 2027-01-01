@@ -13,6 +13,7 @@ export const SESSION_PROVIDER_LIMITS_SETTINGS = defineSettingsPage({
             titleKey: 'settingsSession.usageLimitRecovery.title',
             featureId: 'sessions.usageLimitRecovery',
             settings: {
+                usageLimitRecoveryPreference: {},
                 autoWait: { storage: autoWaitStorage },
                 resumePrompt: {},
                 customResumePrompt: {},

@@ -5,8 +5,9 @@ import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/c
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionModelSelectionResolutionError, sessionModelSelectionIntentRequiresAgentTargetV1 } from '@happier-dev/protocol/providers/model-selection';
 import { readSessionModelCatalogV1, readSessionModesMetadata, projectSessionModesV1Compatibility } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { backendTargetKeysMatch, buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { backendTargetKeysMatch, buildBackendTargetKeyV2, readPersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV2, ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
+import { readAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
@@ -30,6 +31,7 @@ import {
 } from '@happier-dev/agents/session/state/metadataWriters';
 
 type ForkInheritedSpawnOverrides = {
+  initialWorkCapacityLimit?: number | null;
   approvalProfileId?: string | null;
   approvalProfileTeamOrGroupDerived?: boolean;
   permissionMode?: PermissionIntent;
@@ -44,6 +46,7 @@ type ForkInheritedSpawnOverrides = {
   connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1;
   teamCredentialBindings?: SessionTeamCredentialBindingIntentV1[];
   primaryTeamId?: string;
+  agentAccountSettings?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').AdmittedAgentAccountSettingsV1;
 };
 
 type ForkInheritedMetadataOverrides = Pick<
@@ -232,8 +235,13 @@ export function resolveForkInheritedOverridesFromMetadata(
   metadata: ForkInheritedMetadataOverrides;
   nativeLaunchProfile?: Pick<SpawnSessionOptions, 'profileId' | 'secretReferenceOverlay'>;
 } {
-  const spawn: ForkInheritedSpawnOverrides = {};
+  const workCapacityLimit = readSessionStateFieldFromMetadata(metadata ?? {}, 'intent.workCapacityLimit');
+  const spawn: ForkInheritedSpawnOverrides = workCapacityLimit === undefined ? {} : { initialWorkCapacityLimit: workCapacityLimit };
   const metadataOverrides: ForkInheritedMetadataOverrides = {};
+  const retainedTarget = agentTarget && readPersistedBackendTargetRefV2(agentTarget);
+  const inheritedAgentSettings = retainedTarget?.kind === 'agent' && retainedTarget.definitionId === undefined
+    ? readAgentAccountStartSettingsV1(metadata?.work, retainedTarget.identity) : undefined;
+  if (inheritedAgentSettings) spawn.agentAccountSettings = inheritedAgentSettings;
   const sourceApprovalProfileId = readSessionStateFieldFromMetadata(metadata ?? {}, 'intent.approvalProfileId');
   if (requestedApprovalProfileId !== undefined || sourceApprovalProfileId !== undefined) {
     const approvalProfileId = resolveInheritedApprovalProfileIdV1(requestedApprovalProfileId, sourceApprovalProfileId);

@@ -9,10 +9,12 @@ import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE, AGENT_INPUT
 import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 import { LeveledSettingsBeforeStart, leveledSettingsSetForStart, type LeveledSettingsOfStart } from '@/components/settings/levels/LeveledSettingsBeforeStart';
 import { LeveledSettingPlacesContext } from '@/components/settings/levels/leveledSettingPlaces';
+import { OFFERED_LEVELED_SETTING_IDS } from '@/components/settings/levels/offeredLeveledSettings';
 import { useOpenTeamDefaults } from '@/components/settings/teams/defaults/useOpenTeamDefaults';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PhoneSheetPushContext, usePhoneSheetPush, type PhoneSheetPushStack } from '@/components/ui/popover/phoneSheetPush';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
+import { useLeveledSettingGroupNames } from '@/hooks/settings/useLeveledSettingGroupNames';
 import { t } from '@/text';
 
 export const NEW_SESSION_OPTIONS_CHIP_KEY = 'new-session-options';
@@ -32,6 +34,7 @@ type OptionsChipParams = Readonly<{
 /** The open list. Where a value can be changed for good is read only while somebody looks. */
 function BeforeStartPicker(props: OptionsChipParams & Pick<AgentInputContentPopoverRenderArgs, 'maxHeight' | 'presentation' | 'requestClose'>) {
     const { openPreset, requestClose, start } = props;
+    const groupNames = useLeveledSettingGroupNames(start.scope ?? null, start.context, OFFERED_LEVELED_SETTING_IDS);
     const openTeam = useOpenTeamDefaults(props.serverId, start.context.primaryTeamId);
     const places = React.useMemo(() => {
         const leave = (go: (() => void) | undefined) => go && (() => { requestClose(); go(); });
@@ -42,7 +45,7 @@ function BeforeStartPicker(props: OptionsChipParams & Pick<AgentInputContentPopo
     const pushStack = React.useContext(PhoneSheetPushContext);
     const pushes = props.presentation === 'sheet' && pushStack !== null;
     const list = (whole: boolean, maxHeight: number) => <LeveledSettingPlacesContext.Provider value={places}>
-        <LeveledSettingsBeforeStart {...start} refusal={props.refusal} all={whole} onAllChange={setAll} named={pushes} maxHeight={maxHeight} />
+        <LeveledSettingsBeforeStart {...start} groupNames={groupNames} refusal={props.refusal} all={whole} onAllChange={setAll} named={pushes} maxHeight={maxHeight} />
     </LeveledSettingPlacesContext.Provider>;
     return <>
         {pushes && pushStack ? <AllOptionsPush stack={pushStack} open={all} onBack={() => setAll(false)} render={maxHeight => list(true, maxHeight)} /> : null}

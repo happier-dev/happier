@@ -6,6 +6,7 @@ import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { answerReader, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { UsageLimitRecoveryAdmissionV1Schema, type UsageLimitRecoveryAdmissionV1 } from '../../teams/managedDefaults.js';
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ActionRequestAttributionV1Schema, type ActionRequestAttributionV1 } from '../../actions/actionRequestAttributionV1.js';
@@ -483,6 +484,7 @@ const SessionInputProtectedCommonV1Schema = lazyZodSchema(() => z.strictObject({
   followDeliveryV1: z.optional(SessionFollowInputV1Schema),
   /** Descriptive admitted cause, stamped only by the authenticated host. */
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+  usageLimitRecoveryPreference: z.optional(UsageLimitRecoveryAdmissionV1Schema),
 }));
 
 function refineProtectedInputCommon(
@@ -651,6 +653,7 @@ const SessionInputProtectedCommonV2Schema = lazyZodSchema(() => z.strictObject({
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
   /** Admitted ApprovalProfileV1 choice from the Workflow/source admission boundary (including explicit null opt-out). */
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  usageLimitRecoveryPreference: z.optional(UsageLimitRecoveryAdmissionV1Schema),
 }));
 
 function refineProtectedWorkflowInputCommon(
@@ -761,6 +764,13 @@ defineStoredReadProjection(SessionInputAuthorityV1Schema, () => createStoredRead
 export const SessionInputAuthoritySchema = lazyZodSchema(() => z.union([SessionInputAuthorityV1Schema, SessionInputAuthorityV2Schema]));
 export type SessionInputAuthority = z.infer<typeof SessionInputAuthoritySchema>;
 
+/** Read the protected input choice after verifying authority against its Home receipt. */
+export function readAdmittedSessionSpawnUsageLimitRecoveryPreferenceV1(
+  authority: SessionInputAuthority | undefined,
+): UsageLimitRecoveryAdmissionV1 | undefined {
+  return authority?.usageLimitRecoveryPreference;
+}
+
 /**
  * Machine authentication is required only when the request asserts a fact the
  * Account route cannot derive from its authenticated Account relationship.
@@ -780,7 +790,8 @@ export function requiresAuthenticatedMachineAdmissionForSessionInputV1(
     || parsed.replyIntent?.mode === 'return' && parsed.replyIntent.humanOrigin === undefined
     || parsed.returnedAnswer !== undefined
     || parsed.discussionAddressing !== undefined
-    || parsed.actionRequestAttributionV1 !== undefined;
+    || parsed.actionRequestAttributionV1 !== undefined
+    || parsed.usageLimitRecoveryPreference !== undefined;
 }
 
 export function requiresAuthenticatedMachineAdmissionForSessionInput(
@@ -849,6 +860,7 @@ export function assertSessionInputAdmissionReceiptForRequestV1(params: Readonly<
   ) {
     throw new TypeError('Account admission receipts cannot attest plugin, source, or Automation input');
   }
+  assertSessionSpawnFirstInputPreferenceReceipt(params.request, receipt);
   assertFollowInputReceipt(params.request, receipt);
   assertSessionInputStartedWorkReturnV1(params.request.returnedAnswer, receipt);
   assertDiscussionInputReceipt(params.request, receipt);
@@ -864,7 +876,10 @@ export function assertSessionInputAdmissionReceiptForRequest(params: Readonly<{
   if (receipt.issuer === 'authenticatedAccount' && requiresAuthenticatedMachineAdmissionForSessionInput(request)) {
     throw new TypeError('Account admission receipts cannot attest protected Workflow input');
   }
-  if (request.v === 1) assertFollowInputReceipt(request, receipt);
+  if (request.v === 1) {
+    assertSessionSpawnFirstInputPreferenceReceipt(request, receipt);
+    assertFollowInputReceipt(request, receipt);
+  }
   // Shared transcript receipts omit this private fact. An included fact must
   // still match, and native admission checks missing proof as well.
   if (receipt.issuer === 'authenticatedMachine' && receipt.startedWorkReturn !== undefined) {
@@ -872,6 +887,16 @@ export function assertSessionInputAdmissionReceiptForRequest(params: Readonly<{
   }
   assertDiscussionInputReceipt(request, receipt);
   return receipt;
+}
+
+function assertSessionSpawnFirstInputPreferenceReceipt(
+  request: SessionInputRequestV1,
+  receipt: SessionInputAdmissionReceiptV1,
+): void {
+  if (request.usageLimitRecoveryPreference !== undefined
+    && (receipt.issuer !== 'authenticatedMachine' || receipt.sessionSpawnFirstInput !== true)) {
+    throw new TypeError('Session spawn limit recovery requires a verified first input receipt');
+  }
 }
 
 export function assertSessionInputStartedWorkReturnV1(
@@ -1147,6 +1172,8 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
     discussionAddressing: z.optional(DiscussionAddressingV1Schema),
     startedWorkReturn: z.optional(SessionInputStartedWorkReturnV1Schema),
     callerInputConstraints: zMini.optional(CallerInputConstraintsV1Schema),
+    /** Home verified the Machine's input for this Session's original spawn. */
+    sessionSpawnFirstInput: z.optional(z.literal(true)),
     /** Home authenticated a present person for the original signed input. */
     verifiedPresentUser: z.optional(z.literal(true)),
     actorAccountId: z.optional(SessionInputAccountIdSchema),

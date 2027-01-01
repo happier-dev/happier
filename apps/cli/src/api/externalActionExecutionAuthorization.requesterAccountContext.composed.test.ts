@@ -4836,6 +4836,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   const beforeAction = { automationId: 'automation', triggerId: 'before', triggerRevision: 7 };
   it.each([
     { selection: 'exact Before-Action selection with the requester’s Collect choice', triggerSelection: [beforeAction], teamPick: undefined, collect: true },
+    { selection: 'native continuation despite an authored capacity', triggerSelection: [beforeAction], teamPick: undefined, nativeResume: true },
     { selection: 'choices of an Agent in its own input', triggerSelection: [beforeAction], teamPick: undefined, agentChoices: true },
     { selection: 'empty Before-Action selection', triggerSelection: [], teamPick: undefined },
     { selection: 'a one-off quiet-report choice', triggerSelection: [], teamPick: undefined, withStartSettings: true },
@@ -4951,10 +4952,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         ? { kind: 'managed' } : { kind: 'path', path: '/tmp' },
       permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       ...('ordinaryMemory' in row ? {} : { identity: { bot: { kind: 'bot' } } }),
-      ...('withStartSettings' in row ? { startSettings: { coordinationHelperQuietReport: { afterMinutes: null } } } : {}),
+      ...('withStartSettings' in row || 'nativeResume' in row ? { startSettings: {
+        ...('withStartSettings' in row ? { coordinationHelperQuietReport: { afterMinutes: null } } : {}),
+        ...('nativeResume' in row ? { coordinationWorkAtOnce: { limit: 5 } } : {}),
+      } } : {}),
       ...('memoryEnabled' in row ? { memoryEnabled: row.memoryEnabled } : {}),
       // Only the Agent there knows its options, so one it doesn't have and no Agent mode refuse nothing here.
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+        ...('nativeResume' in row ? { providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'native-thread' } } : {}),
         permissionIntent: { value: null, updatedAtMs: 0 }, options: { not_an_option_of_this_agent: { value: true, updatedAtMs: 1 } } },
       ...('agentChoices' in row ? { requesterPolicy: { actionChoices: everythingOn }, invocation: { requesterPolicy: { actionChoices: everythingOn } } } : {}),
       ...startRole, ...('ownPool' in row ? { connectedServices: ownPick({ selection: 'group', groupId: 'pool' }),

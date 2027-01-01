@@ -14,6 +14,7 @@ import { projectPluginSettingsContributionV2, PluginProjectionV2Schema } from '@
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { normalizePluginUiDestinationBindingV1, PluginUiSurfaceContextV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 
 // Only Home HTTP, device credentials and disconnected sockets are replaced.
@@ -67,7 +68,7 @@ describe('Plugin Settings through the default Account Action host', () => {
             .toBe('available');
         let reads = 0;
         let values: Record<string, unknown> = {
-            'pr-watch-default-mode': 'address', 'pr-watch-fix-attempt-limit': null,
+            'pr-watch-default-mode': 'address',
             'pr-watch-stop-when-merged': false, 'pr-watch-archive-after-merge': true,
         };
         let respondAfter: Promise<void> | undefined;
@@ -118,11 +119,11 @@ describe('Plugin Settings through the default Account Action host', () => {
             expect(adapter.api.version().methods).toContain('executeAction');
             let result: Awaited<ReturnType<ReturnType<typeof hook.getCurrent>>> | undefined;
             await act(async () => { result = await hook.getCurrent()(); });
-            expect(result, JSON.stringify(outcomes)).toEqual({ kind: 'ready', policy: { mode: 'address', archiveAfterMerge: true }, fixAttemptLimit: null });
+            expect(result, JSON.stringify(outcomes)).toEqual({ kind: 'ready', policy: { mode: 'address', archiveAfterMerge: true } });
             expect(reads).toBe(1);
             values = {};
             await act(async () => { result = await hook.getCurrent()(); });
-            expect(result).toEqual({ kind: 'ready', policy: { mode: 'notify', archiveAfterMerge: false }, fixAttemptLimit: 3 });
+            expect(result).toEqual({ kind: 'ready', policy: { mode: 'notify', archiveAfterMerge: false } });
             expect(reads).toBe(2);
             let release!: () => void;
             respondAfter = new Promise<void>(resolve => { release = resolve; });
@@ -209,6 +210,52 @@ describe('Plugin Settings through the default Account Action host', () => {
             .toMatchObject({ ok: false, errorCode: 'plugin_settings_unavailable' });
     });
 
+    it('reveals the retained Codex Me value after resetting a scoped override', async () => {
+        const serverUrl = 'https://released-codex-settings.test';
+        const serverId = await homes.addHome({ name: 'Released Codex Settings Home', serverUrl,
+            serverIdentityId: 'srv_released_codex_settings', accountId: 'alice', currentAccount: true });
+        const home = homes.findByServerUrl(serverUrl);
+        if (!home?.token) throw new Error('Missing released Codex Settings Home credential');
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 1,
+            content: { t: 'plain', v: { codexReasoningSummaries: 'enabled' } },
+        } });
+        await restoreConnectionToActiveServer({ token: home.token });
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('Expected applied Codex Settings Account');
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1,
+            intentReads: [], materializations: [], snapshots: [], inventoryComplete: true } });
+        const path = '/v1/account/plugin-settings/happier.agent.codex';
+        let revision = 7;
+        let values: Record<string, unknown> = { codexCodeModeEnabled: 'off' };
+        homes.answer(serverId, path, { select: () => ({ body: { status: 'present', revision,
+            content: { t: 'plain', v: { v: 1, values } } } }) });
+        homes.answer(serverId, `POST ${path}`, { select: input => {
+            const write = PluginAccountSettingsMutationRequestV1Schema.parse(input);
+            expect(write.expectedRevision).toBe(revision);
+            if (write.content?.t !== 'plain') throw new Error('Plain Account Settings required');
+            values = PluginAccountSettingsValuesV1Schema.parse(write.content.v).values;
+            return { body: { status: 'updated', revision: ++revision } };
+        } });
+        const executor = createDefaultActionExecutor();
+        const input = { anchor: 'happier.agent.codex/settings/account/agent-settings/fields/codexReasoningSummaries' };
+        const context = { serverId, expectedAccountId: 'alice', surface: 'ui' as const };
+        const failure = { ok: false as const, effectAttempted: false as const,
+            errorCode: 'credential_scope_denied', error: 'The requester cannot open this Account record.' };
+        expect(await executor.execute('settings.get', input, {
+            ...context, isPluginSettingsIntentCurrent: () => { throw createActionExecuteFailureError(failure); },
+        })).toMatchObject(failure);
+        const inherited = { unset: true, effective: { source: 'member', value: 'enabled' } };
+        expect(await executor.execute('settings.get', input, context))
+            .toMatchObject({ ok: true, result: { ...inherited, revision: 7 } });
+        expect(await executor.execute('settings.set', { ...input, value: 'disabled', expectedRevision: 7 }, context))
+            .toMatchObject({ ok: true, result: { value: 'disabled', revision: 8, effective: { source: 'member', value: 'disabled' } } });
+        expect(await executor.execute('settings.reset', { ...input, expectedRevision: 8 }, context))
+            .toMatchObject({ ok: true, result: { ...inherited, revision: 9 } });
+        expect(values).toEqual({ codexCodeModeEnabled: 'off' });
+        expect(await executor.execute('settings.get', input, context))
+            .toMatchObject({ ok: true, result: { ...inherited, revision: 9 } });
+    });
+
     it('keeps source Settings current across unrelated registry generations while admitting fresh declaration changes', async () => {
         const serverUrl = 'https://source-settings-actions.test';
         const pluginId = 'acme.source-settings';
@@ -227,7 +274,11 @@ describe('Plugin Settings through the default Account Action host', () => {
             machine: createPlainMachineRowFixture({ id: machineId, accountId: 'alice' }),
         } });
         const definition = PluginSettingsContributionV2Schema.parse({ id: 'preferences', title: 'Preferences', scope: 'account',
-            target: { kind: 'plugin' }, fields: [{ id: 'enabled', title: 'Enabled', schema: { type: 'boolean' } }] });
+            target: { kind: 'agent', agent: 'source-agent' }, fields: [
+                { id: 'enabled', title: 'Enabled', schema: { type: 'boolean' } },
+                { id: 'reviewMode', title: 'Review mode', schema: { type: 'string', enum: ['off', 'on'] },
+                    levels: { scope: 'agent', places: ['team'] } },
+            ] });
         const projectedSettings = projectPluginSettingsContributionV2({ pluginId, definition });
         let projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: {}, actionsById: {}, resourcesById: {},
             settingsById: { [projectedSettings.id]: projectedSettings }, diagnostics: [], installedPackagesById: {
@@ -306,7 +357,7 @@ describe('Plugin Settings through the default Account Action host', () => {
             expect(declarations?.pluginProjectionById[pluginId]?.editableSettingsGroups[0]?.fields[0]?.key,
                 JSON.stringify(readCachedDaemonMergedProjectionCacheEntry({ machineId, serverId: connection.home.id }))).toBe('enabled');
             let revision = 7;
-            let values: Record<string, unknown> = { enabled: false, unrelated: 'retained' };
+            let values: Record<string, unknown> = { enabled: false, reviewMode: 'off', unrelated: 'retained' };
             let withdrawOnRead = false;
             let advanceUnrelatedGenerationOnRead = false;
             const path = `/v1/account/plugin-settings/${pluginId}`;
@@ -330,6 +381,15 @@ describe('Plugin Settings through the default Account Action host', () => {
             const executor = createDefaultActionExecutor();
             const input = { pluginId, scope: { kind: 'account' }, target: { kind: 'account' }, localId: 'enabled' };
             const context = { serverId: connection.home.id, expectedAccountId: 'alice', surface: 'ui' as const };
+            const workInput = { anchor: `${pluginId}/settings/account/preferences/fields/reviewMode` };
+            const workRead = await executor.execute('settings.get', workInput, context);
+            expect(workRead, JSON.stringify(workRead)).toMatchObject({ ok: true, result: {
+                anchor: workInput.anchor, revision: 7, value: 'off', effective: { source: 'member', value: 'off' },
+            } });
+            expect(await executor.execute('settings.get', {
+                anchor: `${pluginId}/settings/account/preferences/fields/enabled`,
+            }, context)).toMatchObject({ ok: false, errorCode: 'setting_not_found' });
+
             // A neighboring plugin changes the registry observation, not this
             // source's occurrence, authority or editable declaration.
             projection = { ...projection, generation: projection.generation + 1 };
@@ -337,18 +397,21 @@ describe('Plugin Settings through the default Account Action host', () => {
             const write = await executor.execute('plugins.settings.set', { ...input, value: true, expectedRevision: '7' }, context);
             expect(write, JSON.stringify(write))
                 .toMatchObject({ ok: true, result: { data: { target: { kind: 'account' }, revision: '8' } } });
-            expect(values).toEqual({ enabled: true, unrelated: 'retained' });
+            expect(values).toEqual({ enabled: true, reviewMode: 'off', unrelated: 'retained' });
             expect(await executor.execute('plugins.settings.get', input, context)).toMatchObject({ ok: true, result: { data: { value: true } } });
             publishCurrentSource();
             advanceUnrelatedGenerationOnRead = true;
             expect(await executor.execute('plugins.settings.set', { ...input, value: false, expectedRevision: '8' }, context))
                 .toMatchObject({ ok: true, result: { data: { revision: '9' } } });
-            expect(values).toEqual({ enabled: false, unrelated: 'retained' });
+            expect(values).toEqual({ enabled: false, reviewMode: 'off', unrelated: 'retained' });
 
             // A real source edit publishes a new occurrence and its schema
             // together. A stale selection cannot borrow that fresh declaration.
             const changedDefinition = PluginSettingsContributionV2Schema.parse({ ...definition,
-                fields: [{ id: 'enabled', title: 'Mode', schema: { type: 'string', enum: ['stable', 'preview'] } }] });
+                fields: [
+                    { id: 'enabled', title: 'Mode', schema: { type: 'string', enum: ['stable', 'preview'] } },
+                    definition.fields[1],
+                ] });
             const changedSettings = projectPluginSettingsContributionV2({ pluginId, definition: changedDefinition });
             projection = { ...projection, generation: projection.generation + 1,
                 installedPackagesById: { ...projection.installedPackagesById,
@@ -368,23 +431,37 @@ describe('Plugin Settings through the default Account Action host', () => {
             expect(revision).toBe(9);
             expect(await executor.execute('plugins.settings.set', { ...input, value: 'preview', expectedRevision: '9' }, context))
                 .toMatchObject({ ok: true, result: { data: { revision: '10' } } });
+            expect(values).toEqual({ enabled: 'preview', reviewMode: 'off', unrelated: 'retained' });
+            const workWrite = await executor.execute('settings.set', { ...workInput, value: 'on', expectedRevision: 10 }, context);
+            expect(workWrite, JSON.stringify(workWrite)).toMatchObject({ ok: true, result: { revision: 11, value: 'on' } });
+            expect(values).toEqual({ enabled: 'preview', reviewMode: 'on', unrelated: 'retained' });
+            expect(await executor.execute('settings.reset', { ...workInput, expectedRevision: 10 }, context))
+                .toMatchObject({ ok: false, errorCode: 'plugin_settings_revision_conflict' });
+            const workReset = await executor.execute('settings.reset', { ...workInput, expectedRevision: 11 }, context);
+            expect(workReset, JSON.stringify(workReset)).toMatchObject({ ok: true, result: { revision: 12, unset: true } });
             expect(values).toEqual({ enabled: 'preview', unrelated: 'retained' });
 
             projection = { ...projection, installedPackagesById: { ...projection.installedPackagesById,
                 [pluginId]: { ...projection.installedPackagesById[pluginId]!, enabled: false } } };
             publishCurrentSource();
-            expect(await executor.execute('plugins.settings.set', { ...input, value: 'stable', expectedRevision: '10' }, context))
+            expect(await executor.execute('plugins.settings.set', { ...input, value: 'stable', expectedRevision: '12' }, context))
                 .toMatchObject({ ok: false, errorCode: 'plugin_settings_unavailable' });
-            expect(revision).toBe(10);
+            expect(revision).toBe(12);
+            values = { ...values, reviewMode: 'on' };
+            expect(await executor.execute('settings.reset', { ...workInput, expectedRevision: 12 }, context))
+                .toMatchObject({ ok: true, result: { revision: 13, unset: true } });
+            expect(values).toEqual({ enabled: 'preview', unrelated: 'retained' });
+            expect(await executor.execute('settings.reset', { ...workInput, expectedRevision: 13 }, context))
+                .toMatchObject({ ok: true, result: { revision: 13, unset: true } });
             projection = { ...projection, installedPackagesById: { ...projection.installedPackagesById,
                 [pluginId]: { ...projection.installedPackagesById[pluginId]!, enabled: true } } };
             publishCurrentSource();
             withdrawOnRead = true;
-            expect(await executor.execute('plugins.settings.set', { ...input, value: 'stable', expectedRevision: '10' }, context))
+            expect(await executor.execute('plugins.settings.set', { ...input, value: 'stable', expectedRevision: '13' }, context))
                 .toMatchObject({ ok: false, errorCode: 'plugin_settings_target_not_current' });
-            expect(await executor.execute('plugins.settings.set', { ...input, value: 'stable', expectedRevision: '10' }, context))
+            expect(await executor.execute('plugins.settings.set', { ...input, value: 'stable', expectedRevision: '13' }, context))
                 .toMatchObject({ ok: false, errorCode: 'plugin_settings_unavailable' });
-            expect(revision).toBe(10);
+            expect(revision).toBe(13);
         } finally { unpublish(); vi.useRealTimers(); await connection.dispose(); }
     });
     it.each([false, true])('preserves default approval or executes the user-waived MCP operation (waived=%s)', async waived => {

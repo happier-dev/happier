@@ -1,3 +1,4 @@
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { UsageLimitRecoverySettingsV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { ConnectedAccountServiceKey, SessionRuntimeIssueV1, SessionUsageLimitRecoveryResumePromptModeV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -15,10 +16,20 @@ type RecoveryIntentOptions = Readonly<{
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
 }>;
 
+export function resolveAutomaticUsageLimitWait(
+  legacyMode: UsageLimitRecoverySettingsV1['mode'] | undefined,
+  preference?: UsageLimitRecoveryAdmissionV1,
+): boolean {
+  if (preference === undefined || preference === 'inherit') return legacyMode === 'auto_wait';
+  return preference === 'wait' || preference === 'switch_then_wait' || preference === 'legacy_auto_wait';
+}
+
 export function shouldAutomaticallyWaitForUsageLimit(
   issue: SessionRuntimeIssueV1, settings: UsageLimitRecoverySettingsV1 | undefined,
+  preference?: UsageLimitRecoveryAdmissionV1,
 ): boolean {
-  return settings?.mode === 'auto_wait' && issue.source === 'usage_limit' && issue.usageLimit?.recoverability === 'wait';
+  return issue.source === 'usage_limit' && issue.usageLimit?.recoverability === 'wait'
+    && resolveAutomaticUsageLimitWait(settings?.mode, preference);
 }
 
 export function buildRecoveryIntentFromLatestUsageLimitIssue(params: RecoveryIntentOptions & Readonly<{

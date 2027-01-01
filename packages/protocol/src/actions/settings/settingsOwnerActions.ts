@@ -7,7 +7,7 @@ import type { TeamAdmissionModeV1 } from '../../teams/index.js';
 
 export type SettingDomainValueV1 = z.infer<typeof SettingsDeclarationValueV1Schema>;
 export type SettingsOwnerActionExecuteV1 = (request: Readonly<{
-    actionId: 'home.settings.get' | 'home.settings.set' | 'follow.preferences.get' | 'follow.preferences.set'
+    actionId: 'session.bot.set' | 'home.settings.get' | 'home.settings.set' | 'follow.preferences.get' | 'follow.preferences.set'
         | 'collection.space.membership.set' | 'home.governance.get' | 'home.policy.set'
         | typeof PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 | 'projects.organization.update' | 'projects.sources.update' | 'teams.groups.get'
         | 'teams.get' | 'teams.policy.set' | 'teams.identity.connections.list' | 'teams.identity.connections.settings.update';

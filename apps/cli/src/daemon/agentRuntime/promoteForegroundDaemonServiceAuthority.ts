@@ -410,7 +410,10 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
     await removeStaleAuthority();
     return false;
   }
-  if (input.spawnOptions) tracked.spawnOptions = input.spawnOptions;
+  if (input.spawnOptions) {
+    tracked.spawnOptions = input.spawnOptions;
+    tracked.agentAccountSettings = input.spawnOptions.agentAccountSettings;
+  }
   tracked.readPendingForegroundLaunch = input.readPendingForegroundLaunch;
   tracked.commandSecretCustody = input.invocationContext.commandSecretCustody;
   if (requester) {

@@ -12,12 +12,17 @@ import { isDeepStrictEqual } from 'node:util';
 import { createHelperQuietDeadline, type HelperQuietEvidence } from '@/agent/runtime/session/activity/helperQuietDeadline';
 import { composeExecutionRunQuietWorkerUpdate } from './executionRunWorkerUpdate';
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
-import { resolveManagedAgentSandbox } from '@happier-dev/protocol/teams/managedDefaults';
+import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import {
+  projectStoredAccountLeveledSettingsV1,
+  resolveManagedAgentSandbox,
+  type ManagedSessionDefaultsContext,
+} from '@happier-dev/protocol/teams/managedDefaults';
 import { expandHomeDirPath, isHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import type { ExecutionRunNativeOperation } from '@/daemon/agentRuntime/executionRunNativeOperation';
 import { admitAgentIsolationLaunchForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
-import { readAdmittedHelperQuietInterval, resolveAttachedRunQuietInterval } from './resolveHelperQuietInterval';
+import { readAdmittedHelperQuietInterval, loadAttachedRunManagedDefaults } from './resolveHelperQuietInterval';
 import { evaluateNativeForkEligibility } from '@happier-dev/agents/session/controls/nativeForkEligibility';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
@@ -2937,6 +2942,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       nativeProcessOwner,
       runId: opts.runId,
       readOwnTurnWorkAuthority,
+      usageLimitRecoveryPreference: run?.launch?.usageLimitRecoveryPreference,
       runtimeAccountId: this.runtimeAccountId,
       ...(opts.actionRequestAttributionV1 ? { actionRequestAttributionV1: opts.actionRequestAttributionV1 } : {}),
       ...(opts.runId ? { readApprovalProfileSelection: () => {
@@ -5202,6 +5208,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   ): Promise<ExecutionRunStartResult> {
     const { requestedBy, presetSecretReferences, ...ingress } = requested;
     const appliedSessionSelection = startCaller?.appliedSessionSelection;
+    const leadSession = this.sessionInteractionHost?.session;
+    const inheritsSessionPreference = startCaller?.directLeadSessionCaller
+      && leadSession?.sessionId === ingress.sessionId;
+    const carriedUsageLimitRecoveryPreference = startCaller?.parentUsageLimitRecoveryPreference;
+    const parentUsageLimitRecoveryPreference = carriedUsageLimitRecoveryPreference === undefined && inheritsSessionPreference
+      ? leadSession?.readAdmittedUsageLimitRecoveryPreference?.() : carriedUsageLimitRecoveryPreference ?? undefined;
+    const admitsOwnUsageLimitRecoveryPreference = !retained && !ingress.resumeHandle && carriedUsageLimitRecoveryPreference === undefined;
     const launchIngress = ingress.projectLaunchContext?.ingress;
     const workflow = launchIngress?.requesterSessionBootstrap;
     const heldRun = workflow?.credentials.heldWorkflowRun;
@@ -5334,6 +5347,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       params = { ...request, backendTarget: request.backendTarget };
     }
     if (retained) await this.recoverRetainedRun(retained.runId);
+    params = { ...params, usageLimitRecoveryPreference: retained
+      ? this.runs.get(retained.runId)?.launch?.usageLimitRecoveryPreference : parentUsageLimitRecoveryPreference };
     this.ensurePermissionResponseTargetHandlerRegistered();
     const resolution = await this.resolveExecutionRunProfileCatalog(params.backendTarget, retained?.runId, false,
       params.runnerAgentTarget, params.nativeRequester, params.secretReferenceOverlay,
@@ -5373,6 +5388,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(projectLaunchContext ? { projectLaunchContext } : {}) });
     });
     let nativeStart: Parameters<typeof startExecutionRun>[0]['nativeStart'];
+    let detachedUsageLimitRecoveryContext: ManagedSessionDefaultsContext | undefined;
     try {
       let connectedServicesDefaultWarning: ExecutionRunState['connectedServicesDefaultWarning'];
       if (params.intent === 'voice_agent') params.signal?.throwIfAborted();
@@ -5440,11 +5456,45 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           }).catch((error: unknown) => {
             throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
           });
-          const managedDefaults = defaults && !defaults.scoped ? defaults : undefined;
+          const managedDefaults = defaults && 'quietReport' in defaults ? defaults : undefined;
+          // Workflow starts use the recovery behavior carried with the work.
+          if (detached && !params.workflowRunId && !heldRun && admitsOwnUsageLimitRecoveryPreference) {
+            detachedUsageLimitRecoveryContext = defaults && 'leveledSettingsContext' in defaults
+              ? defaults.leveledSettingsContext : undefined;
+            if (defaults === null || params.retainedProjectContext) {
+              const recoveryContext: ManagedSessionDefaultsContext = detachedUsageLimitRecoveryContext ?? {
+                policyDefaults: getOrganizationPolicySessionDefaults(configuration.organizationPolicy),
+              };
+              detachedUsageLimitRecoveryContext = recoveryContext;
+              let rawAccountSettings = params.accountSettings ?? undefined;
+              if (!rawAccountSettings && accountSnapshotResolver) {
+                const admittedAuthorization = await admitStart?.();
+                const authorization = params.requesterExecutionAuthorization ?? admittedAuthorization
+                  ?? readRunRequesterAuthorization(launchIngress);
+                const requesterAccountId = authorization?.binding.accountId ?? launchIngress?.machineAdmission?.actorAccountId
+                  ?? params.requesterWorkAttributionV1?.accountId;
+                const readRequester = admittedAccount?.read ?? (invocationAccountIsBound
+                  || requesterAccountId === undefined || requesterAccountId === this.runtimeAccountId
+                  ? accountSnapshotResolver : undefined);
+                rawAccountSettings = (await readRequester?.({ signal: params.signal }))?.rawSettings;
+                if (readRequester && !rawAccountSettings) detachedUsageLimitRecoveryContext = {
+                  ...recoveryContext, readFailures: { ...recoveryContext.readFailures, member: {
+                    ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable',
+                  } },
+                };
+              }
+              if (rawAccountSettings) {
+                detachedUsageLimitRecoveryContext = { ...recoveryContext,
+                  memberDefaults: { settings: projectStoredAccountLeveledSettingsV1(rawAccountSettings) },
+                };
+              }
+            }
+          }
           if (managedDefaults) {
             connectedServicesDefaultWarning = managedDefaults.connectedServicesDefaultWarning;
             params = { ...params,
               childSelection: managedDefaults.childSelection,
+              prepareAgentAccountSettings: managedDefaults.prepareAgentAccountSettings,
               ...(detached ? {
                 // An attached Run reads its own in its lead's Project, when it starts.
                 tellLeadWhenQuietAfterMs: params.tellLeadWhenQuietAfterMs !== undefined ? params.tellLeadWhenQuietAfterMs
@@ -5647,12 +5697,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           .map(([serviceId]) => serviceId),
         directLeadSessionCaller: startCaller?.directLeadSessionCaller,
         prepareWorkspaceTarget: resolution.prepareWorkspaceTarget,
-        resolveAttachedQuietInterval: this.sessionInteractionHost?.session.getProjectKey
-          ? (current, operation, snapshot, nearer, isLeadAccount) => resolveAttachedRunQuietInterval({
-              current, operation, snapshot, nearer, projectKey: isLeadAccount ? this.sessionInteractionHost?.session.getProjectKey?.() : undefined,
+        loadAttachedManagedDefaults: params.sessionId !== null
+          ? (current, operation, snapshot, isLeadAccount) => loadAttachedRunManagedDefaults({
+              current, operation, snapshot, projectKey: isLeadAccount ? this.sessionInteractionHost?.session.getProjectKey?.() : undefined,
               readLeadDefaults: isLeadAccount ? async () => await this.sessionInteractionHost?.session.readCurrentManagedDefaults?.() : undefined,
             }) : undefined,
         broughtPreset,
+        detachedUsageLimitRecoveryContext,
+        admitsAttachedUsageLimitRecovery: params.sessionId !== null && admitsOwnUsageLimitRecoveryPreference
+          && (!inheritsSessionPreference || parentUsageLimitRecoveryPreference === undefined || params.launchProfileId !== undefined),
         ...(broughtContent ? { broughtStartContent: broughtContent } : {}),
         ...(startContentOmissions ? { startContentOmissions } : {}),
         ...(!workflow && broughtEnvironment && Object.keys(broughtEnvironment.values).length > 0
@@ -5781,6 +5834,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                   requesterOperation: useInvocationReader ? undefined : requester.operation,
                   secretReferenceOverlay,
                   signal: preparedParams.signal,
+                  onAccountSnapshot: requester.onAccountSnapshot,
                 });
               },
             }
@@ -7790,7 +7844,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ...(opts?.accountSettings ? { accountSettings: opts.accountSettings } : {}),
             ...(startParams.roleId ? { resolvedRole: opts?.agentStartContext?.roles[startParams.roleId] } : {}) };
           const newRound = params.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
-          const startFresh = () => this.startWithRetainedRuntime({ ...startParams, resumeHandle: null, requestedBy,
+          const startFresh = () => this.startWithRetainedRuntime({ ...startParams, agentAccountSettings: undefined, resumeHandle: null, requestedBy,
             ...(opts?.readNativeOfferedModel ? { readNativeOfferedModel: opts.readNativeOfferedModel } : {}),
             ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
           }, undefined, { resolveAccountSettingsSnapshot: accountSnapshotResolver });

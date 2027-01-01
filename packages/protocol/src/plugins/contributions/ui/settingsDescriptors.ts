@@ -1,8 +1,16 @@
+import type { LeveledSettingDescriptorV1 } from '../../../teams/leveledSettingsV1.js';
+import { PluginContributionLocalIdSchema } from '../../contributionIdentity.js';
 import { PluginIdSchema } from '../../pluginId.js';
 import { PluginJsonSchemaV2Schema } from '../jsonSchema.js';
-import { PluginSettingsContributionV2Schema, type PluginSettingFieldV2, type PluginSettingsContributionV2 } from '../settings.js';
+import {
+    PluginSettingFieldIdV2Schema,
+    PluginSettingsContributionV2Schema,
+    PluginSettingsScopeV1Schema,
+    type PluginSettingFieldV2,
+    type PluginSettingsContributionV2,
+} from '../settings.js';
 import { cloneStrictPluginJsonValue } from '../../actions/protocolComposableSchema.js';
-import { resolvePluginLocalizedStringV2Text, type PluginJsonValueV2 } from '../publicTypes.js';
+import { PluginJsonValueV2Schema, resolvePluginLocalizedStringV2Text, type PluginJsonValueV2 } from '../publicTypes.js';
 import type { PluginDeclarativeProjectedSettingsFieldV1 } from './declarativeProjectedModelV1.js';
 
 export class PluginUiDeclarationProjectionErrorV1 extends Error {
@@ -14,8 +22,10 @@ export type StablePluginSettingsIdentity = Readonly<{
     pluginId: string;
     qualifiedId: string;
 }>;
-export type PluginUiSettingsFieldDescriptorV1 = Omit<PluginDeclarativeProjectedSettingsFieldV1['descriptor'], 'secret' | 'default'> & (
-    Readonly<{ secret?: false; default?: PluginJsonValueV2 }> | Readonly<{ secret: true; default?: never }>
+type ProjectedSettingsFieldDescriptorV1 = PluginDeclarativeProjectedSettingsFieldV1['descriptor'];
+export type PluginUiSettingsFieldDescriptorV1 = Omit<ProjectedSettingsFieldDescriptorV1, 'secret' | 'default' | 'levels' | 'options'> & (
+    (Readonly<{ secret?: false }> & Pick<ProjectedSettingsFieldDescriptorV1, 'default' | 'levels' | 'options'>)
+    | Readonly<{ secret: true; default?: never; levels?: never; options?: never }>
 );
 export type StablePluginSettingsField = Omit<PluginDeclarativeProjectedSettingsFieldV1, 'descriptor'> & Readonly<{
     descriptor: PluginUiSettingsFieldDescriptorV1;
@@ -70,12 +80,20 @@ function descriptorForField(
         scope: contribution.scope,
         schema,
     };
-    return isSecretSettingField(field)
-        ? Object.freeze({ ...base, secret: true as const })
-        : Object.freeze({
-            ...base,
-            ...(field.default === undefined ? {} : { default: clonePlainData(field.default) }),
-        });
+    if (isSecretSettingField(field)) return Object.freeze({ ...base, secret: true as const });
+    const options = field.levels && field.presentation?.options?.map(option => Object.freeze({
+        value: clonePlainData(option.value),
+        title: localizedText(option.title),
+        ...(option.description ? { description: localizedText(option.description) } : {}),
+    }));
+    return Object.freeze({
+        ...base,
+        ...(field.default === undefined ? {} : { default: clonePlainData(field.default) }),
+        ...(field.levels ? {
+            levels: Object.freeze({ scope: field.levels.scope, places: Object.freeze([...field.levels.places]) }),
+        } : {}),
+        ...(options ? { options: Object.freeze(options) } : {}),
+    });
 }
 
 function isSecretSettingField(field: PluginSettingFieldV2): boolean {
@@ -86,8 +104,57 @@ function qualifiedSettingsId(pluginId: string, scope: StablePluginSettingsScope)
     return `${pluginId}/settings/${scope}`;
 }
 
-function qualifiedSettingsFieldId(identity: StablePluginSettingsIdentity, contributionId: string, fieldId: string): string {
-    return `${identity.qualifiedId}/${encodeURIComponent(contributionId)}/fields/${encodeURIComponent(fieldId)}`;
+export function buildPluginSettingsFieldQualifiedId(params: Readonly<{
+    pluginId: string; scope: StablePluginSettingsScope; contributionId: string; fieldId: string;
+}>): string {
+    const root = qualifiedSettingsId(params.pluginId, params.scope);
+    return `${root}/${encodeURIComponent(params.contributionId)}/fields/${encodeURIComponent(params.fieldId)}`;
+}
+
+export function parsePluginSettingsFieldQualifiedId(id: string): Readonly<{
+    pluginId: string; scope: StablePluginSettingsScope; contributionId: string; fieldId: string;
+}> | null {
+    const parts = id.split('/');
+    const [pluginId, settings, scope, contribution, fields, field] = parts;
+    if (parts.length !== 6 || !pluginId || settings !== 'settings' || fields !== 'fields' || !contribution || !field
+        || !PluginIdSchema.safeParse(pluginId).success) return null;
+    const parsedScope = PluginSettingsScopeV1Schema.safeParse(scope);
+    if (!parsedScope.success) return null;
+    try {
+        const contributionId = decodeURIComponent(contribution);
+        const fieldId = decodeURIComponent(field);
+        const parts = { pluginId, scope: parsedScope.data, contributionId, fieldId };
+        if (!PluginContributionLocalIdSchema.safeParse(contributionId).success
+            || !PluginSettingFieldIdV2Schema.safeParse(fieldId).success
+            || id !== buildPluginSettingsFieldQualifiedId(parts)) return null;
+        return parts;
+    } catch {
+        return null;
+    }
+}
+
+/** Project only declared work settings, using the value compiler of the consuming boundary. */
+export function projectPluginLeveledSettingDescriptorV1(
+    field: Readonly<{ descriptor: Pick<StablePluginSettingsField['descriptor'], 'levels' | 'schema' | 'default'> }>,
+    compile: (schema: object) => (value: unknown) => boolean,
+): LeveledSettingDescriptorV1<PluginJsonValueV2 | undefined> | undefined {
+    const { default: defaultValue, levels, schema } = field.descriptor;
+    if (!levels) return undefined;
+    try {
+        const validate = compile(schema);
+        if (defaultValue !== undefined && !validate(defaultValue)) return undefined;
+        return {
+            scope: levels.scope,
+            settingsTargets: levels.places,
+            defaultValue,
+            read(value) {
+                const parsed = PluginJsonValueV2Schema.safeParse(value);
+                return parsed.success && validate(parsed.data) ? { ok: true, value: parsed.data } : { ok: false };
+            },
+        };
+    } catch {
+        return undefined;
+    }
 }
 
 export function createStablePluginSettingsModel(params: Readonly<{
@@ -131,7 +198,7 @@ export function createStablePluginSettingsModel(params: Readonly<{
     });
     const fieldIds = new Set<string>();
     const fields = contributions.flatMap((contribution) => contribution.fields.map((field): StablePluginSettingsField => {
-        const qualifiedId = qualifiedSettingsFieldId(identity, contribution.id, field.id);
+        const qualifiedId = buildPluginSettingsFieldQualifiedId({ pluginId, scope, contributionId: contribution.id, fieldId: field.id });
         if (fieldIds.has(field.id)) {
             throw projectionError(
                 'plugin_settings_field_id_conflict',

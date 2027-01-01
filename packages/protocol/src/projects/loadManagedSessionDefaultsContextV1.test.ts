@@ -1,7 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
-import { loadManagedSessionDefaultsContextV1, loadScopedRunManagedDefaultsV1, loadWorkspaceManagedSessionDefaultsContextV1, ProjectSessionDefaultsGetOutputV1Schema, type ManagedSessionDefaultsContextLoaderV1 } from './loadManagedSessionDefaultsContextV1.js';
+import { readKeptWorkflowSavedSettingsV1, loadManagedSessionDefaultsContextV1, loadScopedRunManagedDefaultsV1, loadWorkspaceManagedSessionDefaultsContextV1, ProjectSessionDefaultsGetOutputV1Schema, type ManagedSessionDefaultsContextLoaderV1 } from './loadManagedSessionDefaultsContextV1.js';
 import { ManagedSessionDefaultsContextV1Schema, resolveLeveledSettingV1, resolveManagedSessionDefaults } from '../teams/managedDefaults.js';
 import { ManagedSessionDefaultsV1Schema } from '../teams/managedSessionDefaultsV1.js';
 
@@ -17,10 +17,50 @@ describe('demanded project Session defaults context', () => {
       readHome: async () => ({ homeDefaults: null }),
     });
     expect(loaded.unavailableDefaults).toEqual([failure]);
-    expect(loaded.context.readFailures).toMatchObject({ project: failure, team: failure });
+    expect(loaded.context.readFailures).toEqual({ project: failure, team: failure, group: failure });
     expect(resolveLeveledSettingV1({ ...loaded.context, id: 'coordinationHelperQuietReport' })).toMatchObject({
       status: 'unavailable', source: 'team', failure,
     });
+  });
+
+  it.each([false, true])('holds the Team choice when a selected Source cannot be read (private row: %s)', async hasPrivateRow => {
+    const id = 'coordinationHelperQuietReport';
+    const failure: ActionExecuteFailure = { ok: false, effectAttempted: false, errorCode: 'source_access_denied', error: 'Source access denied' };
+    const selection = {
+      sourceRef: { serverId: 'home', sourceId: 'checkout' },
+      ...(hasPrivateRow ? { projectRef: { serverId: 'home', projectKey: 'checkout' } } : {}),
+      sharedTeamIds: ['team-b'],
+    };
+    const load = (owner: { kind: 'team'; teamId: string } | { kind: 'account'; accountId: string } | null,
+      overrides: Partial<Parameters<typeof loadManagedSessionDefaultsContextV1>[0]> = {},
+    ) => loadManagedSessionDefaultsContextV1({ ...selection, ...overrides }, {
+      readPersonalDefaults: async () => null,
+      readSource: async () => owner ? { ok: true, source: { id: 'checkout', name: 'Checkout', revision: 1, owner }, canManage: false } : failure,
+      readTeam: async teamId => ({ id: teamId, policy: { managedDefaults: { team: {
+        fixedSettings: { [id]: { afterMinutes: teamId === 'team-a' ? 5 : 10 } },
+      }, groups: {} } } }),
+    });
+    const choose = (loaded: Awaited<ReturnType<typeof load>>) =>
+      resolveLeveledSettingV1({ ...ProjectSessionDefaultsGetOutputV1Schema.parse(loaded).context, id });
+
+    expect(choose(await load({ kind: 'team', teamId: 'team-a' }))).toMatchObject({
+      status: 'available', source: 'team', value: { afterMinutes: 5 }, lock: { organization: 'team-a' },
+    });
+    const unreadable = await load(null);
+    expect(unreadable.context).toMatchObject({ primaryTeamId: null, teamDefaults: null });
+    expect(unreadable.unavailableDefaults).toEqual([failure]);
+    expect(choose(unreadable)).toMatchObject({ status: 'unavailable', source: 'team', failure });
+    for (const readable of [
+      await load(null, { primaryTeamId: 'team-b' }),
+      await load({ kind: 'account', accountId: 'requester' }),
+    ]) {
+      expect(choose(readable)).toMatchObject({
+        status: 'available', source: 'team', value: { afterMinutes: 10 }, lock: { organization: 'team-b' },
+      });
+    }
+    expect(choose(await load(null, { policyDefaults: {
+      organization: 'Company', locked: true, values: { settings: { [id]: { afterMinutes: 20 } } },
+    } }))).toMatchObject({ status: 'available', source: 'policy', value: { afterMinutes: 20 } });
   });
 
   it('uses the lead’s admitted Primary Team when reading its workspace defaults', async () => {
@@ -32,6 +72,22 @@ describe('demanded project Session defaults context', () => {
       readHome: async () => ({ homeDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 7 } } } }),
     });
     expect(context).toMatchObject({ primaryTeamId: 'selected-team', teamDefaults: { team: { settings } } });
+  });
+
+  it('keeps the requester’s Me capacity and leaves Project capacity for claim', async () => {
+    const saved = await readKeptWorkflowSavedSettingsV1({
+      serverId: 'home', machineId: 'machine', checkoutRootPath: '/lead', projectKey: 'private-project',
+    }, {
+      readSource: async () => { throw new Error('No Project Source'); },
+      readPersonalDefaults: async () => ({ revision: 1, defaults: { settings: {
+        coordinationWorkAtOnce: { limit: 11 },
+        coordinationHelperQuietReport: { afterMinutes: 5 },
+      } } }),
+    }, { coordinationWorkAtOnce: { limit: 4 } });
+    expect(saved.privateSettings).toEqual({
+      member: { coordinationWorkAtOnce: { limit: 4 } },
+      project: { coordinationHelperQuietReport: { afterMinutes: 5 } },
+    });
   });
 
   it('omits an unavailable Home reader while retaining captured Machine defaults', async () => {
@@ -234,17 +290,24 @@ describe('demanded project Session defaults context', () => {
     expect(loaded.canManageSource).toBe(true);
   });
 
-  it('retains admitted Source defaults when its owner Team projection is inaccessible', async () => {
+  it('retains admitted Source defaults and the Group read failure when its owner Team is inaccessible', async () => {
+    const failure = { ok: false, errorCode: 'team_not_found', error: 'team_not_found', effectAttempted: false } as const;
+    const teamReads: string[] = [];
     const loaded = await loadManagedSessionDefaultsContextV1({ sourceRef: { serverId: 'home', sourceId: 'linked' } }, {
       readPersonalDefaults: async () => null,
       readSource: async () => ({ ok: true, source: { id: 'linked', name: 'Shared Project', revision: 1,
         owner: { kind: 'team', teamId: 'owner-team' } }, canManage: false,
         sessionDefaults: { revision: 1, defaults: { approvalProfileId: null } } }),
-      readTeam: async () => ({ ok: false, errorCode: 'team_not_found', error: 'team_not_found' }),
+      readTeam: async teamId => {
+        teamReads.push(teamId);
+        return failure;
+      },
       readHome: async () => ({ homeDefaults: null }),
     });
     expect(loaded.context).toMatchObject({ primaryTeamId: 'owner-team', projectDefaults: { approvalProfileId: null }, teamDefaults: null });
-    expect(loaded.unavailableDefaults).toMatchObject([{ errorCode: 'team_not_found' }]);
+    expect(ProjectSessionDefaultsGetOutputV1Schema.parse(loaded).context.readFailures).toEqual({ team: failure, group: failure });
+    expect(loaded.unavailableDefaults).toEqual([failure]);
+    expect(teamReads).toEqual(['owner-team']);
     expect(loaded.canManageSource).toBe(false);
   });
 });

@@ -58,6 +58,7 @@ import {
 import { SESSION_STARTUP_RECONCILIATION_FAILED, SessionStartedSuccessReportSchema } from './sessions/sessionStartedReportSchema';
 import { ExternalSessionOperationSocketResponseErrorCodeV1Schema } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import { SessionRetainedCopyFactV1Schema, type SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
+import { AdmittedAgentAccountSettingsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import {
   ExternalSessionPersistedTakeoverPreflightError,
   ExternalSessionTakeoverHomeRefusal,
@@ -270,6 +271,7 @@ import {
   ConnectedServiceRuntimeAuthFailureKindSchema,
   type ConnectedServiceRuntimeFailureClassification,
 } from './connectedServices/runtimeAuth/types';
+import { UsageLimitRecoveryAdmissionV1Schema, type UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { ConnectedServiceRuntimeAuthRefreshSelectionSchema, ConnectedServiceRuntimeAuthRefreshServiceIdSchema } from './connectedServices/runtimeAuthRefreshAuthorization';
 
@@ -289,6 +291,11 @@ const MemoryCommittedRowsSchema = z.strictObject({
 type MemoryCommittedRowsHandler = (batch: z.infer<typeof MemoryCommittedRowsSchema>) => Promise<boolean>;
 
 export type AgentRuntimeDaemonServiceRoutes = Readonly<{
+  commitSessionTurnAdmission?(
+    tracked: TrackedSession,
+    inputId: string,
+    usageLimitRecoveryPreference: UsageLimitRecoveryAdmissionV1 | undefined,
+  ): void;
   /** The live Session Run owner verifies child occurrence and active turn. */
   authorizeExecutionRunAction?(
     operation: Extract<AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>,
@@ -331,8 +338,9 @@ import { sanitizeConnectedServiceDiagnosticString } from './connectedServices/ru
 import {
   isLocallyCompleteWithoutProof,
 } from './connectedServices/runtimeAuth/resolveRuntimeAuthRecoveryOutcome';
-import type {
-  AgentSessionRunnerBindingV1,
+import {
+  isActivatedExecutionRunFactoryBinding,
+  type AgentSessionRunnerBindingV1,
 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import {
   authorizeTrackedRunnerAgentDaemonServiceOperation,
@@ -786,6 +794,7 @@ export type ConnectedAccountRequestAuthControlRoutes = Readonly<{
 >;
 
 type RuntimeAuthFailureReportIntake = (body: Readonly<{
+  usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
   reportId?: string;
   sessionId: string;
   switchesThisTurn?: number;
@@ -2715,6 +2724,9 @@ export function createDaemonControlApp({
       ? await completeModelSourceRuntimeAuthFailure({ sessionId, ...body.modelSourceFailure, classification: body.classification })
       : body.classification ?? (body.modelSourceFailure ? null : undefined);
     let classification = sanitizeConnectedServiceRuntimeFailureClassification(reported);
+    if (classification?.kind === 'usage_limit' && body.usageLimitRecoveryPreference) {
+      classification = { ...classification, usageLimitRecoveryPreference: body.usageLimitRecoveryPreference };
+    }
     const rejectedInput = classification?.rejectedInput;
     const inputLocalId = rejectedInput?.localId ?? body.inputLocalId;
     const failureOccurredAt = rejectedInput?.occurredAt
@@ -3057,6 +3069,7 @@ export function createDaemonControlApp({
         resumePromptMode: z.optional(SessionUsageLimitRecoveryResumePromptModeV1Schema),
         requestedSwitch: z.optional(z.literal(true)),
         usageLimitContinuation: z.optional(z.literal(true)),
+        usageLimitRecoveryPreference: z.optional(UsageLimitRecoveryAdmissionV1Schema),
         inputLocalId: z.optional(z.string().check(z.minLength(1))),
         modelSourceFailure: z.optional(z.object({
           runtimeIssueFingerprint: z.string().check(z.minLength(1)), turnId: z.optional(z.string().check(z.minLength(1))),
@@ -4405,6 +4418,12 @@ export function createDaemonControlApp({
         tracked.agentRuntimeDaemonServiceAdmittedUserMessageSeqs = [
           ...result.result.witness.userMessageSeqs,
         ];
+        if (trackedAuthority && !request.body.context.executionRunSnapshotId
+          && !isActivatedExecutionRunFactoryBinding(trackedAuthority.retainedAgent)) {
+          agentRuntimeDaemonServices.commitSessionTurnAdmission?.(
+            tracked, admission.inputId, request.body.operation.usageLimitRecoveryPreference,
+          );
+        }
       }
     }
     return result;
@@ -4449,6 +4468,7 @@ export function createDaemonControlApp({
         ...ForegroundJoinConnectedStateSchema.shape,
         respawn: SessionRunnerRespawnDescriptorV1Schema,
         secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
+        agentAccountSettings: z.optional(AdmittedAgentAccountSettingsV1Schema),
         agentCliLaunch: z.optional(z.strictObject({
           localAgentId: z.string().check(z.minLength(1)),
           spec: z.strictObject({
@@ -5169,7 +5189,7 @@ export function createDaemonControlApp({
           modelSelection: requestBody.modelSelection,
           replay: requestBody.replay,
         },
-        { spawnSession },
+        { spawnSession, currentMachineId: machineId },
       );
     } catch (error) {
       const authStatus = readAuthenticationStatus(error);

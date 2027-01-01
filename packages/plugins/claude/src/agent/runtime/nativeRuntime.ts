@@ -1963,6 +1963,8 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
   return createClaudeAgentSdkTurnOperations({
     ...scopeOptions,
     ...(verifyMissingTranscriptOnOpen ? { verifyMissingTranscriptOnOpen: true } : {}),
+    readNativeUsageLimitWaiting: (input.scope === 'session'
+      ? input.context.session.services : input.context.executionRun.services).readNativeUsageLimitWaiting,
     ctx: sdkContext,
     queryContext: sdkContext.agentRuntime.exec,
     permissionEngine: createClaudeNativePermissionEngine(context,

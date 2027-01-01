@@ -1,6 +1,5 @@
 import * as React from 'react';
 import type { LeveledSettingDecisionV1, TeamMembershipV1 } from '@happier-dev/protocol/teams';
-import type { LeveledSettingIdV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { randomUUID } from '@/platform/randomUUID';
@@ -83,7 +82,7 @@ export function useWhoCanChangeLeveledSetting(
 type AskInput = Readonly<{
     scope: ServerAccountScope;
     teamId: string;
-    settingId: LeveledSettingIdV1;
+    settingId: string;
     recipient: TeamSettingAskRecipient;
     /** Localized Discussion title supplied by the settings surface, plus the person's text. */
     message: Readonly<{ title: string; text: string }>;
@@ -101,7 +100,7 @@ type AskOutcome = AskFailure
         kind: 'sent';
         discussion: Readonly<{ serverId: string; discussionId: string }>;
         firstMessageId: string;
-        settingId: LeveledSettingIdV1;
+        settingId: string;
         teamId: string;
     }>;
 

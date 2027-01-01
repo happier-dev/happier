@@ -20,6 +20,7 @@ import { hasSessionInputContentV1 } from '@happier-dev/protocol/sessions/message
 import type { SessionSpawnNewHomeActionSuccessV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { readHomeGovernancePolicy } from '@/app/home/governance/governancePolicy';
+import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { retireUnboundHomeSessionInputPictures } from '@/app/session/inputPictures/homeSessionInputPictures';
 import { projectPendingInputAdmissionResult } from '@/app/session/pending/pendingMessageService';
 import { db } from '@/storage/db';
@@ -80,7 +81,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
     const existing = await db.session.findUnique({
         where: { accountId_tag: { accountId: requester.accountId, tag: identity.sessionCreationTag } }, select: { id: true },
     });
-    if (!existing && Object.keys(input.startSettings ?? {}).some(id => id !== SESSION_MESSAGE_COLLECT_SETTING_ID)) {
+    if (!existing && Object.keys(input.startSettings ?? {}).some(id => id !== SESSION_MESSAGE_COLLECT_SETTING_ID && id !== 'coordinationWorkAtOnce')) {
         throw new PluginError({ code: CLOUD_SESSION_START_SETTINGS_UNSUPPORTED, effectAttempted: false,
             message: 'One-start work settings are unavailable for Cloud Sessions.' });
     }
@@ -93,7 +94,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         || !retained.ownerEnvelope.v.runtime?.cloudBrokerStartOperationId)) {
         throw new PluginError({ code: 'broker_operation_unavailable', effectAttempted: false });
     }
-    const sessionBirthSettings = existing ? undefined : await resolveFreshSessionCollect();
+    const sessionBirthSettings = existing ? undefined : await resolveFreshSessionSettings();
     const scope = { kind: 'creation' as const, creationKey: identity.creationKey };
     if (!input.deferInitialInput) {
         await retireUnboundHomeSessionInputPictures({
@@ -152,7 +153,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         if (!retainPrepared) await prepared?.agent.dispose().catch(reportCleanupFailure);
     }
 
-    async function resolveFreshSessionCollect() {
+    async function resolveFreshSessionSettings() {
         const defaultsUnavailable = {
             ok: false, errorCode: 'defaults_unavailable', error: 'defaults_unavailable', effectAttempted: false,
         } as const;
@@ -174,11 +175,16 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
                 home: home.failure,
                 member: accountEncryptionMode === 'plain' && accountSettings === null ? defaultsUnavailable : undefined,
             },
-        }, {}, requested ? { record: { admitted: {} } } : undefined);
-        const collectRecord = decision.startSettingsApplied?.[SESSION_MESSAGE_COLLECT_SETTING_ID];
+        }, readRetainedProviderSessionIdV1(input.configuration?.providerSessionResume) === undefined
+            ? {} : { workCapacity: null }, { record: { admitted: input.startSettingsApplied } });
+        const collectRecord = requested && decision.startSettingsApplied?.[SESSION_MESSAGE_COLLECT_SETTING_ID];
+        const capacityRecord = decision.startSettingsApplied?.coordinationWorkAtOnce;
         return {
             sessionMessageCollect: projectSessionMessageCollectBirthV1(decision.sessionMessageCollect),
-            ...(collectRecord ? { startSettingsApplied: { [SESSION_MESSAGE_COLLECT_SETTING_ID]: collectRecord } } : {}),
+            ...(collectRecord || capacityRecord ? { startSettingsApplied: {
+                ...(collectRecord ? { [SESSION_MESSAGE_COLLECT_SETTING_ID]: collectRecord } : {}),
+                ...(capacityRecord ? { coordinationWorkAtOnce: capacityRecord } : {}),
+            } } : {}),
         };
     }
 

@@ -1,3 +1,4 @@
+import { SessionStartSettingV1Schema } from '../sessions/creation/sessionStartProvenanceV1.js';
 import { SETTINGS_DECLARATION_ACTION_IDS_V1, SETTINGS_INVOKE_ACTION_ID_V1 } from './settingsDeclarationActionIdsV1.js';
 export { SETTINGS_DECLARATION_ACTION_IDS_V1 } from './settingsDeclarationActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -9,6 +10,7 @@ import { QualifiedConnectedAccountPurposeBindingTargetV1Schema } from '../connec
 import { VoiceCredentialSlotIdSchema } from '../plugins/contributions/voiceProviders.js';
 import { CollectionSpaceOperationV1Schema } from '../collections/spaces/collectionSpacesV1.js';
 import { PersistedConnectedServiceBindingsV1Schema } from '../connect/connectedServiceBindings.js';
+import { parsePluginSettingsFieldQualifiedId } from '../plugins/contributions/ui/settingsDescriptors.js';
 import { AnchorSchema, OperationIdSchema, SettingKeySchema, SettingsDeclarationGetInputV1Schema,
   SettingsDeclarationTargetKindV1Schema, SettingsDeclarationTargetV1Schema } from './settingsDeclarationGetInputV1.js';
 
@@ -18,6 +20,11 @@ export type SettingsDeclarationActionIdV1 = typeof SETTINGS_DECLARATION_ACTION_I
 
 export function isSettingsDeclarationActionIdV1(value: string): value is SettingsDeclarationActionIdV1 {
   return (SETTINGS_DECLARATION_ACTION_IDS_V1 as readonly string[]).includes(value);
+}
+
+/** A qualified work setting uses the existing Account Action placement. Its selected declaration admits actual access. */
+export function isPluginWorkSettingActionAnchorV1(anchor: unknown): boolean {
+  return typeof anchor === 'string' && parsePluginSettingsFieldQualifiedId(anchor)?.scope === 'account';
 }
 
 /** Values are strict JSON; the declaration's canonical owner admits each setting's shape. */
@@ -129,6 +136,7 @@ const LeveledSettingResultSchema = lazyZodSchema(() => {
     revision: z.optional(ProjectAccountRowExpectedRevisionV1Schema),
     reversal: z.optional(z.never()),
     reversalUnavailableReason: z.optional(z.never()),
+    started: z.optional(SessionStartSettingV1Schema),
     effective: z.strictObject({
       status: z.enum(['available', 'repair_required', 'unavailable']),
       source: OperationIdSchema,

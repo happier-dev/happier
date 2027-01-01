@@ -186,7 +186,8 @@ const RequesterAccountContextPurposeV1Schema = lazyZodSchema(() => z.union([
   }), request: z.union([WorkspaceSyncPrepareBetweenRequestV1Schema, OpenProjectInputV1Schema]) }),
 ]));
 // Name the extension's member schemas so declaration emit can reference them.
-import { AdmittedSessionBirthSettingsV1Schema, SessionStartProvenanceV1Schema, SessionStartSettingsV1Schema } from './sessionStartProvenanceV1.js';
+import { AdmittedAgentAccountSettingsV1Schema, AdmittedSessionBirthSettingsV1Schema, SessionStartProvenanceV1Schema, SessionStartSettingsV1Schema } from './sessionStartProvenanceV1.js';
+import { LeveledSettingNearerLayerV1Schema } from '../../teams/managedDefaults.js';
 import { MultiProviderPoolV1Schema } from '../../connect/multiProviderPoolV1.js';
 
 type ExternalActionRequesterInvocationV1Shape = {
@@ -213,6 +214,8 @@ type ExternalActionRequesterInvocationV1Shape = {
     context: typeof ManagedSessionDefaultsContextV1Schema;
     quietReport: z.ZodMiniOptional<typeof HelperQuietReportDecisionV1Schema>;
     sessionMessageCollect: z.ZodMiniOptional<z.ZodMiniNullable<typeof SessionMessageCollectDecisionV1Schema>>;
+    agentAccountSettingsByAgentTargetKey: z.ZodMiniOptional<z.ZodMiniRecord<z.ZodMiniString<string>, typeof AdmittedAgentAccountSettingsV1Schema>>;
+    nearerSettings: z.ZodMiniOptional<z.ZodMiniArray<typeof LeveledSettingNearerLayerV1Schema>>;
     defaultPermissionMode: typeof SessionSpawnNewInputV2Schema.shape.permissionMode;
     startProvenance: z.ZodMiniOptional<typeof SessionStartProvenanceV1Schema>;
     startSettingsApplied: z.ZodMiniOptional<typeof SessionStartSettingsV1Schema>;
@@ -289,6 +292,8 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     context: ManagedSessionDefaultsContextV1Schema,
     quietReport: z.optional(HelperQuietReportDecisionV1Schema),
     sessionMessageCollect: z.optional(z.nullable(SessionMessageCollectDecisionV1Schema)),
+    agentAccountSettingsByAgentTargetKey: z.optional(z.record(z.string().check(z.trim(), z.minLength(1)), AdmittedAgentAccountSettingsV1Schema)),
+    nearerSettings: z.optional(z.array(LeveledSettingNearerLayerV1Schema)),
     defaultPermissionMode: SessionSpawnNewInputV2Schema.shape.permissionMode,
     startProvenance: z.optional(SessionStartProvenanceV1Schema),
     startSettingsApplied: z.optional(SessionStartSettingsV1Schema),

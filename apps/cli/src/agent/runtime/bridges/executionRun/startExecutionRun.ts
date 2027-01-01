@@ -6,7 +6,7 @@ import { createSessionStartFolderMissingFailure } from '@happier-dev/protocol/se
 import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
 import { DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS } from '@/agent/runtime/session/activity/helperQuietDeadline';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
-import { createRequesterSettingsUnavailableError, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createRequesterSettingsUnavailableError, createRequesterSettingsUnavailableFailure, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
 import { LaunchSecretReferenceOverlayError } from '@/settings/secrets/secretReferenceOverlay';
 import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
@@ -55,9 +55,13 @@ import { bindRequesterReviewRunPorts, createReviewRunCustodyRefusal } from '@/ag
 import { isScopedDetachedRunAuthorization } from './requesterScope';
 import { readRequesterAccountActionContext, readRequesterReviewKey, readRequesterReviewRoles, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import type { LeveledSettingNearerLayerV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { projectUsageLimitRecoveryAdmissionV1, resolveLeveledSettingV1, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID,
+  type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { admitAgentAccountSettings, createAgentPluginAccountSettingsReader } from '@/session/creation/admitAgentAccountSettings';
+import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
+import { readAdmittedHelperQuietInterval, unreadRunManagedDefaults } from './resolveHelperQuietInterval';
 import { readExecutionRunPresets } from './runtime/presetEnvironment';
-import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { demandAdmittedRoleOverrides } from '@/session/roles/admittedRoleOverrides';
 import { resolveEffectiveCodingPromptPlan } from '@/agent/prompting/coding/resolveEffectiveCodingPrompt';
@@ -300,7 +304,7 @@ type ExecuteBoundedRun = (args: {
 export function omitExecutionRunRoleCompositionContext(
   params: ExecutionRunManagerStartParams,
 ): Omit<ExecutionRunManagerStartParams,
-  'guestWorkKey' | 'attachedReviewUsesRunSignIns' | 'signal' | 'resolvedRole' | 'workflowRolePrompt' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount' | 'nativeRequester' | 'retainedProjectContext'> {
+  'guestWorkKey' | 'attachedReviewUsesRunSignIns' | 'signal' | 'resolvedRole' | 'workflowRolePrompt' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount' | 'nativeRequester' | 'retainedProjectContext' | 'prepareAgentAccountSettings' | 'agentAccountSettings'> {
   const {
     guestWorkKey: _guestWorkKey,
     attachedReviewUsesRunSignIns: _attachedReviewUsesRunSignIns,
@@ -315,6 +319,8 @@ export function omitExecutionRunRoleCompositionContext(
     admittedWithoutAccount: _admittedWithoutAccount,
     nativeRequester: _nativeRequester,
     retainedProjectContext: _retainedProjectContext,
+    prepareAgentAccountSettings: _prepareAgentAccountSettings,
+    agentAccountSettings: _agentAccountSettings,
     ...startParams
   } = params;
   return startParams;
@@ -351,14 +357,15 @@ type StartExecutionRunArgs = Readonly<{
     operation: Promise<ExecutionRunNativeOperation | undefined>;
   }>;
   prepareWorkspaceTarget?: PrepareExecutionRunWorkspaceTarget;
-  resolveAttachedQuietInterval?: (
+  loadAttachedManagedDefaults?: (
     params: ExecutionRunManagerStartParams,
     operation: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1 | undefined,
     snapshot: Awaited<ReturnType<AccountSettingsSnapshotResolver>> | undefined,
-    nearer: readonly LeveledSettingNearerLayerV1[],
     isLeadAccount: boolean,
-  ) => Promise<number | null>;
+  ) => Promise<ManagedSessionDefaultsContext>;
   broughtPreset?: RunStartEnvironmentV1['launchProfile'];
+  detachedUsageLimitRecoveryContext?: ManagedSessionDefaultsContext;
+  admitsAttachedUsageLimitRecovery?: boolean;
   broughtStartContent?: ExecutionRunState['broughtStartContent'];
   startContentOmissions?: ExecutionRunState['startContentOmissions'];
   startEnvironment?: NonNullable<ExecutionRunState['launch']>['startEnvironment'];
@@ -388,7 +395,7 @@ type StartExecutionRunArgs = Readonly<{
   contributions?: Pick<
     ResolvedContributionRegistry,
     'agentDefinitionsById'
-  > & Partial<Pick<ResolvedContributionRegistry, 'providersByContributionKey'>>;
+  > & Partial<Pick<ResolvedContributionRegistry, 'providersByContributionKey' | 'settings'>>;
   parentProvider: ACPProvider;
   sendAcp: SendAcp;
   streamedTranscriptSession: StreamedTranscriptWriterSession | null;
@@ -432,6 +439,8 @@ type StartExecutionRunArgs = Readonly<{
   admitSecretReferenceOverlay?: (requester: Readonly<{
     foreign: boolean;
     operation?: SavedSecretOperationContextV1;
+    /** The Account read the references needed, so the start doesn't read the same Account again. */
+    onAccountSnapshot: (snapshot: ActiveAccountSettingsSnapshot) => void;
   }>) => Promise<Readonly<Record<string, string>>>;
   getNowMs: () => number;
   budgetRegistry: ExecutionBudgetRegistry | null;
@@ -622,6 +631,10 @@ async function startAdmittedExecutionRunInWorkspace(
     ? bootstrap : undefined;
   const requesterOperation = readRequesterAccountActionContext(executionAuthorization)?.savedSecretOperationContext
     ?? requesterBootstrap?.savedSecretOperationContext;
+  let sessionAccountSnapshot: ReturnType<NonNullable<typeof resolveSnapshot>> | undefined;
+  const readSessionAccountSnapshot = () => resolveSnapshot
+    ? sessionAccountSnapshot ??= resolveSnapshot({ signal: args.params.signal }) : undefined;
+  let admitUsageLimitRecovery: (() => Promise<void>) | undefined;
   try {
     const roleId = args.params.roleId ?? resolveExecutionRunImplicitRoleIdV1(args.params.intent);
     const heldReviewRoles = args.params.intent === 'review' && roleId === resolveExecutionRunImplicitRoleIdV1('review')
@@ -630,7 +643,7 @@ async function startAdmittedExecutionRunInWorkspace(
       ? readSessionRolesV1(args.params.roleSessionMetadata)?.sessionRoles[roleId] : undefined);
     const readRequesterOperation = async () => {
       if (requesterOperation || foreign || scoped || !resolveSnapshot?.readOperationContext) return requesterOperation;
-      await resolveSnapshot({ signal: args.params.signal });
+      await readSessionAccountSnapshot();
       return resolveSnapshot.readOperationContext() ?? undefined;
     };
     let accountRoleOverrides: AccountRoleOverridesReadV1 | undefined;
@@ -689,32 +702,76 @@ async function startAdmittedExecutionRunInWorkspace(
         omitUnavailableOptionalProfileEntries: true,
       })).blocks
       : [];
-    const presetSource = launchProfileId && !args.broughtPreset && args.params.admittedRunPromptBehaviorOverrides === undefined
+    const readsPresetForPrompt = args.params.admittedRunPromptBehaviorOverrides === undefined;
+    const readsPresetForRecovery = args.detachedUsageLimitRecoveryContext || args.admitsAttachedUsageLimitRecovery;
+    const presetSource = launchProfileId && !args.broughtPreset && (readsPresetForPrompt || readsPresetForRecovery)
       ? await readRequesterOperation()
       : undefined;
     const presets = presetSource && await readExecutionRunPresets(Object.assign(async () => presetSource.readSnapshot(),
       { readOperationContext: () => presetSource }), args.params.signal);
     const preset = args.broughtPreset ?? presets?.visibleProfiles.find(profile => profile.id === launchProfileId);
     launchProfileRevision ??= preset && !args.broughtPreset ? readOpenedLaunchProfileRevisionV1(preset) : undefined;
-    if (args.resolveAttachedQuietInterval && args.params.tellLeadWhenQuietAfterMs === undefined
+    const crewSetup = startedCrewRow && readSessionRolesV1(args.params.roleSessionMetadata)
+      ?.crew?.rows.find(row => row.rowId === startedCrewRow.rowId)?.setup;
+    const turn = args.params.actionRequestAttributionV1;
+    const isSessionAccount = !foreign && !isFromAnotherPersonV1(turn, args.runtimeAccountId);
+    const nearer: LeveledSettingNearerLayerV1[] = [];
+    const botSettings = args.directLeadSessionCaller || args.admitsAttachedUsageLimitRecovery && isSessionAccount
+      ? readSessionBotSettingsV1(args.params.roleSessionMetadata) : undefined;
+    if (args.directLeadSessionCaller && botSettings) nearer.push({ source: 'bot', settings: botSettings });
+    if (preset && 'settings' in preset && preset.settings) nearer.push({ source: 'preset', settings: preset.settings });
+    if (crewSetup?.kind === 'custom' && crewSetup.setup.settings) nearer.push({ source: 'crew-row', settings: crewSetup.setup.settings });
+    const loadAttachedManagedDefaults = args.loadAttachedManagedDefaults;
+    const requesterMatchesTurn = turn === undefined || isSessionAccount
+      || (foreign && turn.requester?.accountId === requesterAccountId);
+    const attachedRequesterOperation = requesterMatchesTurn ? requesterOperation : undefined;
+    let attachedContext: Promise<ManagedSessionDefaultsContext> | undefined;
+    const readAttachedContext = () => attachedContext ??= (async () => {
+      if (!loadAttachedManagedDefaults) return {};
+      const snapshot = attachedRequesterOperation || !isSessionAccount ? undefined : await readSessionAccountSnapshot();
+      const operation = attachedRequesterOperation ?? (isSessionAccount ? resolveSnapshot?.readOperationContext?.() ?? undefined : undefined);
+      return loadAttachedManagedDefaults({ ...args.params, requesterExecutionAuthorization: executionAuthorization },
+        operation, snapshot, isSessionAccount);
+    })();
+    const recoveryId = USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID;
+    const recoveryLayers: LeveledSettingNearerLayerV1[] = nearer.filter(layer => layer.source === 'preset');
+    if (args.admitsAttachedUsageLimitRecovery && isSessionAccount && botSettings) {
+      recoveryLayers.unshift({ source: 'bot', settings: botSettings });
+    }
+    admitUsageLimitRecovery = async () => {
+      // A Run starts without its recovery choice; only what it does at the limit is held.
+      const recoveryContext = args.admitsAttachedUsageLimitRecovery
+        ? await readAttachedContext().catch((error: unknown) => unreadRunManagedDefaults(error, args.params.signal))
+        : args.detachedUsageLimitRecoveryContext;
+      if (!recoveryContext) return;
+      const decision = resolveLeveledSettingV1({ ...recoveryContext, id: recoveryId, nearer: recoveryLayers });
+      args = { ...args, params: { ...args.params, usageLimitRecoveryPreference: projectUsageLimitRecoveryAdmissionV1(decision) } };
+    };
+    const attachedTarget = args.params.runnerAgentTarget ?? args.params.backendTarget;
+    const selectedAgent = args.params.sessionId !== null && !args.params.resumeHandle && !args.params.agentAccountSettings
+      ? args.contributions?.agentDefinitionsById.get(resolveExecutionRunRuntimeBackendId(attachedTarget))?.identity : undefined;
+    const agentAccountSettings = args.params.prepareAgentAccountSettings
+      ? await args.params.prepareAgentAccountSettings(nearer)
+      : selectedAgent ? await admitAgentAccountSettings({
+          agent: selectedAgent, declarations: args.contributions?.settings, context: readAttachedContext, nearer,
+          readPluginAccountSettings: async model => {
+            const operation = attachedRequesterOperation ?? (isSessionAccount ? await readRequesterOperation() : undefined);
+            if (!operation || operation.settingsWithheld) return { failure: createRequesterSettingsUnavailableFailure(
+              'requester_account_settings', operation?.settingsWithheld ? REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 : undefined,
+            ) };
+            const source = createRequesterPluginSettingsSource({
+              bootstrap: { credentials: operation.credentials, serverHttpBaseUrl: operation.serverHttpBaseUrl, savedSecretOperationContext: operation },
+              isCurrent: () => operation.isCurrent(args.params.signal), signal: args.params.signal,
+            });
+            return createAgentPluginAccountSettingsReader(source, args.params.signal)(model);
+          },
+        }) : args.params.agentAccountSettings;
+    if (agentAccountSettings) args = { ...args, params: { ...args.params, agentAccountSettings } };
+    if (loadAttachedManagedDefaults && args.params.tellLeadWhenQuietAfterMs === undefined
       && receivesAttachedHelperQuietReport(args.params, resolveRetainedLaunchOrigin(args.params))) {
-      const turn = args.params.actionRequestAttributionV1;
-      const isSessionAccount = !foreign && !isFromAnotherPersonV1(turn, args.runtimeAccountId);
-      const requesterMatchesTurn = turn === undefined || isSessionAccount
-        || (foreign && turn.requester?.accountId === requesterAccountId);
-      const quietRequesterOperation = requesterMatchesTurn ? requesterOperation : undefined;
-      const snapshot = quietRequesterOperation || !isSessionAccount ? undefined : await resolveSnapshot?.({ signal: args.params.signal });
-      const operation = quietRequesterOperation ?? (isSessionAccount ? resolveSnapshot?.readOperationContext?.() ?? undefined : undefined);
-      const crewSetup = startedCrewRow && readSessionRolesV1(args.params.roleSessionMetadata)
-        ?.crew?.rows.find(row => row.rowId === startedCrewRow.rowId)?.setup;
-      const nearer: LeveledSettingNearerLayerV1[] = [];
-      const botSettings = args.directLeadSessionCaller ? readSessionBotSettingsV1(args.params.roleSessionMetadata) : undefined;
-      if (botSettings) nearer.push({ source: 'bot', settings: botSettings });
-      if (preset && 'settings' in preset && preset.settings) nearer.push({ source: 'preset', settings: preset.settings });
-      if (crewSetup?.kind === 'custom' && crewSetup.setup.settings) nearer.push({ source: 'crew-row', settings: crewSetup.setup.settings });
-      const tellLeadWhenQuietAfterMs = await args.resolveAttachedQuietInterval({
-        ...args.params, requesterExecutionAuthorization: executionAuthorization,
-      }, operation, snapshot, nearer, isSessionAccount);
+      const tellLeadWhenQuietAfterMs = readAdmittedHelperQuietInterval(resolveLeveledSettingV1({
+        ...await readAttachedContext(), id: 'coordinationHelperQuietReport', nearer,
+      }));
       args = { ...args, params: { ...args.params, tellLeadWhenQuietAfterMs } };
     }
     if (args.params.launchProfileId || role || startedCrewRow || inheritedMemory?.promptStack.length) {
@@ -727,7 +784,7 @@ async function startAdmittedExecutionRunInWorkspace(
         settings: args.params.accountSettings,
         profileId: launchProfileId,
         ...(preset ? { currentProfile: preset }
-          : presets ? { currentProfile: null }
+          : readsPresetForPrompt && presets ? { currentProfile: null }
           // This computer can't read the person's Presets. Their Crew row still starts, without its Preset's instructions.
           : startedCrewRow ? { currentProfile: null } : {}),
         admittedPromptBehaviorOverrides: args.params.admittedRunPromptBehaviorOverrides,
@@ -941,7 +998,8 @@ async function startAdmittedExecutionRunInWorkspace(
     }
     try {
       initialSecretReferenceEnvironment =
-        await args.admitSecretReferenceOverlay({ foreign: foreign || scoped, operation: requesterOperation });
+        await args.admitSecretReferenceOverlay({ foreign: foreign || scoped, operation: requesterOperation,
+          onAccountSnapshot: snapshot => { sessionAccountSnapshot ??= Promise.resolve(snapshot); } });
     } catch (error) {
       if ((error instanceof LaunchSecretReferenceOverlayError || error instanceof SavedSecretOperationAdmissionError)
         && error.reason === 'reference_unavailable'
@@ -953,6 +1011,11 @@ async function startAdmittedExecutionRunInWorkspace(
       }
       throw markExecutionRunStartFailure(error, 'noRunCreated');
     }
+  }
+  try {
+    await admitUsageLimitRecovery?.();
+  } catch (error) {
+    throw markExecutionRunStartFailure(error, 'noRunCreated');
   }
   if (requestBoundRunId) {
     const existing = args.runs.get(requestBoundRunId);
@@ -1052,12 +1115,15 @@ async function startAdmittedExecutionRunInWorkspace(
       ? args.params.tellLeadWhenQuietAfterMs === undefined ? DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS : args.params.tellLeadWhenQuietAfterMs
       : undefined;
   const launch = {
+    ...(args.params.agentAccountSettings ? { agentAccountSettings: args.params.agentAccountSettings } : {}),
     ...(projectContext?.projectRef ? { projectRef: projectContext.projectRef } : {}),
     ...(projectContext?.sourceRef ? { projectSourceRef: projectContext.sourceRef } : {}),
     ...(args.params.runnerAgentTarget ? { runnerAgentTarget: args.params.runnerAgentTarget } : {}),
     ...(args.params.reviewOutputSelection !== undefined
       ? { reviewOutputSelection: args.params.reviewOutputSelection } : {}),
     ...(args.params.nativeSandbox !== undefined ? { nativeSandbox: args.params.nativeSandbox } : {}),
+    ...(args.params.usageLimitRecoveryPreference !== undefined
+      ? { usageLimitRecoveryPreference: args.params.usageLimitRecoveryPreference } : {}),
     selectionSource: childSelection.selectionSource,
     ...(childSelection.modelSelectionSource ? { modelSelectionSource: childSelection.modelSelectionSource } : {}),
     ...(args.params.cwd ? { cwd: args.params.cwd } : {}),
@@ -1287,6 +1353,7 @@ async function startAdmittedExecutionRunInWorkspace(
           : {}),
         ...(projectContext ? { projectContext } : {}),
         start: backendStartContext = {
+          ...(launch.agentAccountSettings ? { agentAccountSettings: launch.agentAccountSettings } : {}),
           ...startParams,
           ...(publishDetachedRunTranscript ? { publishDetachedRunTranscript } : {}),
           ...(heldChildJobs ? { prepareHeldChildJobEnvironment: heldChildJobs.prepareEnvironment } : {}),

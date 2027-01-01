@@ -7,7 +7,7 @@ import { createProviderErrorV1, createSavedSecretProviderErrorV1, SAVED_SECRET_R
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { getActiveAccountSettingsSnapshot, type AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, type AccountSettingsSnapshotResolver, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import { savedSecretOperationAdmissionReason, type SavedSecretCatalogResourceInputV1, type SavedSecretExternalAcquisitionV1, type SavedSecretMaterializerV1, type SavedSecretOperationAdmissionFailureReason } from './savedSecretCatalog';
 
@@ -134,6 +134,7 @@ export async function readLaunchSecretReferenceOverlayEnvironment(params: Readon
   requesterOperation?: SavedSecretOperationContextV1;
   secretReferenceOverlay: SecretReferenceOverlayV1;
   signal?: AbortSignal;
+  onAccountSnapshot?: (snapshot: ActiveAccountSettingsSnapshot) => void;
 }>): Promise<Readonly<Record<string, string>>> {
   const {
     acquireSavedSecretMaterializerForOperation,
@@ -155,6 +156,7 @@ export async function readLaunchSecretReferenceOverlayEnvironment(params: Readon
     } else {
       snapshot = await resolveAccountSettingsSnapshot?.({ secretReferenceOverlay, signal });
       if (!snapshot) throw new LaunchSecretReferenceOverlayError('reference_unavailable', 'launch');
+      params.onAccountSnapshot?.(snapshot);
       const operationContext = resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined;
       // Readers that hand back a detached snapshot without Account custody can only open its inline material.
       const detachedSnapshot = !operationContext && snapshot !== getActiveAccountSettingsSnapshot();

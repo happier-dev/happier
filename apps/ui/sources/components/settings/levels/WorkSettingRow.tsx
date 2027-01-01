@@ -28,7 +28,7 @@ type RowProps<Id extends WorkSettingId> = Readonly<{
         after?: (value: LeveledSettingValueV1<Id>, choose: ((value: LeveledSettingValueV1<Id>) => void) | null) => readonly React.ReactNode[];
     }>;
 }>;
-type RowPresentation<Id extends WorkSettingId> = React.ComponentProps<typeof LeveledSettingRow<Id>>;
+type RowPresentation<Id extends WorkSettingId> = React.ComponentProps<typeof LeveledSettingRow<LeveledSettingValueV1<Id>>>;
 
 /** One work setting on any page that can hold it: Me, a Project, a Team, a Group or the Home. */
 export function WorkSettingRow<Id extends WorkSettingId>(props: RowProps<Id>) {
@@ -57,7 +57,7 @@ function ChoicesRow<Id extends WorkSettingId>(props: RowProps<Id> & Pick<RowPres
 
 function Row<Id extends WorkSettingId>(props: RowProps<Id> & Omit<RowPresentation<Id>, 'title' | 'subtitle'>) {
     const { id, place: _place, onApprovalPending: _onApprovalPending, own, ...row } = props;
-    return <LeveledSettingRow<Id> {...row} title={t(own?.title ?? WORK_SETTINGS[id].title)} subtitle={t(own?.description ?? WORK_SETTINGS[id].description)} />;
+    return <LeveledSettingRow<LeveledSettingValueV1<Id>> {...row} title={t(own?.title ?? WORK_SETTINGS[id].title)} subtitle={t(own?.description ?? WORK_SETTINGS[id].description)} />;
 }
 
 /** The Role a new coordinator starts with, from the same Role catalog every Role picker reads. */

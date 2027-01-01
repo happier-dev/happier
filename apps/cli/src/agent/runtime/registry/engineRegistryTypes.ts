@@ -163,6 +163,7 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         | 'getServerFeaturesSnapshot'
         | 'getProjectKey'
         | 'readCurrentManagedDefaults'
+        | 'readAdmittedUsageLimitRecoveryPreference'
         | 'publishUsageObservation'
         | 'hasOwnerMetadataAuthority'
         | 'publishRunHelperActivity'
@@ -321,6 +322,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     workspaceWrites?: RoleWorkspaceWritesV1;
     workflowTriggerAsk?: true;
     nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
+    nativeUsageLimitWaiting?: false;
     /** The installed Account represented by unnamed owner input. Host-only. */
     runtimeAccountId?: string;
     /** Host-only active-turn authority; never a public backend request field. */

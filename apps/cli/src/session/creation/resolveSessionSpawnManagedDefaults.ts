@@ -28,6 +28,9 @@ import { mergeSessionTeamCredentialBindingIntents, readTeamCredentialProviderMod
 import { ConnectedServicesDefaultUnavailableError, materializeSessionSpawnConnectedServicesDefaults, readAgentPurposeDefaults, readOptionalAgentSpawnPurposeKeys, readTeamModelPurposeCatalogWarning, type ResolveSpawnConnectedServicesTeamResourceCatalog } from '@/session/services/spawnConnectedServicesDefaults';
 import { readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, resolveSessionSpawnIsolationWorkKind } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import type { SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { admitAgentAccountSettings, createUnavailableAgentAccountSettingsFailure, type ReadAgentPluginAccountSettings } from './admitAgentAccountSettings';
+import { createRequesterSettingsUnavailableFailure } from '@/settings/secrets/savedSecretOperationContext';
+import type { LeveledSettingNearerLayerV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { readSessionSpawnMemberDefaults } from './readSessionSpawnMemberDefaults';
 
 type SpawnDefaultSelections = Pick<SessionSpawnNewInputV2,
@@ -154,6 +157,11 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   readPurposeCatalog?: () => Promise<ConnectedAccountCatalogSnapshotV1>;
   organizationPolicy: OrganizationPolicyLoadResult;
   capturedContext?: ManagedSessionDefaultsContext;
+  nearerSettings?: readonly LeveledSettingNearerLayerV1[];
+  readPluginAccountSettings?: ReadAgentPluginAccountSettings;
+  requesterSettingsWithheld?: boolean;
+  deferAgentAccountSettings?: boolean;
+  preparedAgentAccountSettings?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['agentAccountSettingsByAgentTargetKey'];
   preparedQuietReport?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['quietReport'];
   preparedSessionMessageCollect?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['sessionMessageCollect'];
   preparedStartSettingsApplied?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['startSettingsApplied'];
@@ -387,10 +395,34 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   const unavailableDefaults = retainSessionBirthSettingHoldV1(
     captured.unavailableDefaults, birthSettings.quietReport, birthSettings.sessionMessageCollect,
   );
+  const selectedAgent = input.agentTarget.kind === 'agent' ? input.agentTarget.identity : undefined;
+  const prepared = params.preparedAgentAccountSettings;
+  const selectedKey = selectedAgent && buildQualifiedPluginContributionKey(selectedAgent);
+  const entry = selectedKey ? prepared?.[selectedKey] : undefined;
+  const admitted = entry && buildQualifiedPluginContributionKey(entry.agent) === selectedKey ? entry : undefined;
+  const prepareAgentAccountSettings = selectedAgent && (admitted || readSessionSpawnConfigurationSource(input) !== 'retained')
+    ? (nearer: typeof params.nearerSettings = params.nearerSettings) => {
+        if (admitted) return Promise.resolve(admitted);
+        if (prepared) {
+          return admitAgentAccountSettings({ agent: selectedAgent, context: {},
+            admissionFailure: createRequesterSettingsUnavailableFailure('requester_account_settings') });
+        }
+        return admitAgentAccountSettings({
+          agent: selectedAgent, nearer, readPluginAccountSettings: params.readPluginAccountSettings,
+          context: params.requesterSettingsWithheld ? { ...completedContext, readFailures: {
+            ...completedContext.readFailures, member: ActionExecuteFailureSchema.parse(createUnavailableAgentAccountSettingsFailure(true)),
+          } } : completedContext,
+        });
+      }
+    : undefined;
+  const agentAccountSettings = params.deferAgentAccountSettings ? undefined : await prepareAgentAccountSettings?.();
   return {
+    ...(agentAccountSettings ? { agentAccountSettings } : {}),
+    ...(params.deferAgentAccountSettings && prepareAgentAccountSettings ? { prepareAgentAccountSettings } : {}),
     resolveIsolation: () => resolveSessionSpawnIsolation(input, params.openedMachineMetadata, params.startContext, params.admittedWorkflowPlacement),
     placement: resolved.placement,
     ...birthSettings,
+    leveledSettingsContext: completedContext,
     ...(connectedServicesDefaultWarning ? { connectedServicesDefaultWarning } : {}),
     ...(unavailableDefaults ? { unavailableDefaults } : {}),
     primaryTeamId: capturedContext.primaryTeamId,

@@ -130,6 +130,41 @@ it('says a coordinator’s Role by its name, a gone one as gone, and rounds a ne
     }
 });
 
+it('says what happens at an account’s limit right below the quiet helper, and gives the older saved way back', async () => {
+    const page = await openPage('account-limit', { stored: { usageLimitRecoverySettingsV1: { mode: 'auto_wait' } }, homeSettings: { usageLimitRecoveryPreference: 'switch_then_wait' } });
+    try {
+        // What an older Happier saved for you is still yours.
+        await waitForHomeGovernance(() => expect(page.row('account-limit')).toContain('Wait for the reset'));
+        const said = page.screen.getTextContent();
+        const at = ['Tell the lead if a helper goes quiet', 'If an account reaches its limit', 'Helpers at the same time'].map(title => said.indexOf(title));
+        expect(at[0]).toBeGreaterThan(-1);
+        expect([...at].sort((left, right) => left - right)).toEqual(at);
+        await chooseDropdownMenuItem(page.screen, 'settings-coordination-account-limit', 'ask');
+        await waitForHomeGovernance(() => expect(page.saved()).toMatchObject({ usageLimitRecoveryPreference: 'ask' }));
+        await waitForHomeGovernance(() => expect(page.row('account-limit')).toContain('Ask me'));
+        await page.screen.pressByTestIdAsync('settings-coordination-account-limit.source');
+        await page.screen.pressByTestIdAsync('settings-coordination-account-limit.back');
+        await waitForHomeGovernance(() => expect(page.row('account-limit')).toContain('Use another account'));
+        expect(page.saved()).not.toHaveProperty('usageLimitRecoveryPreference');
+    } finally {
+        await page.dispose();
+    }
+});
+
+it('says how many helpers work at the same time below the quiet helper, and stores a number', async () => {
+    const page = await openPage('helpers-at-once', { stored: {} });
+    try {
+        await waitForHomeGovernance(() => expect(page.row('work-at-once')).toContain('No limit'));
+        const said = page.screen.getTextContent();
+        expect(said.indexOf('Helpers at the same time')).toBeGreaterThan(said.indexOf('Tell the lead if a helper goes quiet'));
+        await chooseDropdownMenuItem(page.screen, 'settings-coordination-work-at-once', '4');
+        await waitForHomeGovernance(() => expect(page.saved()).toMatchObject({ coordinationWorkAtOnce: { limit: 4 } }));
+        expect(page.row('work-at-once')).toContain('Four');
+    } finally {
+        await page.dispose();
+    }
+});
+
 it('offers to collect messages from other sessions right below the quiet helper, and stores Off as a choice', async () => {
     const accountId = 'account-me-page';
     const serverUrl = 'https://me-page.test';

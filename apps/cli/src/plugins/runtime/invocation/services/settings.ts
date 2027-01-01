@@ -301,14 +301,17 @@ export type PluginAccountSettingsRecordWriteResult =
     | Readonly<{ status: 'outcomeUnknown' }>
     | Readonly<{ status: 'unavailable'; error?: PluginError }>;
 
+/** The Account record is addressed by plugin id independently of a field declaration. */
+export type PluginAccountSettingsRecordKey = Readonly<{ identity: Pick<StablePluginSettingsModel['identity'], 'pluginId'> }>;
+
 export type PluginAccountSettingsRecordAccess = Readonly<{
     readRecord(
-        model: StablePluginSettingsModel,
+        model: PluginAccountSettingsRecordKey,
         /** `reuseHeld`: a plain read may take the adapter's held record; CAS and watch reads stay fresh. */
         options?: Readonly<{ signal?: AbortSignal; reuseHeld?: boolean }>,
     ): Promise<PluginAccountSettingsRecordRead>;
     writeRecord(
-        model: StablePluginSettingsModel,
+        model: PluginAccountSettingsRecordKey,
         request: Readonly<{
             expectedRevision: number | 'absent';
             values: Readonly<Record<string, JsonValue>>;

@@ -549,7 +549,7 @@ type IngressHarnessOptions = Readonly<{
   connection?: CurrentConversationConnectionFixture;
   sessionSendResult?: SessionSendResult;
   sessionSendResults?: readonly SessionSendResult[];
-  settingsValues?: Readonly<Record<string, JsonValue>>;
+  sessionFixRounds?: number | null;
   sessionSend?: (input: unknown) => Promise<SessionSendResult>;
   availableSessionIds?: readonly string[];
   sessionSummary?: (sessionId: string) => SessionSummary;
@@ -1056,7 +1056,8 @@ function createIngressHarness(options: IngressHarnessOptions = {}) {
       executionOrigin,
     };
   });
-  const execute = vi.fn(async (actionId: string, input: JsonValue) => {
+  const execute = vi.fn<(actionId: string, input: JsonValue,
+    callOptions?: import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions) => Promise<JsonValue>>(async (actionId, input) => {
     if (options.execute === undefined) {
       throw new Error(`Unexpected generic Action '${actionId}'.`);
     }
@@ -1290,13 +1291,21 @@ function createIngressHarness(options: IngressHarnessOptions = {}) {
     } }
     : null;
   type SessionAdmission = Awaited<ReturnType<NonNullable<PluginServices['sessions']['forChannelIngress']>>>;
+  const executeWithSessionRounds = async (
+    action: string,
+    value: JsonValue,
+    callOptions?: import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions,
+  ) => {
+    if (action === 'session.status.get' && callOptions?.captureSessionAutomaticFixRounds
+      && value !== null && typeof value === 'object' && 'sessionId' in value) {
+      callOptions.captureSessionAutomaticFixRounds(options.sessionFixRounds === undefined ? 3 : options.sessionFixRounds);
+      return { session: { id: value.sessionId } };
+    }
+    return callOptions === undefined ? execute(action, value) : execute(action, value, callOptions);
+  };
   const executeNative = execute as PluginServices['actions']['execute'];
   const services = {
     ...noticeServices,
-    settings: { forScope: () => ({ get: async (id: string) => {
-      const value = options.settingsValues?.[id];
-      return value === undefined ? 3 : value;
-    } }) },
     events: {
       host: { subscribe: () => ({ dispose() {} }) },
       plugin: {
@@ -1305,7 +1314,7 @@ function createIngressHarness(options: IngressHarnessOptions = {}) {
       },
     } satisfies PluginServices['events'],
     storage: { account: { collection: () => collection } },
-    actions: { execute, executeAdmittedTargetedOperationWithExecutionOrigin,
+    actions: { execute: executeWithSessionRounds, executeAdmittedTargetedOperationWithExecutionOrigin,
       getCurrentExecutionRouting: async () => ({ ...getPluginMachineExecutionRouting(options.getPollExecutionOrigin?.()
         ?? options.pollExecutionOrigin ?? telegramExecutionOrigin), pluginId: 'happier.channels' }) },
     targetedContributions: targetedTelegramPollContribution(options.readAdmittedProviderContributions),
@@ -7404,7 +7413,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     let polls = 0;
     let emitFeedback = true;
     const harness = createIngressHarness({
-      settingsValues: { 'pr-watch-fix-attempt-limit': 3 },
+      sessionFixRounds: 3,
       notificationSend: async () => ({ deliveries: [], replayed: false }),
       sessionSummary: id => ({ id, address: { sessionId: id, serverId: 'srv_home', serverUrl: 'https://home.example' },
         state: 'idle', runtimeAvailability: { status: 'available' }, storagePolicy: 'optional', encryptionMode: 'plain', updatedAtMs: 1 }),
@@ -7564,7 +7573,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     let incoming: 'comment' | 'own' | 'other' | 'unknown' | 'passed' | 'merged' = 'comment';
     const results = new Map<string, JsonValue>();
     const harness = createIngressHarness({
-      settingsValues: { 'pr-watch-fix-attempt-limit': limit },
+      sessionFixRounds: limit,
       notificationSend: async () => ({ deliveries: [], replayed: false }),
       sessionSummary: id => ({ id, address: { sessionId: id, serverId: 'srv_home', serverUrl: 'https://home.example' },
         state: 'idle', runtimeAvailability: { status: 'available' }, storagePolicy: 'optional', encryptionMode: 'plain', updatedAtMs: 1 }),

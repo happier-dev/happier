@@ -168,6 +168,22 @@ describe('Session spawn first-dispatch placement origin', () => {
         else expect(outgoing[0]?.params).not.toHaveProperty('placementOrigin');
     });
 
+    it('sends an authored work capacity on the first Machine dispatch', async () => {
+        await fetchAndApplyMachines({
+            credentials: { token }, encryption: null, machineDataKeys: new Map(),
+            request: async () => Response.json([{
+                ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),
+            }]),
+            applyMachines: (machines, replace) => getStorage().getState().applyMachines(machines, replace, { sourceServerId: serverId }),
+            replace: true,
+        });
+        const input = { ...buildSpawnInput(serverId), startSettings: { coordinationWorkAtOnce: { limit: 3 } } };
+        const result = await createDefaultActionExecutor().execute('session.spawn_new', input, { surface: 'ui', serverId });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success' } });
+        expect(outgoing).toHaveLength(1);
+        expect(outgoing[0]?.params).toHaveProperty('startSettings.coordinationWorkAtOnce.limit', 3);
+    });
+
     it.each(['execute', 'prepare'] as const)('prepares omitted Agent and Machine through the real %s entry before daemon dispatch', async entry => {
         await fetchAndApplyMachines({ credentials: { token }, encryption: null, machineDataKeys: new Map(),
             request: async () => Response.json([{ ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),

@@ -151,12 +151,13 @@ describe('Session start from a Preset', () => {
                 v: SESSION_PRESET_BODY_VERSION, id: 'my-review', name: 'My review', createdAt: 1, updatedAt: 1,
                 preferredAgentTargetKey: buildBackendTargetKeyV2(builtin),
                 placement: { fixed: presetTarget, directory: '/review/work' },
+                settings: { usageLimitRecoveryPreference: 'wait' },
             } },
         });
         const home = { serverId: 'home', serverHttpBaseUrl: 'https://home.test' };
         const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
         vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
-        const births: unknown[] = [];
+        const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
         const executor = createActionExecutor({
             prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({
                 ...home, credentials, token: credentials.token, mode: 'plain', sessionId: '', ctx: null,
@@ -174,8 +175,8 @@ describe('Session start from a Preset', () => {
                 writeRecord: async () => { throw new Error('Start must not edit the Preset'); },
                 deleteRecord: async () => { throw new Error('Start must not delete the Preset'); },
             }) }),
-            sessionSpawnNew: async ({ admittedInput }) => {
-                births.push(admittedInput);
+            sessionSpawnNew: async launch => {
+                births.push(launch);
                 return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
             },
         });
@@ -193,10 +194,13 @@ describe('Session start from a Preset', () => {
             surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home',
         });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-        expect(births).toEqual([expect.objectContaining({
+        expect(births).toHaveLength(1);
+        expect(births[0].admittedInput).toMatchObject({
             manager: { sessionId: 'lead-session' }, executionTarget: presetTarget,
             directory: { kind: 'path', path: '/review/work' },
-        })]);
+        });
+        expect(births[0].context?.sessionCreationDefaults?.startSettingsApplied?.usageLimitRecoveryPreference)
+            .toMatchObject({ value: 'wait', source: 'preset' });
     });
 
     it('receives Preset credential intent only from admission even for the present person', async () => {
@@ -318,6 +322,7 @@ describe('Session start from a Preset', () => {
                 toolCalls: 'hidden',
                 automations: [automation],
                 codingPromptBehaviorOverrides: { planStepsGuidance: false },
+                settings: { usageLimitRecoveryPreference: 'wait' },
                 preferredAgentTargetKey: key,
                 preferredModelSelection: modelSelection,
                 defaultPermissionModeByTargetKey: { [key]: 'read-only' },
@@ -410,6 +415,10 @@ describe('Session start from a Preset', () => {
             initialToolCalls: 'hidden',
             codingPromptBehaviorOverrides: { planStepsGuidance: false },
         });
+        if (prepareSessionSpawnNewInput) {
+            expect(launch.context?.sessionCreationDefaults?.startSettingsApplied?.usageLimitRecoveryPreference)
+                .toMatchObject({ value: 'wait', source: 'preset' });
+        }
         expect(launch.initialTriggers).toEqual([automation]);
         // Only the starting computer knows whether it can follow a saved Direct, so it travels beside the start.
         expect(launch.admittedInput?.transcriptStorage).toBeUndefined();

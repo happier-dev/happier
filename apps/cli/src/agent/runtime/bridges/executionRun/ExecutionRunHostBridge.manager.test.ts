@@ -531,6 +531,31 @@ it('denies a Run before effects when operation refresh observes a missed shared 
 });
 
 it.each([
+  { chosenBy: 'nobody', metadata: undefined },
+  // The Team was never read, so it may have fixed another choice than the Bot's.
+  { chosenBy: 'the Bot', metadata: { work: { bot: { kind: 'bot' }, settings: { usageLimitRecoveryPreference: 'switch_then_wait' } } } },
+])('starts a Run whose Account cannot be read, and holds only its choice at the account limit ($chosenBy chose)', async ({ metadata }) => {
+  const manager = createExecutionRunManager({
+    parentProvider: TEST_PRIMARY_BACKEND_ID,
+    cwd: process.cwd(),
+    createRuntime: () => createTestExecutionRunHostRuntime(),
+    sendAcp: async () => {},
+    resolveAccountSettingsSnapshot: async () => { throw new Error('Account settings did not answer'); },
+  });
+
+  const started = await manager.start({
+    sessionId: 'parent_session_1', intent: 'delegate',
+    backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+    instructions: 'work on', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+    runClass: 'bounded', ioMode: 'request_response', roleSessionMetadata: metadata,
+  });
+
+  expect((manager as unknown as { runs: Map<string, ExecutionRunState> }).runs.get(started.runId)?.launch?.usageLimitRecoveryPreference)
+    .toMatchObject({ status: 'unavailable', source: 'team' });
+  await manager.stop(started.runId);
+});
+
+it.each([
   { source: 'picked', request: { secretReferenceOverlay: { v: 1 as const, bindings: { API_KEY: { ref: 'happier:shared-secret:v1:shared-key', revision: 7 } } } },
     launch: { ref: 'happier:shared-secret:v1:shared-key', revision: 7 } },
   { source: 'named by the Preset', request: { presetSecretReferences: { API_KEY: 'happier:shared-secret:v1:shared-key' } },
@@ -2309,10 +2334,21 @@ describe('ExecutionRunManager (review intent)', () => {
   });
 
   it.each([
-    { sourceKind: 'direct', workflowRunId: undefined },
-    { sourceKind: 'workflow', workflowRunId: 'original-workflow-run' },
-  ] as const)('starts the reviewer fresh after reopen fails for a $sourceKind Review', async ({ sourceKind, workflowRunId }) => {
+    { sourceKind: 'direct', workflowRunId: undefined, fresh: false, requestedRound: 'after reopen fails' },
+    { sourceKind: 'workflow', workflowRunId: 'original-workflow-run', fresh: false, requestedRound: 'after reopen fails' },
+    { sourceKind: 'direct', workflowRunId: undefined, fresh: true, requestedRound: 'when requested' },
+  ] as const)('starts the $sourceKind reviewer fresh $requestedRound without the previous Account choice', async ({ sourceKind, workflowRunId, fresh }) => {
     const provisioned: Array<string | null> = [];
+    const previousAgentSettings = {
+      v: 1,
+      agent: { pluginId: 'primary.backend', localId: 'reviewer' },
+      decisions: {
+        reviewDetail: {
+          decision: { status: 'available', source: 'member', lock: null, groupConflict: false, value: 'detailed' },
+          value: 'detailed',
+        },
+      },
+    } as const;
     const createRuntime = () => createPromptRuntime((promptRuntime) => {
       promptRuntime.emitMessage({ type: 'event', name: 'provider_session_id', payload: { sessionId: 'vendor_review_lost' } } as AgentMessage);
       promptRuntime.emitMessage({ type: 'model-output', fullText: JSON.stringify({ summary: 'Read.', overviewMarkdown: 'Overview.',
@@ -2344,21 +2380,26 @@ describe('ExecutionRunManager (review intent)', () => {
       const started = await manager.start({
         sessionId: 'parent_session_1', intent: 'review',
         backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        agentAccountSettings: previousAgentSettings,
         instructions: 'Review.', permissionMode: 'read_only',
         intentInput: { instructions: 'Review.', scope: 'repository', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
           reviewRound, reviewReviewerId: 'first', reviewRoundSettlement: 'execution' },
         retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
       });
       await manager.waitForTerminal(started.runId);
+      expect((await readRetainedExecutionRunRecord(started.runId))?.state.launch?.agentAccountSettings).toEqual(previousAgentSettings);
       const originalRound = (await reviewRecords.read(reviewRound.reviewId))?.rounds[0];
       expect(originalRound?.runs.map(run => run.kind)).toEqual(workflowRunId ? ['workflow', 'execution'] : ['execution']);
       const next = await runWithScmAccountScope(managerFixtureAccountId, () =>
-        manager.applyAction(started.runId, { actionId: 'review.new_round', input: {} }));
+        manager.applyAction(started.runId, { actionId: 'review.new_round', input: { fresh } }));
       expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 2 } } });
       const nextRunId = String((next as { result?: { runId?: string } }).result?.runId ?? '');
       await manager.waitForTerminal(nextRunId);
       expect(manager.get(nextRunId)?.status, JSON.stringify(manager.get(nextRunId)?.error)).toBe('succeeded');
-      expect(provisioned).toEqual([null, 'vendor_review_lost', null]);
+      expect(provisioned).toEqual(fresh ? [null, null] : [null, 'vendor_review_lost', null]);
+      const retainedRound = await readRetainedExecutionRunRecord(nextRunId);
+      expect(retainedRound).toHaveProperty('state.launch');
+      expect(retainedRound?.state.launch?.agentAccountSettings).toBeUndefined();
       expect((await reviewRecords.read(reviewRound.reviewId))?.rounds[0]).toEqual(originalRound);
     } finally {
       await manager.dispose();

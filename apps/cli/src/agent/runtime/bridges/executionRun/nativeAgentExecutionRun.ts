@@ -1,4 +1,5 @@
 import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { withAdmittedAgentSettings } from '@/plugins/runtime/agentPluginSettings';
 import { TranscriptRawAgentEventV1Schema, type TranscriptRawAgentEventV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { hasOwn, isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -463,7 +464,10 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 ...(!readActiveTurnAdmissionWitness && actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
             })
             : services;
-        return Object.freeze({ services: boundServices, currentSession });
+        const admission = params.start.agentAccountSettings;
+        if (!admission) return Object.freeze({ services: boundServices, currentSession });
+        return Object.freeze({ services: { ...boundServices, settings: withAdmittedAgentSettings(boundServices.settings,
+            { pluginId: params.lease.pluginId, localId: params.lease.localAgentId }, admission) }, currentSession });
     };
     const factory: NativeAgentExecutionRunContextLeaseFactory = async ({ services, signal, launchEnvironment, onInteractionUnavailable, readActiveTurnAdmissionWitness, actionRequestAttributionV1 }) => {
         const bound = await bindInvocationServices({
@@ -2096,7 +2100,13 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         assertUsable();
         if (nativeRuntimePromise) return await nativeRuntimePromise;
         nativeRuntimePromise = runWithSessionHolderScope(holderScope, async () => {
-            const context = savedReviewDocument === undefined ? await prepareNativeContext(request.launchEnvironment) : null;
+            const preparedContext = savedReviewDocument === undefined ? await prepareNativeContext(request.launchEnvironment) : null;
+            const context = preparedContext && params.options.nativeUsageLimitWaiting === false
+                ? Object.freeze({ ...preparedContext, executionRun: Object.freeze({ ...preparedContext.executionRun,
+                    services: Object.freeze({ ...preparedContext.executionRun.services,
+                        readNativeUsageLimitWaiting: () => false as const }),
+                }) })
+                : preparedContext;
             const initialActionAttribution = admittedInputMeta
                 ? admittedInputMeta.actionRequestAttributionV1
                 : params.options.actionRequestAttributionV1;

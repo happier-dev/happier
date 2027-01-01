@@ -58,10 +58,11 @@ export async function prepareScopedReplayFork(params: Readonly<{
       cutoffSeqInclusive: Number.isFinite(source.rawSession.seq) ? Math.max(0, Math.floor(source.rawSession.seq)) : 0 };
     const { firstPrompt, draftPrompt, cutoffSeqInclusive } = cutoff;
     const copiesSession = projectCopiedSessionStart({
-      sessionId: source.sessionId, upToSeqInclusive: cutoffSeqInclusive, requestId, createdAtMs: Date.now(),
+      sessionId: source.sessionId, sourceMetadata: ownerMetadata, upToSeqInclusive: cutoffSeqInclusive, requestId, createdAtMs: Date.now(),
       maxSeedChars: input.replayMaxSeedChars ?? settings.sessionReplayMaxSeedChars,
       sessionRollbackRangesV1: readSessionRollbackRangesV1FromMetadata(ownerMetadata) ?? undefined,
       forkV1: ownerMetadata.forkV1, draft: firstPrompt ?? draftPrompt,
+      agentAccountSettings: inherited.spawn.agentAccountSettings,
       ...(firstPrompt ? { firstPrompt: true } : { firstPrompt: false, dataKey: crypto.ctx.encryptionKey }),
     });
 

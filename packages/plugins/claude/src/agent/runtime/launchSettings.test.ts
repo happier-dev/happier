@@ -197,6 +197,28 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       expect(nativeSettings).not.toHaveProperty('autoContinueAtUsageLimit');
     },
   );
+  it.each(['interactive_terminal', 'noninteractive_sdk'] as const)(
+    'turns off native quota continuation on %s for a job admitted with Ask',
+    (interactionKind) => {
+      for (const pool of [false, true]) {
+        const args = resolveClaudeLaunchSettingsOverlayArgs({
+          args: ['--settings', JSON.stringify({ autoContinueAtUsageLimit: true })],
+          interactionKind,
+          permissionMode: null,
+          launchSettings: {},
+          nativeUsageLimitWaiting: false,
+          launchEnv: pool ? { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
+            kind: 'group', serviceId: 'happier.agent.claude/claude-subscription', groupId: 'pool',
+            activeProfileId: 'first', fallbackProfileId: 'first', generation: 1,
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+            policy: { v: 2, nativeUsageLimitContinuation: true },
+          }]) } : {},
+        });
+        expect(JSON.parse(args[args.indexOf('--settings') + 1])).toMatchObject({ autoContinueAtUsageLimit: false });
+      }
+    },
+  );
+
   it.each(['inline', 'equals', 'file'] as const)('maps the resolved idle preference through one %s settings overlay', async (form) => {
     const directory = await mkdtemp(join(tmpdir(), 'claude-idle-settings-'));
     const settingsPath = join(directory, 'settings.json');

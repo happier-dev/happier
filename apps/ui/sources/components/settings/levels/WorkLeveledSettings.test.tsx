@@ -106,6 +106,27 @@ it('names what returns on the workflow’s own line once it chose something', as
     expect(onChange).toHaveBeenCalledWith(undefined);
 });
 
+it('says on a step how many helpers work at the same time, also a number that isn’t in the list', async () => {
+    const atOnceId = 'coordinationWorkAtOnce';
+    const onChange = vi.fn();
+    const settings = { [atOnceId]: { limit: 5 } };
+    const screen = await renderScreen(<WorkSettingOptions ids={[atOnceId]} settings={settings} onChange={onChange}
+        decide={setting => decideWorkSetting(setting, { reading, nearer: [{ source: 'step', settings }] })} resetLabel="Use workflow's" testIDPrefix="step" />);
+    expect(describeOwnWorkSettings(settings)).toEqual(['Helpers at the same time: 5']);
+    await press(screen, 'step-work-at-once');
+    await press(screen, 'step-work-at-once:none');
+    expect(onChange).toHaveBeenLastCalledWith({ [atOnceId]: { limit: null } });
+    expect(describeOwnWorkSettings({ [atOnceId]: { limit: null } })).toEqual(['Helpers at the same time: No limit']);
+});
+
+it('names the setting itself while no value is known', () => {
+    const said = (setting: Parameters<typeof describeWorkSettingDecision>[0]) => describeWorkSettingDecision(setting, { state: 'unknown' });
+    expect(said(id)).toBe('Default for quiet helpers');
+    expect(said('coordinationWorkAtOnce')).toBe('Helpers at the same time: Default');
+    expect(said('coordinationBigWork')).toBe('Big work: Default');
+    expect(describeOwnWorkSettings({ usageLimitRecoveryPreference: 'wait' })).toEqual(['Account limit: Wait for the reset']);
+});
+
 it('gives each setting its own chip, and changing one leaves the other', async () => {
     const collectId = 'sessionMessageCollect';
     const onChange = vi.fn();

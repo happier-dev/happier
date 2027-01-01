@@ -532,6 +532,12 @@ export const CHANNEL_COLLECTION_MIGRATIONS = {
     toSchemaVersion: 40,
     // Existing bindings retain automatic replies by omitting the new policy field.
     migrate: (value) => value,
+  }, {
+    id: 'channel-state-v40-to-v41',
+    fromSchemaVersion: 40,
+    toSchemaVersion: 41,
+    // Existing Watches inherit their Session's admitted rounds.
+    migrate: (value) => value,
   }],
   [CHANNEL_DELIVERIES_COLLECTION_ID]: [{
     id: 'channel-deliveries-v1-to-v2',

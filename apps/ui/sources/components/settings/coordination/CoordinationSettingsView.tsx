@@ -79,6 +79,11 @@ function WhileAgentsWorkGroup(props: Readonly<{ popoverBoundaryRef: React.RefObj
                 <SettingAnchor setting={SETTINGS.helperQuietReport}>
                     <WorkSettingRow id="coordinationHelperQuietReport" testID="settings-coordination-helper-quiet" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
                 </SettingAnchor>
+                {/* Its place in Search is Sessions > Provider limits. */}
+                <WorkSettingRow id="usageLimitRecoveryPreference" testID="settings-coordination-account-limit" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                <SettingAnchor setting={SETTINGS.workAtOnce}>
+                    <WorkSettingRow id="coordinationWorkAtOnce" testID="settings-coordination-work-at-once" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                </SettingAnchor>
                 <SettingAnchor setting={SETTINGS.sessionMessageCollect}>
                     <WorkSettingRow id="sessionMessageCollect" testID="settings-coordination-collect-messages" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
                 </SettingAnchor>

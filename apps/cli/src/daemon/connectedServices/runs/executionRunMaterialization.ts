@@ -3,6 +3,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { refreshHeldRunBrokerCredential } from '../brokerMachineCredential';
 import { createSharedPoolRunSignInRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 
 import { ConnectedAccountOwnMachineRequiredError } from '../connectedAccountMachinePlacement';
 import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE } from '@/session/shared/spawnSessionContract';
@@ -133,6 +134,7 @@ type CapturedExecutionRunRunnerIdentity = Readonly<{
     identity: object;
     parentSessionId: string | null;
     requesterAccountId?: string;
+    usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
     teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
     requesterSessionBootstrap?: import('@/daemon/sessionEncryption/requesterSessionCredentials').AdmittedRequesterSessionBootstrap;
     /**
@@ -720,19 +722,22 @@ export function createExecutionRunConnectedServicesBridge(
                 redactionLease = deps.createRedactionLease();
                 requestAuthCapability =
                     await deps.requestAuthRegistry.activate({
-                        subject: scopeConnectedAccountPurposeBindingLease({
-                            lease: purposeBindingLease,
-                            subjectId: purposeBindingLease.subjectId,
-                            ...(input.runner.parentSessionId ? { parentSessionId: input.runner.parentSessionId } : {}),
-                            uses: purposeSnapshot.requestAuthUses,
-                            ...(legacyConnectedServiceCatalogAgent
-                                ? {
-                                    legacyServiceKeyedCompatibility:
-                                        true as const,
-                                }
-                                : {}),
-                            registerRedaction: redactionLease.add,
-                        }),
+                        subject: {
+                            ...scopeConnectedAccountPurposeBindingLease({
+                                lease: purposeBindingLease,
+                                subjectId: purposeBindingLease.subjectId,
+                                ...(input.runner.parentSessionId ? { parentSessionId: input.runner.parentSessionId } : {}),
+                                uses: purposeSnapshot.requestAuthUses,
+                                ...(legacyConnectedServiceCatalogAgent
+                                    ? {
+                                        legacyServiceKeyedCompatibility:
+                                            true as const,
+                                    }
+                                    : {}),
+                                registerRedaction: redactionLease.add,
+                            }),
+                            readUsageLimitRecoveryPreference: () => input.runner.usageLimitRecoveryPreference,
+                        },
                         materializedRootDir: input.requestAuthMaterializedRoot,
                         materializationId: input.runKey,
                         httpPort: deps.resolveRequestAuthHttpPort(),
@@ -1686,11 +1691,15 @@ export function createExecutionRunConnectedServicesBridge(
                 && deps.isRunRecoveryTargetCurrent?.(input.runId, target, selection.serviceId) === true;
             if (!isCurrent()) return { status: 'failed', reason: 'runtime_recovery_source_unavailable' };
             const failingAccessTokenFingerprint = failure.failingAccessTokenFingerprint;
+            const classification = binding ? applyConnectedServiceRuntimeAuthFailureSourceBinding(failure, binding) : failure;
             const result = await deps.recoverRuntimeFailure({ runId: input.runId, parentSessionId: runner.parentSessionId,
                 requesterSessionBootstrap: runner.requesterSessionBootstrap,
                 nativeResumeId: input.nativeResumeId, interruptedOriginId: input.interruptedOriginId, selection,
                 onRecoveryWaiting,
-                classification: binding ? applyConnectedServiceRuntimeAuthFailureSourceBinding(failure, binding) : failure, isCurrent, signal,
+                classification: classification.kind === 'usage_limit' && runner.usageLimitRecoveryPreference !== undefined
+                    ? { ...classification, usageLimitRecoveryPreference: runner.usageLimitRecoveryPreference }
+                    : classification,
+                isCurrent, signal,
                 refreshCredential: async () => {
                     if (!isCurrent() || !binding?.credentialRevision) return { status: 'unavailable', reason: 'runtime_recovery_stale' };
                     const current = resolveCurrentRefreshSelection({ target, serviceId: selection.serviceId });

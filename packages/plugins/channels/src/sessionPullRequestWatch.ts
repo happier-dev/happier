@@ -11,7 +11,7 @@ import { isChannelStateJsonRecord, readConversationBindingUpdateRow, readConvers
     updateConversationBindingPolicyInAccountCollection, type ChannelStateRow } from './accountLocalBindingPolicy.js';
 import { readAccountSessionPullRequestRelation, readSessionPullRequestBindingRows, readSessionPullRequestMembership } from './sessionPullRequestBindings.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
-import { SESSION_PULL_REQUEST_OFF_POLICY, SESSION_PULL_REQUEST_WATCH_SETTINGS, continueSessionPullRequestFixProgress, isSessionPullRequestFixSequenceExhausted, readSessionPullRequestWatchPolicy } from './sessionPullRequestWatchPolicy.js';
+import { SESSION_PULL_REQUEST_OFF_POLICY, continueSessionPullRequestFixProgress, isSessionPullRequestFixMode, isSessionPullRequestFixSequenceExhausted, readSessionPullRequestWatchPolicy } from './sessionPullRequestWatchPolicy.js';
 import { readSessionPullRequestLatestUpdateForBinding } from './sessionPullRequestLatestUpdate.js';
 import { observeConversationSessionCollections } from './sessionCollectionObservation.js';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
@@ -31,9 +31,23 @@ export type SessionPullRequestWatchContext = PluginAccountStorageConsumerContext
     signal: AbortSignal; invokedAtMs: number;
 }>;
 
-export function readSessionPullRequestFixAttemptLimit(context: SessionPullRequestWatchContext): Promise<number | null> {
-    return context.services.settings.forScope({ kind: 'account' })
-        .get<number>(SESSION_PULL_REQUEST_WATCH_SETTINGS.fixAttemptLimit, { signal: context.signal });
+async function readSessionAutomaticFixRounds(sessionId: string, context: SessionPullRequestWatchContext): Promise<number | null> {
+    let rounds: number | null | undefined;
+    const status = await context.services.actions.execute('session.status.get', { sessionId, live: false }, {
+        signal: context.signal, refuseOnApprovalRequired: true,
+        captureSessionAutomaticFixRounds: value => { rounds = value; },
+    });
+    if (rounds === undefined || isPluginActionApprovalRequestCreated(status) || !('session' in status)
+        || status.session.id !== sessionId) {
+        throw new PluginError({ code: 'channels_pr_watch_session_unavailable', message: 'The selected Session repair allowance is unavailable.' });
+    }
+    return rounds;
+}
+
+export function readSessionPullRequestFixAttemptLimit(binding: ConversationBindingV1, sessionId: string,
+    context: SessionPullRequestWatchContext): Promise<number | null> {
+    const override = readSessionPullRequestWatchPolicy(binding).fixAttemptLimit;
+    return override === undefined ? readSessionAutomaticFixRounds(sessionId, context) : Promise.resolve(override);
 }
 
 // Undefined is confirmed absence for this requester. Null means the read could not decide.
@@ -63,14 +77,15 @@ export function assembleSessionPullRequestWatchMetadata(input: Readonly<{
         const link = resolveSessionPullRequestLinksV1([binding], input.provider).find(group => group.sessionId === input.sessionId)?.pullRequestLinks[0];
         if (!link) continue;
         const policy = readSessionPullRequestWatchPolicy(binding);
+        const fixAttemptLimit = policy.fixAttemptLimit === undefined ? input.fixAttemptLimit : policy.fixAttemptLimit;
         const progress = binding.target.kind === 'session' ? binding.target.pullRequestWatch?.progress : undefined;
         const terminal = link.state === 'merged' || link.state === 'closed';
         const reason = terminal ? 'terminal' as const : policy.mode !== 'off' && !binding.enabled ? 'paused' as const
-            : input.connectionReasons?.get(binding.connectionId) ?? ((policy.mode === 'address' || policy.mode === 'autoFix') && isSessionPullRequestFixSequenceExhausted(progress, input.fixAttemptLimit)
+            : input.connectionReasons?.get(binding.connectionId) ?? (isSessionPullRequestFixMode(policy.mode) && isSessionPullRequestFixSequenceExhausted(progress, fixAttemptLimit)
                 ? 'exhausted' as const : null);
         const visitorText = readVisitorTextChoice(binding.defaultApprovalProfileId);
         bindings.push({ bindingId: binding.id, revision: row.revision, link,
-            watch: { policy, reason, fixAttemptLimit: input.fixAttemptLimit, ...(visitorText ? { visitorText } : {}),
+            watch: { policy, reason, fixAttemptLimit, ...(visitorText ? { visitorText } : {}),
                 roundsStarted: progress?.roundsStarted ?? 0, watchingMachine: input.watchingMachines?.get(binding.connectionId) ?? null, ...(progress ? { progress } : {}) },
             latestUpdate: null });
     }
@@ -111,8 +126,7 @@ async function assembleSessionPullRequestWatchWithLatestUpdates(
     })));
     return { ...metadata, bindings };
 }
-export async function readSessionPullRequestWatchForSession(sessionId: string, context: SessionPullRequestWatchContext,
-    fixAttemptLimit?: number | null): Promise<SessionPullRequestWatchReadResultV1> {
+export async function readSessionPullRequestWatchForSession(sessionId: string, context: SessionPullRequestWatchContext): Promise<SessionPullRequestWatchReadResultV1> {
     if (!await resolveSessionAddress(sessionId, context)) return { kind: 'unavailable', sessionId, reason: 'sessionUnavailable' };
     const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
     const { bindings: rows, accountRelations } = await readSessionPullRequestMembership({
@@ -121,7 +135,11 @@ export async function readSessionPullRequestWatchForSession(sessionId: string, c
     if (rows.length === 0 && accountRelations.length === 0) return { kind: 'ready', sessionId, bindings: [] };
     const [facts, currentLimit] = await Promise.all([
         readSessionPullRequestWatchFacts(collection, new Set(rows.map(({ binding }) => binding.connectionId)), context),
-        fixAttemptLimit === undefined ? readSessionPullRequestFixAttemptLimit(context) : fixAttemptLimit,
+        rows.some(({ binding }) => {
+            const policy = readSessionPullRequestWatchPolicy(binding);
+            return isSessionPullRequestFixMode(policy.mode) && policy.fixAttemptLimit === undefined;
+        })
+            ? readSessionAutomaticFixRounds(sessionId, context) : 0,
     ]);
     const metadata = await assembleSessionPullRequestWatchWithLatestUpdates({ sessionId, admitted: rows, fixAttemptLimit: currentLimit, ...facts }, context);
     const nativeLinks = new Set(rows.flatMap(({ binding }) => binding.endpoint.kind === 'githubPullRequest'
@@ -132,7 +150,7 @@ export async function readSessionPullRequestWatchForSession(sessionId: string, c
             bindingId: row.rowId, revision: row.revision,
             link: { provider: facts.provider.repositoryKind, ...relation.pullRequest,
                 url: formatConversationPullRequestUrlV1(facts.provider, relation.pullRequest) },
-            watch: { policy: SESSION_PULL_REQUEST_OFF_POLICY, reason: null, fixAttemptLimit: currentLimit,
+            watch: { policy: SESSION_PULL_REQUEST_OFF_POLICY, reason: null, fixAttemptLimit: 0,
                 roundsStarted: 0, watchingMachine: null },
             latestUpdate: null,
         });
@@ -195,11 +213,13 @@ export async function manageSessionPullRequestWatchForInvocation(input: JsonValu
         const nextCursor = page.nextCursor ?? null;
         if (admitted.length === 0) return { kind: 'ready', sessions: [], nextCursor };
         const connectionIds = new Set(admitted.flatMap(({ rows }) => rows.map(({ binding }) => binding.connectionId)));
-        const [facts, fixAttemptLimit] = await Promise.all([
-            readSessionPullRequestWatchFacts(collection, connectionIds, context),
-            readSessionPullRequestFixAttemptLimit(context),
-        ]);
+        const facts = await readSessionPullRequestWatchFacts(collection, connectionIds, context);
         const sessions = await Promise.all(admitted.map(async ({ address, rows }) => {
+            const fixAttemptLimit = rows.some(({ binding }) => {
+                    const policy = readSessionPullRequestWatchPolicy(binding);
+                    return isSessionPullRequestFixMode(policy.mode) && policy.fixAttemptLimit === undefined;
+                })
+                ? await readSessionAutomaticFixRounds(address.sessionId, context) : 0;
             const { bindings } = await assembleSessionPullRequestWatchWithLatestUpdates({
                 sessionId: address.sessionId, admitted: rows, fixAttemptLimit, ...facts,
             }, context);
@@ -234,7 +254,7 @@ export async function manageSessionPullRequestWatchForInvocation(input: JsonValu
         if (terminal || !binding.enabled || (policy.mode !== 'address' && policy.mode !== 'autoFix')) {
             throw new PluginError({ code: 'channels_pr_watch_not_fixing', message: 'Only an active fixing watch can continue.' });
         }
-        const fixAttemptLimit = await readSessionPullRequestFixAttemptLimit(context);
+        const fixAttemptLimit = await readSessionPullRequestFixAttemptLimit(binding, sessionId, context);
         const previous = binding.target.pullRequestWatch?.progress ?? { roundsStarted: 0, continuationRounds: 0 };
         const progress = continueSessionPullRequestFixProgress(previous, { fixAttemptLimit });
         if (progress === previous) throw new PluginError({ code: 'channels_pr_watch_not_exhausted', message: 'The current fixing allowance is not exhausted.' });
@@ -243,9 +263,12 @@ export async function manageSessionPullRequestWatchForInvocation(input: JsonValu
             signal: context.signal, now: () => context.invokedAtMs });
         return { kind: 'updated', bindingId: binding.id, revision: result.revision };
     }
+    const { fixAttemptLimit: requestedLimit, ...policy } = request.policy;
+    const fixAttemptLimit = request.inheritFixAttemptLimit ? undefined : requestedLimit === undefined
+        ? readSessionPullRequestWatchPolicy(binding).fixAttemptLimit : requestedLimit;
     const result = await updateConversationBindingPolicyInAccountCollection({ collection, bindingId: binding.id,
         expectedRevision: request.expectedRevision, target: { ...binding.target, pullRequestWatch: {
-            ...binding.target.pullRequestWatch, policy: request.policy,
+            ...binding.target.pullRequestWatch, policy: { ...policy, ...(fixAttemptLimit === undefined ? {} : { fixAttemptLimit }) },
         }, policy: { ...binding.target.policy, permissionCeiling: request.policy.mode === 'analyse' ? 'read-only' : 'safe-yolo', approvals: { kind: 'off' } } },
         ...(request.visitorText ? { defaultApprovalProfileId: visitorTextApprovalProfileId(request.visitorText) } : {}),
         enabled: request.policy.mode !== 'off' && !terminal, signal: context.signal, now: () => context.invokedAtMs });
@@ -261,12 +284,9 @@ export async function observeSessionPullRequestWatchAction(input: JsonValue, inv
     const request = SessionPullRequestWatchInputV1Schema.parse(input);
     const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
     if (request.kind !== 'get' && request.kind !== 'list') throw new PluginError({ code: 'channels_pr_watch_read_required', message: 'Only PR watch reads can be observed.' });
-    const watchSettings = () => context.services.settings.forScope({ kind: 'account' }).watch(invalidate, {
-        keys: [SESSION_PULL_REQUEST_WATCH_SETTINGS.fixAttemptLimit],
-    });
     const bindings = request.kind === 'get' ? await observeConversationSessionCollections(invalidate, {
         accountStorage: requireChannelsAccountStorage(context), sessionId: SessionIdSchema.parse(request.sessionId),
-        signal: context.signal, scope: 'pullRequestWatch', watchPullRequestSettings: watchSettings,
+        signal: context.signal, scope: 'pullRequestWatch',
     }) : collection.watch({ index: CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1,
         prefix: [CHANNEL_STATE_RECORD_KIND.binding, true], order: 'asc' }, invalidate);
     const updates = collection.watch(request.kind === 'get'
@@ -275,8 +295,7 @@ export async function observeSessionPullRequestWatchAction(input: JsonValue, inv
         : { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.ingressObligation], order: 'asc' }, invalidate);
     const connections = request.kind === 'list' ? collection.watch({ index: CHANNEL_STATE_INDEX_ID.byKind,
         prefix: [CHANNEL_STATE_RECORD_KIND.connection], order: 'asc' }, invalidate) : undefined;
-    const settings = request.kind === 'list' ? watchSettings() : undefined;
-    const dispose = () => { bindings.dispose(); updates.dispose(); connections?.dispose(); settings?.dispose(); context.signal.removeEventListener('abort', dispose); };
+    const dispose = () => { bindings.dispose(); updates.dispose(); connections?.dispose(); context.signal.removeEventListener('abort', dispose); };
     context.signal.addEventListener('abort', dispose, { once: true });
     if (context.signal.aborted) dispose();
     return { dispose };

@@ -24,7 +24,7 @@ export type ExperimentStartWindowInput = Readonly<{
     strictComparators?: boolean;
     /** Where it runs, as a field of the place owner; an experiment of a page that already has its place names none. */
     place?: React.ReactNode;
-    /** Which agent does each part of this way, offered under Options. */
+    /** Which agent does each part of this way and what counts while they work, offered under Options. */
     agents?: (way: ExperimentWay) => React.ReactNode;
     canSchedule?: boolean;
     /** What the button says where these choices are kept for later instead of started. */

@@ -1,4 +1,5 @@
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import {
@@ -253,7 +254,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
       await scheduler.upsertScheduled({ sessionId: deps.sessionId, intent });
       if (intent.nextCheckAtMs === null) await scheduler.checkNow({ sessionId: deps.sessionId });
     },
-    observeFailure: async (issue: SessionRuntimeIssueV1) => {
+    observeFailure: async (issue: SessionRuntimeIssueV1, preference?: UsageLimitRecoveryAdmissionV1) => {
       acceptedFailure = issue.source === 'usage_limit' ? issue : null;
       if (acceptedFailure) daemonMayKeepWait = true;
       if (disposed) return;
@@ -268,7 +269,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
         }
         return;
       }
-      if (!shouldAutomaticallyWaitForUsageLimit(issue, deps.getAccountSettings()?.usageLimitRecoverySettingsV1)) return;
+      if (!shouldAutomaticallyWaitForUsageLimit(issue, deps.getAccountSettings()?.usageLimitRecoverySettingsV1, preference)) return;
       if (!await (deps.isFeatureEnabled ?? resolveUsageLimitRecoveryEnabled)() || disposed || acceptedFailure !== issue) return;
       const resumePromptMode = await resolveRoutedUsageLimitRecoveryResumePromptMode({ existingIntent: existing,
         accountSettings: deps.getAccountSettings() });

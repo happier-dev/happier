@@ -37,7 +37,7 @@ export const TRIAGE_SESSION_PULL_REQUEST_INBOX_RESOURCE_RUNTIME: PluginDynamicRe
                     if (binding.latestUpdate && (!latest || binding.latestUpdate.occurredAtMs > latest.occurredAtMs)) latest = binding.latestUpdate;
                 }
                 const controls = bindings.flatMap(binding => {
-                    if (binding.watch.reason !== 'exhausted' || binding.watch.fixAttemptLimit === null) return [];
+                    if (binding.watch.reason !== 'exhausted' || binding.watch.fixAttemptLimit === null || binding.watch.fixAttemptLimit === 0) return [];
                     const identity = { sessionId: session.sessionId, bindingId: binding.bindingId, expectedRevision: binding.revision };
                     const pullRequest = `${binding.link.repository}#${binding.link.number}`;
                     return [

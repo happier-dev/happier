@@ -5,6 +5,7 @@ import { TODO_LABEL_CATALOG_KEY_V1 } from '@happier-dev/protocol/todos/todoLabel
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { resolveReviewAccessInTx } from '@/app/reviews/reviewAccess';
 import { readAdmittedReviewTaskLinksInTx } from '@/app/reviews/reviewListService';
+import { SESSION_BOT_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isRestrictedDeploymentReadCodecV1, readRestrictedDeploymentTeamPickerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -211,7 +212,7 @@ import { ExternalActionActionIdV1Schema, bindExternalActionExecutionAuthorizatio
 import { decodeExternalActionResolvedTargetV1, encodeExternalActionResolvedTargetV1, verifyExternalActionMachineRpcRequestV1, verifyExternalActionMachineRequestV1, isExternalActionAuthorizationBoundToEnvelope, type ExternalActionMachineRpcEventV1, type DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentDomainNativeAdmissionV1, isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACTION_POLICY_GET_ACTION_ID } from '@happier-dev/protocol/actions/actionPolicyActionIds';
-import { SETTINGS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
+import { SETTINGS_GET_ACTION_ID_V1, isSettingsDeclarationWriteActionIdV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, isPluginProvenanceOnlyActionId, isSessionTargetPreparationAction, isScmDiffSummaryRunAction, PublicActionIdSchema, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ActionIdSchema, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1,
@@ -2818,6 +2819,12 @@ export async function admitReviewApplyTask(principal: ExternalActionServerPrinci
     });
 }
 
+function readExactSignedBotSettingTarget(binding: ExternalActionExecutionAuthorizationBindingV1, target: ExternalActionTargetV1): boolean {
+    return 'authentication' in binding && binding.authentication.kind === 'account'
+        && binding.target.kind === 'session' && target.kind === 'session'
+        && binding.target.sessionId === target.sessionId;
+}
+
 /** One signed binding decides sibling eligibility and the credential ceiling together. */
 async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string, target: ExternalActionTargetV1, proof: ExternalActionExecutionRequestProof, signerAccountId: string,
@@ -2895,6 +2902,8 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         workflowDeploymentRead: isWorkflowDeploymentApprovalScopeReadEffect(binding, effectActionId, proof),
         memory: isMemoryExposureReadEffect(binding.actionId, effectActionId),
         memoryAttachment: isMemoryAttachmentEffect(binding, effectActionId, target),
+        botSettingWrite: isSettingsDeclarationWriteActionIdV1(binding.actionId)
+            && effectActionId === SESSION_BOT_SET_ACTION_ID_V1 && readExactSignedBotSettingTarget(binding, target),
         environmentInventory: isRequesterEnvironmentInventoryEffect(binding, effectActionId),
         personalUsage: isPersonalUsageReadEffect(binding, effectActionId),
         coachMcp: effectActionId === MCP_RULES_SET_ACTION_ID_V1
@@ -2988,7 +2997,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
                 || !('authentication' in binding) && binding.actionId === 'approval.request.create'
                 || Object.values(sibling).some(Boolean) || crossesEffectFamily || templateDeployEffect));
     const usesRootCredential = reviewTaskCorrection !== undefined || klipyMediaPurpose === true || managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || sibling.quietReportHomeRead || movePreparationEffect || domainAlertsDefaults
-        || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || sibling.memoryAttachment || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
+        || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || sibling.memoryAttachment || sibling.botSettingWrite || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
         || sibling.declaredEffect || sibling.environmentInventory || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
         || sibling.publicProfile || sibling.artifactCurrentRead || sibling.reviewDocumentRead || prepareSession !== null || deploymentWorkspaceRead
         || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
@@ -7181,7 +7190,9 @@ function isSessionStateFieldActionHttpPurpose(verified: VerifiedSignedChildReque
     proof: ExternalActionExecutionRequestProof): boolean {
     const ownWriter = (isSessionStateFieldActionId(verified.binding.actionId) || verified.binding.actionId === 'session.permission_mode.set')
         && verified.effectActionId === verified.binding.actionId;
-    const writer = ownWriter || verified.signedChildPurpose.sibling.memoryAttachment;
+    const writer = ownWriter || verified.signedChildPurpose.sibling.memoryAttachment || verified.signedChildPurpose.sibling.botSettingWrite;
+    const botReader = verified.binding.actionId === SETTINGS_GET_ACTION_ID_V1 && verified.effectActionId === verified.binding.actionId
+        && readExactSignedBotSettingTarget(verified.binding, verified.target);
     const composerOptionsReader = isTargetRestrictedTokenBinding(verified.binding)
         && verified.binding.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && verified.effectActionId === verified.binding.actionId;
     if (verified.target.kind !== 'session' || verified.target.sessionId === null) return false;
@@ -7201,7 +7212,7 @@ function isSessionStateFieldActionHttpPurpose(verified: VerifiedSignedChildReque
             return material.success && material.data.consumer.kind === 'session' && material.data.consumer.sessionId === sessionId;
         }
     }
-    if (!writer && !composerOptionsReader) return false;
+    if (!writer && !composerOptionsReader && !botReader) return false;
     const sessionPath = `/v2/sessions/${encodeURIComponent(sessionId)}`;
     if (proof.method.toUpperCase() === 'GET' && proof.body === undefined) {
         return isAccountEncryptionCurrentnessHttpRead(proof)

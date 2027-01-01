@@ -3,9 +3,11 @@ import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { randomBytes } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { resolveLeveledSettingV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@/api/encryption';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -30,21 +32,42 @@ import { resolveExecutionRunConnectedServicesSelection } from './runtime/connect
 import { createExecutionRunRuntime } from './runtime/create';
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 
-it.each(['new', 'retained'] as const)('uses detached Account defaults only for a new launch (%s)', async (mode) => {
+it.each(['new', 'retained'] as const)('loads recovery for a detached %s launch without reselecting a retained runner', async (mode) => {
+  const key = { kind: 'project-session-defaults' as const, serverId: 'fixture-home', projectKey: 'admitted-project' };
+  const cipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes });
+  const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    if (new URL(url).pathname === '/v1/account/project-rows/read') {
+      expect(body).toEqual({ key });
+      return { status: 200, data: { status: 'present', row: { key, revision: 1,
+        content: cipher.seal({ key, value: { settings: { usageLimitRecoveryPreference: 'ask' } } }) } } };
+    }
+    return { status: 404, data: { error: 'unsupported' } };
+  });
+  const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (new URL(url).pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    return { status: 404, data: { error: 'unsupported' } };
+  });
+  const request = vi.spyOn(axios, 'request').mockResolvedValue({ status: 404, data: { error: 'unsupported_action' } });
+  onTestFinished(() => { request.mockRestore(); get.mockRestore(); post.mockRestore(); });
   const resolved = await resolveDetachedRunManagedDefaults({
     sessionId: null, intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'clawpatch' },
     runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     modelId: 'runner-model', connectedServices: null, permissionMode: 'read_only',
     retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
     ...(mode === 'retained' ? { retainedProjectContext: { projectRef: { serverId: 'fixture-home', projectKey: 'admitted-project' } } } : {}),
-    promptCredentials: bindRequesterSessionCredentialScope({ token: 'fixture', encryption: null }, {
-      serverId: 'fixture-home', serverHttpBaseUrl: 'https://fixture.invalid',
-    }),
-  }, { machineId: 'fixture-machine', agentSandbox: {
+    promptCredentials: bindRequesterSessionCredentialScope({
+      token: `header.${Buffer.from(JSON.stringify({ sub: 'project-requester' })).toString('base64url')}.signature`,
+      encryption: null,
+      ...(mode === 'retained' ? { credentialProvenance: 'stored_session' as const } : {}),
+    }, { serverId: 'fixture-home', serverHttpBaseUrl: 'https://fixture.invalid' }),
+  }, { machineId: mode === 'retained' ? null : 'fixture-machine', agentSandbox: {
     machineIsolation: null, machineIsolationPolicy: null, nativeSandboxAvailable: false,
   } });
   if (mode === 'retained') {
-    expect(resolved).toBeNull();
+    expect(resolved).toMatchObject({
+      leveledSettingsContext: { personalProjectDefaults: { settings: { usageLimitRecoveryPreference: 'ask' } } },
+    });
+    expect(resolved).not.toHaveProperty('modelSelection');
   } else {
     expect(resolved).toMatchObject({
       modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'runner-model' },
@@ -323,7 +346,7 @@ it('reads a local child Run’s defaults from its admitted requester Home, not t
 /** A background Run of an encrypted guest without a Session, on somebody else's computer. */
 async function createGuestRun() {
   const runtime = await createCustomAcpAdmittedRuntimeFixture({ controller: pluginReloadController,
-    runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.opencode'] } });
+    runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.opencode', 'happier.agent.codex'] } });
   onTestFinished(async () => { vi.restoreAllMocks(); await runtime.dispose(); });
   const catalogReads: string[] = [];
   const key = tweetnacl.box.keyPair();
@@ -353,6 +376,21 @@ async function createGuestRun() {
   return { start, catalogReads };
 }
 
+it('carries the withheld Me setting reason into an encrypted guest’s detached Run', async () => {
+  const { start } = await createGuestRun();
+  const resolved = await start({ v: 2, bindingsByServiceId: { 'happier.agent.codex/openai': {
+    source: 'connected', selection: 'profile', profileId: 'guest-key',
+  } } }, { kind: 'builtInAgent', agentId: 'codex' });
+  expect(await resolved?.prepareAgentAccountSettings?.()).toMatchObject({
+    decisions: { codexReasoningSummaries: {
+      decision: { status: 'unavailable', source: 'member', failure: {
+        errorCode: 'requester_account_material_unavailable',
+        failureCause: { nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 },
+      } },
+    } },
+  });
+});
+
 it('takes only the account an encrypted guest named, without asking for their accounts here', async () => {
   const { start, catalogReads } = await createGuestRun();
   const named = { v: 2 as const, bindingsByServiceId: { 'happier.agent.claude/anthropic': {
@@ -372,6 +410,30 @@ it.each([['their own Agent', 'happier.agent.custom-acp', 'custom-acp', 'mine'], 
     if (!target) throw new Error('The guest run fixture requires a routable Agent');
     await expect(start(undefined, target)).resolves.toBeTruthy();
   });
+
+it('keeps the company’s fixed recovery for a Review scoped to somebody else’s computer', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(configuration, 'organizationPolicy')!;
+  Object.defineProperty(configuration, 'organizationPolicy', { ...descriptor, value: {
+    status: 'loaded',
+    policy: { schemaVersion: 2, organization: 'Example', sessionDefaults: { locked: true,
+      values: { settings: { usageLimitRecoveryPreference: 'ask' } },
+    } },
+  } });
+  onTestFinished(() => { Object.defineProperty(configuration, 'organizationPolicy', descriptor); });
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'scoped-review', binding: {
+    accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 1 },
+    accountEncryptionMode: 'plain', serverIdentityId: 'srv_requester_home', machineId: 'machine', restrictedTarget: true,
+    installationId: 'installation', actionId: 'review.start', admittedMachineRole: 'use',
+    requestId: 'scoped-review', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' } } });
+  const defaults = await resolveDetachedRunManagedDefaults({
+    sessionId: null, intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    requesterExecutionAuthorization: authorization,
+  }, { machineId: 'machine' });
+  if (!defaults || !('leveledSettingsContext' in defaults)) throw new Error('Expected the company policy');
+  expect(resolveLeveledSettingV1({ ...defaults.leveledSettingsContext, id: 'usageLimitRecoveryPreference' }))
+    .toMatchObject({ status: 'available', value: 'ask', lock: { organization: 'Example' } });
+});
 
 it('launches the locked organization model instead of the requester’s exact Team model', async () => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';

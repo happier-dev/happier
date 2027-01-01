@@ -969,6 +969,7 @@ function mapSdkToolRuntimeEvents(params: Readonly<{
 }
 
 export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
+    readNativeUsageLimitWaiting?: () => false | undefined;
     ctx: ClaudeAgentSdkContext;
     queryContext?: ClaudeSdkQueryContext;
     permissionEngine?: ClaudePermissionEngine;
@@ -1143,6 +1144,7 @@ export function createClaudeAgentSdkTurnOperations(
     let currentEffort: string | null = supportsEffort ? readString(params.initialEffort) : null;
     let currentUltracode = supportsEffort && params.initialUltracode === true;
     let currentOutputSchema: Parameters<AgentSessionRuntime['send']>[0]['input']['outputSchema'];
+    let currentNativeUsageLimitWaiting = params.readNativeUsageLimitWaiting?.();
 
     /** Keeps a settled query's live process for the next prompt; only the newest live query qualifies. */
     function retainIdleQueryForNextTurn(
@@ -1858,6 +1860,7 @@ export function createClaudeAgentSdkTurnOperations(
             skills: currentSkills, ...currentPermission, workspaceWrites: currentWorkspaceWrites,
             modelId: currentModelId, providerModel: currentProviderModel, fallbackModel: currentFallbackModel,
             effort: currentEffort, ultracode: currentUltracode, hookPluginDir, mcpServers, skillOverrides,
+            nativeUsageLimitWaiting: currentNativeUsageLimitWaiting,
             resolvePermission, onMcpElicitation, getOAuthToken: getClaudeSdkOAuthToken,
         });
     }
@@ -3610,6 +3613,7 @@ export function createClaudeAgentSdkTurnOperations(
                 terminalMcpConfig ??= materializeClaudeMcpConfigArgsForSpawn(buildClaudeMcpConfigArgs(mcpServers, params.launchEnv), message => params.ctx.logger.warn(message));
                 await terminalLaunchArgs?.cleanup();
                 terminalLaunchArgs = materializeClaudeMcpConfigArgsForSpawn(await resolveClaudeSessionLaunchSettingsOverlayArgs({
+                        nativeUsageLimitWaiting: params.readNativeUsageLimitWaiting?.(),
                         args: [
                             ...nativeLaunchArgs.read(Boolean(resumeId)),
                             ...(resumeId ? ['--resume', resumeId] : []),
@@ -3910,11 +3914,13 @@ export function createClaudeAgentSdkTurnOperations(
                 if (submission.cancelled || runtimeDisposed) {
                     throw new Error('Claude Agent SDK turn was cancelled before provider submission.');
                 }
-                // Native schema constraints are launch options, so a changed or removed
-                // constraint uses the existing Session process-replacement owner.
-                if (JSON.stringify(currentOutputSchema) !== JSON.stringify(meta?.outputSchema)) {
+                // Changes to launch-only settings use the existing Session process replacement.
+                const nativeUsageLimitWaiting = params.readNativeUsageLimitWaiting?.();
+                if (JSON.stringify(currentOutputSchema) !== JSON.stringify(meta?.outputSchema)
+                    || currentNativeUsageLimitWaiting !== nativeUsageLimitWaiting) {
                     await invalidateRetainedQueryReuse();
                     currentOutputSchema = meta?.outputSchema;
+                    currentNativeUsageLimitWaiting = nativeUsageLimitWaiting;
                 }
                 if (selfStartedTurn) {
                     currentTurnId = selfStartedTurn.turnId;

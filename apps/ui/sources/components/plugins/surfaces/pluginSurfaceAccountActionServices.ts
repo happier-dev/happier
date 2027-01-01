@@ -88,6 +88,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         sessionAddress?: ActionExecutionOptions['sessionAddress'];
         machineId?: ActionExecutionOptions['machineId'];
         artifactBinaryTransfer?: ActionExecutionOptions['artifactBinaryTransfer'];
+        captureSessionAutomaticFixRounds?: ActionExecutionOptions['captureSessionAutomaticFixRounds'];
         cloudSocialPost?: ActionExecutionOptions['cloudSocialPost'];
         machineAvailability?: ActionExecutionOptions['machineAvailability'];
         admittedTaskStart?: ActionExecutionOptions['admittedTaskStart'];
@@ -181,6 +182,8 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
             machineAvailability: options?.machineAvailability,
             ...(options?.machineId === undefined ? {} : { machineId: options.machineId }),
             ...(options?.artifactBinaryTransfer ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),
+            ...(options?.captureSessionAutomaticFixRounds
+                ? { captureSessionAutomaticFixRounds: options.captureSessionAutomaticFixRounds } : {}),
             ...(options?.cloudSocialPost ? { cloudSocialPost: options.cloudSocialPost } : {}),
             ...(options?.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }) }); }
         finally { sourceRetirement?.dispose(); cancellation.dispose(); }

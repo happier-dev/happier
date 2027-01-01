@@ -26,6 +26,24 @@ describe('ConnectedServiceRecoveryPolicy', () => {
       }
     },
   );
+  it.each([
+    [undefined, { action: 'switch_account', toProfileId: 'backup' }],
+    ['inherit', { action: 'switch_account', toProfileId: 'backup' }],
+    ['legacy_ask', { action: 'switch_account', toProfileId: 'backup' }],
+    ['legacy_auto_wait', { action: 'switch_account', toProfileId: 'backup' }],
+    ['switch_then_wait', { action: 'switch_account', toProfileId: 'backup' }],
+    ['ask', { action: 'hold_pool_account', mode: 'ask' }],
+    ['wait', { action: 'hold_pool_account', mode: 'wait' }],
+    [{ status: 'unavailable', source: 'project' }, { action: 'hold_pool_account', mode: 'ask' }],
+  ] as const)('applies quota choice %j when a backup account is available', (preference, expected) => {
+    expect(decideConnectedServiceRecovery({
+      actor: 'automatic',
+      issue: { ...baseIssue, kind: 'usage_limit', quotaScope: 'account', usageLimitRecoveryPreference: preference },
+      selection: { kind: 'group', serviceId: baseIssue.serviceId, groupId: 'main', activeProfileId: 'primary' },
+      groupCandidate: { status: 'selected', profileId: 'backup', applyMode: 'restart_rematerialize' },
+    })).toMatchObject(expected);
+  });
+
   it('moves the pool for a person who asks, also when the limit names no scope, and only within a pool', () => {
     const issue = { ...baseIssue, kind: 'usage_limit', quotaScope: 'unknown' } as const;
     const pool = { kind: 'group', serviceId: baseIssue.serviceId, groupId: 'main', activeProfileId: 'primary' } as const;

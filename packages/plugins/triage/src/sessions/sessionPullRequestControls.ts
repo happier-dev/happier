@@ -12,7 +12,7 @@ import { withTriageMergeMessageChoiceV1 } from '@happier-dev/triage-sources/ui';
 import { resolveTriageSourceDescriptorV1 } from '../ui/detail/sourceSurface.js';
 import {
     SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1, SESSION_PULL_REQUEST_WATCH_SETTINGS,
-    SessionPullRequestWatchPolicyV1Schema, SessionPullRequestFixAttemptLimitV1Schema,
+    SessionPullRequestWatchPolicyV1Schema,
     SessionPullRequestWatchInputV1Schema, SessionPullRequestWatchResultV1Schema,
     type SessionPullRequestWatchPolicyV1, type SessionPullRequestWatchReadResultV1, type SessionPullRequestWatchResultV1,
 } from '@happier-dev/channels-protocol/v1';
@@ -56,7 +56,7 @@ export async function executeTriageSessionPullRequestOperationV1(
 
 type Binding = Extract<SessionPullRequestWatchReadResultV1, { kind: 'ready' }>['bindings'][number];
 export type TriagePullRequestWatchDefaultsResultV1 = Readonly<{
-    kind: 'ready'; policy: SessionPullRequestWatchPolicyV1; fixAttemptLimit: number | null;
+    kind: 'ready'; policy: SessionPullRequestWatchPolicyV1;
 }> | Readonly<{ kind: 'unavailable'; failure?: Readonly<{ code: string; requestId?: string }> }> | ActionApprovalRequestCreatedResult;
 export async function readTriageSessionPullRequestWatchDefaultsV1(
     host: Pick<PluginUiHostApi, 'executeAction'>,
@@ -78,8 +78,7 @@ export async function readTriageSessionPullRequestWatchDefaultsV1(
             mode: fields.get(SESSION_PULL_REQUEST_WATCH_SETTINGS.defaultMode),
             archiveAfterMerge: fields.get(SESSION_PULL_REQUEST_WATCH_SETTINGS.archiveAfterMerge),
         });
-        const limit = SessionPullRequestFixAttemptLimitV1Schema.safeParse(fields.get(SESSION_PULL_REQUEST_WATCH_SETTINGS.fixAttemptLimit));
-        return policy.success && limit.success ? { kind: 'ready', policy: policy.data, fixAttemptLimit: limit.data } : { kind: 'unavailable' };
+        return policy.success ? { kind: 'ready', policy: policy.data } : { kind: 'unavailable' };
     } catch (error) {
         throwIfAborted(options?.signal);
         if (!isPluginError(error)) throw error;

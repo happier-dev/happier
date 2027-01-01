@@ -1,5 +1,4 @@
 import * as React from 'react';
-import type { LeveledSettingIdV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 
 import { useRetainedTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
@@ -14,7 +13,7 @@ const NO_GROUP_IDS: readonly string[] = Object.freeze([]);
  */
 export function useLeveledSettingGroupNames(scope: ServerAccountScope | null,
     context: Pick<ManagedSessionDefaultsContext, 'primaryTeamId' | 'groupIds' | 'teamDefaults'> | null | undefined,
-    settingIds: readonly LeveledSettingIdV1[], groupIds: readonly string[] = context?.groupIds ?? NO_GROUP_IDS): ReadonlyMap<string, string | null> {
+    settingIds: readonly string[], groupIds: readonly string[] = context?.groupIds ?? NO_GROUP_IDS): ReadonlyMap<string, string | null> {
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
     const teamId = context?.primaryTeamId ?? null;

@@ -17,6 +17,7 @@ import { ActionApprovalRequestCreatedResultSchema, isActionExecuteFailure, isAct
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ExecutionRunResultContractV1, ExecutionRunResumeHandle, WorkflowAuthoredProducerRef, WorkflowProgressEnvelopeV1, WorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol';
 
@@ -54,6 +55,7 @@ import {
 } from './coordinator';
 import {
   observeWorkflowDetachedExecutionRunInput,
+  readWorkflowStepUsageLimitRecoveryPreference,
   stopWorkflowPendingExecutionRunInput,
   type WorkflowDetachedExecutionRunObservation,
 } from './stepExecution';
@@ -88,6 +90,7 @@ export type WorkflowDetachedExecutionRunStepExecutorDeps = Readonly<{
   actionExecutor: DetachedExecutionRunActionExecutor;
   /** The accepted Run stamp, never an authored step or Action input. */
   workDepth: number;
+  usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
   resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0]) => string | undefined | Promise<string | undefined>;
   resolveSharedRunConversation: (params: Readonly<{
     runId: string;
@@ -732,7 +735,8 @@ function buildNativeAgentRunStartInput(params: Readonly<{
 function workflowExecutionRunStartContext(
   context: RpcActionExecutorContext,
   localInputId: string,
-  workDepth: number,
+  admission: Pick<WorkflowDetachedExecutionRunStepExecutorDeps, 'workDepth' | 'usageLimitRecoveryPreference'>,
+  execution: Parameters<WorkflowStepExecutor>[0]['execution'],
   role?: Parameters<WorkflowStepExecutor>[0]['role'],
 ) {
   const roleReferences = role && projectRoleInstructionStackV1(role.instructions);
@@ -742,7 +746,8 @@ function workflowExecutionRunStartContext(
     // This creates an already-admitted Workflow Agent leaf. The Action caller
     // still carries its accepted authorization and currentness checks; it is
     // not a new Agent request that would re-admit or increment the Run depth.
-    agentStartWorkDepth: workDepth + 1,
+    agentStartWorkDepth: admission.workDepth + 1,
+    workflowUsageLimitRecoveryPreference: readWorkflowStepUsageLimitRecoveryPreference(execution) ?? admission.usageLimitRecoveryPreference,
     agentStartWorkspaceWrites: resolveWorkspaceWritesV1(
       context.agentStartWorkspaceWrites, context.agentStartContext?.callerLimits?.workspaceWrites, role?.workspaceWrites,
     ),
@@ -1198,7 +1203,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         }
         const instructions = renderWorkflowRunStartInstructions(params.input, roleInstructions);
         if (instructions === null) return { kind: 'failed', code: 'workflow_input_too_large' };
-        const startContext = workflowExecutionRunStartContext(context, localInputId, deps.workDepth, params.role);
+        const startContext = workflowExecutionRunStartContext(context, localInputId, deps, params.execution, params.role);
         const started = await startWorkflowRun(
           deps, params, startContext,
           {
@@ -1237,7 +1242,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       const instructions = renderWorkflowRunStartInstructions(params.input, roleInstructions, check?.instruction);
       if (instructions === null) return { kind: 'failed', code: 'workflow_input_too_large' };
       const startContext = workflowExecutionRunStartContext(
-        check ? { ...context, reviewVerification: check.scope } : context, localInputId, deps.workDepth, params.role,
+        check ? { ...context, reviewVerification: check.scope } : context, localInputId, deps, params.execution, params.role,
       );
       const started = await startWorkflowRun(
         deps, params, startContext,

@@ -111,6 +111,18 @@ describe('Settings package-local projection', () => {
             .toBe(canonicalPluginAccountSettingsLimitsV1);
     }, 120_000);
 
+    it('accepts work levels in Agent-target contributions only', () => {
+        type LeveledField = SettingField & { levels: { scope: 'agent'; places: ['team'] } };
+        type LeveledContribution = Omit<ProtocolSettingsContribution, 'scope' | 'target' | 'fields'> & {
+            scope: 'account';
+            fields: [LeveledField];
+        };
+        expectTypeOf<LeveledContribution & { target: { kind: 'agent'; agent: 'reviewer' } }>()
+            .toExtend<PluginSettingsContribution>();
+        expectTypeOf<LeveledContribution & { target: { kind: 'plugin' } }>()
+            .not.toExtend<PluginSettingsContribution>();
+    });
+
     it('exposes the setting field schema type through the public author entry', () => {
         const program = createSdkProgram();
         const publicExports = moduleExportNames(program, 'src/settings/index.public.ts');

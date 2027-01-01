@@ -313,6 +313,8 @@ export function registerSessionPendingEnqueueHandler(
                 ...(restrictedQuotaContinuation ? { restrictedQuotaContinuation } : {}),
                 ...(scopedSessionFollowInput ? { scopedSessionFollowInput } : {}),
                 // The first message of a start by API key comes from the person, but nobody was present for it.
+                ...(!restrictedQuotaContinuation && verifiedInvocation?.verifiedPresentSessionSpawnFirstInput === true
+                    ? { verifiedSessionSpawnFirstInput: true } : {}),
                 ...(!restrictedQuotaContinuation && verifiedInvocation && verifiedInvocation.binding.startedByApiTokenId === undefined
                     && (verifiedInvocation.verifiedPresentSessionSpawnFirstInput === true
                         || verifiedInvocation.verifiedPresentSessionInput === true)

@@ -22,12 +22,12 @@ export function authoredLeveledSettingState<Id extends LeveledSettingIdV1>(input
     context?: ManagedSessionDefaultsContext;
     /** What else goes before the settings pages, such as the Preset a start begins with. */
     others?: readonly LeveledSettingNearerLayerV1[];
-    names?: LeveledSettingState<Id>['names'];
+    names?: LeveledSettingState<LeveledSettingValueV1<Id>>['names'];
     /** The Account it belongs to, for asking about what its Team fixed. */
     scope?: ServerAccountScope | null;
     groupNames?: ReadonlyMap<string, string | null>;
     write?: AuthoredLeveledSettingWrite;
-}>): LeveledSettingState<Id> {
+}>): LeveledSettingState<LeveledSettingValueV1<Id>> {
     const { id, source, settings = {}, context, others = [], names = {}, write } = input;
     const choice = readLeveledSettingChoiceV1(settings, id);
     const { [id]: _previous, ...rest } = settings;

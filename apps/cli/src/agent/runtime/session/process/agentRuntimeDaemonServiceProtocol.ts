@@ -1,3 +1,4 @@
+import { UsageLimitRecoveryAdmissionV1Schema } from '@happier-dev/protocol/teams/managedDefaults';
 import { SelectedSkillReadDemandSchema, SelectedSkillsFactsSchema } from './selectedSessionCapabilityProtocol';
 import { WorkflowOriginDaemonDemandSchema, WorkflowOriginDaemonResultSchema } from './workflowOriginDaemonProtocol';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
@@ -432,6 +433,7 @@ const TurnAdmissionAuthorizeOperationSchema = z.strictObject({
   keepsGitName: z.optional(z.literal(true)),
   /** The native claim verified the present owner (true) or a present editor with current steering access. */
   fromPendingInput: z.optional(z.union([z.literal(true), z.literal('editor')])),
+  usageLimitRecoveryPreference: z.optional(asHostProtocolZod(UsageLimitRecoveryAdmissionV1Schema)),
 });
 
 /** Whether access to a Run's own directly shared model was withdrawn, asked before its next message. */

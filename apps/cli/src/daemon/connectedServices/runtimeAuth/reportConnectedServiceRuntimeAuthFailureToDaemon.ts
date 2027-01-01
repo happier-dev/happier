@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readUsageLimitIssueFailureIdentity, SessionSharedUsageLimitWaitV1Schema, SessionUsageLimitRecoveryResumePromptModeV1Schema, type SessionSharedUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { sameProviderAccountUsageResetClock } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import type { SessionUsageLimitRecoveryResumePromptModeV1 } from '@happier-dev/protocol';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 
 import { notifyDaemonConnectedServiceRuntimeAuthFailure } from '@/daemon/controlClient';
 import { logger as defaultLogger } from '@/ui/logger';
@@ -25,6 +26,7 @@ type RuntimeAuthFailureNotifyBody = Readonly<{
   reportId: string;
   sessionId: string;
   switchesThisTurn?: number;
+  usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
   classification: unknown;
   modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId: string }>;
@@ -144,6 +146,7 @@ function buildStableRuntimeAuthFailureReportDedupeKey(input: Readonly<{
 export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Readonly<{
   sessionId: string;
   switchesThisTurn?: number;
+  usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
   resumePromptMode?: unknown;
   classification: unknown;
   modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId: string }>;
@@ -183,6 +186,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
     ...(input.modelSourceFailure ? { modelSourceFailure: input.modelSourceFailure } : {}),
     ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
     ...(input.usageLimitContinuation ? { usageLimitContinuation: true as const } : {}),
+    ...(input.usageLimitRecoveryPreference === undefined ? {} : { usageLimitRecoveryPreference: input.usageLimitRecoveryPreference }),
     ...(input.inputLocalId ? { inputLocalId: input.inputLocalId } : {}),
   };
 

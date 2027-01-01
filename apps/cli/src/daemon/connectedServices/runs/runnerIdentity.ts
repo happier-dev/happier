@@ -84,6 +84,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
     const retained = runId === undefined ? { record: null } : await readRetainedRunStateForConnectedServices(runId);
     if ('failureCause' in retained) return retained;
     const record = retained.record;
+    const usageLimitRecoveryPreference = record?.state.launch?.usageLimitRecoveryPreference;
     if (runnerPid === process.pid && expectedParentSessionId === undefined && runId !== undefined) {
       const attribution = record?.requesterWorkAttributionV1;
       if (record?.state.runId === runId && record.state.sessionId === null) {
@@ -112,7 +113,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
           || !requester.isCurrent() || (requester.bootstrap && !await requester.bootstrap.isCurrent()))) return null;
         const credentials = requester?.bootstrap?.credentials;
         const workflowStart = credentials?.heldWorkflowRun?.birth ?? (foreign ? credentials?.pressedWorkflowRun : undefined);
-        return Object.freeze({ identity: params, parentSessionId: null, lentAccountsOwnMachine: !foreign,
+        return Object.freeze({ identity: params, parentSessionId: null, lentAccountsOwnMachine: !foreign, usageLimitRecoveryPreference,
           requesterAccountId: attribution?.accountId,
           ...(requester?.bootstrap ? { requesterSessionBootstrap: requester.bootstrap } : {}),
           ...(workflowStart && !requester?.bootstrap?.allowNativeAccountCredentials ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(workflowStart.signIns ?? { defaultsByAgentTargetKey: {}, accounts: [] }) }
@@ -172,7 +173,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
         && (runId === undefined || (currentRunner?.pid === runnerPid && runnerStartTimeMs !== undefined
           && processGenerationMatches(currentRunner.processStartTimeMs, runnerStartTimeMs)));
     };
-    return Object.freeze({ identity: tracked, parentSessionId,
+    return Object.freeze({ identity: tracked, parentSessionId, usageLimitRecoveryPreference,
       requesterAccountId: requesterAccountId ?? sessionAccountId,
       ...(!othersRun ? { teamCredentialBindings: tracked.spawnOptions?.teamCredentialBindings } : {}),
       lentAccountsOwnMachine: reviewSignIns || restrictedReview ? false : params.externalActionAccountId === undefined

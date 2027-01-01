@@ -11,6 +11,9 @@ import type { ConnectedServiceAccountLimitAnswer } from '../quotas/ConnectedServ
 import { resolveRuntimeAuthRecoveryResultDisposition } from './resolveRuntimeAuthRecoveryResultDisposition';
 import {
     decideConnectedServiceRecovery,
+    readUsageLimitPoolHold,
+    resolveUsageLimitPoolHoldObservation,
+    readUsageLimitAskHoldGeneration,
     type ConnectedServiceRecoveryPolicyDecision,
 } from './ConnectedServiceRecoveryPolicy';
 
@@ -44,7 +47,7 @@ export function readConnectedServiceRuntimeAuthFailureSourceBinding(target: Conn
 }
 
 type SwitchCoordinatorLike = Pick<ConnectedServiceAuthGroupSwitchCoordinator, 'switchAfterClassifiedFailure'>
-    & Partial<Pick<ConnectedServiceAuthGroupSwitchCoordinator, 'confirmMemberQuotaExhausted'>>;
+    & Partial<Pick<ConnectedServiceAuthGroupSwitchCoordinator, 'confirmMemberQuotaExhausted' | 'observeCurrentGenerationForRecovery'>>;
 type TemporaryThrottleRecoveryLike = Readonly<{
     enable(input: Readonly<{
         sessionId: string;
@@ -234,6 +237,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
     | Readonly<{ status: 'selection_mismatch' }>
     | Readonly<{ status: 'switch_coordinator_unavailable'; blocker: 'CLI has no connected-service auth-group load/commit API in this branch.' }>
     | RuntimeRecoveryActionRequired
+    | Readonly<{ status: 'awaiting_limit_reset'; followPoolOnly: true; followPoolAfterGeneration: number }>
     | RuntimeTemporaryRetryArmed
     | RuntimeTemporaryRetryUnavailable
     | Readonly<{
@@ -364,6 +368,24 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
     if (!input.switchCoordinator) {
         return { status: 'switch_coordinator_unavailable', blocker: 'CLI has no connected-service auth-group load/commit API in this branch.' };
     }
+    if (recoveryDecision.action === 'hold_pool_account') {
+        if (!input.switchCoordinator.observeCurrentGenerationForRecovery) {
+            return { status: 'switch_coordinator_unavailable', blocker: 'CLI has no connected-service auth-group load/commit API in this branch.' };
+        }
+        const result = await input.switchCoordinator.observeCurrentGenerationForRecovery({
+            serviceId: input.selection.serviceId,
+            groupId: input.selection.groupId,
+            observedProfileId: classification.profileId,
+            ...(input.modelId ? { modelId: input.modelId } : {}),
+            ...resolveUsageLimitPoolHoldObservation(recoveryDecision.mode, classification.allowUnprovenUsageLimitRetry),
+            failure: { ...classification, reason: classification.kind },
+        });
+        const followPoolAfterGeneration = readUsageLimitAskHoldGeneration(recoveryDecision.mode, result);
+        if (followPoolAfterGeneration !== undefined) {
+            return { status: 'awaiting_limit_reset', followPoolOnly: true, followPoolAfterGeneration };
+        }
+        return { status: 'switch_attempted', result };
+    }
     const result = await input.switchCoordinator.switchAfterClassifiedFailure({
         ...(input.scope?.kind !== 'run' && input.sessionId ? { sessionId: input.sessionId } : {}),
         serviceId: input.selection.serviceId,
@@ -418,6 +440,9 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
     const singleAccountUsageLimit = selection?.kind === 'profile' && input.classification.kind === 'usage_limit'
         && input.classification.quotaScope === 'account';
     const checkAccountLimit = singleAccountUsageLimit ? input.checkAccountLimit : undefined;
+    if (singleAccountUsageLimit && readUsageLimitPoolHold(input.classification) === 'ask') {
+        return { status: 'failed', reason: 'awaiting_limit_reset' };
+    }
     const previousWait = input.classification.kind === 'usage_limit' && selection?.kind === 'group'
         ? input.temporaryThrottleScheduler.read(connectedServiceRecoveryScopeKey(input.scope)) : null;
     // Once the scheduler has woken this Run, let the pool recheck the same login for its next look.
@@ -426,7 +451,7 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
         && previousWait.serviceId === selection?.serviceId
         && previousWait.groupId === (selection?.kind === 'group' ? selection.groupId : null)
         && previousWait.profileId === profileId;
-    const schedulerInput = (timing: Readonly<{ issueFingerprint: string; retryAfterMs?: number | null; resetAtMs?: number | null }>) => ({
+    const schedulerInput = (timing: Readonly<{ issueFingerprint: string; retryAfterMs?: number | null; resetAtMs?: number | null; followPoolAfterGeneration?: number }>) => ({
         ...timing, scope: input.scope, continuation: input.continuation,
         serviceId: selection?.serviceId ?? input.classification.serviceId,
         profileId,
@@ -474,7 +499,17 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
                 ...classifiedTiming,
                 nowMs,
             });
-            if (disposition?.kind === 'durable_wait') {
+            if (result.status === 'awaiting_limit_reset' && 'followPoolOnly' in result && selection?.kind === 'group') {
+                failureReason = 'runtime_recovery_cancelled';
+                const timing = {
+                    issueFingerprint: `runtime-wait:${selection.serviceId}:${selection.groupId}:${input.continuation.interruptedOriginId}`,
+                    followPoolAfterGeneration: result.followPoolAfterGeneration,
+                };
+                if (continuationEnabled) {
+                    if (!await wait(timing)) return false;
+                } else await arm(timing);
+                rematerialize = true;
+            } else if (disposition?.kind === 'durable_wait') {
                 if (disposition.nextRetryAtMs === null) {
                     failureReason = disposition.reason;
                     return false;

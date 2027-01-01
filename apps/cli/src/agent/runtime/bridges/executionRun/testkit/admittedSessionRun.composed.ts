@@ -211,7 +211,7 @@ type AdmittedSessionRunOptions = Readonly<{
     defaults: import('@happier-dev/protocol/projects/projectSessionDefaultsV1').ProjectSessionDefaultsV1;
     unreadable?: boolean;
     /** What the lead Session itself reads for its shared Project, Team and Home. */
-    readByLead?: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext;
+    readByLead?: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext | Error;
   }>;
   parentAgentState?: import('@/api/types').AgentState;
   /** The Session's own permission mode, which its Runs never go beyond. */
@@ -1343,7 +1343,11 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const createParentSessionClient = () => createTestApiSessionClient(ApiSessionClient, token,
     parentTuple ? { ...initialParentSession, metadataLayoutVersion: 1,
       ownerMetadata: parentTuple.ownerMetadataValue, ownerMetadataEnvelope: parentTuple.ownerMetadata } : initialParentSession,
-    { readManagedDefaults: async () => options?.parentProject?.readByLead, localMachineId: attribution.machineId,
+    { readManagedDefaults: async () => {
+      const read = options?.parentProject?.readByLead;
+      if (read instanceof Error) throw read;
+      return read;
+    }, localMachineId: attribution.machineId,
     // A Run's own first message goes through this computer's daemon, which hands it to the same Home queue.
     machineAdmissionTransport: async request => {
       if ('operation' in request) {

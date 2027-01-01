@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import type { LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { resolveLeveledSettingV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
@@ -69,7 +70,7 @@ it('shows a check-in the Team fixed as words, with who fixed it, and nothing to 
         teamDefaults: { team: { fixedSettings: { [setting]: { afterTurns: null } } }, groups: {} } };
     const counts = resolveLeveledSettingV1({ ...context, id: setting });
     const choose = vi.fn(async () => {});
-    const screen = await renderScreen(<LeveledSettingRow<typeof setting> testID="check-in" title="Check-in" options={AUTONOMOUS_CHECK_IN_OPTIONS} words={autonomousCheckInWords}
+    const screen = await renderScreen(<LeveledSettingRow<LeveledSettingValueV1<typeof setting>> testID="check-in" title="Check-in" options={AUTONOMOUS_CHECK_IN_OPTIONS} words={autonomousCheckInWords}
         state={{ status: 'ready', own: { state: 'chosen', value: { afterTurns: 1 } }, counts, next: counts, candidates: [], names: { teamName: 'Little Kiln' },
             lock: counts.lock, canEdit: false, binding: null, saving: false, failure: null, choose, reset: async () => {}, retry: async () => {} }} />);
     expect(screen.getTextContent(screen.findByTestId('check-in')!)).toContain('Never pause');

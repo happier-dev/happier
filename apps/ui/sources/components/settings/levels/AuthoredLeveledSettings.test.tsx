@@ -3,9 +3,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
+import { chooseDropdownMenuItem, dismissDropdownMenu } from '@/dev/testkit/harness/dropdownMenuHarness';
 
 import { t } from '@/text';
+
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 import { AuthoredLeveledSettings, type LeveledSettingsOfBot } from './AuthoredLeveledSettings';
 
@@ -16,12 +18,14 @@ afterEach(() => { standardCleanup(); });
 
 async function renderSettings(initial: LeveledSettingChoicesV1 | undefined) {
     const saved: { current: LeveledSettingChoicesV1 | undefined } = { current: initial };
+    const writes = vi.fn();
     function Harness() {
         const [settings, setSettings] = React.useState(initial);
         saved.current = settings;
-        return <AuthoredLeveledSettings testID="more" title="More settings" settings={settings} onChange={setSettings} />;
+        return <AuthoredLeveledSettings testID="more" title="More settings" settings={settings}
+            onChange={next => { writes(next); setSettings(next); }} />;
     }
-    return { screen: await renderScreen(<Harness />), saved };
+    return { screen: await renderScreen(<Harness />), saved, writes };
 }
 
 it('lists a setting once somebody adds it and lets it go again', async () => {
@@ -29,6 +33,7 @@ it('lists a setting once somebody adds it and lets it go again', async () => {
     expect(screen.findByTestId(`more-${id}`)).toBeNull();
 
     await chooseDropdownMenuItem(screen, 'more-add', id);
+    await chooseDropdownMenuItem(screen, `more-${id}`, '10');
     expect(saved.current).toEqual({ [id]: { afterMinutes: 10 } });
 
     await chooseDropdownMenuItem(screen, `more-${id}`, 'never');
@@ -40,9 +45,35 @@ it('lists a setting once somebody adds it and lets it go again', async () => {
     expect(screen.findByTestId('more-add')).toBeTruthy();
 });
 
-it('offers to collect messages from other sessions, starts at two minutes and can turn it off', async () => {
+const menuOf = (screen: Awaited<ReturnType<typeof renderScreen>>, prefix: string) => screen.tree.root.findAllByType(DropdownMenu)
+    .find(menu => (menu.props.items as readonly DropdownMenuItem[])[0]?.testID?.startsWith(`${prefix}:`))!;
+
+it('opens the answers of an added setting and stores nothing until one is chosen', async () => {
+    const { screen, writes } = await renderSettings(undefined);
+    await chooseDropdownMenuItem(screen, 'more-add', id);
+    // What counts without this Preset's choice depends on who uses it, so no number is claimed.
+    expect(screen.getTextContent()).toContain('Use the default');
+    expect(menuOf(screen, `more-${id}`).props).toMatchObject({ open: true, selectedId: null });
+    expect(menuOf(screen, 'more-add').props.items.map((item: DropdownMenuItem) => item.id)).not.toContain(id);
+
+    await dismissDropdownMenu(screen, `more-${id}`);
+    expect(screen.findByTestId(`more-${id}`)).toBeTruthy();
+    await screen.pressByTestIdAsync(`more-${id}.takeOut`);
+    expect(screen.findByTestId(`more-${id}`)).toBeNull();
+
+    await chooseDropdownMenuItem(screen, 'more-add', id);
+    await dismissDropdownMenu(screen, `more-${id}`);
+    await screen.unmount();
+    expect(writes).not.toHaveBeenCalled();
+    const reopened = await renderSettings(undefined);
+    expect(reopened.screen.findByTestId(`more-${id}`)).toBeNull();
+});
+
+it('offers to collect messages from other sessions, stores two minutes when they are chosen, and can turn it off', async () => {
     const { screen, saved } = await renderSettings({ [id]: { afterMinutes: 5 } });
     await chooseDropdownMenuItem(screen, 'more-add', collectId);
+    expect(saved.current).toEqual({ [id]: { afterMinutes: 5 } });
+    await chooseDropdownMenuItem(screen, `more-${collectId}`, '2');
     expect(saved.current).toEqual({ [id]: { afterMinutes: 5 }, [collectId]: { afterMinutes: 2 } });
     expect(screen.getTextContent()).toContain('Collect messages from other sessions');
     expect(screen.getTextContent()).toContain('For 2 minutes');
@@ -57,6 +88,8 @@ it.each([
     ['coordinationSaveAsTasks', 'always', 'always'],
     ['automaticFixRounds', { maxRounds: 0 }, '0'],
     ['coordinationAutonomousCheckIn', { afterTurns: null }, 'never'],
+    ['coordinationWorkAtOnce', { limit: 4 }, '4'],
+    ['usageLimitRecoveryPreference', 'wait', 'wait'],
 ])('offers %s, reopens the saved choice, and resets it', async (id, value, option) => {
     const { screen, saved } = await renderSettings(undefined);
     await chooseDropdownMenuItem(screen, 'more-add', id);
@@ -66,6 +99,22 @@ it.each([
     expect(reopened.screen.findByTestId(`more-${id}`)).toBeTruthy();
     await reopened.screen.pressByTestIdAsync(`more-${id}.takeOut`);
     expect(reopened.saved.current).toEqual({});
+});
+
+it('doesn’t offer helpers at the same time on a Bot, and still shows a number stored there', async () => {
+    const atOnceId = 'coordinationWorkAtOnce';
+    const offered = async (props: Partial<React.ComponentProps<typeof AuthoredLeveledSettings>>) => {
+        const screen = await renderScreen(<AuthoredLeveledSettings testID="more" title="Settings" settings={{}} onChange={() => {}} {...props} />);
+        const menus = screen.tree.root.findAllByType(DropdownMenu).map(menu => menu.props.items as readonly DropdownMenuItem[]);
+        const ids = menus.find(items => items[0]?.testID?.startsWith('more-add:'))!.map(item => item.id);
+        return { ids, screen };
+    };
+    const preset = (await offered({})).ids;
+    expect(preset).toContain(atOnceId);
+    expect(preset).toContain('usageLimitRecoveryPreference');
+    expect((await offered({ bot: bot() })).ids).toEqual(preset.filter(id => id !== atOnceId));
+    const stored = (await offered({ bot: bot(), settings: { [atOnceId]: { limit: 6 } } })).screen;
+    expect(stored.getTextContent(stored.findByTestId(`more-${atOnceId}`)!)).toContain('6');
 });
 
 it('shows a number of minutes that isn’t in the list as it is', async () => {
@@ -79,6 +128,8 @@ it('keeps and names what this app can’t show', async () => {
     expect(screen.findByTestId('more-others')).toBeTruthy();
 
     await chooseDropdownMenuItem(screen, 'more-add', id);
+    expect(screen.findByTestId('more-others')).toBeTruthy();
+    await chooseDropdownMenuItem(screen, `more-${id}`, '10');
     expect(saved.current).toEqual({ ...newer, [id]: { afterMinutes: 10 } });
 });
 
@@ -86,6 +137,7 @@ const bot = (write: Partial<LeveledSettingsOfBot['write']> = {}): LeveledSetting
     context: { memberDefaults: { settings: { [id]: { afterMinutes: 20 } } }, projectDefaults: { settings: { [id]: { afterMinutes: 5 } } } },
     names: { projectName: 'shop', botName: 'Customer help' },
     write: { id: null, saving: false, failure: null, retry: async () => {}, ...write },
+    onAdd: () => {},
 });
 
 it('says whose value counts for a Bot, and gives the value back to what counts without it', async () => {
@@ -99,6 +151,16 @@ it('says whose value counts for a Bot, and gives the value back to what counts w
     expect(screen.getTextContent()).toContain(t('leveledSettings.why.bot'));
     await screen.pressByTestIdAsync(`bot-${id}.back`);
     expect(onChange).toHaveBeenCalledExactlyOnceWith({}, id);
+});
+
+it('names what counts for a Bot until somebody chooses, and stores that same answer once as its own', async () => {
+    const onChange = vi.fn();
+    const screen = await renderScreen(<AuthoredLeveledSettings testID="bot" title="Settings" settings={{}} bot={bot()} onChange={onChange} />);
+    await chooseDropdownMenuItem(screen, 'bot-add', id);
+    expect(screen.getTextContent()).toContain('Use the project’s 5 minutes');
+    expect(onChange).not.toHaveBeenCalled();
+    await chooseDropdownMenuItem(screen, `bot-${id}`, '5');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ [id]: { afterMinutes: 5 } }, id);
 });
 
 it('shows a change of a Bot that wasn’t stored, with the way to try it again', async () => {

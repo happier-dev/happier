@@ -3330,7 +3330,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 });
             }
             const withCollectChoice = branch === 'saved_memory' ? {
-                ...startInput, startSettings: { sessionMessageCollect: { afterMinutes: 5 } },
+                ...startInput, startSettings: { sessionMessageCollect: { afterMinutes: 5 }, coordinationWorkAtOnce: { limit: 3 } },
             } : startInput;
             const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1,
                 consentedDraft ? { ...startInput, creationKey, homePictureUploadIds: [consentedDraft] }
@@ -3343,16 +3343,22 @@ describe('External Home-domain reads on an encrypted Account', () => {
             } });
             const start = SessionSpawnNewHomeActionSuccessV1Schema.parse(started.json().execution.result);
             const { sessionId } = start;
+            if (branch === 'encrypted') {
+                const { ownerEnvelope } = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
+                expect(ownerEnvelope.v).not.toHaveProperty('workCapacityV1');
+            }
             if (branch === 'saved_memory' || branch === 'filed') {
                 const { ownerEnvelope } = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
                 expect(ownerEnvelope.v).toMatchObject({ work: { memoryEnabled: branch === 'saved_memory' } });
                 if (branch === 'saved_memory') {
                     expect(ownerEnvelope.v.runtime?.sessionMessageCollect).toMatchObject({ afterMinutes: 5 });
+                    expect(ownerEnvelope.v.workCapacityV1).toEqual({ v: 1, limit: 3 });
                     const readStartSettings = async () => (await readAdmittedHomeCloudOwnerMetadata({
                         sessionId, ownerAccountId: owner.id,
                     })).ownerEnvelope.v.work?.sessionStartSettingsV1;
                     expect(await readStartSettings()).toEqual({
                         sessionMessageCollect: { source: 'request', value: { afterMinutes: 5 } },
+                        coordinationWorkAtOnce: { source: 'request', value: { limit: 3 } },
                     });
                     await db.account.update({ where: { id: owner.id }, data: {
                         settings: storePlainAccountSettingsDbValue({
@@ -3360,11 +3366,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         }),
                     } });
                     const replay = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
-                        ...startInput, startSettings: { coordinationHelperQuietReport: { afterMinutes: 5 } },
+                        ...startInput, startSettings: { coordinationHelperQuietReport: { afterMinutes: 5 }, coordinationWorkAtOnce: { limit: 8 } },
                     }, startHeaders, targetApp);
                     expect(replay.json(), replay.body).toMatchObject({ execution: { ok: true, result: { disposition: 'rejoined', sessionId } } });
                     expect(await readStartSettings()).toEqual({
                         sessionMessageCollect: { source: 'request', value: { afterMinutes: 5 } },
+                        coordinationWorkAtOnce: { source: 'request', value: { limit: 3 } },
                     });
                     return;
                 }

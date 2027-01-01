@@ -189,7 +189,7 @@ import { useNewSessionActiveServerSource } from '@/components/sessions/new/hooks
 import { useNewSessionBackendTargetState } from '@/components/sessions/new/hooks/screenModel/useNewSessionBackendTargetState';
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { resolveLaunchProfilePlacementDirectoryIntentV1 } from '@happier-dev/protocol/profiles/launchPreferencesV1';
-import { useNewSessionMachinePathState, type NewSessionPresetPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePathState';
+import { useNewSessionMachinePathDraft, useNewSessionMachinePathStateFromDraft, type NewSessionPresetPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePathState';
 import { managedMachineCreationIntent, type ManagedMachineSelectionDraft, type ManagedMachineAcquisitionDraft, readManagedMachineSelectionName } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { useManagedMachineConfigurator, withManagedMachineCreationScope } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -220,8 +220,6 @@ import type {
 } from '@happier-dev/protocol/teams';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
-import { OFFERED_LEVELED_SETTING_IDS } from '@/components/settings/levels/offeredLeveledSettings';
-import { useLeveledSettingGroupNames } from '@/hooks/settings/useLeveledSettingGroupNames';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { useProjectNameOnPage } from '@/hooks/projects/projectNameOnPage';
 import { projectSessionDefaultsSelectionForHome } from '@/hooks/projects/useProjectSessionDefaults';
@@ -1113,11 +1111,97 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? buildNewSessionAuthoringDraftFromPersistedDraft(scopedPersistedDraft)
             : null;
     }, [scopedPersistedDraft]);
+    const readPlacementSessions = useNewSessionPlacementSessions(useEnhancedSessionWizard);
+    const readPlacementMachines = useNewSessionPlacementMachines({
+        serverId: targetServerId,
+        activeServerId: activeServerSource.activeServerId,
+    });
+    const effectiveMachineIdParam = React.useMemo(() => {
+        if (hostBoundMachineId) return hostBoundMachineId;
+        const normalizedMachineIdParam = normalizeOptionalParam(machineIdParam);
+        const raw = typeof normalizedMachineIdParam === 'string' ? normalizedMachineIdParam.trim() : '';
+        if (raw) return raw;
+        const temp = typeof tempSessionData?.machineId === 'string' ? tempSessionData.machineId.trim() : '';
+        if (temp) return temp;
+        return null;
+    }, [hostBoundMachineId, machineIdParam, tempSessionData?.machineId]);
+
+    const targetRecentMachinePaths = React.useMemo(
+        () => resolveNewSessionTargetRecentMachinePaths({
+            targetServerId,
+            accountSettingsServerId: accountSettingsScope?.serverId,
+            recentMachinePaths,
+        }),
+        [accountSettingsScope?.serverId, recentMachinePaths, targetServerId],
+    );
+    const targetSessions = React.useCallback(
+        () => resolveNewSessionTargetSessions({ targetServerId, draftScopeServerId: draftScope?.serverId, sessions: readPlacementSessions() }),
+        [draftScope?.serverId, readPlacementSessions, targetServerId],
+    );
+
+    const persistedTargetMatches = !persistedDraft?.targetServerId
+        || areServerProfileIdentifiersEquivalent(persistedDraft.targetServerId, targetServerId);
+    const normalizedDirectoryKindParam = normalizeOptionalParam(directoryKindParam);
+    const requestedDirectoryKind = normalizedDirectoryKindParam === 'managed' || normalizedDirectoryKindParam === 'path'
+        || normalizedDirectoryKindParam === 'devcontainerWorkspace'
+        ? normalizedDirectoryKindParam : null;
+    const effectivePathParam = React.useMemo(() => {
+        // A no-folder seed (new session here / fork from a no-folder session) carries no folder.
+        const seedKind = requestedDirectoryKind ?? hydratedTempAuthoringDraft?.directoryKind;
+        if (seedKind && seedKind !== 'path') return null;
+        const normalizedDirectoryParam = normalizeOptionalParam(directoryParam);
+        const directory = readWorkspacePathSpellingV1(normalizedDirectoryParam);
+        if (directory) return directory;
+
+        const normalizedPathParam = normalizeOptionalParam(pathParam);
+        const raw = readWorkspacePathSpellingV1(normalizedPathParam);
+        if (raw) return raw;
+        return readWorkspacePathSpellingV1(hydratedTempAuthoringDraft?.directory);
+    }, [directoryParam, hydratedTempAuthoringDraft?.directory, hydratedTempAuthoringDraft?.directoryKind, pathParam, requestedDirectoryKind]);
+
+    const explicitMachineId = normalizeOptionalParam(machineIdParam)?.trim() ?? '';
+    const routeSelectionOrigin = explicitMachineId
+        ? MachinePoolSelectionOriginV1Schema.safeParse({
+            kind: 'machine_pool',
+            poolId: normalizeOptionalParam(machinePoolIdParam),
+        })
+        : null;
+    const placementDraft = useNewSessionMachinePathDraft({
+        isBot: Boolean((hydratedTempAuthoringDraft?.initialSessionFacts ?? hydratedPersistedAuthoringDraft?.initialSessionFacts)?.bot),
+        serverId: targetServerId,
+        persistedPlacementExplicit: persistedDraft?.placementExplicit,
+        persistedManagedMachineSelection: persistedTargetMatches ? persistedDraft?.managedMachineSelection : null,
+        requestedManagedMachineSelection: tempSessionData?.managedMachineSelection,
+        persistedProjectFilesSource: readSessionPlacementProjectFilesV1(hydratedTempAuthoringDraft?.sessionPlacement).projectFilesSource
+            ?? readSessionPlacementProjectFilesV1(hydratedPersistedAuthoringDraft?.sessionPlacement).projectFilesSource,
+        persistedExecutionTarget: hydratedTempAuthoringDraft?.executionTarget
+            ?? hydratedPersistedAuthoringDraft?.executionTarget
+            ?? (persistedTargetMatches && persistedDraft?.placementExplicit === true ? null : undefined),
+        executionTargetRequestKey: hydratedTempAuthoringDraft?.executionTarget !== undefined || tempSessionData?.managedMachineSelection
+            ? (typeof dataId === 'string' ? dataId : null)
+            : null,
+        routeSelectionOrigin: routeSelectionOrigin?.success ? routeSelectionOrigin.data : undefined,
+        machines: readPlacementMachines,
+        recentMachinePaths: targetRecentMachinePaths,
+        sessions: targetSessions,
+        machineIdParam: effectiveMachineIdParam,
+        pathParam: effectivePathParam,
+        directoryKindParam: requestedDirectoryKind,
+        persistedMachineId: persistedDraft?.selectedMachineId ?? tempSessionData?.machineId,
+        persistedPath: persistedTargetMatches ? hydratedPersistedAuthoringDraft?.directory ?? hydratedTempAuthoringDraft?.directory : undefined,
+        initialDirectoryKind: hydratedTempAuthoringDraft?.directoryKind ?? hydratedPersistedAuthoringDraft?.directoryKind ?? null,
+        fixedDirectoryIntent: input?.fixedDirectoryIntent,
+        cacheScopeKey: capabilityServerId,
+    });
     const suppliedProjectContext = input?.projectContext !== undefined ? input.projectContext : hydratedTempAuthoringDraft?.projectContext;
-    const projectContext = useNewSessionProjectContext(suppliedProjectContext, persistedDraft, draftScope);
+    const { selection: projectContext, authoredSelection: authoredProjectContext } = useNewSessionProjectContext(
+        suppliedProjectContext, persistedDraft, draftScope, hostBoundMachineId ? null : placementDraft.pickedNewSessionFolder,
+    );
     // The draft keeps its Project while another Home is chosen; only that Project's own Home reads its defaults.
     const launchProjectContext = projectSessionDefaultsSelectionForHome(projectContext, targetServerId);
-    const launchProject = React.useMemo(() => ({ selection: launchProjectContext }), [launchProjectContext]);
+    // A Project inferred from a folder stays tied to that folder. The Machine resolves the actual launch directory.
+    const authoredProjectForHome = projectSessionDefaultsSelectionForHome(authoredProjectContext, targetServerId);
+    const launchProject = React.useMemo(() => ({ selection: authoredProjectForHome }), [authoredProjectForHome]);
     const [approvalProfileEdit, setApprovalProfileEdit] = React.useState<Readonly<{
         key: string; value: string | null | undefined;
     }> | null>(null);
@@ -1360,7 +1444,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         return allProfiles.filter((profile) => isProfileEnabled(profile, profileEnabledById));
     }, [allProfiles, profileEnabledById]);
     const activeMachines = useLaunchSelectionMachines(newSessionLayoutPresented, useEnhancedSessionWizard);
-    const readPlacementSessions = useNewSessionPlacementSessions(useEnhancedSessionWizard);
     // One resolved Home-group set feeds every destination family. When an explicit settings target
     // is rejected the Machine side used to widen to the resolved allowed Homes while Pools stayed
     // projected from the empty set, so one recovery path silently dropped every Pool row.
@@ -1374,10 +1457,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         activeMachines,
         refreshToken: activeServerSource.serverProfilesSignature,
         presented: newSessionLayoutPresented,
-    });
-    const readPlacementMachines = useNewSessionPlacementMachines({
-        serverId: targetServerId,
-        activeServerId: activeServerSource.activeServerId,
     });
     const initialImplicitProfileId = React.useMemo(() => {
         const tempProfileId = typeof hydratedTempAuthoringDraft?.profileId === 'string'
@@ -1418,62 +1497,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         return { target: placement.fixed, ...(directory?.kind === 'path' ? { directory: directory.path } : {}) };
     }, [placedProfile]);
 
-    const effectiveMachineIdParam = React.useMemo(() => {
-        if (hostBoundMachineId) return hostBoundMachineId;
-        const normalizedMachineIdParam = normalizeOptionalParam(machineIdParam);
-        const raw = typeof normalizedMachineIdParam === 'string' ? normalizedMachineIdParam.trim() : '';
-        if (raw) return raw;
-        const temp = typeof tempSessionData?.machineId === 'string' ? tempSessionData.machineId.trim() : '';
-        if (temp) return temp;
-        return null;
-    }, [hostBoundMachineId, machineIdParam, tempSessionData?.machineId]);
-
-    const targetRecentMachinePaths = React.useMemo(
-        () => resolveNewSessionTargetRecentMachinePaths({
-            targetServerId,
-            accountSettingsServerId: accountSettingsScope?.serverId,
-            recentMachinePaths,
-        }),
-        [accountSettingsScope?.serverId, recentMachinePaths, targetServerId],
-    );
-    const targetSessions = React.useCallback(
-        () => resolveNewSessionTargetSessions({ targetServerId, draftScopeServerId: draftScope?.serverId, sessions: readPlacementSessions() }),
-        [draftScope?.serverId, readPlacementSessions, targetServerId],
-    );
-
-    const persistedTargetMatches = !persistedDraft?.targetServerId
-        || areServerProfileIdentifiersEquivalent(persistedDraft.targetServerId, targetServerId);
-    const normalizedDirectoryKindParam = normalizeOptionalParam(directoryKindParam);
-    const requestedDirectoryKind = normalizedDirectoryKindParam === 'managed' || normalizedDirectoryKindParam === 'path'
-        || normalizedDirectoryKindParam === 'devcontainerWorkspace'
-        ? normalizedDirectoryKindParam : null;
-    const effectivePathParam = React.useMemo(() => {
-        // A no-folder seed (new session here / fork from a no-folder session) carries no folder.
-        const seedKind = requestedDirectoryKind ?? hydratedTempAuthoringDraft?.directoryKind;
-        if (seedKind && seedKind !== 'path') return null;
-        const normalizedDirectoryParam = normalizeOptionalParam(directoryParam);
-        const directory = readWorkspacePathSpellingV1(normalizedDirectoryParam);
-        if (directory) return directory;
-
-        const normalizedPathParam = normalizeOptionalParam(pathParam);
-        const raw = readWorkspacePathSpellingV1(normalizedPathParam);
-        if (raw) return raw;
-        return readWorkspacePathSpellingV1(hydratedTempAuthoringDraft?.directory);
-    }, [directoryParam, hydratedTempAuthoringDraft?.directory, hydratedTempAuthoringDraft?.directoryKind, pathParam, requestedDirectoryKind]);
-
-    const effectiveWorktreeRouteMode = React.useMemo(() => {
-        const normalizedWorktreeParam = normalizeOptionalParam(worktreeParam);
-        const raw = typeof normalizedWorktreeParam === 'string' ? normalizedWorktreeParam.trim() : '';
-        return raw || null;
-    }, [worktreeParam]);
-
-    const explicitMachineId = normalizeOptionalParam(machineIdParam)?.trim() ?? '';
-    const routeSelectionOrigin = explicitMachineId
-        ? MachinePoolSelectionOriginV1Schema.safeParse({
-            kind: 'machine_pool',
-            poolId: normalizeOptionalParam(machinePoolIdParam),
-        })
-        : null;
     const {
         projectFilesSource,
         executionTarget,
@@ -1510,35 +1533,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setDraftSelectedPath,
         getRequestedPath,
         getBestPathForMachine,
-    } = useNewSessionMachinePathState({
+    } = useNewSessionMachinePathStateFromDraft(placementDraft, {
         presetPlacement,
         managedDefaults: managedSessionDefaults.read.context,
-        isBot: Boolean((hydratedTempAuthoringDraft?.initialSessionFacts ?? hydratedPersistedAuthoringDraft?.initialSessionFacts)?.bot),
-        serverId: targetServerId,
-        persistedPlacementExplicit: persistedDraft?.placementExplicit,
-        persistedManagedMachineSelection: persistedTargetMatches ? persistedDraft?.managedMachineSelection : null,
-        requestedManagedMachineSelection: tempSessionData?.managedMachineSelection,
-        persistedProjectFilesSource: readSessionPlacementProjectFilesV1(hydratedTempAuthoringDraft?.sessionPlacement).projectFilesSource
-            ?? readSessionPlacementProjectFilesV1(hydratedPersistedAuthoringDraft?.sessionPlacement).projectFilesSource,
-        persistedExecutionTarget: hydratedTempAuthoringDraft?.executionTarget
-            ?? hydratedPersistedAuthoringDraft?.executionTarget
-            ?? (persistedTargetMatches && persistedDraft?.placementExplicit === true ? null : undefined),
-        executionTargetRequestKey: hydratedTempAuthoringDraft?.executionTarget !== undefined || tempSessionData?.managedMachineSelection
-            ? (typeof dataId === 'string' ? dataId : null)
-            : null,
-        routeSelectionOrigin: routeSelectionOrigin?.success ? routeSelectionOrigin.data : undefined,
-        machines: readPlacementMachines,
-        recentMachinePaths: targetRecentMachinePaths,
-        sessions: targetSessions,
-        machineIdParam: effectiveMachineIdParam,
-        pathParam: effectivePathParam,
-        directoryKindParam: requestedDirectoryKind,
-        persistedMachineId: persistedDraft?.selectedMachineId ?? tempSessionData?.machineId,
-        persistedPath: persistedTargetMatches ? hydratedPersistedAuthoringDraft?.directory ?? hydratedTempAuthoringDraft?.directory : undefined,
-        initialDirectoryKind: hydratedTempAuthoringDraft?.directoryKind ?? hydratedPersistedAuthoringDraft?.directoryKind ?? null,
-        fixedDirectoryIntent: input?.fixedDirectoryIntent,
-        cacheScopeKey: capabilityServerId,
     });
+    const effectiveWorktreeRouteMode = React.useMemo(() => {
+        const normalizedWorktreeParam = normalizeOptionalParam(worktreeParam);
+        const raw = typeof normalizedWorktreeParam === 'string' ? normalizedWorktreeParam.trim() : '';
+        return raw || null;
+    }, [worktreeParam]);
+
     const machinePolicySummary = selectedMachine?.metadata?.organizationPolicySummaryV1;
     const machinePolicyLimits = machinePolicySummary?.status === 'managed' ? machinePolicySummary.limits : undefined;
     // A saved Machine preset is named in the composer, chosen or placed by a default: one record read, only then.
@@ -1819,13 +1823,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         explicitChoices: inheritedApprovalProfileId !== undefined ? { approvalProfileId: inheritedApprovalProfileId } : explicitApprovalProfileChoice,
     }).approvalProfileId, [creationDefaultsContext, selectedBackendTargetKey, explicitApprovalProfileChoice, inheritedApprovalProfileId]);
     const primaryTeamId = accessDraftState.primaryTeamId ?? projectOwnerTeamId;
-    const accessForPersistence = React.useMemo(() => ({ access: accessDraftState.access, primaryTeamId }),
+    const effectiveAccess = React.useMemo(() => ({ access: accessDraftState.access, primaryTeamId }),
         [accessDraftState.access, primaryTeamId]);
+    const persistedPrimaryTeamId = authoredProjectContext ? primaryTeamId : accessDraftState.primaryTeamId;
+    const accessForPersistence = React.useMemo(() => ({ access: accessDraftState.access, primaryTeamId: persistedPrimaryTeamId }),
+        [accessDraftState.access, persistedPrimaryTeamId]);
     const plannedSession = React.useMemo(() => {
-        const { primaryTeamId, access } = accessForPersistence;
+        const { primaryTeamId, access } = effectiveAccess;
         const teamVisibilityTeamIds = readSessionInitialAccessVisibilityTeamIdsV1(access);
         return primaryTeamId || teamVisibilityTeamIds.length ? { primaryTeamId, teamVisibilityTeamIds } : undefined;
-    }, [accessForPersistence]);
+    }, [effectiveAccess]);
     const teamCredentialCatalog = useHomeTeamCredentialModelCatalog({
         plannedSession,
         serverId: targetServerId,
@@ -2901,10 +2908,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const sharedModelName = sharedModelResource ? readSharedConnectionName(sharedModelResource, teamCredentialCatalog.displayNames) : null;
     const sharedModelConnection = sharedModelName && { ...sharedModelName, brokered: selectedTeamCredentialModel?.deliveryMode === 'brokered' };
     const inheritedVisibilityTeamId = inheritedTeamVisibility?.teamId ?? null;
-    const launchAccess = React.useMemo(() => inheritedVisibilityTeamId === null ? accessForPersistence : {
-        access: withTeamVisibility(accessForPersistence.access, inheritedVisibilityTeamId),
-        primaryTeamId: accessForPersistence.primaryTeamId ?? inheritedVisibilityTeamId,
-    }, [accessForPersistence, inheritedVisibilityTeamId]);
+    const launchAccess = React.useMemo(() => inheritedVisibilityTeamId === null ? effectiveAccess : {
+        access: withTeamVisibility(effectiveAccess.access, inheritedVisibilityTeamId),
+        primaryTeamId: effectiveAccess.primaryTeamId ?? inheritedVisibilityTeamId,
+    }, [effectiveAccess, inheritedVisibilityTeamId]);
 
     const allProfilesRequirementNames = React.useMemo(() => {
         const names = new Set<string>();
@@ -3819,7 +3826,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         access: launchAccess.access,
         primaryTeamId: launchAccess.primaryTeamId,
         accessForPersistence,
-        projectContext,
+        projectContext: authoredProjectContext,
         teamCredentialBindings,
         selectedMachine,
         selectedMachineSpawnReadiness,
@@ -5432,6 +5439,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         teamCredentialPresentation,
         sharedModelConnection,
         managedDefaultsContext: creationDefaultsContext,
+        mountedAgentAccountSettings: selectedAgentScopedPluginSettings.startSettingsSource,
         sessionStartComposerSources,
         managedDefaultsUnavailable: managedSessionDefaults.projectRead.data?.unavailableDefaults,
         managedDefaultsAuthoredChoices: {
@@ -6206,7 +6214,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // What counts for this one start, beside every place that chose something. A host-bound start gets it from its host.
     const ownPresetId = preset && launchProfiles.some(row => row.id === preset.id) && !readBuiltInSessionPreset(preset.id) ? preset.id : null;
     const startScope = managedSessionDefaults.binding.kind === 'bound' ? managedSessionDefaults.binding.scope : null;
-    const startGroupNames = useLeveledSettingGroupNames(startScope, managedSessionDefaults.read.context, OFFERED_LEVELED_SETTING_IDS);
     const optionsChip = React.useMemo(() => {
         if (!targetServerId || !offersStartOptions) return null;
         const { context } = managedSessionDefaults.read;
@@ -6215,7 +6222,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             refusal: cloudHomeSelected ? t('leveledSettings.start.cloud') : null,
             openPreset: ownPresetId ? () => openProfileEdit({ profileId: ownPresetId }) : undefined,
             start: {
-                settings: startSettings, onChange: setStartSettings, refused: refusedStartSetting, context, scope: startScope, groupNames: startGroupNames,
+                settings: startSettings, onChange: setStartSettings, refused: refusedStartSetting, context, scope: startScope,
                 setup: [{ source: 'preset', settings: preset?.settings }, { source: 'crew-row', settings: crewLeadSetup?.settings }],
                 names: {
                     projectName: launchProjectName,
@@ -6226,7 +6233,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             },
         });
     }, [cloudHomeSelected, crewLeadSetup, offersStartOptions, refusedStartSetting, launchProjectName, managedProjectRead, managedSessionDefaults.read, openProfileEdit, ownPresetId, preset,
-        previewCrew?.name, setStartSettings, startGroupNames, startScope, startSettings, targetServerId]);
+        previewCrew?.name, setStartSettings, startScope, startSettings, targetServerId]);
     const hostActionChips = embeddedHost?.extraActionChips;
     const composerExtraActionChips = React.useMemo(
         () => [...agentInputExtraActionChips, ...(optionsChip ? [optionsChip] : []), ...(instructionsChip ? [instructionsChip] : []), approvalProfileChip, ...(hostActionChips ?? [])],

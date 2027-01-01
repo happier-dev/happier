@@ -3523,7 +3523,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             let beforeToolExecution: ((toolName: string) => Promise<void>) | null = null;
             // Read before the Session's first Agent launch consumes the hand-off.
             const adoptsHeldAgent = hasSessionHolderAdoptToken();
-            const nativeHostSessionServices = Object.freeze({ ...createNativeAgentSessionHostServices({
+            const nativeHostSessionServices = Object.freeze({
+                readNativeUsageLimitWaiting: () => hostRuntimeParams.session.readAdmittedUsageLimitRecoveryPreference?.() === 'ask'
+                    ? false as const : undefined,
+                ...createNativeAgentSessionHostServices({
                     owners: sessionHostServices,
                     auth: currentSessionHandle.auth,
                     agentId: identity.agentId,
@@ -4542,7 +4545,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         : undefined,
                 },
                 sanitizeBoundaryError,
-                params.authorizeNewTurn,
+                params.authorizeNewTurn && ((witness, options) => {
+                    const usageLimitRecoveryPreference = hostRuntimeParams.session.readAdmittedUsageLimitRecoveryPreference?.();
+                    return params.authorizeNewTurn!(witness, usageLimitRecoveryPreference === undefined ? options
+                        : { ...options, usageLimitRecoveryPreference });
+                }),
                 (readAdmissionWitness, readObservedTurnId, readLateApproval) => {
                     readObservedActiveTurnId = readObservedTurnId;
                     readUnattributedApproval = readLateApproval;

@@ -8901,6 +8901,16 @@ record and preserve its other fields. Derived values, sensitive preferences and
 editors without an explicit value binding remain unavailable for writes: discovery
 reports their access status and unsupported writes return a typed refusal.
 
+In 0.3 development, page-bound leveled settings use the same declaration
+Actions at Me and their supported Project, Team, Group and Home targets.
+`coordination.workAtOnce` accepts `{ limit }`, where a positive integer sets a
+limit and `null` selects unlimited. Reset clears the choice at the addressed
+level. The Team policy also supports making the choice a requirement or freeing
+it. Fresh lead Sessions started through the managed Session Action take the
+requester's effective choice at creation. Pass `startSettings.coordinationWorkAtOnce`
+with `{ limit }` to `session.spawn_new` to choose capacity for one start. Use
+`session.work_capacity.set` to change the limit of an existing Session.
+
 The captured Account writer validates every one-shot prepared result, including
 CAS rebase candidates. A missing, inherited or non-record `settings` baseline
 returns `{ status: 'invalid', reason: 'invalidPreparedMutation' }` before a Settings

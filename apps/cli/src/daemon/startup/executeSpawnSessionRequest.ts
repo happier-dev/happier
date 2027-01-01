@@ -1,3 +1,4 @@
+import { readAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { createRequesterLaunchCatalogDemand } from '../agentRuntime/requesterLaunchCatalogs';
 import { readWebLatencyTracePoint } from '../externalActions/webLatencyTrace';
 import { describeProtectedSessionHostAccountCurrentness } from '@/session/transport/rpc/localSessionRpcChannel';
@@ -776,6 +777,7 @@ export async function executeSpawnSessionRequest(
             normalizedExistingSessionId,
             effectiveResume,
             effectiveBackendTargetV2,
+            effectiveAgentTarget,
             sessionAttachPayload,
             readExistingSessionMetadata,
             catalogAgentId,
@@ -2650,6 +2652,9 @@ export async function executeSpawnSessionRequest(
                     if (launchedOwnerMetadata) {
                         trackedSession.launchedCapabilitySelection = readSessionCapabilitySelectionFromMetadataV1(launchedOwnerMetadata.runtime);
                     }
+                    trackedSession.agentAccountSettings = readAgentAccountStartSettingsV1(launchedOwnerMetadata?.work,
+                        launchOptions.agentTarget?.identity ?? effectiveAgentTarget?.identity)
+                        ?? (normalizedExistingSessionId ? undefined : launchOptions.agentAccountSettings);
                     const admittedBinding = spawnEnvironment.providerBindingLaunchHandoff?.sessionBindingMetadata;
                     if (normalizedExistingSessionId && admittedBinding
                         && requesterRuntime?.bootstrap.accountEncryptionMode === 'e2ee') {

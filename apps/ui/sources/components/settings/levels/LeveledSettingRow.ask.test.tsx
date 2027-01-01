@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { HELPER_QUIET_REPORT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { HELPER_QUIET_REPORT_SETTING_ID, type LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { TeamMembershipV1 } from '@happier-dev/protocol/teams';
 import { resolveLeveledSettingV1 } from '@happier-dev/protocol/teams/managedDefaults';
 
@@ -22,7 +22,7 @@ const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/
 const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamActionClientForTests } = await import('@/sync/ops/teams/teamActionClient');
 
-type State = LeveledSettingState<typeof HELPER_QUIET_REPORT_SETTING_ID>;
+type State = LeveledSettingState<LeveledSettingValueV1<typeof HELPER_QUIET_REPORT_SETTING_ID>>;
 type Lock = NonNullable<State['lock']>;
 
 const accountId = 'account-maya';
@@ -57,7 +57,7 @@ async function renderFixed(scope: Readonly<{ serverId: string; accountId: string
     const mine = { afterMinutes: 20 };
     const counts = { status: 'available', source, value, lock, groupConflict: false } as State['counts'];
     return renderScreen(<LeveledSettingPlacesContext.Provider value={{ openTeam: options.openTeam }}>
-        <LeveledSettingRow<typeof settingId> testID="row" title="Quiet helper" subtitle="Helper" options={HELPER_QUIET_REPORT_OPTIONS} words={helperQuietReportWords}
+        <LeveledSettingRow<LeveledSettingValueV1<typeof settingId>> testID="row" title="Quiet helper" subtitle="Helper" options={HELPER_QUIET_REPORT_OPTIONS} words={helperQuietReportWords}
             state={{ status: 'ready', own: { state: 'unset' }, counts, next: resolveLeveledSettingV1({ id: settingId }),
                 candidates: [{ source, names: {}, value }, { source: 'member', names: {}, value: mine }], names: { projectName: 'shop', teamName: 'Little Kiln' }, lock,
                 team: { scope, teamId, settingId }, canEdit: false, binding: null, saving: false, failure: null,

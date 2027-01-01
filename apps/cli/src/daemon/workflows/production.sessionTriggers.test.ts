@@ -430,7 +430,13 @@ describe('scoped workflow claim admission', () => {
     }
   });
 
-  it.each(['an installed Restricted computer', 'another person’s Full computer'] as const)('checks scheduled readings with an encrypted start kept on %s', async (placement) => {
+  it.each([
+    { placement: 'an installed Restricted computer', savedChoice: 'fixed' },
+    { placement: 'another person’s Full computer', savedChoice: 'unchanged' },
+    { placement: 'an installed Restricted computer', savedChoice: 'missing' },
+    { placement: 'an installed Restricted computer', savedChoice: 'unopenable' },
+    { placement: 'an installed Restricted computer', savedChoice: 'none' },
+  ] as const)('checks scheduled readings with an encrypted start kept on $placement ($savedChoice choice)', async ({ placement, savedChoice }) => {
     const directory = await mkdtemp(join(await realpath(tmpdir()), 'happier-check-first-'));
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
     const homeId = `srv_${'r'.repeat(32)}`;
@@ -470,9 +476,11 @@ describe('scoped workflow claim admission', () => {
         ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(owner.publicKey),
           bindingFingerprint: computeContentPublicKeyFingerprint(owner.publicKey) } },
     };
-    const privateChoices = { member: { coordinationHelperQuietReport: { afterMinutes: null } } };
+    const privateChoices = { member: { coordinationHelperQuietReport: { afterMinutes: null }, usageLimitRecoveryPreference: 'wait' } };
     const grant = placement === 'an installed Restricted computer' ? await prepareAutomationKeptStartGrantV1({ ...authoring,
-      start: { ...authoring.start, savedWorkSettings: { savedAt: 1, sharedProjectId: 'team-project', privateSettings: privateChoices } },
+      start: { ...authoring.start, savedWorkSettings: savedChoice === 'missing' ? undefined : {
+        savedAt: 1, ...(savedChoice === 'fixed' ? { sharedProjectId: 'team-project' } : {}), privateSettings: savedChoice === 'none' ? {} : privateChoices,
+      } },
       mode: 'e2ee', keepStartContent: false }) : undefined;
     const armedWorkflow = grant ? undefined : { triggerId, sealedStart: await sealKeptWorkflowStartV1(authoring) };
     const { runInstalledRestrictedWorkflowFirstStart } = await import('./runInstalledRestrictedWorkflowFirstStart');
@@ -481,7 +489,9 @@ describe('scoped workflow claim admission', () => {
     const seenKeys: string[] = [];
     const reservations = new Map<string, ReturnType<typeof createWorkflowRunStorageTestkit>>();
     const outcomes: unknown[] = [];
-    for (const [tick, reading] of readings.entries()) {
+    const acceptedChoices: unknown[] = [];
+    const checksChoiceHold = savedChoice === 'missing' || savedChoice === 'unopenable' || savedChoice === 'none';
+    for (const [tick, reading] of (checksChoiceHold ? readings.slice(0, 1) : readings).entries()) {
       const currentRunId = randomUUID();
       const scheduledFor = latest + tick * tickMs;
       const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 7,
@@ -513,6 +523,10 @@ describe('scoped workflow claim admission', () => {
                 binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: currentRunId },
                 envelope: parseWorkflowStoredContentEnvelopeV1(operation.acceptedEnvelope) });
               if (accepted.kind !== 'available') throw new Error('Expected the accepted Workflow');
+              if (savedChoice === 'fixed') expect(accepted.content.startSettingsApplied?.usageLimitRecoveryPreference).toMatchObject({
+                value: 'ask', source: 'team', fixed: true,
+              });
+              if (checksChoiceHold) acceptedChoices.push(accepted.content.startSettingsApplied?.usageLimitRecoveryPreference);
               const sourceDigest = createHash('sha256')
                 .update(createCanonicalJsonSigningInput(accepted.content.authoredDefinition ?? accepted.content.definition)).digest('base64url');
               const scope = ['happier:workflow-observation-reservation:v2', triggerId, ['inline', sourceDigest], reading];
@@ -542,11 +556,15 @@ describe('scoped workflow claim admission', () => {
         }));
       } else {
         if (!grant) throw new Error('Expected the installed grant');
+        const keptMaterial = grant.keptMaterial;
+        if (keptMaterial.mode !== 'e2ee') throw new Error('Expected encrypted kept material');
+        if (savedChoice === 'unopenable' && !keptMaterial.workSettings) throw new Error('Expected a sealed choice');
         const keptStart = AutomationKeptStartClaimV1Schema.parse({ v: 1, runId: currentRunId, homeId, automationId, templateVersion: 4,
-          armingGrantId, ...machineAdmission, tokenEpoch: 0, stepActionIds: grant.stepActionIds, keptMaterial: grant.keptMaterial,
-          sharedProjectId: grant.sharedProjectId, sharedWorkSettings: { teamDefaults: {
-            team: { fixedSettings: { coordinationHelperQuietReport: { afterMinutes: 9 } } }, groups: {},
-          } } });
+          armingGrantId, ...machineAdmission, tokenEpoch: 0, stepActionIds: grant.stepActionIds,
+          keptMaterial: savedChoice === 'unopenable' ? { ...keptMaterial, workSettings: 'damaged-box' } : keptMaterial,
+          sharedProjectId: grant.sharedProjectId, ...(savedChoice === 'fixed' ? { sharedWorkSettings: { teamDefaults: {
+            team: { fixedSettings: { coordinationHelperQuietReport: { afterMinutes: 9 }, usageLimitRecoveryPreference: 'ask' } }, groups: {},
+          } } } : {}) });
         const claimRun = vi.fn(async () => ({ protocol: 'v3' as const, keptStart,
           automation: { id: automationId, name: 'Check First', enabled: true }, accountCurrentness,
           run: { id: currentRunId, automationId, recipeKind: 'workflow-v2' as const, leaseExpiresAt: Date.now() + 30_000, attempt: 1,
@@ -557,15 +575,21 @@ describe('scoped workflow claim admission', () => {
           claimRun,
           coordinate: (claim, start) => {
             if (!start.kept || start.kept.mode !== 'e2ee') throw new Error('Expected the encrypted kept start');
-            expect(claim.keptWorkSettings).toMatchObject({
+            if (savedChoice === 'fixed') expect(claim.keptWorkSettings).toMatchObject({
               memberDefaults: { settings: privateChoices.member },
               teamDefaults: keptStart.sharedWorkSettings?.teamDefaults,
             });
             return coordinate(claim, bindKeptStartToCredentials({ token, encryption: null }, claim.runId, accountId, start.kept));
-          }, heartbeatRun: async () => Date.now() + 30_000, failRun: vi.fn(),
+          }, heartbeatRun: async () => Date.now() + 30_000, failRun: vi.fn(async () => {}),
         }));
         expect(claimRun).toHaveBeenCalledTimes(1);
       }
+    }
+    if (checksChoiceHold) {
+      expect.soft(outcomes).toMatchObject([{ state: 'succeeded', finalOutput: { handedOver: true } }]);
+      if (savedChoice === 'none') expect(acceptedChoices).toEqual([undefined]);
+      else expect(acceptedChoices).toMatchObject([{ value: null, usageLimitRecoveryDecision: { status: 'repair_required' } }]);
+      return;
     }
     expect.soft(outcomes).toMatchObject([
       { state: 'succeeded', finalOutput: { handedOver: true } },

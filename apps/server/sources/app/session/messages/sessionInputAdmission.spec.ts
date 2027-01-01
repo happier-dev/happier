@@ -114,6 +114,20 @@ describe("Session input admission constraints", () => {
         expect(serializePendingMaterializedMessage(message, { nativeAdmission: true })).toHaveProperty('inputAdmissionReceipt', publicReceipt);
         expect(JSON.stringify(serializePendingMaterializedMessage(message, { nativeAdmission: true }))).not.toContain('private-rule');
     });
+    it('keeps spawn-first proof on native Pending delivery and sends stable attribution to shared transcript readers', () => {
+        const attribution = { v: 1, issuer: 'authenticatedMachine', admittedTarget };
+        const inputAdmissionReceipt = { ...attribution, sessionSpawnFirstInput: true };
+        const message = { id: 'initial', seq: 1, localId: 'initial', messageRole: 'user' as const,
+            content: { t: 'encrypted' as const, c: 'opaque-input' },
+            createdAt: new Date(1), updatedAt: new Date(1), inputAdmissionReceipt };
+        expect(serializePendingMaterializedMessage(message, { nativeAdmission: true }))
+            .toHaveProperty('inputAdmissionReceipt', inputAdmissionReceipt);
+        expect(projectSessionInputAdmissionReceipt(inputAdmissionReceipt)).toEqual({ inputAdmissionReceipt: attribution });
+        for (const build of [buildNewMessageUpdate, buildMessageUpdatedUpdate]) {
+            const update = build(message, 'session', 1, 'update');
+            expect(update.body).toHaveProperty('message.inputAdmissionReceipt', attribution);
+        }
+    });
     it("drops future stored receipt fields but never accepts invalid or retargeted known placement", () => {
         const target = { homeId: 'home', accountId: 'owner', sessionId: 'session', machineId: 'machine', installationId: 'installation' };
         const receipt = { v: 1 as const, issuer: 'authenticatedAccount' as const, actorAccountId: 'owner',

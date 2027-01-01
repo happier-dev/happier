@@ -1,4 +1,5 @@
 import { isNonSteerablePromptPayload } from '@/cli/parsers/specialCommands';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { SessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { claimedPendingInputOriginal, nativePendingVerifiedPresentWriter, type ClaimedPendingInputOriginal, type NativePendingPresentWriter, type PermissionMode } from '@/api/types';
 import { readSessionFollowWakeCoalescingSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
@@ -47,6 +48,7 @@ export type PermissionModeQueuedPromptMode = Readonly<{
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   callerInputConstraints?: CallerInputConstraintsV1;
   permissionMode: PermissionMode;
+  admittedUsageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
   appendSystemPrompt?: string | null;
   modelSelection?: SessionModelRef;
   suppressUserEcho?: boolean;
@@ -93,6 +95,8 @@ export type PermissionModeQueuedPrompt = Readonly<{
   /** Exact transcript rows used only to suppress replay of host-consumed local commands. */
   userMessageSeq?: number | null;
   userMessageSeqs?: readonly number[];
+  /** Choice delivered by the verified starter of this job. */
+  admittedUsageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
   /** Immutable authority for the exact admitted input(s) in this queue batch. */
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   /** Host-rendered descriptive block applied only at the provider boundary. */
@@ -223,6 +227,9 @@ export function combinePermissionModeQueuedPrompts(
       ? { inputContextBlock: first.inputContextBlock }
       : {}),
     ...(first?.inputProvenance ? { inputProvenance: first.inputProvenance } : {}),
+    ...(first?.admittedUsageLimitRecoveryPreference
+      ? { admittedUsageLimitRecoveryPreference: first.admittedUsageLimitRecoveryPreference }
+      : {}),
     ...(first?.reviewInput ? { reviewInput: first.reviewInput } : {}),
     ...(first?.returnedAnswer ? { returnedAnswer: first.returnedAnswer } : {}),
     ...(first?.continuesTurnId ? { continuesTurnId: first.continuesTurnId } : {}),

@@ -740,6 +740,7 @@ export function useCreateNewSession(params: Readonly<{
     sessionStartComposerSources?: ActionExecutorContext['sessionStartComposerSources'];
     /** Canonical creation context already read by the mounted authoring owner. */
     managedDefaultsContext?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['context'];
+    mountedAgentAccountSettings?: import('@/agents/registry/agentScopedPluginSettingsDeclarations').MountedAgentAccountSettingsSource;
     managedDefaultsUnavailable?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
     /** Original authored choices, before automatic placement and Agent defaults. */
     managedDefaultsAuthoredChoices?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['authoredChoices'];
@@ -3674,6 +3675,7 @@ export function useCreateNewSession(params: Readonly<{
                         }
                         const execution = await executeManualSessionSpawnNewAction(spawnInput, {
                             surface: 'ui',
+                            mountedAgentAccountSettings: current.mountedAgentAccountSettings,
                             ...(foregroundCreationSetup ? { foregroundCreationSetup } : {}),
                             ...(sessionCreationReview === undefined ? {} : { sessionCreationReview }),
                             ...(!inheritsStartDefaults && resolvedInitialMessage?.kind === 'send' && current.sessionStartComposerSources

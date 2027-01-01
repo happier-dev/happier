@@ -2,10 +2,13 @@ import * as React from 'react';
 
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import {
+    readUnavailableAgentAccountMember,
     resolveAgentScopedPluginSettingsDeclarations,
     type AgentScopedPluginSettingsDeclarations,
+    type MountedAgentAccountSettingsSource,
 } from '@/agents/registry/agentScopedPluginSettingsDeclarations';
 import type { AgentPluginSettingsReadiness, AgentPluginSettingsSnapshot } from '@/agents/registry/registryUiBehavior';
+import { readOwnLeveledPluginSettingChoices } from '@/sync/domains/plugins/settings/ownLeveledPluginSettingChoices';
 import {
     projectScopedPluginSettingsFields,
     readScopedPluginSettingsDeclaredFieldValue,
@@ -40,6 +43,7 @@ export function useAgentScopedPluginSettingsSnapshot(params: Readonly<{
     snapshot: AgentPluginSettingsSnapshot | null;
     ready: boolean;
     readiness: AgentPluginSettingsReadiness | null;
+    startSettingsSource: MountedAgentAccountSettingsSource | undefined;
 }> {
     /**
      * The selected installed Agent's declarations are the only owners of the
@@ -192,5 +196,28 @@ export function useAgentScopedPluginSettingsSnapshot(params: Readonly<{
             : null,
         [selectedAgentHasScopedSettings, selectedAgentSettingsReady, selectedAgentSettingsSources],
     );
-    return { snapshot: selectedAgentPluginSettings, ready: selectedAgentSettingsReady, readiness };
+    const startSettingsSource = React.useMemo<MountedAgentAccountSettingsSource | undefined>(() => {
+        const declaration = selectedAgentScopedSettingsDeclarations.account;
+        const lifetime = params.accountLifetime;
+        const { ready, values } = selectedAgentAccountSettings.state;
+        if (!params.enabled || !lifetime || !declaration?.leveledFields.length) return undefined;
+        return {
+            lifetime,
+            agent: declaration.agent,
+            fields: declaration.leveledFields,
+            async readMember() {
+                if (!ready || !lifetime.isCurrent()) return readUnavailableAgentAccountMember();
+                const choices = readOwnLeveledPluginSettingChoices({
+                    pluginId: declaration.pluginId, target: { kind: 'agent', agent: declaration.agent }, values, settings: accountSettings,
+                    fields: declaration.leveledFields.flatMap(({ id, qualifiedId }) => {
+                        const field = declaration.fields.find(candidate => candidate.key === id);
+                        return field ? [{ qualifiedId, field }] : [];
+                    }),
+                });
+                return choices ? { choices } : readUnavailableAgentAccountMember();
+            },
+        };
+    }, [accountSettings, params.accountLifetime, params.enabled, selectedAgentAccountSettings.state.ready,
+        selectedAgentAccountSettings.state.values, selectedAgentScopedSettingsDeclarations.account]);
+    return { snapshot: selectedAgentPluginSettings, ready: selectedAgentSettingsReady, readiness, startSettingsSource };
 }

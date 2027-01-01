@@ -1,3 +1,4 @@
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 /**
@@ -487,6 +488,7 @@ export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
     reportId: string;
     sessionId: string;
     switchesThisTurn?: number;
+    usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
     resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
     classification?: unknown;
     modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId?: string }>;
@@ -501,6 +503,7 @@ export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
     reportId: body.reportId,
     sessionId: body.sessionId,
     switchesThisTurn: body.switchesThisTurn ?? 0,
+    ...(body.usageLimitRecoveryPreference ? { usageLimitRecoveryPreference: body.usageLimitRecoveryPreference } : {}),
     ...(body.resumePromptMode ? { resumePromptMode: body.resumePromptMode } : {}),
     ...(body.requestedSwitch ? { requestedSwitch: true } : {}),
     ...(body.usageLimitContinuation ? { usageLimitContinuation: true } : {}),

@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import { LEVELED_SETTING_IDS_V1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, createMachineFixture, createPlainProjectAccountRowListFixture, renderHook, renderScreen, standardCleanup, teamSummaryFixture, teamPolicyFixture, teamCapabilitiesFixture } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createPlainProjectAccountRowListFixture, renderHook, renderScreen, standardCleanup, teamSummaryFixture, teamPolicyFixture, teamCapabilitiesFixture, teamGroupFixture } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -49,15 +49,15 @@ afterEach(async () => { standardCleanup(); resetTeamsDirectoryEngineForTests(); 
 afterAll(() => network.dispose());
 
 describe('shared Team defaults through New Session', () => {
-    it('inherits Codex defaults on the New Session route from a saved Project origin', async () => {
-        const home = await network.addHome('https://project-team-defaults.test', 'member');
+    it.each(['Project', 'Home'] as const)('uses the Project defaults when opening New Session from %s', async entry => {
+        const home = await network.addHome(`https://project-team-defaults-${entry.toLowerCase()}.test`, 'member');
         const scope = { serverId: home.id, accountId: 'member' };
         const sourceProfile = { id: 'project-profile', name: 'Project profile' };
         const machineProfile = { id: 'machine-profile', name: 'Machine profile' };
         // Somebody who never chose what counts for a start has nothing stored for it.
         const stored: Partial<typeof settingsDefaults> = { ...settingsDefaults };
         for (const id of LEVELED_SETTING_IDS_V1) delete stored[id];
-        const settings = { ...stored, useEnhancedSessionWizard: false,
+        const settings = { ...stored, useEnhancedSessionWizard: false, sessionMessageCollect: { afterMinutes: 10 },
             actionsSettingsV1: { ...settingsDefaults.actionsSettingsV1, machineApprovalProfiles: { 'machine-1': machineProfile.id } } };
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
         for (const profile of [sourceProfile, machineProfile]) {
@@ -71,8 +71,10 @@ describe('shared Team defaults through New Session', () => {
             initialAccounts: [{ accountId: scope.accountId, snapshot: { content: { t: 'plain', v: settings }, version: 1 } }] });
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const modelId = 'gpt-5.1-codex';
-        const team = teamSummaryFixture({ viewerRole: 'member', policy: teamPolicyFixture({ managedDefaultsStatus: 'available',
-            managedDefaults: { groups: {}, team: {
+        const group = teamGroupFixture({ id: 'developers' });
+        const team = teamSummaryFixture({ viewerRole: 'member', managedDefaultsGroupIds: [group.id, 'dispatch'],
+            policy: teamPolicyFixture({ managedDefaultsStatus: 'available',
+            managedDefaults: { groups: { [group.id]: { settings: { sessionMessageCollect: { afterMinutes: 5 } } }, dispatch: {} }, team: {
                 permissionModeByAgentTargetKey: { [agentTargetKey]: 'read-only' },
                 modelByAgentTargetKey: { [agentTargetKey]: SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1,
                     ref: { agentTargetKey, providerConnectionId: null, modelId } }) },
@@ -85,6 +87,7 @@ describe('shared Team defaults through New Session', () => {
         const projectRows = createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout] });
         const sourceArrival = createDeferred<void>();
         let sourceRequested = false;
+        const requestedGroupIds: string[] = [];
         network.setHttpResponder(async (input, init) => {
             const response = accountSettings.handle(input, init);
             if (response) return response;
@@ -94,6 +97,11 @@ describe('shared Team defaults through New Session', () => {
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }));
             if (path === '/v1/teams/list') return Response.json({ items: [team], nextCursor: null });
             if (path === '/v1/teams/get') return Response.json(team);
+            if (path === '/v1/home/governance/get') return Response.json({ homeDefaults: null });
+            if (path === '/v1/teams/groups/get') {
+                requestedGroupIds.push(JSON.parse(String(init?.body)).groupId);
+                return Response.json(group);
+            }
             if (path === `/v1/projects/sources/${source.id}`) {
                 sourceRequested = true;
                 await sourceArrival.promise;
@@ -117,16 +125,26 @@ describe('shared Team defaults through New Session', () => {
         const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
         const origin = buildProjectNewSessionOrigin({ scope, workspace: workspaceAddressFromRefV1(checkout), page: 'defaults', routeParams: {} });
         if (!origin) throw new Error('Expected a Project origin');
-        const opened = seedAndOpenNewSession({ scope, isCurrent: () => true,
-            admitOrigin: candidate => admitProjectAuthoringOrigin(candidate, scope),
-            seed: { origin, placement: { kind: 'exactTarget', serverId: checkout.serverId, machineId: checkout.machineId, directory: checkout.rootPath } },
-            navigateToNewSession: ({ draftId }) => router.setParams({ draftId }),
-        });
-        if (opened.kind !== 'opened') throw new Error(`Expected a seeded Project draft, got ${opened.kind}`);
-        const draft = readNewSessionDraftFromRepository({ scope, draftId: opened.draftId });
-        expect(draft).toMatchObject({ authoringOrigin: origin });
-        expect(draft).not.toHaveProperty('modelSelection');
-        const model = await renderHook(() => useNewSessionScreenModel({ draftId: opened.draftId }));
+        router.setParams({ draftId: undefined, machineId: undefined, spawnServerId: undefined, directory: undefined,
+            path: undefined, directoryKind: undefined });
+        let draftId = 'home-folder-selection';
+        if (entry === 'Project') {
+            const opened = seedAndOpenNewSession({ scope, isCurrent: () => true,
+                admitOrigin: candidate => admitProjectAuthoringOrigin(candidate, scope),
+                seed: { origin, placement: { kind: 'exactTarget', serverId: checkout.serverId, machineId: checkout.machineId, directory: checkout.rootPath } },
+                navigateToNewSession: ({ draftId }) => router.setParams({ draftId }),
+            });
+            if (opened.kind !== 'opened') throw new Error(`Expected a seeded Project draft, got ${opened.kind}`);
+            draftId = opened.draftId;
+            const draft = readNewSessionDraftFromRepository({ scope, draftId });
+            expect(draft).toMatchObject({ authoringOrigin: origin });
+            expect(draft).not.toHaveProperty('modelSelection');
+        }
+        const model = await renderHook(() => useNewSessionScreenModel({ draftId }));
+        const pickFolder = async (directory: string) => {
+            await act(async () => router.setParams({ machineId: checkout.machineId, spawnServerId: home.id, directory, directoryKind: 'path' }));
+            await model.rerender();
+        };
         const simple = () => {
             const current = model.getCurrent();
             if (current.variant !== 'simple') throw new Error('Expected simple composer');
@@ -139,6 +157,12 @@ describe('shared Team defaults through New Session', () => {
                 simple().onAgentPickerSelect?.(codex.id);
             });
             expect(simple().permissionMode).toBe('default');
+            const options = () => simple().agentInputExtraActionChips?.find(chip => chip.controlId === 'options')?.collapsedContentPopover;
+            if (entry === 'Home') {
+                await vi.waitFor(() => expect(options()?.fieldValue).toBe('leveledSettings.start.set(count=1)'));
+                expect(sourceRequested).toBe(false);
+                await pickFolder(checkout.rootPath);
+            }
             await vi.waitFor(() => expect(sourceRequested).toBe(true));
             await vi.waitFor(() => expect(simple().agentInputExtraActionChips?.find(chip => chip.controlId === 'approvalProfile')
                 ?.collapsedOptionsPopover?.label).toContain(machineProfile.name));
@@ -150,8 +174,8 @@ describe('shared Team defaults through New Session', () => {
             await vi.waitFor(() => expect(simple().agentInputExtraActionChips?.find(chip => chip.controlId === 'approvalProfile')
                 ?.collapsedOptionsPopover?.label).toBe(sourceProfile.name));
             // The project's own setting counts before the start; a choice in the picker is for this start and stays in it.
-            const options = () => simple().agentInputExtraActionChips?.find(chip => chip.controlId === 'options')?.collapsedContentPopover;
-            expect(options()?.fieldValue).toBe('leveledSettings.start.set(count=1)');
+            expect(options()?.fieldValue).toBe('leveledSettings.start.set(count=2)');
+            expect(requestedGroupIds).toEqual([]);
             const renderOptions = () => {
                 const render = options()?.renderContent;
                 if (typeof render !== 'function') throw new Error('Expected the Options picker');
@@ -159,6 +183,7 @@ describe('shared Team defaults through New Session', () => {
             };
             const line = 'before-start.coordinationHelperQuietReport';
             const picker = await renderScreen(renderOptions());
+            await vi.waitFor(() => expect(requestedGroupIds).toEqual([group.id]));
             expect(picker.findByTestId(`${line}.from`)?.props.children).toBe('leveledSettings.source.project');
             await picker.pressByTestIdAsync(line);
             // The composer calls the Project what its folder and the lists do, not what its shared source is called.
@@ -168,6 +193,7 @@ describe('shared Team defaults through New Session', () => {
             await picker.pressByTestIdAsync(`${line}:30`);
             await picker.update(renderOptions());
             expect(picker.findByTestId(`${line}.from`)?.props.children).toBe('leveledSettings.place.request');
+            expect(requestedGroupIds).toEqual([group.id]);
             await picker.unmount();
             const menu = simple().agentInputExtraActionChips?.find(chip => chip.controlId === 'approvalProfile')?.collapsedOptionsPopover;
             if (menu?.presentation !== 'list') throw new Error('Expected the approval profile choice list');
@@ -177,12 +203,25 @@ describe('shared Team defaults through New Session', () => {
                 .find(option => option.id === machineProfile.id);
             expect(machineChoice?.label).toContain(machineProfile.name);
             await act(async () => simple().promptStore.setPrompt('Continue the Project task'));
-            await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId })?.primaryTeamId).toBe(team.id));
-            const saved = readNewSessionDraftFromRepository({ scope, draftId: opened.draftId });
+            await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toBe('Continue the Project task'));
+            if (entry === 'Project') {
+                await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })?.primaryTeamId).toBe(team.id));
+            }
+            const saved = readNewSessionDraftFromRepository({ scope, draftId });
             expect(saved).not.toHaveProperty('approvalProfileId');
+            if (entry === 'Home') {
+                expect(saved).not.toHaveProperty('projectContext');
+                expect(saved?.primaryTeamId).toBeFalsy();
+            }
+
+            await pickFolder('/outside');
+            await vi.waitFor(() => expect(simple().agentInputExtraActionChips?.find(chip => chip.controlId === 'approvalProfile')
+                ?.collapsedOptionsPopover?.label).toContain(entry === 'Project' ? sourceProfile.name : machineProfile.name));
         } finally {
             sourceArrival.resolve();
             await model.unmount();
+            router.setParams({ draftId: undefined, machineId: undefined, spawnServerId: undefined, directory: undefined,
+                path: undefined, directoryKind: undefined });
         }
     });
 

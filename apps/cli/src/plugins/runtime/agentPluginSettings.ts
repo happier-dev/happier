@@ -1,9 +1,11 @@
 import type { PluginAccountSettingsRecordAdapter } from './invocation/services/settings';
-import { PluginError } from '@happier-dev/plugin-sdk';
-import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import type { ScopedSettingsService, SettingsService } from '@happier-dev/plugin-sdk/settings';
 import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ResolvedSettingsContribution } from '@/plugins/projection/registry/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
+import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { AdmittedAgentAccountSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { readReleasedFlatPluginSettingValue } from '@happier-dev/protocol/account/settings/releasedFlatPluginSettings';
 import { readPluginSettingsValuesWithDefaults } from './invocation/services/settings';
 
@@ -12,6 +14,41 @@ export type AgentPluginAccountSettingsSource = Readonly<{
     recordAdapter: PluginAccountSettingsRecordAdapter;
     readReleasedAccountSettings(): Readonly<Record<string, unknown>> | null;
 }>;
+
+/** Apply the retained result at the normal Account service read boundary. */
+export function withAdmittedAgentAccountSettings(
+    service: ScopedSettingsService,
+    identity: PluginContributionIdentityV1,
+    admission: AdmittedAgentAccountSettingsV1 | undefined,
+): ScopedSettingsService {
+    if (!admission || buildQualifiedPluginContributionKey(admission.agent) !== buildQualifiedPluginContributionKey(identity)) return service;
+    return {
+        ...service,
+        async get<T extends JsonValue = JsonValue>(id: string, options?: { signal?: AbortSignal }): Promise<T | null> {
+            options?.signal?.throwIfAborted();
+            if (Object.hasOwn(admission.decisions, id)) return structuredClone(admission.decisions[id]!.value) as T | null;
+            return await service.get<T>(id, options);
+        },
+        async snapshot(options) {
+            const snapshot = await service.snapshot(options);
+            const values = Object.fromEntries(Object.entries(admission.decisions).map(([id, entry]) => [id, structuredClone(entry.value)]));
+            return { ...snapshot, values: { ...snapshot.values, ...values } };
+        },
+    };
+}
+
+/** The same read boundary for a whole Settings service: only its Account scope carries admitted choices. */
+export function withAdmittedAgentSettings(
+    settings: SettingsService,
+    identity: PluginContributionIdentityV1,
+    admission: AdmittedAgentAccountSettingsV1 | undefined,
+): SettingsService {
+    if (!admission) return settings;
+    return { ...settings, forScope(scope) {
+        const service = settings.forScope(scope);
+        return scope.kind === 'account' ? withAdmittedAgentAccountSettings(service, identity, admission) : service;
+    } };
+}
 
 /** Own Agent declarations and a custody-bound Settings service are the sole read authority. */
 export async function resolveAgentPluginSettingsFromService(params: Readonly<{
@@ -31,10 +68,9 @@ export async function resolveAgentPluginSettingsFromService(params: Readonly<{
     const scopes = new Set<'account' | 'daemon'>();
     for (const entry of params.declarations) {
         if (entry.pluginId !== params.pluginId || entry.definition.target.kind !== 'agent') continue;
-        const target = entry.definition.target.agent;
-        const matches = typeof target === 'string'
-            ? target === params.localAgentId
-            : target.pluginId === params.pluginId && target.localId === params.localAgentId;
+        const target = qualifyPluginContributionReferenceV1(entry.definition.target.agent, params.pluginId);
+        const matches = buildQualifiedPluginContributionKey(target)
+            === buildQualifiedPluginContributionKey({ pluginId: params.pluginId, localId: params.localAgentId });
         if (matches && !(params.withholdAccount && entry.definition.scope === 'account')) scopes.add(entry.definition.scope);
     }
     if (scopes.size === 0) return null;

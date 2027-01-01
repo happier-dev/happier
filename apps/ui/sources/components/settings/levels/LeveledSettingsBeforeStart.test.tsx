@@ -6,6 +6,7 @@ import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 
 import { LeveledSettingPlacesContext, type LeveledSettingPlaces } from './leveledSettingPlaces';
+import { LEVELED_SETTING_GROUPS, OFFERED_LEVELED_SETTINGS } from './offeredLeveledSettings';
 import { LeveledSettingsBeforeStart, leveledSettingsSetForStart, type LeveledSettingsOfStart } from './LeveledSettingsBeforeStart';
 
 const id = 'coordinationHelperQuietReport';
@@ -48,24 +49,29 @@ it('says that nobody set anything, and still offers every option', async () => {
     expect(screen.findByTestId('before-start.nobody')).toBeTruthy();
 });
 
-it('says every choice of a start in whole sentences, with repair and check-in in their groups', async () => {
+it('says every choice of a start in whole sentences, each in the one group it belongs to', async () => {
     const { screen, chosen } = await renderStart({});
     await screen.pressByTestIdAsync('before-start.all');
     const said = screen.getTextContent();
-    const places = ['Big work · start right away', 'Save as tasks · when it helps', 'Messages from other sessions · wait together for 2 minutes',
-        'If a helper goes quiet · tell the lead after 10 minutes', 'Check-in · pause after 5 turns without you',
-        'Rounds of repair · up to three, then ask me'].map(sentence => said.indexOf(sentence));
+    const places = ['How it works', 'Big work · start right away', 'Save as tasks · when it helps', 'Helpers at the same time · no limit', 'Messages from other sessions · wait together for 2 minutes',
+        'What you hear', 'If a helper goes quiet · tell the lead after 10 minutes', 'Check-in · pause after 5 turns without you',
+        'When something doesn’t work', 'Rounds of repair · up to three, then ask me', 'If an account reaches its limit · ask me'].map(sentence => said.indexOf(sentence));
     expect(places.every(at => at >= 0), said).toBe(true);
     expect([...places].sort((left, right) => left - right)).toEqual(places);
+    expect(LEVELED_SETTING_GROUPS.flatMap(({ settings }) => settings).sort()).toEqual(Object.keys(OFFERED_LEVELED_SETTINGS).sort());
 
     await screen.pressByTestIdAsync('before-start.automaticFixRounds');
     await screen.pressByTestIdAsync('before-start.automaticFixRounds:0');
+    await screen.pressByTestIdAsync('before-start.coordinationWorkAtOnce');
+    await screen.pressByTestIdAsync('before-start.coordinationWorkAtOnce:4');
+    await screen.pressByTestIdAsync('before-start.usageLimitRecoveryPreference');
+    await screen.pressByTestIdAsync('before-start.usageLimitRecoveryPreference:switch_then_wait');
     await screen.pressByTestIdAsync('before-start.coordinationAutonomousCheckIn');
     await screen.pressByTestIdAsync('before-start.coordinationAutonomousCheckIn:never');
     await screen.pressByTestIdAsync('before-start.coordinationSaveAsTasks');
     await screen.pressByTestIdAsync('before-start.coordinationSaveAsTasks:only_when_i_ask');
-    expect(chosen.current).toEqual({ automaticFixRounds: { maxRounds: 0 }, coordinationAutonomousCheckIn: { afterTurns: null }, coordinationSaveAsTasks: 'only_when_i_ask' });
-    for (const sentence of ['Rounds of repair · none, ask me first', 'Check-in · never pause', 'Save as tasks · only when I ask']) {
+    expect(chosen.current).toEqual({ usageLimitRecoveryPreference: 'switch_then_wait', coordinationWorkAtOnce: { limit: 4 }, automaticFixRounds: { maxRounds: 0 }, coordinationAutonomousCheckIn: { afterTurns: null }, coordinationSaveAsTasks: 'only_when_i_ask' });
+    for (const sentence of ['If an account reaches its limit · use another account', 'Helpers at the same time · up to four', 'Rounds of repair · none, ask me first', 'Check-in · never pause', 'Save as tasks · only when I ask']) {
         expect(screen.getTextContent()).toContain(sentence);
     }
 });

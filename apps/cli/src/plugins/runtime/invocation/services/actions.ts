@@ -1062,6 +1062,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 ? { admittedTaskStart: options.admittedTaskStart } : {}),
             ...(options?.artifactBinaryTransfer && (isArtifactLocalBinaryTransferActionIdV1(actionId))
                 ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),
+            ...(actionId === 'session.status.get' && options?.captureSessionAutomaticFixRounds
+                ? { captureSessionAutomaticFixRounds: options.captureSessionAutomaticFixRounds } : {}),
             ...(options?.cloudSocialPost && isSocialScheduledPostActionIdV1(actionId)
                 ? { cloudSocialPost: options.cloudSocialPost } : {}),
             ...(executionSurface === 'agent'

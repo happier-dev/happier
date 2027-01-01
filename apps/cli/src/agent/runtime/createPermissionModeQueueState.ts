@@ -74,6 +74,7 @@ export function createPermissionModeQueueState(opts: {
         providerPromptAlreadyResolved: mode.providerPromptAlreadyResolved === true,
         causalPermissionAuthority: mode.causalPermissionAuthority ?? null,
         actionRequestAttributionV1: mode.actionRequestAttributionV1 ?? null,
+        admittedUsageLimitRecoveryPreference: mode.admittedUsageLimitRecoveryPreference ?? null,
         discussionAddressing: mode.discussionAddressing ?? null,
         inputContextBlock: mode.inputContextBlock ?? '',
         inputProvenance: mode.inputProvenance ?? null,

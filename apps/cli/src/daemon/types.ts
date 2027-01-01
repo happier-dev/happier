@@ -83,6 +83,7 @@ export type RunnerAgentBootstrapIdentity = Readonly<
  */
 export interface TrackedSession {
   connectedAccountDelivery?: Omit<import('@happier-dev/cli-common/connectedAccounts').BrokerConnectedAccountCredentialDelivery, 'refresh'>;
+  agentAccountSettings?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').AdmittedAgentAccountSettingsV1;
   /** Releases this runner's start count at its first turn or exit. */
   settleMachinePoolStart?: () => void;
   /** Exact own-Account Starting observation, held until this runner exits. */

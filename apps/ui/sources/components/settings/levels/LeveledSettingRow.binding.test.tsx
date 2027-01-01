@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { resolveLeveledSettingV1 } from '@happier-dev/protocol/teams/managedDefaults';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -10,13 +11,13 @@ import { HELPER_QUIET_REPORT_OPTIONS, helperQuietReportWords } from './helperQui
 import { LeveledSettingRow } from './LeveledSettingRow';
 
 const id = 'coordinationHelperQuietReport';
-type State = LeveledSettingState<typeof id>;
+type State = LeveledSettingState<LeveledSettingValueV1<typeof id>>;
 
 afterEach(() => { standardCleanup(); });
 
 async function renderTeamRow(state: Pick<State, 'own' | 'binding' | 'canEdit'>) {
     const counts = resolveLeveledSettingV1({ id });
-    return renderScreen(<LeveledSettingRow<typeof id> testID="row" title="Quiet helper" subtitle="Helper" shared
+    return renderScreen(<LeveledSettingRow<LeveledSettingValueV1<typeof id>> testID="row" title="Quiet helper" subtitle="Helper" shared
         options={HELPER_QUIET_REPORT_OPTIONS} words={helperQuietReportWords}
         state={{ status: 'ready', counts, next: counts, candidates: [], names: {}, lock: null, saving: false, failure: null,
             choose: async () => {}, reset: async () => {}, retry: async () => {}, ...state }} />);

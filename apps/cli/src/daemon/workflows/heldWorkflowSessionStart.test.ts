@@ -397,13 +397,17 @@ async function createFixture(homeNames: keyof typeof secrets,
     botStart?: { memoryEnabled?: boolean }, profileId?: string, modelSelection?: SessionModelSelection,
     capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1,
     promptStack?: import('@happier-dev/protocol/prompts/library/promptStacksV1').PromptStackEntryV1[],
-    pressed?: Parameters<typeof prepareHeldWorkflowSessionStart>[0]['pressed']) => {
+    pressed?: Parameters<typeof prepareHeldWorkflowSessionStart>[0]['pressed'], initialWorkCapacityLimit?: number) => {
     const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
       executionTarget: { serverId: configuration.activeServerId, machineId }, directory: { kind: 'path', path: process.cwd() },
       agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, ...(connectedServices ? { connectedServices } : {}),
       ...(botStart ? { identity: { bot: { kind: 'bot' } }, ...botStart } : {}), ...(profileId ? { profileId } : {}), ...(modelSelection ? { modelSelection } : {}),
       ...(capabilitySelection ? { capabilitySelection } : {}), ...(promptStack ? { promptStack } : {}) }));
-    return prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1, admission: { input, context: await resolveContext(pressed?.accountCurrentness.mode) }, ...(pressed ? { pressed } : {}),
+    return prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1, admission: { input, context: await resolveContext(pressed?.accountCurrentness.mode),
+      ...(initialWorkCapacityLimit === undefined ? {} : { startSettingsApplied: {
+        coordinationWorkAtOnce: { value: { limit: initialWorkCapacityLimit }, source: 'member' as const },
+      } }),
+    }, ...(pressed ? { pressed } : {}),
       serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
       installation, isCurrent: async () => true, isAcceptedStep });
   };
@@ -1445,6 +1449,23 @@ describe('prepareHeldWorkflowSessionStart', () => {
       expect(f.births).toHaveLength(0);
       const allowed = saved({});
       await expect(f.prepare(allowed).then(started => runStartup(f, started, allowed))).resolves.toBeDefined();
+    });
+  });
+
+  it('seals the admitted step capacity for the guest who opens the new Session', async () => {
+    await withGuestRun('guest', async f => {
+      const prepared = await f.prepare(undefined, undefined, undefined, undefined, undefined,
+        undefined, undefined, undefined, undefined, undefined, undefined, 3);
+      const launched = await f.launch(prepared);
+      expect(launched.ok).toBe(true);
+      if (!launched.ok) throw new Error('Expected the guest Session');
+      const [birth] = f.births;
+      if (!birth) throw new Error('The Home got no Session');
+      const sessionDataKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
+        dataEncryptionKey: birth.dataEncryptionKey, purpose: 'session' });
+      if (!sessionDataKey) throw new Error('The guest cannot open the step Session');
+      expect(openWorkflowStepSessionOwnerFactsV1({ runDataKey: f.runDataKey, sessionId: launched.session.sessionId,
+        sessionDataKey, ownerMetadata: birth.ownerMetadata })).toMatchObject({ workCapacityV1: { v: 1, limit: 3 } });
     });
   });
 

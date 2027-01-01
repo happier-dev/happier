@@ -25,6 +25,7 @@ import type { SessionAgentIsolationAccountSource } from '../agentIsolation/sessi
 import { hasStoredSessionCredentialProvenance, readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, readAccountPromptStackSources } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { logger } from '@/ui/logger';
+import { withAdmittedAgentSettings } from '@/plugins/runtime/agentPluginSettings';
 import { readOrdinaryRequesterSessionAccountCustodyForHost } from '../sessionEncryption/ordinaryRequesterSessionAccountCustody';
 import { resolveConnectedServicesProviderStateSharingPolicyV1 } from '@happier-dev/protocol/account/settings/connected-services';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
@@ -392,11 +393,13 @@ export async function prepareForegroundPreparation(
           permissionModeUpdatedAt: facts.permissionModeUpdatedAt ?? request.permissionModeUpdatedAt,
           profileId: request.profileId,
           startProvenance: facts.startProvenance,
+          agentAccountSettings: facts.agentAccountSettings,
           modelSelection,
           approvalProfileId: admittedRecipe?.approvalProfileId,
           initialSessionRolesV1: facts.initialSessionRolesV1,
             ...(facts.sessionMessageCollect === undefined ? {} : { sessionMessageCollect: facts.sessionMessageCollect }),
           workspaceWrites: facts.workspaceWrites,
+          initialWorkCapacityLimit: facts.initialWorkCapacityLimit,
           connectedServices: admittedRecipe ? admittedRecipe.connectedServices : request.connectedServices,
           transcriptStorage: admittedRecipe?.transcriptStorage ?? undefined,
           capabilitySelection: admittedRecipe?.capabilitySelection ?? undefined,
@@ -909,10 +912,13 @@ export async function createForegroundInvocation(
     // unassociated folder the Session already holds the exact executable registry.
     let localLease: typeof lease | undefined;
     type AgentInvocation = Parameters<typeof registry.createAgentInvocationServices>[0];
+    let agentAccountSettings: PreparedForegroundAgentRuntimeAdmission['agentAccountSettings'];
     let claimed: Pick<AgentInvocation, 'agentCliLaunch' | 'exactPurposeBindingSubjectId' | 'prepareAgentNativeLaunch'> | undefined;
     const createAgentInvocationServices: typeof registry.createAgentInvocationServices = async input => {
       const retained = claimed;
-      return await registry.createAgentInvocationServices(input.session && retained ? { ...input, ...retained } : input);
+      if (!input.session || !retained) return await registry.createAgentInvocationServices(input);
+      const services = await registry.createAgentInvocationServices({ ...input, ...retained });
+      return identity ? { ...services, settings: withAdmittedAgentSettings(services.settings, identity, agentAccountSettings) } : services;
     };
     const owner = createForegroundAgentRuntimeAdmissionOwner({
       prepare: async (admission, attemptSignal) => {
@@ -952,6 +958,7 @@ export async function createForegroundInvocation(
         }
         localLease = { ...lease, registry: { ...registry, createAgentInvocationServices } };
         const { prepared } = result;
+        agentAccountSettings = prepared.agentAccountSettings;
         return { ...result, prepared: {
           ...prepared,
           async claim(input) {
@@ -999,6 +1006,7 @@ export async function createForegroundInvocation(
           ...foregroundJoinConnectedState(input),
           agentCliLaunch: input.invocationContext.agentCliLaunch, respawn,
           secretReferenceOverlay: input.invocationContext.secretReferenceOverlay,
+          agentAccountSettings: input.spawnOptions.agentAccountSettings,
         }, { target: await target, signal });
         if (!result.ok) throw result.error;
         joined = {

@@ -1,5 +1,10 @@
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { LocalServiceActionRequestV1Schema, LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
+import { readSessionSpawnConfigurationSource } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import type { MountedAgentAccountSettingsSource } from '@/agents/registry/agentScopedPluginSettingsDeclarations';
+import { readMultiProviderPoolAgentIdentitiesV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import { projectBorrowedAgentAccountSettingsContext, retainAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { prepareBorrowedAgentAccountSettings } from '@/sync/ops/actions/prepareBorrowedAgentAccountSettings';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { ACCOUNT_KEY_PROOF_REQUIRED } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
@@ -60,7 +65,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { readDynamicModelProbeCache, isDynamicModelProbeCacheFresh } from '@/sync/domains/models/dynamicModelProbeCache';
 import { buildDynamicModelProbeCacheKey } from '@/sync/domains/models/dynamicModelProbeCacheKey';
 import { computeOfferedModelOptionControls, getModelOptionsForSession, readSessionOptionValues } from '@/sync/domains/models/modelOptions';
-import { AgentSessionSelectionV1Schema, type AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
+import { AgentSessionSelectionV1Schema, readRetainedProviderSessionIdV1, type AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
@@ -85,7 +90,7 @@ import { projectConnectedServiceBindingsForChild } from '@happier-dev/protocol/c
 import { roleEngineModelFieldsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import {
-    projectSessionMessageCollectBirthV1, projectStoredAccountLeveledSettingsV1, resolveSessionBirthSettingsV1,
+    projectSessionMessageCollectBirthV1, resolveSessionBirthSettingsV1,
 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { WorkflowRunOriginSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
@@ -181,7 +186,7 @@ import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/
 import { readWorkspaceSyncProjectOpenV1, readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import type { SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { projectStoredAccountLeveledSettingsV1, type SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { isMachineReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import type { ManagedMachinePrivateCreationSetupV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -1073,6 +1078,7 @@ export type MovedSessionStart = Readonly<{
     dataKey: Uint8Array | null;
     recap: NonNullable<RestrictedSessionStartValuesV1['recap']>;
     tellLeadWhenQuietAfterMs?: RestrictedSessionStartValuesV1['tellLeadWhenQuietAfterMs'];
+    agentAccountSettings?: CopiedSessionStart['agentAccountSettings'];
     /** The source the App will stop when Home confirms it still holds the Session. */
     sourceMachineId: string;
     leave(): Promise<ActionExecuteFailure | number>;
@@ -1110,6 +1116,8 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
     startsWithoutSignIn?: ExternalActionExecutionAuthorizationRequestV1['startsWithoutSignIn'];
     restrictedStartWorkDepth?: number;
+    mountedAgentAccountSettings?: MountedAgentAccountSettingsSource;
+    agentAccountSettingsNearerLayers?: Parameters<typeof prepareBorrowedAgentAccountSettings>[0]['nearer'];
     movesSession?: MovedSessionStart;
     copiesSession?: CopiedSessionStart;
     machineServiceLogsGeneration?: Parameters<typeof sealExternalActionRequestV2>[0]['machineServiceLogsGeneration'];
@@ -1706,19 +1714,27 @@ export async function executeAccountHomeCloudAction(params: AccountHomeCloudActi
             const accountMode = await account.resolveAccountMode(signal);
             let plannedStart = startInput;
             if (!retry && !prerequisite?.priorStart) {
-                const { sessionMessageCollect: _callerChoice, ...freshStart } = plannedStart;
-                plannedStart = freshStart;
-                if (accountMode === 'e2ee') {
-                    const { raw } = await readExternalActionRequesterSettingsSnapshot(account, signal);
-                    // Home layers this Account choice with the governance it owns.
-                    const choice = resolveSessionBirthSettingsV1({
-                        memberDefaults: { settings: projectStoredAccountLeveledSettingsV1(raw) },
-                        nearer: [{ source: 'request', settings: freshStart.startSettings }],
-                    }).sessionMessageCollect;
-                    if (choice.status === 'available' && (choice.source === 'request' || choice.source === 'member')) {
-                        plannedStart = { ...plannedStart, sessionMessageCollect: choice.value };
-                    }
-                }
+                const { sessionMessageCollect: _callerChoice, startSettingsApplied: _callerRecord, ...freshStart } = plannedStart;
+                const captured = context?.sessionCreationDefaults;
+                const raw = accountMode === 'e2ee'
+                    ? (await readExternalActionRequesterSettingsSnapshot(account, signal)).raw : undefined;
+                const request = [{ source: 'request' as const, settings: freshStart.startSettings }];
+                // Home layers the encrypted Account's Collect choice with the governance it owns.
+                const collect = raw && resolveSessionBirthSettingsV1({
+                    memberDefaults: { settings: projectStoredAccountLeveledSettingsV1(raw) }, nearer: request,
+                }).sessionMessageCollect;
+                const canApplyCapacity = readRetainedProviderSessionIdV1(freshStart.configuration?.providerSessionResume) === undefined;
+                const capacity = canApplyCapacity && (captured || raw) ? resolveSessionBirthSettingsV1({
+                    ...captured?.context,
+                    rawAccountSettings: captured?.context.memberDefaults?.settings ? undefined : raw,
+                    nearer: request,
+                }, { sessionMessageCollect: null }, { record: { admitted: captured?.startSettingsApplied } })
+                    .startSettingsApplied?.coordinationWorkAtOnce : undefined;
+                plannedStart = { ...freshStart,
+                    ...(collect?.status === 'available' && (collect.source === 'request' || collect.source === 'member')
+                        ? { sessionMessageCollect: collect.value } : {}),
+                    ...(capacity ? { startSettingsApplied: { coordinationWorkAtOnce: capacity } } : {}),
+                };
             }
             if (prerequisite) {
                 if (signer.kind === 'broker' && (!sessionId || params.input.deferInitialInput || prerequisite.authoredInput)) {
@@ -1815,7 +1831,7 @@ export async function executeAccountHomeCloudAction(params: AccountHomeCloudActi
             await discardPictures?.();
         }
         const refusal = parseActionExecuteFailure(error);
-        if (refusal) return { ...refusal, effectAttempted: false };
+        if (refusal) return await settleStartRefusal({ ...refusal, effectAttempted: false });
         signal?.throwIfAborted();
         const code = readServerUnreachableFetchCode(error);
         if (code) return { ...failure(code), effectAttempted: false };
@@ -2380,6 +2396,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         } : prepared.startValues;
         if (!params.movesSession) {
             const captured = params.copiesSession ? undefined : spawnDefaults;
+            const admitsCapacity = !params.copiesSession && !spawnInput.sourceContext && !spawnInput.manager
+              && readRetainedProviderSessionIdV1(spawnInput.configuration?.providerSessionResume) === undefined;
             const admitted = params.copiesSession ? undefined : params.invocation?.admittedSessionBirthSettings ?? captured;
             if (admitted?.sessionMessageCollect === undefined || admitted?.quietReport === undefined) {
                 requesterRawSettings = (await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw;
@@ -2392,11 +2410,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     { source: 'preset', settings: !params.copiesSession && preset && 'settings' in preset ? preset.settings : undefined },
                     { source: 'request', settings: spawnInput.startSettings },
                 ],
-            }, admitted ?? {}, { record: { admitted: admitted?.startSettingsApplied } });
+            }, { ...admitted, ...(admitsCapacity ? {} : { workCapacity: null }) }, { record: { admitted: admitted?.startSettingsApplied } });
             scopedSessionMessageCollect = projectSessionMessageCollectBirthV1(decisions.sessionMessageCollect);
             restrictedStartValues = { ...restrictedStartValues,
                 ...(!encryptedRestrictedSpawn ? { sessionMessageCollect: scopedSessionMessageCollect } : {}),
-                sessionStartSettings: { ...decisions, startSettingsApplied: decisions.startSettingsApplied ?? {} },
+                sessionStartSettings: { quietReport: decisions.quietReport, sessionMessageCollect: decisions.sessionMessageCollect, startSettingsApplied: decisions.startSettingsApplied ?? {} },
             };
         }
         if (encryptedRestrictedSpawn && params.restrictedStartWorkDepth !== undefined) {
@@ -2610,6 +2628,31 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         // Also what this device could answer without that computer.
         const settled = await attachRequesterPolicy(recipientTransport !== undefined || startBringsChoices);
         if (settled && (settled.ok || !startBringsChoices || settled.errorCode !== 'requester_account_material_unavailable')) return settled;
+    }
+
+    const newBorrowedSession = startBringsChoices && !params.movesSession && !params.copiesSession
+        && spawnInput && readSessionSpawnConfigurationSource(spawnInput) !== 'retained';
+    if (startBringsChoices && spawnDefaults && params.invocation) {
+        const poolAgents = newBorrowedSession && spawnDefaults.multiProviderPool
+            ? readMultiProviderPoolAgentIdentitiesV1(spawnDefaults.multiProviderPool)
+            : (newBorrowedSession && spawnInput?.agentTarget?.identity ? [spawnInput.agentTarget.identity] : []);
+        const retainedSettings = params.movesSession?.agentAccountSettings ?? params.copiesSession?.agentAccountSettings;
+        const preparedByAgentTargetKey = retainedSettings
+            ? { [buildQualifiedPluginContributionKey(retainedSettings.agent)]: retainedSettings }
+            : Object.fromEntries((await Promise.all(poolAgents.map(async agent => [
+            buildQualifiedPluginContributionKey(agent),
+            await prepareBorrowedAgentAccountSettings({
+                scope: account.accountLifetime.scope, agent, defaults: spawnDefaults,
+                nearer: params.agentAccountSettingsNearerLayers, mounted: params.mountedAgentAccountSettings,
+            }),
+        ] as const))).filter((entry): entry is readonly [string, NonNullable<typeof entry[1]>] => entry[1] !== undefined));
+        const { nearerSettings: _requesterNearerSettings, ...transportDefaults } = spawnDefaults;
+        account.assertCurrent();
+        params.signal?.throwIfAborted();
+        params = { ...params, invocation: { ...params.invocation, sessionCreationDefaults: {
+            ...transportDefaults, context: projectBorrowedAgentAccountSettingsContext(spawnDefaults.context),
+            ...(newBorrowedSession || retainedSettings ? { agentAccountSettingsByAgentTargetKey: preparedByAgentTargetKey } : {}),
+        } } };
     }
 
     if (selectedProviderConnection) {
@@ -3387,14 +3430,21 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         && !params.movesSession && !params.copiesSession) {
                         requesterSettings ??= await account.readSettings();
                     }
-                    const projection = createSessionOwnerMetadataV1({ metadata: { ...buildScopedSessionBirthMetadata(root.machineId, {
+                    const birthMetadata = buildScopedSessionBirthMetadata(root.machineId, {
                         ...spawnInput, ...crewBirthMemory, directory: spawnInput.directory, initialSessionRolesV1: params.invocation?.admittedSessionRolesV1,
                         sessionMessageCollect: scopedSessionMessageCollect,
+                        initialWorkCapacityLimit: params.copiesSession?.workCapacityLimit,
                         ...(requesterSettings ? { accountSettings: requesterSettings } : {}),
                         startSettingsApplied: projectSealedSessionStartSettingsV1(
                             restrictedStartValues?.sessionStartSettings?.startSettingsApplied, spawnInput.startSettings,
                         ),
-                    }),
+                    });
+                    const creationDefaults = params.invocation?.sessionCreationDefaults;
+                    const agentAccountSettings = params.copiesSession?.agentAccountSettings
+                        ?? (newBorrowedSession ? Object.values(creationDefaults?.agentAccountSettingsByAgentTargetKey ?? {}) : undefined);
+                    const startSettings = retainAgentAccountStartSettingsV1(birthMetadata.work.sessionStartSettingsV1, agentAccountSettings);
+                    const projection = createSessionOwnerMetadataV1({ metadata: { ...birthMetadata,
+                        ...(startSettings ? { work: { ...birthMetadata.work, sessionStartSettingsV1: startSettings } } : {}),
                         // Every pool is one account by now. The person's own devices read here which accounts to lend again.
                         ...(spawnInput.connectedServices ? { connectedServices: spawnInput.connectedServices } : {}),
                         ...params.copiesSession?.ownerMetadata } });
@@ -4273,6 +4323,8 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
     startsWithoutSignIn?: ExternalActionExecutionAuthorizationRequestV1['startsWithoutSignIn'];
     restrictedStartWorkDepth?: number;
+    mountedAgentAccountSettings?: MountedAgentAccountSettingsSource;
+    agentAccountSettingsNearerLayers?: Parameters<typeof prepareBorrowedAgentAccountSettings>[0]['nearer'];
     movesSession?: MovedSessionStart;
     copiesSession?: CopiedSessionStart;
     machineServiceLogsGeneration?: Parameters<typeof sealExternalActionRequestV2>[0]['machineServiceLogsGeneration'];
@@ -4687,6 +4739,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.timeoutMs === undefined ? {} : { timeoutMs: params.timeoutMs }),
         ...(pluginInvocation ? { pluginInvocation } : {}),
         ...(params.invocation ? { invocation: params.invocation } : {}),
+        ...(params.mountedAgentAccountSettings ? { mountedAgentAccountSettings: params.mountedAgentAccountSettings } : {}),
+        ...(params.agentAccountSettingsNearerLayers ? { agentAccountSettingsNearerLayers: params.agentAccountSettingsNearerLayers } : {}),
         ...(foreignInput?.approvedAsk ? { approvedAsk: foreignInput.approvedAsk } : {}),
         ...(foreignInput?.approvedAction ? { approvedAction: foreignInput.approvedAction } : {}),
         ...(foreignInput?.secretAnswer ? { secretAnswer: foreignInput.secretAnswer } : {}),

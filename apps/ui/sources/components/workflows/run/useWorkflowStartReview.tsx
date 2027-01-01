@@ -100,7 +100,8 @@ export function useWorkflowStartReview(params: Readonly<{
     const retained = runNow.retainedRequest;
     const admit = async (inputs: Readonly<Record<string, JsonValue>> | undefined, roleOverrides?: readonly RoleOverrideV1[],
         visibleTeamId?: string, directory?: string, testSelection?: WorkflowTestSelectionRequestV1,
-        workflowStartFormDisclosure?: Parameters<WorkflowRunComposerModalProps['onRun']>[6]) => {
+        workflowStartFormDisclosure?: Parameters<WorkflowRunComposerModalProps['onRun']>[6],
+        settings?: Parameters<WorkflowRunComposerModalProps['onRun']>[7]) => {
         if (!isCurrent() || subject.source === null || runTarget === null || startDisabled) return;
         const project = chooseSession || directory === undefined || isWorkflowPoolProject(runTarget) ? runTarget
             : withWorkflowRunDirectory(runTarget, directory, projectDirectoryContext);
@@ -110,6 +111,7 @@ export function useWorkflowStartReview(params: Readonly<{
             ...(subject.definition === undefined ? {} : { reviewedDefinition: subject.definition }),
             metadata: subject.metadata, ...(inputs === undefined ? {} : { inputs: { ...inputs } }),
             ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }), project,
+            ...(settings === undefined ? {} : { settings }),
             ...(testSelection === undefined ? {} : { testSelection }), workflowStartFormDisclosure,
             ...(selectedSession ? { originSessionId: selectedSession.sessionId } : {}), isInvocationCurrent: isCurrent,
             refusal: 'inline' });
@@ -138,8 +140,8 @@ export function useWorkflowStartReview(params: Readonly<{
             ...(retained?.project ? {} : { onChange: (next: WorkflowAuthoringTarget) => { setRunPool(null); onChangeTarget(next); }, onChangePool: setRunPool }),
             testID: `${testIDPrefix}:run-where`, testIDPrefix: `${testIDPrefix}:run` } }),
         onStartPlacementRecovered: runNow.clearRefusal,
-        onRun: (inputs, overrides, visibleTeamId, directory, testSelection, _resolvedTestStep, workflowStartFormDisclosure) => {
-            void admit(inputs, overrides, visibleTeamId, directory, testSelection, workflowStartFormDisclosure);
+        onRun: (inputs, overrides, visibleTeamId, directory, testSelection, _resolvedTestStep, workflowStartFormDisclosure, settings) => {
+            void admit(inputs, overrides, visibleTeamId, directory, testSelection, workflowStartFormDisclosure, settings);
         },
         onCancel: () => { runNow.clearRefusal(); onClose(); },
         pending: runNow.isPending(runNow.pendingRunId ?? ''),

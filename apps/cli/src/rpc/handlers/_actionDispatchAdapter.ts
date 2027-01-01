@@ -309,6 +309,8 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.admittedWorkflowStepStart
             ? { admittedWorkflowStepStart: localActionContext.admittedWorkflowStepStart }
             : {}),
+        ...(localActionContext?.workflowUsageLimitRecoveryPreference === undefined ? {}
+            : { workflowUsageLimitRecoveryPreference: localActionContext.workflowUsageLimitRecoveryPreference }),
         ...(localActionContext?.executionRunWorkflowRunId
             ? { executionRunWorkflowRunId: localActionContext.executionRunWorkflowRunId }
             : {}),

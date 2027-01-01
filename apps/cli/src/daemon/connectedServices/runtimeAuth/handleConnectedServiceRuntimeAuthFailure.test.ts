@@ -8,7 +8,7 @@ import {
     type ConnectedServiceAuthGroupSwitchState,
 } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
-import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol';
+import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema, type QualifiedConnectedAccountGroupV4, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { projectProviderAccountUsageSnapshotToAuthGroupRuntimeState } from '../accountGroups/quotas/projection';
 import { buildConnectedServiceAuthGroupObservedFailureMemberState } from '../accountGroups/runtimeState/buildConnectedServiceAuthGroupObservedFailureMemberState';
 import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../../../../../packages/plugins/claude/src/agent/runtime/accountUsage';
@@ -27,6 +27,7 @@ import { handleConnectedServiceRuntimeAuthFailure, recoverConnectedServiceRuntim
 import { handleConnectedServiceRuntimeAuthFailureForSession } from './handleConnectedServiceRuntimeAuthFailureForSession';
 import { RuntimeAuthRecoveryScheduler } from './RuntimeAuthRecoveryScheduler';
 import { ConnectedServiceTemporaryThrottleRetryScheduler } from './temporaryThrottleRetryScheduler';
+import { createProviderAccountUsageStore } from '../accountUsage/store';
 
 describe('handleConnectedServiceRuntimeAuthFailure', () => {
     it('continues the interrupted Session once on the selected OpenAI key after its HTTP throttle', async () => {
@@ -85,7 +86,12 @@ describe('handleConnectedServiceRuntimeAuthFailure', () => {
         }
     });
 
-    it('continues a pinned Run only when the original provider Retry-After has elapsed', async () => {
+    it.each([
+        ['without a saved choice', undefined],
+        ['with legacy Ask', 'legacy_ask'],
+    ] as const)('continues a pinned Run %s only when the original provider Retry-After has elapsed', async (
+        _scenario, usageLimitRecoveryPreference,
+    ) => {
         vi.useFakeTimers();
         vi.setSystemTime(1_000);
         const intents = new Map<string, unknown>();
@@ -110,6 +116,7 @@ describe('handleConnectedServiceRuntimeAuthFailure', () => {
                 kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account',
                 serviceId, profileId: 'primary', groupId: null, resetsAtMs: null, retryAfterMs: 1_200_000,
                 planType: null, rateLimits: null, source: 'structured_provider_error',
+                ...(usageLimitRecoveryPreference ? { usageLimitRecoveryPreference } : {}),
             },
             temporaryThrottleScheduler: scheduler,
             switchCoordinator: null,
@@ -130,6 +137,71 @@ describe('handleConnectedServiceRuntimeAuthFailure', () => {
             await expect(pending).resolves.toMatchObject({ status: 'continue', rematerialize: true });
         } finally {
             controller.abort();
+            await pending;
+            scheduler.dispose();
+            vi.useRealTimers();
+        }
+    });
+
+    it('parks an admitted Ask Run through a Codex reset and resumes on a move by another job', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const serviceId = 'happier.agent.codex/openai-codex';
+        const groupId = 'pool';
+        const profileId = 'primary';
+        const nextProfileId = 'replacement';
+        const scope = { kind: 'run', runId: 'fixed-ask-run' } as const;
+        let current: ConnectedServiceAuthGroupSwitchState = {
+            serviceId, groupId, activeProfileId: profileId, generation: 1,
+            policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true, recoveryMode: 'switch_or_wait' },
+            members: [profileId, nextProfileId].map((id, priority) => ({ profileId: id, priority, enabled: true, createdAtMs: 1 })),
+            memberStatesByProfileId: new Map(),
+        };
+        const accountStore = createProviderAccountUsageStore();
+        const intents = new Map<string, unknown>();
+        const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+            nowMs: Date.now,
+            store: { read: key => intents.get(key) ?? null, write: (key, intent) => { intents.set(key, intent); } },
+            resume: async () => { throw new Error('A parked Run must not use a timer'); },
+        });
+        const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+            nowMs: Date.now, leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+            loadState: async () => current,
+            commitSwitch: async ({ toProfileId }) => {
+                current = { ...current, activeProfileId: toProfileId, generation: current.generation + 1 };
+                return current;
+            },
+            applyGeneration: async () => ({ ok: true }),
+        });
+        const classification = classifyCodexConnectedServiceAuthFailure({ serviceId, profileId, groupId, providerErrorPath: true,
+            error: { error: { type: 'usage_limit_reached', codexErrorInfo: 'rateLimitExceeded',
+                message: 'The usage limit has been reached', plan_type: 'plus', resets_at: 20 } },
+        });
+        const cut = new AbortController();
+        const waiting = Promise.withResolvers<SessionUsageLimitRecoveryV1>();
+        const selection = { kind: 'group', serviceId, groupId, activeProfileId: profileId } as const;
+        if (!classification) throw new Error('Expected the Codex refusal');
+        const pending = recoverConnectedServiceRuntimeFailure({
+            scope, selection, classification: { ...classification, usageLimitRecoveryPreference: 'ask' },
+            switchCoordinator: coordinator, temporaryThrottleScheduler: scheduler,
+            continuation: { interruptedOriginId: 'turn', resumePromptMode: 'custom', customResumePrompt: 'Keep working.', recoveryKind: 'usage_limit' },
+            signal: cut.signal, isCurrent: () => !cut.signal.aborted, nowMs: Date.now,
+            onRecoveryWaiting: waiting.resolve,
+            quotaWake: { store: accountStore, isCurrent: () => !cut.signal.aborted,
+                readGroup: async () => ({ generation: current.generation, activeConnectedAccountId: current.activeProfileId }) as QualifiedConnectedAccountGroupV4 },
+        });
+        try {
+            await expect(Promise.race([pending, waiting.promise])).resolves.toMatchObject({ status: 'waiting', nextCheckAtMs: null });
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(current).toMatchObject({ activeProfileId: profileId, generation: 1 });
+            await expect(handleConnectedServiceRuntimeAuthFailure({
+                selection, classification: { ...classification, usageLimitRecoveryPreference: 'switch_then_wait' },
+                switchCoordinator: coordinator, requestedSwitch: true,
+            })).resolves.toMatchObject({ status: 'switch_attempted', result: { status: 'switched', activeProfileId: nextProfileId } });
+            await scheduler.wakeMatchingPoolRecoveries({ store: accountStore, serviceId, groupId });
+            await expect(pending).resolves.toEqual({ status: 'continue', input: 'Keep working.', rematerialize: true });
+        } finally {
+            cut.abort();
             await pending;
             scheduler.dispose();
             vi.useRealTimers();

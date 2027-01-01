@@ -1189,6 +1189,41 @@ describe('requester Session input through the custodian Machine socket', () => {
         } finally { await f.app.close(); }
     });
 
+    it('admits only the owned Machine’s exact first input through authenticated admission', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const installationId = randomUUID();
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.id, installationId, metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const sessionTag = deriveSessionCreationTagV1({
+            callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey: randomUUID(),
+        });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: sessionTag, metadata: '{}', encryptionMode: 'plain', active: true } });
+        const homeId = await getOrCreateServerIdentityId();
+        await db.accessKey.create({ data: { accountId: owner.id, sessionId: session.id, machineId: machine.id, data: 'opaque' } });
+        await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
+            homeId, accountId: owner.id, sessionId: session.id, machineId: machine.id, installationId,
+        } } });
+        const expectedFirst = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: sessionTag });
+        const request = { accountId: owner.id, sourceMachineId: machine.id, sourceInstallationId: installationId,
+            targetMachineId: machine.id, sessionId: session.id, requestedAction: { v: 1, kind: 'send_now' },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Start here' } } } } as const;
+        for (const localId of [expectedFirst, 'ordinary-send']) {
+            expect(await enqueuePendingMessageByAuthenticatedMachine({ ...request, localId })).toMatchObject({ status: 'accepted', localId });
+            const { inputAdmissionReceipt } = await db.sessionPendingMessage.findUniqueOrThrow({
+                where: { sessionId_localId: { sessionId: session.id, localId } },
+                select: { inputAdmissionReceipt: true },
+            });
+            if (localId === expectedFirst) expect(inputAdmissionReceipt).toMatchObject({
+                sessionSpawnFirstInput: true, admittedTarget: { accountId: owner.id, machineId: machine.id, sessionId: session.id },
+            });
+            else expect(inputAdmissionReceipt).not.toHaveProperty('sessionSpawnFirstInput');
+        }
+    });
+
     it('names the guest as owner of the first input in the Session their signed Start created on a Restricted Machine', async () => {
         const requester = await db.account.create({ data: { publicKey: `requester-${randomUUID()}`, encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { publicKey: `custodian-${randomUUID()}`, encryptionMode: 'plain' } });
@@ -1278,7 +1313,7 @@ describe('requester Session input through the custodian Machine socket', () => {
             expect(await enqueue(sessionId, localId)).toEqual({ status: 'accepted', localId });
             expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } },
                 select: { inputAdmissionReceipt: true } })).toMatchObject({ inputAdmissionReceipt: {
-                    verifiedPresentUser: true, actorAccountId: requester.id, sessionRelationship: 'owner',
+                    verifiedPresentUser: true, actorAccountId: requester.id, sessionRelationship: 'owner', sessionSpawnFirstInput: true,
                     admittedTarget: { accountId: requester.id, machineId: machine.id, sessionId } } });
         }, { authentication: 'real' });
     });

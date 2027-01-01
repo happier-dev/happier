@@ -1,5 +1,6 @@
 import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { readAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 
 import type { DaemonSessionMarker } from '../sessionRegistry';
@@ -82,8 +83,13 @@ export function buildTrackedSessionFromMarker(params: Readonly<{
   const processCommand = params.processCommand ?? marker.processCommand;
   const runnerAgentInvocationContext =
     resolveReattachedRunnerAgentInvocationContext(marker, params.spawnOptions);
+  const metadata: unknown = marker.metadata;
+  const ownerWork = metadata && typeof metadata === 'object' && 'work' in metadata ? metadata.work : undefined;
+  const agentAccountSettings = readAgentAccountStartSettingsV1(ownerWork,
+    params.spawnOptions?.agentTarget?.identity ?? marker.respawn?.agentTarget?.identity);
 
   return {
+    ...(agentAccountSettings ? { agentAccountSettings } : {}),
     startedBy: marker.startedBy ?? params.startedByFallback,
     ...(marker.sessionRunnerStartingMode !== undefined
       ? { sessionRunnerStartingMode: marker.sessionRunnerStartingMode } : {}),

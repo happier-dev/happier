@@ -1,3 +1,4 @@
+import { SETTINGS_GET_ACTION_ID_V1, isSettingsDeclarationWriteActionIdV1 } from './settingsDeclarationActionIdsV1.js';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '../machines/managed/repairActionIdsV1.js';
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from './scmActionIdsV1.js';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_V1 } from '../plugins/data/collectionSharingActionIdsV1.js';
@@ -394,6 +395,7 @@ export function isScopedSessionStartActionIdV1(actionId: string | undefined): bo
 export const SESSION_OPEN_ACTION_ID_V1 = 'session.open' as const;
 export const SESSION_STOP_ACTION_ID_V1 = 'session.stop' as const;
 export const SESSION_MODEL_SET_ACTION_ID_V1 = 'session.model.set' as const;
+export const SESSION_BOT_SET_ACTION_ID_V1 = 'session.bot.set' as const;
 export const SESSION_ROLLBACK_ACTION_ID_V1 = 'session.rollback' as const;
 export const SESSION_PENDING_EDIT_ACTION_ID_V1 = 'session.pending.edit' as const;
 export const SESSION_PENDING_SEND_NOW_ACTION_ID_V1 = 'session.pending.sendNow' as const;
@@ -905,7 +907,8 @@ export const SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 = Object.freeze({
 
 export function readSessionActionOriginalTargetFramingV1(actionId: string): 'caller' | 'addressedSession' | undefined {
   if (actionId === 'session.board.item.upsert') return 'caller';
-  if (actionId === SESSION_MODEL_SET_ACTION_ID_V1
+  if (actionId === SETTINGS_GET_ACTION_ID_V1 || isSettingsDeclarationWriteActionIdV1(actionId)
+    || actionId === SESSION_MODEL_SET_ACTION_ID_V1
     || actionId === SESSION_INPUT_RESULT_GET_ACTION_ID_V1
     || actionId === SESSION_STOP_ACTION_ID_V1
     || actionId === 'session.archive'
@@ -1176,7 +1179,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1,
     SESSION_STATUS_CLEAR_ACTION_ID_V1,
     'session.coordinator.enable',
-    'session.bot.set',
+    SESSION_BOT_SET_ACTION_ID_V1,
   'session.bot.face.set',
     'session.memory.set',
     'session.approval_profile.set',

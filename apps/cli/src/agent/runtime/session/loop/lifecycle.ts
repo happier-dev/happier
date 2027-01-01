@@ -1037,6 +1037,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         release?.();
       };
       if (release) signal.addEventListener('abort', clear, { once: true });
+      const usageLimitRecoveryPreference = initialIssue.source === 'usage_limit'
+        ? params.session.readAdmittedUsageLimitRecoveryPreference?.()
+        : undefined;
       const reportFailure = async (issue: SessionRuntimeIssueV1): Promise<boolean> => {
         const inputLocalId = runtimeForPromptLoop.readTurnStartingInputId?.(event.turnId);
         const usageLimitContinuation = isContinuationLocalId(inputLocalId);
@@ -1060,6 +1063,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
               modelSourceFailure: { runtimeIssueFingerprint, ...(brokerLimit ? { turnId: event.turnId } : {}) },
               ...(inputLocalId && (brokerLimit || issue.source === 'usage_limit') ? { inputLocalId } : {}),
               ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
+              ...(usageLimitRecoveryPreference ? { usageLimitRecoveryPreference } : {}),
             }, { timeoutMs: null, signal });
             return isRecord(report) && report.ok === true
               && readRuntimeAuthRecoveryDeferredRestartReason(report.result) !== null;
@@ -1100,6 +1104,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             createReportId: () => buildRuntimeAuthSignInReportId(runtimeFailureDiagnosticLocalId(event.turnId)),
           } : {}),
           ...(inputLocalId && classification.kind === 'usage_limit' ? { inputLocalId } : {}),
+          ...(classification.kind === 'usage_limit' && usageLimitRecoveryPreference ? { usageLimitRecoveryPreference } : {}),
           ...(presentsScopedWait ? {
             onScopedWaitPresentation: (wait, attemptId) => {
               if (!wait) return;

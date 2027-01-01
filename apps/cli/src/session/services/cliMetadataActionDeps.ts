@@ -1,3 +1,4 @@
+import { describeCommittedBotSettingChoice } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { createHash } from 'node:crypto';
 import { readSessionStateFieldApprovalBasis } from '@happier-dev/agents/session/state/metadataWriters';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
@@ -33,7 +34,7 @@ import type { updateSessionMetadataForTarget } from '@/session/services/updateSe
 import type { fetchSessionById, setSessionManager } from '@/session/transport/http/sessionsHttp';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readActionSessionRequester, resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 
@@ -264,7 +265,12 @@ export function createCliMetadataActionDeps(
 
     sessionStateFieldSet: async (write) => {
       const { context, actionId, sessionId, fieldId, value, serverId } = write;
-      const credentials = params.credentials;
+      const botSettingChange = fieldId === 'display.bot' && value && 'settings' in value ? value.settings : null;
+      const requester = botSettingChange ? readActionSessionRequester(context) : null;
+      if (requester === 'unavailable') {
+        return { ok: false, errorCode: 'requester_session_custody_unavailable', error: 'requester_session_custody_unavailable', effectAttempted: false };
+      }
+      const credentials = requester?.credentials ?? params.credentials;
       if (!credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
@@ -332,6 +338,7 @@ export function createCliMetadataActionDeps(
       const mutate = () => updateSessionStateFieldForTarget({
         credentials,
         idOrPrefix: sessionId,
+        ...(botSettingChange ? { expectedSessionId: sessionId } : {}),
         fieldId,
         value: contextIntent ?? value,
         metadataReason: `cli-${actionId}`,
@@ -366,7 +373,7 @@ export function createCliMetadataActionDeps(
       return { ok: true, sessionId: res.sessionId, ...(fieldId === 'display.title' ? { title: value }
         : fieldId === 'display.statusReason' ? { reason: value }
         : fieldId === 'display.statusProgress' ? { progress: value === 'clear' ? null : value }
-        : fieldId === 'display.bot' ? (value && 'settings' in value ? { updated: true }
+        : fieldId === 'display.bot' ? (botSettingChange ? { updated: true, setting: describeCommittedBotSettingChoice(botSettingChange, res.metadata, version) }
           : { bot: value, ...(write.botPausedAt !== undefined ? { pausedAt: write.botPausedAt } : {}) }) : fieldId === 'display.botFace' ? { face: value }
         : fieldId === 'intent.memoryEnabled' ? { enabled: value }
         : fieldId === 'intent.workCapacityLimit' ? { limit: value }

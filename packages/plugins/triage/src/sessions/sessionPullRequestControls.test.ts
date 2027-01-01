@@ -47,7 +47,7 @@ function binding(mode = 'off', state = 'open') {
 }
 
 describe('Session PR control operands', () => {
-    it.each([5, null])('reads the actual Account Watch policy and limit %s from one public effective Settings snapshot', async fixAttemptLimit => {
+    it('reads the actual Account Watch policy from one public effective Settings snapshot', async () => {
         const requests: unknown[] = [];
         const selected = { mode: 'autoFix', archiveAfterMerge: true } as const;
         const result = await readTriageSessionPullRequestWatchDefaultsV1({ async executeAction(action, input) {
@@ -55,11 +55,10 @@ describe('Session PR control operands', () => {
             return getActionSpec('plugins.settings.list').outputSchema.parse({ ok: true, kind: 'plugins.settings.list',
                 data: { scope: { kind: 'account' }, target: { kind: 'account' }, revision: 'settings-7', fields: [
                     { localId: 'pr-watch-default-mode', secret: false, value: selected.mode },
-                    { localId: 'pr-watch-fix-attempt-limit', secret: false, value: fixAttemptLimit },
                     { localId: 'pr-watch-archive-after-merge', secret: false, value: selected.archiveAfterMerge },
                 ] } }) as never;
         } });
-        expect(result).toEqual({ kind: 'ready', policy: selected, fixAttemptLimit });
+        expect(result).toEqual({ kind: 'ready', policy: selected });
         expect(requests).toEqual([{ action: 'plugins.settings.list', input: {
             pluginId: 'happier.channels', scope: { kind: 'account' }, target: { kind: 'account' },
         } }]);

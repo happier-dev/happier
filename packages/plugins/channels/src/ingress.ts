@@ -192,7 +192,6 @@ type IngressExecutionSource = Readonly<{ pullRequestProvider?: SessionPullReques
     authorityEpoch: number;
     /** Only the classified-cycle owner may defer capture until membership is frozen. */
     capturePullRequestBatch?: true;
-    pullRequestFixAttemptLimit?: number | null;
     /** Routing context already acquired by this finite poll; dispatch reads current policy. */
     connection?: Readonly<{ row: StateRow; value: ChannelConnectionRecord }>;
     bindingRows?: readonly Readonly<{ row: StateRow; value: ChannelBindingRecord }>[];
@@ -4624,11 +4623,13 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
     if (prUpdate !== undefined) {
       if (prProvider === undefined) throw pluginError('channels_provider_contribution_unavailable', 'The selected provider has no PR support.', true);
     }
-    const batchLimit = input.source.kind === 'checkpointedPoll' ? input.source.pullRequestFixAttemptLimit : undefined;
-    const fixAttemptLimit = batchLimit === undefined ? await readSessionPullRequestFixAttemptLimit(input.context) : batchLimit;
-    let admission = resolveSessionPullRequestWatchAdmission({ binding: currentBinding.value.payload, fixAttemptLimit });
     const statusOnly = prUpdate?.events.every(event => event.kind === 'merged' || event.kind === 'closed'
       || (event.kind === 'push' && event.writer !== 'other') || (event.kind === 'check' && event.state !== 'failed')) ?? false;
+    const boundWatch = currentBinding.value.payload;
+    const mode = readSessionPullRequestWatchPolicy(boundWatch).mode;
+    const fixAttemptLimit = !statusOnly && (mode === 'address' || mode === 'autoFix')
+      ? await readSessionPullRequestFixAttemptLimit(boundWatch, sessionId, input.context) : null;
+    let admission = resolveSessionPullRequestWatchAdmission({ binding: boundWatch, fixAttemptLimit });
     if (!statusOnly && prUpdate !== undefined && ((admission.kind === 'deliver' && admission.fixing)
       || (admission.kind === 'held' && admission.reason === 'exhausted'))) {
       const fixing = await admitSessionPullRequestFixRound({ bindingId: currentBinding.value.id,
@@ -6252,13 +6253,12 @@ async function resumeUnstartedAutoFixPreparation(input: Readonly<{
 async function resumeExhaustedPullRequestInputs(input: Readonly<{
   binding: ReturnType<typeof asBinding>;
   connectionAuthorityEpoch: number;
-  fixAttemptLimit: number | null;
 }>, context: PluginInvocationContext): Promise<void> {
   const binding = input.binding;
   if (binding === undefined || binding.value.payload.target.kind !== 'session') return;
   const target = binding.value.payload.target;
-  const admission = resolveSessionPullRequestWatchAdmission({ binding: binding.value.payload, fixAttemptLimit: input.fixAttemptLimit });
-  if (admission.kind !== 'deliver' || !admission.fixing || target.pullRequestLink === undefined) return;
+  if (target.pullRequestLink === undefined || !binding.value.payload.enabled) return;
+  let admitted: boolean | undefined;
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   let cursor: string | undefined;
   do {
@@ -6275,6 +6275,12 @@ async function resumeExhaustedPullRequestInputs(input: Readonly<{
         || payload.prUpdate?.bindingId !== binding.value.id || payload.prUpdate.sessionId !== target.sessionId
         || payload.prUpdate.pullRequest.repository !== target.pullRequestLink.repository
         || payload.prUpdate.pullRequest.number !== target.pullRequestLink.number) continue;
+      if (admitted === undefined) {
+        const fixAttemptLimit = await readSessionPullRequestFixAttemptLimit(binding.value.payload, target.sessionId, context);
+        const admission = resolveSessionPullRequestWatchAdmission({ binding: binding.value.payload, fixAttemptLimit });
+        admitted = admission.kind === 'deliver' && admission.fixing;
+      }
+      if (!admitted) return;
       try {
         await retryConversationIngressForInvocation({ obligationId: obligation.value.id, expectedRevision: obligation.row.revision }, context);
       } catch (error) {
@@ -7312,13 +7318,11 @@ async function routeCheckpointedPollBatch(input: Readonly<{
   }
   const { leaders } = await freezeClassifiedPullRequestBatches({ context: input.context, source: input.source,
     members: pullRequestMembers, routingIdentityKey: input.routingIdentityKey });
-  const fixAttemptLimit = leaders.some(member => member.obligation.value.payload.target?.kind === 'session')
-    ? await readSessionPullRequestFixAttemptLimit(input.context) : undefined;
   let conflict: IngressLifecycleConflict | undefined;
   for (const member of leaders) {
     try {
       const dispatched = await dispatchIngressObligation({ context: input.context,
-        source: { ...input.source, ...(fixAttemptLimit === undefined ? {} : { pullRequestFixAttemptLimit: fixAttemptLimit }) },
+        source: input.source,
         entryPoint: 'pullRequestBatch',
         routingIdentityKey: input.routingIdentityKey,
         connectionId: input.connectionId, bindingId: member.obligation.value['binding-id'],
@@ -7425,9 +7429,8 @@ export async function runConversationCheckpointedPollForInvocation(input: Readon
     const fixingBindings = pollBindingRows.filter(binding => binding.value.payload.target.kind === 'session'
       && ['address', 'autoFix'].includes(readSessionPullRequestWatchPolicy(binding.value.payload).mode));
     if (fixingBindings.length > 0) {
-      const fixAttemptLimit = await readSessionPullRequestFixAttemptLimit(context);
       await Promise.all(fixingBindings.map(binding => resumeExhaustedPullRequestInputs({ binding,
-        connectionAuthorityEpoch: connection.value.payload.authorityEpoch, fixAttemptLimit }, context)));
+        connectionAuthorityEpoch: connection.value.payload.authorityEpoch }, context)));
     }
     // Progress-only CAS advances the captured PR baseline used by the provider
     // request and PR settlement without changing its authority epoch.

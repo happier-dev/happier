@@ -48,7 +48,8 @@ import { createUiPreparedSessionBirthV1 } from './preparedSessionBirth';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, isAccountModeDowngradeUnverifiedError, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { artifactSavedByFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { writeSessionApprovalReviewerOverrideV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { describeCommittedBotSettingChoice } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { SESSION_OWNER_METADATA_REFUSAL_V1, writeSessionApprovalReviewerOverrideV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { recordReviewCommentReads } from '@/sync/domains/reviews/comments/reviewRunComments';
 import type { ReviewCommentListResponseV1, ReviewCommentGetResponseV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -1300,6 +1301,7 @@ function deferActionPort<T>(create: () => T): () => T {
     storage.getState().finishSessionArchive(operation);
     if (owned) owned.splice(index, 1);
   };
+  const pluginSettingsAdministrationAction = accountContext && createUiPluginSettingsAdministrationAction(accountContext);
   const isSettingsOwnerCurrent = () => accountContext
     ? accountContext.accountLifetime.isCurrent() : getActiveServerAccountScope() === null;
   // Signal-free UI/tool invocations belong to the captured Account; mounted
@@ -1575,6 +1577,8 @@ function deferActionPort<T>(create: () => T): () => T {
             ? { restrictedStartWorkDepth: context.agentStartWorkDepth } : {}),
           ...from,
           ...(confirmedContext.readCrewLeadMemory ? { readCrewLeadMemory: confirmedContext.readCrewLeadMemory } : {}),
+          mountedAgentAccountSettings: (context as UiActionExecutorContext).mountedAgentAccountSettings,
+          agentAccountSettingsNearerLayers: defaults?.nearerSettings,
           ...(invocation ? { invocation } : {}),
           ...(managedContinuation ? { managedContinuation } : {}),
           actionCaller: _actionCaller, authority: confirmedContext?.authority, ...(signal ? { signal } : {}) });
@@ -3231,7 +3235,22 @@ function deferActionPort<T>(create: () => T): () => T {
       takeoverIntent: opts?.externalSessionTakeoverIntent,
     }),
     settingsDeclarationAction: createSettingsDeclarationAction({
+      openPluginWorkSetting: pluginSettingsAdministrationAction?.openWorkSetting,
       serverId: accountContext?.serverId,
+      readBotSettingsMetadata: accountContext ? async (sessionId, _serverId, context) => {
+        assertExpectedActionAccount(accountContext, context);
+        try {
+          const { session } = await readAccountSessionControlTarget(accountContext, sessionId, context.signal);
+          if (!isSessionAccessOwner(session.access, session.accessLevel)) return SESSION_OWNER_METADATA_REFUSAL_V1;
+          const metadata = readSessionOwnerMetadataView(session);
+          if (metadata) return { ok: true, metadata, revision: session.metadataVersion };
+          return { ok: false, errorCode: 'encryption_material_unavailable', error: 'encryption_material_unavailable', effectAttempted: false };
+        } catch (error) {
+          if (!(error instanceof SessionSnapshotReadError)) throw error;
+          if (error.httpStatus === 403) return SESSION_OWNER_METADATA_REFUSAL_V1;
+          return { ok: false, errorCode: error.errorCode, error: error.errorCode, effectAttempted: false };
+        }
+      } : undefined,
       approvalProfiles: accountContext ? {
         list: () => readApprovalProfileCatalog(accountContext),
         change: (change, signal) => executeUiApprovalProfileChange(accountContext, change, signal),
@@ -3459,7 +3478,7 @@ function deferActionPort<T>(create: () => T): () => T {
     ...(accountContext ? createPluginAccountAdministrationActionDeps(accountContext, opts?.pluginAccountAdministrationIsCurrent,
       opts?.pluginAccountAdministrationProjection) : {}),
     ...(accountContext ? createPluginExecutionOriginActionDeps(accountContext) : {}),
-    ...(accountContext ? { pluginSettingsAdministrationAction: createUiPluginSettingsAdministrationAction(accountContext) } : {}),
+    ...(pluginSettingsAdministrationAction ? { pluginSettingsAdministrationAction } : {}),
     ...(accountContext ? { automationOccurrenceAction: createUiOccurrenceAction(accountContext) } : {}),
     automationConversationAction: async (args) => args.context
       ? await executeMachineOwnedAction({ actionId: args.actionId, input: args.input, context: args.context })
@@ -6417,6 +6436,8 @@ function deferActionPort<T>(create: () => T): () => T {
           effectAttempted: false };
       }
       let requestedWorkflowShares: Readonly<Record<string, number | null>> | undefined;
+      const botSettingChange = fieldId === 'display.bot' && value && 'settings' in value ? value.settings : null;
+      let committedBotMetadata: unknown;
       const result = await writeUiSessionStateField({
         sessionId: sid, fieldId,
         value: fieldId === 'display.title' ? { title: String(value), updatedAt } : contextIntent ?? value,
@@ -6431,6 +6452,7 @@ function deferActionPort<T>(create: () => T): () => T {
             throwIfAborted(context.signal);
             const next = updater(metadata, metadataRevision);
             if (fieldId === 'intent.workCapacityLimit') requestedWorkflowShares = readSessionWorkCapacityV1(next)?.requestedWorkflowShares;
+            if (botSettingChange) committedBotMetadata = next;
             return next;
           }, { serverId: serverId ?? null,
             ...(fieldId === 'display.title' ? { mutationIntent: 'rename_session' as const } : {}),
@@ -6450,7 +6472,7 @@ function deferActionPort<T>(create: () => T): () => T {
       return { ok: true, sessionId: sid, ...(fieldId === 'display.title' ? { title: value, updatedAt }
         : fieldId === 'display.statusReason' ? { reason: value }
         : fieldId === 'display.statusProgress' ? { progress: value === 'clear' ? null : value }
-        : fieldId === 'display.bot' ? (value && 'settings' in value ? { updated: true }
+        : fieldId === 'display.bot' ? (botSettingChange ? { updated: true, setting: describeCommittedBotSettingChoice(botSettingChange, committedBotMetadata, result.version) }
           : { bot: value, ...(write.botPausedAt !== undefined ? { pausedAt: write.botPausedAt } : {}) }) : fieldId === 'display.botFace' ? { face: value }
         : fieldId === 'intent.memoryEnabled' ? { enabled: value }
         : fieldId === 'intent.workCapacityLimit' ? { limit: value }
@@ -8148,6 +8170,7 @@ export type WorkflowStartFormDisclosure = Readonly<{
 /** UI-only projection qualifier; the captured Account owner enforces it before admission. */
 export type UiActionExecutorContext = import('@/components/plugins/surfaces/pluginSurfaceActionDispatch').PluginSurfaceActionExecutorContext & NativeAnswerDeliveryContext & Readonly<{
   expectedAccountId?: string;
+  mountedAgentAccountSettings?: import('@/agents/registry/agentScopedPluginSettingsDeclarations').MountedAgentAccountSettingsSource;
   /** Composer Delete operands stay with this native invocation and never enter its Action input. */
   newSessionDraftDeletion?: Readonly<{
     scope: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope;

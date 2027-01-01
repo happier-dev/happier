@@ -193,6 +193,20 @@ describe('Session Settings search destinations', () => {
         } finally { standardCleanup(); await account.dispose(); }
     });
 
+    it('drops the older wait switch once you chose what happens at an account’s limit', async () => {
+        const shown = async (settings: Parameters<typeof settingsParse>[0]) => {
+            const account = await createSecretSettingsTestHarness({ ...accountCredentials(`limit-switch-${Object.keys(settings as object).length}`), settings: settingsParse(settings),
+                features: createRootLayoutFeaturesResponse({ features: { sessions: { usageLimitRecovery: { enabled: true } } } }) });
+            try {
+                const screen = await renderAccountSettings(<SessionProviderLimitsSettingsView />, account);
+                await vi.waitFor(() => expect(screen.findByTestId('settings-session-account-limit')).toBeTruthy());
+                return screen.findByTestId('settings-session-usage-limit-recovery') !== null;
+            } finally { standardCleanup(); await account.dispose(); }
+        };
+        expect(await shown({})).toBe(true);
+        expect(await shown({ usageLimitRecoveryPreference: 'wait' })).toBe(false);
+    });
+
     it.each([false, true])('lists the side question settings only when execution runs are enabled (%s)', async (enabled) => {
         const account = await createSecretSettingsTestHarness({
             ...accountCredentials(`search-side-question-${enabled}`),

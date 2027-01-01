@@ -85,6 +85,7 @@ export type WorkflowRunNowRequest = Readonly<{
     workflowStartFormDisclosure?: WorkflowStartFormDisclosure;
     /** Declared-input values collected by the input sheet, in the Protocol shape. */
     inputs?: WorkflowRunStartRequestV1['inputs'];
+    settings?: WorkflowRunStartRequestV1['settings'];
     /** Reviewed run-layer overrides; admission resolves and freezes them. */
     roleOverrides?: WorkflowRunStartRequestV1['roleOverrides'];
     /** Which tests of a suite run; absent is all of them. */
@@ -187,7 +188,7 @@ export type WorkflowRunNowController = Readonly<{
     clearRefusal: () => void;
 }>;
 
-type WorkflowRunStartContent = Pick<WorkflowRunNowRequest, 'source' | 'subject' | 'metadata' | 'managedCreation' | 'inputs' | 'roleOverrides' | 'testSelection'
+type WorkflowRunStartContent = Pick<WorkflowRunNowRequest, 'source' | 'subject' | 'metadata' | 'managedCreation' | 'inputs' | 'settings' | 'roleOverrides' | 'testSelection'
     | 'executionTarget' | 'observationComparison' | 'onComplete' | 'origin' | 'project'> & Readonly<{ runId: string }>;
 
 function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRunStartRequestV1 {
@@ -201,6 +202,7 @@ function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRu
         ...(request.metadata === undefined ? {} : { metadata: request.metadata }),
         ...(request.managedCreation === undefined ? {} : { managedCreation: request.managedCreation }),
         ...(request.inputs === undefined ? {} : { inputs: request.inputs }),
+        ...(request.settings === undefined ? {} : { settings: request.settings }),
         ...(request.roleOverrides === undefined ? {} : { roleOverrides: request.roleOverrides }),
         ...(request.testSelection === undefined ? {} : { testSelection: request.testSelection }),
         ...(request.executionTarget === undefined || request.executionTarget.kind === 'session'

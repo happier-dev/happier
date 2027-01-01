@@ -312,7 +312,8 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
 
         expect(await save({ managedFixedSetting: { settingId, mode: "fixed", value: { afterMinutes: 20 }, expectedRevision: 0 } })).toMatchObject({ ok: true });
         expect(await start()).toMatchObject({ value: { afterMinutes: 20 }, source: "team", lock: expect.anything() });
-        expect(await choose({ [settingId]: { afterMinutes: 5 } }, 1)).toMatchObject({ ok: true });
+        expect(await choose({ [settingId]: { afterMinutes: 5 }, settingFromANewerRelease: { on: false } }, 1))
+            .toMatchObject({ ok: true, team: { policy: { managedDefaults: { team: { fixedSettings: newer } } } } });
         expect(await start()).toMatchObject({ value: { afterMinutes: 5 }, source: "team", lock: expect.anything() });
 
         // Freed, the newest value goes on as a suggestion.
@@ -324,6 +325,80 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
         expect(await start()).toMatchObject({ source: "default", lock: null });
         expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults)
             .toMatchObject({ team: { settings: newer, fixedSettings: newer } });
+    });
+
+    it("removes only the selected contributed value and lock by explicit reset", async () => {
+        const { owner, teamId } = await ownedTeam();
+        const other = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" } });
+        await db.teamMembership.create({ data: { teamId, accountId: other.id, role: "member" } });
+        const id = "example.absent/settings/account/preferences/fields/mode";
+        const siblingId = "example.other/settings/account/preferences/fields/mode";
+        const stored = { [id]: "on", [siblingId]: "off" };
+        const known = { coordinationHelperQuietReport: { afterMinutes: 5 } };
+        await db.team.update({ where: { id: teamId }, data: { managedDefaults: { team: { settings: stored, fixedSettings: stored }, groups: {} } } });
+        const save = (actorAccountId: string, settings: LeveledSettingChoicesV1, expectedRevision: number, settingId?: string) =>
+            inTx(tx => setTeamPolicyInTx(tx, { actorAccountId, teamId, managedSettings: {
+                target: { kind: "team" }, settings, expectedRevision, ...(settingId === undefined ? {} : { settingId }),
+            } }));
+        const read = () => db.team.findUniqueOrThrow({ where: { id: teamId }, select: { managedDefaults: true } });
+        const seq = () => db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } });
+
+        expect(await save(owner.id, { ...stored, ...known }, 0)).toMatchObject({ ok: true });
+        expect(await save(other.id, { ...known, [siblingId]: "off" }, 1, id)).toEqual({ ok: false, error: "team_forbidden" });
+        expect(await read()).toMatchObject({ managedDefaults: { team: { settings: { ...stored, ...known }, fixedSettings: stored } } });
+        const remaining = { ...known, [siblingId]: "off" };
+        expect(await save(owner.id, remaining, 1, id)).toMatchObject({ ok: true });
+        expect(await read()).toMatchObject({ managedDefaults: {
+            team: { settings: remaining, fixedSettings: { [siblingId]: "off" } }, managedDefaultsRevision: 2,
+        } });
+        expect((await read()).managedDefaults).not.toMatchObject({ team: { settings: { [id]: expect.anything() } } });
+        expect((await read()).managedDefaults).not.toMatchObject({ team: { fixedSettings: { [id]: expect.anything() } } });
+        const afterReset = await seq();
+        expect(await save(owner.id, remaining, 2, id)).toMatchObject({ ok: true });
+        expect(await seq()).toEqual(afterReset);
+    });
+
+    it("validates Team choices using the editing Account’s declaration", async () => {
+        const { owner, teamId } = await ownedTeam();
+        const editor = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" } });
+        await db.teamMembership.create({ data: { teamId, accountId: editor.id, role: "admin" } });
+        const group = await db.teamGroup.create({ data: { teamId, name: "Settings place" } });
+        const pluginId = "example.team-settings";
+        const id = pluginId + "/settings/account/preferences/fields/mode";
+        const version = "1.0.0";
+        await db.accountPluginRelease.create({ data: {
+            accountId: owner.id, pluginId, version, archiveDigestSha256: "sha256:" + "a".repeat(64),
+            collectionContracts: [], uiSlots: [],
+            normalizedManifest: { schemaVersion: 2, id: pluginId, version, displayName: "Team choices",
+                engines: { happier: ">=0.3.0" }, runtime: { apiVersion: 1 }, contributes: { agents: [{
+                    id: "agent", title: "Agent", runtime: { kind: "custom" }, primary: "sessions",
+                    capabilities: { sessions: { open: ["create"], delivery: ["newTurn"], cancel: true } },
+                }], settings: [{
+                    id: "preferences", scope: "account", target: { kind: "agent", agent: "agent" }, title: "Preferences",
+                    fields: [{ id: "mode", title: "Mode", schema: { type: "string", enum: ["off", "auto"] },
+                        default: "auto", levels: { scope: "agent", places: ["team"] } }],
+                }] } },
+        } });
+        await db.accountPluginIntent.create({ data: {
+            accountId: owner.id, pluginId, enabled: true, desiredVersion: version, writableCollections: [],
+        } });
+        const fixed = (actorAccountId: string, value: string, expectedRevision = 0) => inTx(tx => setTeamPolicyInTx(tx, {
+            teamId, actorAccountId, managedFixedSetting: { settingId: id, mode: "fixed", value, expectedRevision },
+        }));
+        expect(await fixed(owner.id, "always")).toEqual({ ok: false, error: "invalid_setting_value" });
+        expect(await inTx(tx => setTeamPolicyInTx(tx, { teamId, actorAccountId: owner.id, managedSettings: {
+            target: { kind: "group", groupId: group.id }, settings: { [id]: "off" }, expectedRevision: 0, settingId: id,
+        } }))).toEqual({ ok: false, error: "setting_target_mismatch" });
+        expect(await fixed(owner.id, "off")).toMatchObject({ ok: true, team: { policy: { managedDefaults: {
+            team: { settings: { [id]: "off" }, fixedSettings: { [id]: "off" } },
+        } } } });
+        expect(await fixed(editor.id, "auto", 1)).toEqual({ ok: false, error: "setting_declaration_unavailable" });
+        expect(await inTx(tx => setTeamPolicyInTx(tx, { teamId, actorAccountId: editor.id, managedSettings: {
+            target: { kind: "team" }, settings: { [id]: "auto" }, expectedRevision: 1, settingId: id,
+        } }))).toEqual({ ok: false, error: "setting_declaration_unavailable" });
+        expect(await inTx(tx => setTeamPolicyInTx(tx, { teamId, actorAccountId: editor.id, managedSettings: {
+            target: { kind: "team" }, settings: {}, expectedRevision: 1, settingId: id,
+        } }))).toMatchObject({ ok: true });
     });
 
     it("keeps newer Team and Group choices and opaque Team policy fields during legacy replacements", async () => {

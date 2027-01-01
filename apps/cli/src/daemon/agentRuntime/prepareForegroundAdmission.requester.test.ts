@@ -12,6 +12,9 @@ import { verifyMachineInstallationProof, type RequesterSessionCurrentnessPurpose
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { configuration } from '@/configuration';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -32,6 +35,8 @@ import { ProfileRecordV1Schema, sealProfileRecordContentV1 } from '@happier-dev/
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { AgentSessionConnectedAccountsV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -65,7 +70,18 @@ describe('foreground requester Account admission through protected custody', () 
         expect(request).toEqual({ kind: 'files', fileIds: ['auth.json'] });
         return { kind: 'files', files: { 'auth.json': await readFile(bobFile) } };
       } });
-    await withRealForegroundAdmissionFixture({ plugins: [...alicePurpose.plugins, { manifest: vault.manifest,
+    const plugins = alicePurpose.plugins.map<typeof alicePurpose.plugins[number]>(plugin => {
+      const agent = plugin.manifest.contributes.agents?.[0];
+      if (!agent) return plugin;
+      return { ...plugin, manifest: { ...plugin.manifest, contributes: { ...plugin.manifest.contributes, settings: [{
+        id: 'preferences', version: 1, title: 'Preferences', target: { kind: 'agent', agent: agent.id },
+        scope: 'account', fields: [{ id: 'summaries', title: 'Summaries', schema: { type: 'string' },
+          default: 'automatic', levels: { scope: 'agent', places: ['team', 'home', 'project'] } },
+        { id: 'groupSummaries', title: 'Group summaries', schema: { type: 'string' },
+          default: 'automatic', levels: { scope: 'agent', places: ['group'] } }],
+      }] } } };
+    });
+    await withRealForegroundAdmissionFixture({ plugins: [...plugins, { manifest: vault.manifest,
       files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: vault.activate }) }],
       runtimeOptions: { connectedAccounts: alicePurpose.owner } }, async fixture => {
       const admittedService = await fixture.runtime.registry.connectedAccountContributions?.resolve(service);
@@ -93,12 +109,12 @@ describe('foreground requester Account admission through protected custody', () 
       let granted = true;
       const keyPair = tweetnacl.sign.keyPair();
       const reads: Array<{ path: string; bearer?: string }> = [];
-      const settings = AccountSettingsSchema.parse(applyAccountSettingsSavedSecretMutation({
+      const settings = applyAccountSettingsSavedSecretMutation({
         connectedServicesAccountUsageReadsByServiceIdV1: {
           [buildQualifiedConnectedAccountLocalSubjectId({ service, accountId: 'bob-connected-account' })]: true,
         },
       }, { kind: 'replacePluginSecret', target: { pluginId: 'acme.vault', localId: 'token' }, expectedSecretId: null,
-        expectedSecretUpdatedAt: null, secretId: 'happier:shared-secret:v1:bob-vault-token' }).settings);
+        expectedSecretUpdatedAt: null, secretId: 'happier:shared-secret:v1:bob-vault-token' }).settings;
       const profile = ProfileRecordV1Schema.parse({ v: 1, id: 'bob-profile', enabled: true, promptStack: [],
         secretBindings: { BOB_PROFILE_SECRET: reference, BOB_LINKED_SECRET: linkedReference }, definition: { kind: 'legacy', profile: {
           id: 'bob-profile', name: 'Bob Profile',
@@ -122,6 +138,27 @@ describe('foreground requester Account admission through protected custody', () 
         signingKeyFingerprint: null, contentKeyFingerprint: null }));
       app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: settings } }));
       app.get('/v1/artifacts', async (request) => artifactListResponse(request.url, []));
+      const projectDirectory = join(fixture.directory, 'project');
+      const brokenProjectDirectory = join(fixture.directory, 'broken-project');
+      await Promise.all([mkdir(projectDirectory), mkdir(brokenProjectDirectory)]);
+      const projectRows = [
+        { projectKey: 'bob-project', rootPath: projectDirectory, limit: 4 },
+        { projectKey: 'bob-broken-project', rootPath: brokenProjectDirectory, limit: 'invalid' },
+      ].flatMap(({ projectKey, rootPath, limit }) => {
+        const key = { kind: 'project-session-defaults', serverId: attribution.serverId, projectKey } satisfies ProjectAccountRowKeyV1;
+        return [
+          createPlainProjectAccountRefRow({ id: projectKey, projectKey, serverId: attribution.serverId,
+            machineId: attribution.machineId, rootPath, createdAtMs: 1 }),
+          { key, revision: 1, content: { t: 'plain', v: { key, value: { settings: { coordinationWorkAtOnce: { limit } } } } } },
+        ];
+      });
+      app.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/:operation`, async (request, reply) => {
+        const response = projectAccountRowsReadHttpResponse(projectRows, request.url, request.body);
+        return reply.code(response.status).send(response.data);
+      });
+      app.post('/v1/home/governance/get', async () => ({ homeDefaults: {
+        settings: { coordinationWorkAtOnce: { limit: 8 } },
+      } }));
       app.get('/v1/account/entity-rows/profiles/reference-guard', async () => ({ status: 'ready', revision: 1 }));
       app.get('/v1/account/entity-rows/profiles/transfer', async () => ({ status: 'absent' }));
       app.get('/v1/account/entity-rows/profiles', async () => ({ status: 'listed', rows: [{ id: profile.id, revision: 1,
@@ -167,8 +204,11 @@ describe('foreground requester Account admission through protected custody', () 
       vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         expect(url.origin).toBe(origin);
-        const response = await app.inject({ method: 'GET', url: `${url.pathname}${url.search}`,
-          headers: Object.fromEntries(new Headers(init?.headers).entries()) });
+        const method = input instanceof Request ? input.method : init?.method ?? 'GET';
+        if (method !== 'GET' && method !== 'POST') throw new Error(`Unexpected fixture method: ${method}`);
+        const response = await app.inject({ method, url: `${url.pathname}${url.search}`,
+          headers: Object.fromEntries(new Headers(init?.headers).entries()),
+          ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
         return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
       });
       let channel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>> | null = null;
@@ -190,7 +230,7 @@ describe('foreground requester Account admission through protected custody', () 
         expect(bootstrap).not.toBeNull();
         if (!bootstrap) throw new Error('Real Bob bootstrap unavailable');
         const alice = commitActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'alice-account-scope',
-          settings: AccountSettingsSchema.parse({}), settingsVersion: 7, settingsSecretsReadKeys: [], loadedAtMs: 1 }).snapshot;
+          settings: AccountSettingsSchema.parse({ coordinationWorkAtOnce: { limit: 2 } }), settingsVersion: 7, settingsSecretsReadKeys: [], loadedAtMs: 1 }).snapshot;
         const snapshot = bootstrap.savedSecretOperationContext.readSnapshot();
         if (!snapshot?.scopeKey) throw new Error('Real private Bob settings unavailable');
         expect(snapshot.profileCatalog).toBeUndefined();
@@ -199,8 +239,57 @@ describe('foreground requester Account admission through protected custody', () 
           resolveExternalAgentSessionPurposeBindingSnapshot: async ({ authorizedPurposes, signal }) =>
             await bobPurpose.owner.resolveCurrentSessionPurposeBindingSnapshot({ authorizedPurposes, signal }),
           connectedServicesMaterializationBaseDir: join(fixture.home, 'bob-materialized') };
+        const withheldSettings = createWithheldRequesterAccountSettings(credentials, 1);
+        const withheldBootstrap: typeof bootstrap = {
+          ...bootstrap, settingsWithheld: true, accountSettingsContext: withheldSettings,
+          savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({
+            credentials, snapshot: withheldSettings, settingsWithheld: true, serverHttpBaseUrl: origin,
+            isCurrent: () => bootstrap.isCurrent(),
+          }),
+        };
+        const beforeWithheld = reads.length;
+        const withheld = await fixture.prepare({ ...agentRequest, sessionId }, {
+          ...dependencies, requesterSessionBootstrap: withheldBootstrap,
+        });
+        expect(withheld.ok, withheld.ok ? undefined : JSON.stringify(withheld.error)).toBe(true);
+        if (!withheld.ok) throw new Error(withheld.error.code);
+        expect(withheld.prepared.agentAccountSettings?.decisions.summaries).toMatchObject({
+          decision: { status: 'unavailable', source: 'team', failure: {
+            errorCode: 'requester_account_material_unavailable',
+            failureCause: { nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 },
+          } },
+          value: 'automatic',
+        });
+        expect(withheld.prepared.agentAccountSettings?.decisions.groupSummaries).toMatchObject({
+          decision: { status: 'unavailable', source: 'member', failure: {
+            errorCode: 'requester_account_material_unavailable',
+            failureCause: { nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 },
+          } },
+          value: 'automatic',
+        });
+        expect(reads.slice(beforeWithheld).filter(({ path }) => path.startsWith('/v1/account/plugin-settings/'))).toEqual([]);
+        await withheld.prepared.cleanup();
+
         const request = { ...agentRequest, sessionId, existingSessionId: sessionId, profileId: 'bob-profile', profileRecordRevision: 1,
           accountSettingsScopeKey: snapshot.scopeKey, accountSettingsVersion: snapshot.settingsVersion };
+        for (const { directory, limit } of [{ directory: projectDirectory, limit: 4 }, { directory: fixture.directory, limit: 8 }]) {
+          const fresh = await fixture.prepare({ ...request, directory, existingSessionId: undefined, sessionBirth: {} }, {
+            ...dependencies, commitSessionBirth: async () => ({ ok: true, sessionId }),
+          });
+          expect(fresh).toMatchObject({ ok: true, prepared: { initialWorkCapacityLimit: limit } });
+          if (fresh.ok) await fresh.prepared.cleanup();
+        }
+        expect(reads).toContainEqual({ path: '/v1/home/governance/get', bearer: `Bearer ${credentials.token}` });
+        const broken = await fixture.prepare({
+          ...request, directory: brokenProjectDirectory, existingSessionId: undefined, sessionBirth: {},
+        }, { ...dependencies, commitSessionBirth: async () => ({ ok: true, sessionId }) });
+        expect(broken).toMatchObject({ ok: true, prepared: {
+          workCapacityUnavailable: { status: 'repair_required', source: 'personal-project' },
+        } });
+        if (broken.ok) {
+          expect(broken.prepared).not.toHaveProperty('initialWorkCapacityLimit');
+          await broken.prepared.cleanup();
+        }
         const prepared = await fixture.prepare(request, dependencies);
         expect(prepared.ok, prepared.ok ? undefined : JSON.stringify(prepared.error)).toBe(true);
         if (!prepared.ok) throw new Error(`Bob foreground refused: ${prepared.error.code}`);

@@ -134,9 +134,9 @@ export async function readKeptWorkflowSavedSettingsV1(workspace: WorkspaceDefaul
   const sourceAddress = !source ? {} : source.owner.kind === 'team'
     ? { sharedProjectId: source.id } : { accountProjectSourceId: source.id };
   const member = projectStoredAccountLeveledSettingsV1(rawSettings);
-  const project = personalDefaultsRow?.defaults?.settings;
+  const { coordinationWorkAtOnce: _workCapacity, ...project } = personalDefaultsRow?.defaults?.settings ?? {};
   return { savedAt: Date.now(), ...sourceAddress,
-    privateSettings: { ...(member ? { member } : {}), ...(project ? { project } : {}) } };
+    privateSettings: { ...(member ? { member } : {}), ...(Object.keys(project).length ? { project } : {}) } };
 }
 
 /** One demanded read per selected record. Adapters own transport/admission;
@@ -184,7 +184,7 @@ export async function loadManagedSessionDefaultsContextV1(input: ProjectSessionD
   const governance = (async () => {
     const projectSourceDefaults = !input.primaryTeamId && sharedSource ? (await sharedSource)?.projectSourceDefaults : undefined;
     const primaryTeamId = resolveManagedSessionDefaultsTeamId({ primaryTeamId: input.primaryTeamId,
-      sharedTeamIds: input.sharedTeamIds, projectSourceDefaults });
+      sharedTeamIds: input.sharedTeamIds, projectSourceDefaults, readFailures });
     const team = primaryTeamId && deps.readTeam ? await readOptional('team', async () => {
       const value = await deps.readTeam!(primaryTeamId);
       if ('ok' in value) throw createActionExecuteFailureError(value);
@@ -200,15 +200,17 @@ export async function loadManagedSessionDefaultsContextV1(input: ProjectSessionD
   // Keep the first Project failure visible to the Save caller.
   if (readFailures.team) unavailableDefaults.push(readFailures.team);
   if (readFailures.home) unavailableDefaults.push(readFailures.home);
-  if (projectRef && !input.primaryTeamId && !primaryTeamId && readFailures.project && !readFailures.team) {
-    // The failed Source may identify a Team requirement, but only one read failed.
+  if (!primaryTeamId && readFailures.project && (projectRef || input.sharedTeamIds?.length)) {
+    // The failed Source may identify a Team requirement, and no other Team may answer for it.
     readFailures.team = readFailures.project;
   }
+  // The selected Team projection supplies both Team defaults and the member's applicable Groups.
+  if (readFailures.team) readFailures.group = readFailures.team;
   const context = buildManagedSessionDefaultsContext({ team: team ?? undefined, home: home?.homeDefaults,
     policy: input.policyDefaults, memberDefaults: input.memberDefaults,
     creationMachineApprovalProfileId: input.creationMachineApprovalProfileId,
     personalDefaultsRow: personalDefaultsRow?.defaults ?? null, projectSourceDefaults,
-    primaryTeamId, sharedTeamIds: input.sharedTeamIds });
+    primaryTeamId });
   const crewAttachments = sourceRead?.source.attachments?.filter(attachment => attachment.purpose === 'crew');
   return { context: unavailableDefaults.length ? { ...context, readFailures } : context, personalDefaultsRow, sourceDefaultsRow, source,
     ...(crewAttachments?.length ? { crewAttachments } : {}),

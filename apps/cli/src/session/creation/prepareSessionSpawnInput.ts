@@ -320,11 +320,11 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       : snapshot?.rawSettings ?? (requesterMatchesTurn ? await readOwnSettings() ?? undefined : undefined);
     // Retained configuration skips defaults reads. A new Session still takes its
     // own Collect preference from the starting Account's opened Settings.
-    const ownWorkSettings = memberSnapshot ? undefined : retained && !takesLeadSetup
+    const ownWorkSettings = memberSnapshot && resolvedAgent ? undefined : retained && !takesLeadSetup
       ? projectStoredAccountLeveledSettingsV1(
           requesterMatchesTurn ? custody.operation?.readCapturedRawSettings() : undefined, [SESSION_MESSAGE_COLLECT_SETTING_ID],
         )
-      : projectStoredAccountLeveledSettingsV1(rawOwnSettings);
+      : projectStoredAccountLeveledSettingsV1(memberSnapshot?.rawSettings ?? rawOwnSettings);
     const savedProjectCheckout = input.fixCheckout && input.directory?.kind === 'path'
       ? await readWorkspaceProjectLocalCheckoutV1({ ...executionTarget, checkoutRootPath: input.directory.path }, defaultsLoader)
       : undefined;
@@ -404,6 +404,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       decision.quietReport, decision.sessionMessageCollect);
     const defaults = { context: completeContext, multiProviderPool, startProvenance,
       startSettingsApplied: decision.startSettingsApplied ?? {}, quietReport: decision.quietReport, sessionMessageCollect: decision.sessionMessageCollect,
+      ...(decision.managed?.nearerSettings.length ? { nearerSettings: decision.managed.nearerSettings } : {}),
       ...(decision.fields.permissionMode ? { defaultPermissionMode: decision.fields.permissionMode } : {}),
       ...(memberSnapshot ? { [sessionCreationAccountSettingsContext]: memberSnapshot } : {}),
       ...(documents?.preset ? { [sessionCreationLaunchPreset]: documents.preset } : {}),

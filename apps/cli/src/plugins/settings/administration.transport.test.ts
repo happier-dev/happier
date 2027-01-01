@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createRpcCallError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecutor, type ActionExecutorDeps, type ActionId, type ApprovalRequest } from '@happier-dev/protocol';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
@@ -37,7 +38,10 @@ import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { PluginAccountSettingsStorageUnavailableV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
+import { PluginAccountSettingsMutationRequestV1Schema, PluginAccountSettingsStorageUnavailableV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
+import { createStablePluginSettingsModel } from '@happier-dev/protocol/plugins/contributions/ui';
+import { NO_TEAM_CAPABILITIES_V1, TeamPolicySetInputV1Schema, TeamSummaryV1Schema } from '@happier-dev/protocol/teams';
+import { createCliSettingsActionDeps } from '@/session/actions/cliActionDeps/settings';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -734,18 +738,29 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
   resetInMemoryAccountSettingsContextForTests();
   onTestFinished(resetInMemoryAccountSettingsContextForTests);
   const happyHomeDir = await installDeclaredPlugin({ secrets: [{ id: 'account-token', custody: 'account' }] });
-  const pluginId = 'acme.account-only-settings';
+  const pluginId = 'happier.agent.codex';
+  const localId = 'codexReasoningSummaries';
   const requester = { token: `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`, encryption: null };
   const custodian = { token: `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null };
   readStoredCredentials.mockResolvedValue(custodian);
   const serverUrl = 'https://requester.example.test';
   const path = `/v1/account/plugin-settings/${pluginId}`;
   const intentPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'];
-  const manifest = createPluginManifestV2Fixture({ id: pluginId, entrypoints: {}, contributes: { settings: [{
-    id: 'preferences', title: 'Preferences', scope: 'account', target: { kind: 'plugin' },
-    fields: [{ id: 'enabled', title: 'Enabled', schema: { type: 'boolean' } }],
-  }] } });
-  let value = false;
+  const manifest = createPluginManifestV2Fixture({ id: pluginId, entrypoints: {}, contributes: {
+    agents: [{ id: 'codex', title: 'Codex', runtime: { kind: 'custom' }, primary: 'sessions',
+      capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }],
+    settings: [{
+      id: 'agent-settings', title: 'Preferences', scope: 'account', target: { kind: 'agent', agent: 'codex' },
+      fields: [{ id: localId, title: 'Reasoning summaries', schema: { type: 'string', enum: ['default', 'enabled', 'disabled'] },
+        default: 'default', levels: { scope: 'agent', places: ['team'] } }],
+    }] } });
+  const openingFailure = { ok: false as const, effectAttempted: false as const,
+    errorCode: 'credential_scope_denied', error: 'The requester cannot open this Account record.' };
+  let refuseAccountOpening = false;
+  let declarationMissing = false;
+  let workStorageUnreadable = false;
+  let releasedChoice = 'enabled';
+  let value: 'enabled' | 'disabled' | undefined = 'enabled';
   let revision = 7;
   let secretSettingsVersion = 3;
   const savedSecret = {
@@ -785,7 +800,9 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
     if (requestPath === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     checkRequester(url, config);
     expect(requestPath).toBe(path);
-    return { status: 200, data: { status: 'present', revision, content: { t: 'plain', v: { v: 1, values: { enabled: value } } } } };
+    if (workStorageUnreadable) return { status: 503,
+      data: PluginAccountSettingsStorageUnavailableV1Schema.parse({ error: 'plugin_account_settings_storage_unavailable' }) };
+    return { status: 200, data: { status: 'present', revision, content: { t: 'plain', v: { v: 1, values: value === undefined ? { opaque: 'keep' } : { opaque: 'keep', [localId]: value } } } } };
   });
   axiosPost.mockReset();
   axiosPost.mockImplementation(async (url: string, body: { pluginIds?: readonly string[] }, config: { headers: { Authorization: string } }) => {
@@ -802,27 +819,37 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
       return emptyAvailabilityRead(url, body);
     }
     checkRequester(url, config);
+    if (refuseAccountOpening && new URL(url).pathname === intentPath) {
+      throw createActionExecuteFailureError(openingFailure);
+    }
     if (new URL(url).pathname === intentPath) return { status: 200, data: {
       availabilityCursor: 42, hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
       intent: { pluginId, desiredVersion: '1.0.0', enabled: false, offlineUiHosting: 'disabled', writableCollections: [], revision: 'intent-1' },
-      release: { ref: { pluginId, version: '1.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+      release: declarationMissing ? null : { ref: { pluginId, version: '1.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
         normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
         packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
       packageAssets: [], uiArtifacts: [],
     } };
     expect(new URL(url).pathname).toBe(path);
-    expect(body).toMatchObject({ expectedRevision: revision, content: { t: 'plain', v: { values: { enabled: true } } } });
-    value = true;
+    const { content, expectedRevision } = PluginAccountSettingsMutationRequestV1Schema.parse(body);
+    expect(expectedRevision).toBe(revision);
+    if (content?.t !== 'plain') throw new Error('Expected plain Plugin Settings');
+    expect(content.v.values.opaque).toBe('keep');
+    const next = content.v.values[localId];
+    if (next !== undefined && next !== 'disabled') throw new Error('Unexpected raw value');
+    value = next;
     return { status: 200, data: { status: 'updated', revision: ++revision } };
   });
   const cli = createCliPluginAdministrationActionDeps({ credentials: custodian, serverHttpBaseUrl: daemonAccount.serverUrl, happyHomeDir }, {
     approvalsStore: null, notSupported: () => { throw new Error('Unsupported'); },
     readRecord: () => ({}), resolveCurrentSessionValue: async () => null,
   });
-  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...cli });
-  const input = { pluginId, scope: { kind: 'account' }, target: { kind: 'account' }, localId: 'enabled' };
+  const settings = createCliSettingsActionDeps({ credentials: custodian, serverHttpBaseUrl: daemonAccount.serverUrl },
+    { callMachineAction: async () => { throw new Error('Unexpected Machine request'); } });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...cli, ...settings });
+  const input = { pluginId, scope: { kind: 'account' }, target: { kind: 'account' }, localId };
   const actionCaller = { kind: 'session' as const, sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 };
-  function admittedContext(actionId: 'plugins.settings.get' | 'plugins.settings.set'
+  function admittedContext(actionId: 'settings.get' | 'settings.set' | 'settings.reset' | 'plugins.settings.get' | 'plugins.settings.set'
     | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind' | 'plugins.settings.secret.delete', accountId: string, sessionCustodianId?: string) {
     const requestId = `settings-${actionId}`;
     const sessionActionOrigin = sessionCustodianId === undefined ? undefined : {
@@ -840,9 +867,11 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
     if (accountId === 'requester' || sessionActionOrigin) {
       // Supply the private Account transport retained by ingress at the test boundary.
       Object.defineProperty(authorization, 'requesterAccountProjection', { value: {
-        [requesterActionContext]: { authorization, credentials: sessionActionOrigin ? custodian : requester,
-          serverHttpBaseUrl: sessionActionOrigin ? daemonAccount.serverUrl : serverUrl,
-          isCurrent: async () => true, resolveEncryption: async () => null } satisfies RequesterAccountActionTransportContext,
+        [requesterActionContext]: { authorization, credentials: accountId === 'requester' ? requester : custodian,
+          serverHttpBaseUrl: accountId === 'requester' ? serverUrl : daemonAccount.serverUrl,
+          isCurrent: async () => true, resolveEncryption: async () => null,
+          ...(accountId === 'requester' ? { readAccountSettings: async () => ({ [localId]: releasedChoice }) } : {}),
+        } satisfies RequesterAccountActionTransportContext,
       } });
     }
     return { surface: sessionActionOrigin ? 'agent' as const : 'mcp' as const, runtimeAccountId: accountId, actionCaller,
@@ -850,11 +879,90 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
       externalActionExecutionAuthorization: authorization, externalActionContinuation: true as const };
   }
   const read = await executor.execute('plugins.settings.get', input, admittedContext('plugins.settings.get', 'requester'));
-  expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: { data: { value: false, revision: '7' } } });
-  const write = await executor.execute('plugins.settings.set', { ...input, value: true, expectedRevision: '7' }, {
+  expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: { data: { value: 'enabled', revision: '7' } } });
+  const write = await executor.execute('plugins.settings.set', { ...input, value: 'disabled', expectedRevision: '7' }, {
     ...admittedContext('plugins.settings.set', 'requester'), bypassApprovals: true,
   });
   expect(write, JSON.stringify(write)).toMatchObject({ ok: true, result: { data: { revision: '8' } } });
+  const contribution = manifest.contributes?.settings?.[0];
+  if (!contribution) throw new Error('Missing fixture Settings declaration');
+  const anchor = createStablePluginSettingsModel({ pluginId, contribution }).fields[0]!.qualifiedId;
+  const agent = (actionId: 'settings.get' | 'settings.set' | 'settings.reset') => ({
+    ...admittedContext(actionId, 'requester', 'custodian'), bypassApprovals: true as const,
+  });
+  const workRead = await executor.execute('settings.get', { anchor }, agent('settings.get'));
+  expect(workRead, JSON.stringify(workRead)).toMatchObject({ ok: true, result: { revision: 8, value: 'disabled' } });
+  await expect(executor.execute('settings.get', { anchor }, admittedContext('settings.get', 'someone-else')))
+    .resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
+  await expect(executor.execute('settings.set', { anchor, value: 'bad' }, agent('settings.set')))
+    .resolves.toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
+  await expect(executor.execute('settings.reset', { anchor, expectedRevision: 8 }, agent('settings.reset')))
+    .resolves.toMatchObject({ ok: true, result: { revision: 9, unset: true,
+      effective: { status: 'available', source: 'member', value: 'enabled' } } });
+  await expect(executor.execute('settings.reset', { anchor, expectedRevision: 9 }, agent('settings.reset')))
+    .resolves.toMatchObject({ ok: true, result: { revision: 9, unset: true,
+      effective: { status: 'available', source: 'member', value: 'enabled' } } });
+  await expect(executor.execute('settings.get', { anchor }, agent('settings.get')))
+    .resolves.toMatchObject({ ok: true, result: { revision: 9, unset: true,
+      effective: { status: 'available', source: 'member', value: 'enabled' } } });
+  releasedChoice = 'default';
+  await expect(executor.execute('settings.get', { anchor }, agent('settings.get')))
+    .resolves.toMatchObject({ ok: true, result: { revision: 9, unset: true,
+      effective: { status: 'available', source: 'default', value: 'default' } } });
+  declarationMissing = true;
+  value = 'disabled';
+  await expect(executor.execute('settings.reset', { anchor, expectedRevision: 9 }, agent('settings.reset')))
+    .resolves.toMatchObject({ ok: true, result: { revision: 10, unset: true } });
+  expect(value).toBeUndefined();
+  await expect(executor.execute('settings.reset', { anchor, expectedRevision: 10 }, agent('settings.reset')))
+    .resolves.toMatchObject({ ok: true, result: { revision: 10, unset: true } });
+  declarationMissing = false;
+  // The admitted requester can still clear an authorized Team choice when Me cannot be read.
+  workStorageUnreadable = true;
+  try {
+    let teamRevision = 12;
+    let teamSettings: Record<string, JsonValue> = { [anchor]: 'enabled', opaque: 'keep' };
+    const describeTeam = () => TeamSummaryV1Schema.parse({
+      id: 'requester-team', name: 'Requester team', description: null, logo: null, archivedAt: null, recovery: null,
+      viewerRole: 'owner', capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true, managePolicy: true },
+      counts: null, admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } },
+      policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
+        defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null,
+        managedDefaults: { team: { settings: teamSettings }, groups: {} }, managedDefaultsRevision: teamRevision },
+    });
+    if (!settings.settingsDeclarationAction) throw new Error('Missing CLI Settings owner');
+    const updateTeam = (actionId: 'settings.set' | 'settings.reset', value?: JsonValue) => settings.settingsDeclarationAction!({
+      actionId,
+      input: { anchor, target: { kind: 'team', serverId: 'requester-home', teamId: 'requester-team' }, expectedRevision: teamRevision,
+        ...(value === undefined ? {} : { value }) },
+      context: { ...agent(actionId), serverIdentityId: 'requester-home' },
+      executeOwnerAction: async request => {
+        expect(request.context.runtimeAccountId).toBe('requester');
+        if (request.actionId === 'teams.get') return { ok: true, result: describeTeam() };
+        expect(request.actionId).toBe('teams.policy.set');
+        const { teamId, managedSettings } = TeamPolicySetInputV1Schema.parse(request.input);
+        expect(teamId).toBe('requester-team');
+        expect(managedSettings).toMatchObject({ target: { kind: 'team' }, settingId: anchor, expectedRevision: teamRevision });
+        teamSettings = managedSettings?.settings ?? {};
+        teamRevision++;
+        return { ok: true, result: describeTeam() };
+      },
+    });
+    await expect(updateTeam('settings.reset')).resolves.toMatchObject({ unset: true, revision: 13,
+      effective: { status: 'unavailable', source: 'member', failure: { errorCode: 'plugin_account_settings_storage_unavailable' } } });
+    expect(teamSettings).toEqual({ opaque: 'keep' });
+
+    refuseAccountOpening = true;
+    await expect.soft(executor.execute('settings.get', { anchor }, agent('settings.get'))).resolves.toMatchObject(openingFailure);
+    await expect.soft(updateTeam('settings.set', 'disabled')).resolves.toMatchObject({ revision: 14 });
+    expect.soft(teamSettings).toEqual({ [anchor]: 'disabled', opaque: 'keep' });
+    await expect.soft(updateTeam('settings.reset')).resolves.toMatchObject({ unset: true, revision: 15,
+      effective: { status: 'unavailable', source: 'member', failure: openingFailure } });
+    expect.soft(teamSettings).toEqual({ opaque: 'keep' });
+  } finally {
+    refuseAccountOpening = false;
+    workStorageUnreadable = false;
+  }
   await expect(executor.execute('plugins.settings.secret.status', secretInput, admittedContext('plugins.settings.secret.status', 'custodian')))
     .resolves.toMatchObject({ ok: true, result: { data: { state: 'configured' } } });
   const ownerSessionStatus = await executor.execute('plugins.settings.secret.status', secretInput,
@@ -918,7 +1026,7 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
   expect(denied).toMatchObject(Array.from({ length: 5 }, () => ({ ok: false, errorCode: 'permission_denied' })));
   expect(requestCount()).toBe(requests);
   expect(sockets).toHaveLength(socketCount);
-  expect(value).toBe(true);
+  expect(value).toBeUndefined();
   expect(secretSettingsVersion).toBe(3);
   // Naming one computer never reaches the Account's own secret.
   for (const daemonTarget of [{ secretDaemonTarget: target }, { scope: { kind: 'daemon' }, target }]) {

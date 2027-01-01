@@ -1,8 +1,8 @@
 import { answerReader } from '../../json/storedReadSchema.js';
-import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
+import { LeveledSettingChoicesV1Schema, type LeveledSettingChoicesV1 } from '../../teams/leveledSettingChoicesV1.js';
 import { RoleWorkspaceWritesV1Schema } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
-import { readLeveledSettingChoiceV1, SESSION_MESSAGE_COLLECT_SETTING_ID, SessionMessageCollectBirthV1Schema, type LeveledSettingIdV1 } from '../../teams/leveledSettingsV1.js';
+import { LEVELED_SETTINGS_V1, readLeveledSettingChoiceV1, SESSION_MESSAGE_COLLECT_SETTING_ID, SessionMessageCollectBirthV1Schema, type LeveledSettingIdV1 } from '../../teams/leveledSettingsV1.js';
 import { AgentSessionProviderEnvironmentV1Schema, AgentSessionProviderResumeV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionOwnerAgentRuntimeCapabilitiesV1Schema } from './sessionOwnerAgentRuntimeCapabilitiesV1.js';
@@ -438,6 +438,11 @@ export const SessionMetadataTuplePatchSuccessV1Reader: ReturnType<typeof answerR
 export type SessionMetadataTuplePatchSuccessV1 = z.infer<
   typeof SessionMetadataTuplePatchSuccessV1Schema
 >;
+
+export const SESSION_OWNER_METADATA_REFUSAL_V1 = {
+  ok: false, errorCode: 'forbidden', effectAttempted: false,
+  error: 'Only the Session owner can change this here. Ask the Session owner to change it.',
+} as const;
 
 /** Payload-free failure vocabulary shared by metadata writers and Stop results. */
 export const SessionMetadataMutationFailureCodeV1Schema = lazyZodSchema(() => z.enum([
@@ -1699,14 +1704,26 @@ function readRecord(value: unknown): UnknownRecord | null {
     : null;
 }
 
+export function readSessionStartLeveledSettingV1(metadata: unknown, id: LeveledSettingIdV1): SessionStartSettingsV1[string] | undefined {
+  return SessionStartSettingsV1Schema.safeParse(readRecord(readRecord(metadata)?.work)?.sessionStartSettingsV1).data?.[id];
+}
+
 /** The Session's own choice from its private metadata: one fixed at its start, then what a Bot says now, then its start. */
 export function readSessionOwnLeveledSettingV1(
   metadata: unknown, id: LeveledSettingIdV1,
+  selection?: Readonly<{ started: SessionStartSettingsV1[string] | undefined; choices: LeveledSettingChoicesV1 | undefined }>,
 ): SessionStartSettingsV1[string] | undefined {
-  const started = SessionStartSettingsV1Schema.safeParse(readRecord(readRecord(metadata)?.work)?.sessionStartSettingsV1).data?.[id];
+  const started = selection ? selection.started : readSessionStartLeveledSettingV1(metadata, id);
   if (started?.fixed) return started;
-  const bot = readSessionBotSettingsV1(metadata)?.[id];
+  const bot = (selection ? selection.choices : readSessionBotSettingsV1(metadata))?.[id];
   return bot === undefined ? started : { value: bot, source: 'bot' };
+}
+
+/** Resolves the repair allowance without returning the Session's private setting or its provenance. */
+export function readSessionOwnAutomaticFixRoundsV1(metadata: unknown): number | null {
+  const declaration = LEVELED_SETTINGS_V1.automaticFixRounds;
+  const admitted = readSessionOwnLeveledSettingV1(metadata, 'automaticFixRounds');
+  return (declaration.schema.safeParse(admitted?.value).data ?? declaration.defaultValue).maxRounds;
 }
 
 /** Reads the receiving Session's birth choice from its private metadata or the flattened runtime view. */

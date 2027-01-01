@@ -1,5 +1,6 @@
 import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
-import { SessionStartProvenanceV1Schema, SessionStartSettingsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { SessionWorkCapacityLimitV1Schema } from '@happier-dev/protocol/sessions/work/workCapacityV1';
+import { AdmittedAgentAccountSettingsV1Schema, SessionStartProvenanceV1Schema, SessionStartSettingsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { z } from 'zod/mini';
@@ -220,6 +221,7 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   initialTitle: z.optional(z.string().check(z.trim(), z.minLength(1))),
   startProvenance: z.optional(asHostProtocolZod(SessionStartProvenanceV1Schema)),
   startSettingsApplied: z.optional(asHostProtocolZod(SessionStartSettingsV1Schema)),
+  agentAccountSettings: z.optional(asHostProtocolZod(AdmittedAgentAccountSettingsV1Schema)),
   authoringOrigin: z.optional(asHostProtocolZod(PluginUiNewSessionSeedOriginV1Schema)),
   identity: z.optional(asHostProtocolZod(SessionIdentityAdditionsV1Schema)),
   memoryEnabled: z.optional(z.boolean()),
@@ -232,6 +234,7 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   manager: z.optional(SessionManagerV1Schema),
   tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
   sessionMessageCollect: z.optional(SessionMessageCollectBirthV1Schema),
+  initialWorkCapacityLimit: z.optional(z.nullable(SessionWorkCapacityLimitV1Schema)),
   initialSessionRolesV1: z.optional(asHostProtocolZod(SessionRolesV1Schema)),
   primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   teamCredentialBindings: z.optional(SessionTeamCredentialBindingIntentsV1Schema),
@@ -317,6 +320,11 @@ export const SpawnDaemonSessionRequestSchema = lazyZodSchema(() => z.pipe(SpawnD
   if (request.sessionMessageCollect !== undefined && !freshCreation) {
     ctx.issues.push({ code: 'custom', path: ['sessionMessageCollect'],
       message: 'Message collection requires fresh Session creation', input: ctx.value });
+    return z.NEVER;
+  }
+  if (request.initialWorkCapacityLimit !== undefined && !freshCreation) {
+    ctx.issues.push({ code: 'custom', path: ['initialWorkCapacityLimit'],
+      message: 'An initial work capacity requires a fresh Session', input: ctx.value });
     return z.NEVER;
   }
   if (request.tellLeadWhenQuietAfterMs !== undefined && (!freshCreation || !request.manager)) {
@@ -461,6 +469,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'initialTitle',
   'startProvenance',
   'startSettingsApplied',
+  'agentAccountSettings',
   'authoringOrigin',
   'identity',
   'memoryEnabled',
@@ -473,6 +482,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'manager',
   'tellLeadWhenQuietAfterMs',
   'sessionMessageCollect',
+  'initialWorkCapacityLimit',
   'initialSessionRolesV1',
   'primaryTeamId',
   'teamCredentialBindings',

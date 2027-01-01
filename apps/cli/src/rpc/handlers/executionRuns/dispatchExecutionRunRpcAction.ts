@@ -1298,9 +1298,13 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         })(),
         ...(parentRunId ? { parentRunId } : {}),
         ...(parentCallId ? { parentCallId } : {}),
-      }, crewStart || heldWorkflowPreset || invocation?.heldStartEnvironment || appliedSessionSelection || directLeadSessionCaller
+      }, crewStart || heldWorkflowPreset || invocation?.heldStartEnvironment || appliedSessionSelection || directLeadSessionCaller || callingRun
+        || admittedDetachedWorkflowAgentRun && caller?.workflowUsageLimitRecoveryPreference !== undefined
         ? { ...startCaller, heldCrewStart: crewStart, heldStartEnvironment: invocation?.heldStartEnvironment, heldWorkflowPreset,
-            appliedSessionSelection, ...(directLeadSessionCaller ? { directLeadSessionCaller: true } : {}) }
+            appliedSessionSelection, ...(callingRun ? { parentUsageLimitRecoveryPreference: callingRun.launch?.usageLimitRecoveryPreference ?? null }
+              : admittedDetachedWorkflowAgentRun && caller?.workflowUsageLimitRecoveryPreference !== undefined
+                ? { parentUsageLimitRecoveryPreference: caller.workflowUsageLimitRecoveryPreference }
+                : directLeadSessionCaller ? { directLeadSessionCaller: true } : {}) }
         : startCaller);
       return { ok: true, ...started };
     } catch (error) {

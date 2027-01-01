@@ -289,6 +289,8 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
       z.strictObject({ kind: z.literal('group'), groupId: TeamIdV1Schema }),
     ]),
     settings: LeveledSettingChoicesV1Schema,
+    /** A single-setting Action changes only this key, including a retained fixed choice on reset. */
+    settingId: z.optional(z.string().check(z.minLength(1))),
     expectedRevision: TeamManagedDefaultsRevisionV1Schema,
   })),
 }).check(z.superRefine((input, context) => {

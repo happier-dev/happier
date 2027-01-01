@@ -1,7 +1,11 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { WORKFLOW_SETTINGS_WITHOUT_SESSION_IDS } from '@/components/settings/levels/offeredLeveledSettings';
+import { decideWorkSetting, WorkSettingOptions } from '@/components/settings/levels/WorkLeveledSettings';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { ExperimentStartWindow } from '@/components/experiments/ExperimentStartWindow';
 import { describeExperimentRequest } from '@/components/experiments/experimentCopy';
@@ -19,6 +23,7 @@ import { isWorkflowProjectTarget, isWorkflowTriggerProject } from '@/sync/domain
 import { buildWorkflowRunStartInputs, projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowRunNowRequest } from './useWorkflowRunNowController';
 
+import { useWorkflowWorkSettings } from '../editor/useWorkflowWorkSettings';
 import { WorkflowProjectTargetControl } from '../editor/WorkflowProjectTargetControl';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import type { WorkflowRunComposerModalProps } from './useWorkflowRunComposerModal';
@@ -38,6 +43,8 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>) {
     const { onRun, onCancel, startPlacement, retainedRequest, offeredVersions } = props;
+    const [chosenSettings, setChosenSettings] = React.useState(props.experimentSettings);
+    const settings = retainedRequest ? retainedRequest.input.settings : chosenSettings;
     // Without a Home of its own the start belongs to the one in front, as everywhere in the review.
     const [focusedLifetime] = React.useState(captureActiveServerAccountScopeLifetime);
     const accountLifetime = props.accountLifetime === undefined ? focusedLifetime : props.accountLifetime;
@@ -58,6 +65,7 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
         };
     });
     const target = startPlacement?.target ?? null;
+    const settingsReading = useWorkflowWorkSettings(target, accountLifetime?.scope ?? null);
     const directory = typeof target?.directory === 'string' ? target.directory : null;
     const machineName = useServerScopedMachineLabel(props.serverId, startPlacement?.machineName ? null : target?.machineId);
     const [chosenAgents, setChosenAgents] = React.useState<readonly RoleOverrideV1[]>([]);
@@ -83,13 +91,14 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
     );
     const uncommitted = snapshot !== null && snapshot.totals.includedFiles + snapshot.totals.pendingFiles + snapshot.totals.untrackedFiles > 0;
     const { definition } = props;
+    const locked = props.pending === true || retainedRequest != null;
     const canSchedule = !retainedRequest && folder !== null && definition != null && accountLifetime != null;
     const begin = React.useCallback(async (draft: ExperimentStartDraft) => {
         setAskRefusal(null);
         const byVisitors = draft.answerFrom === 'visitors';
         if (!byVisitors && draft.measurement !== null && draft.when === 'schedule') {
             const entry = canSchedule && accountLifetime ? prepareExperimentScheduleEditorEntry({ name: draft.objective.trim(), definition, project: folder,
-                inputs: writeExperimentStartInputs(subject, draft, original) as StartInputs, roleOverrides: roles.startOverrides }, accountLifetime) : null;
+                inputs: writeExperimentStartInputs(subject, draft, original) as StartInputs, roleOverrides: roles.startOverrides, settings }, accountLifetime) : null;
             if (!entry) { setAskRefusal(t('pluginRuntime.actionUnavailable')); return false; }
             onCancel?.();
             router.push(entry as never);
@@ -97,7 +106,8 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
         }
         if (byVisitors || draft.measurement !== null) {
             // The review closes this window itself once the Run is accepted.
-            onRun(writeExperimentStartInputs(subject, draft, original) as StartInputs, roles.startOverrides);
+            onRun(writeExperimentStartInputs(subject, draft, original) as StartInputs, roles.startOverrides,
+                undefined, undefined, undefined, undefined, undefined, settings);
             return false;
         }
         if (!accountLifetime?.isCurrent()) return false;
@@ -112,15 +122,25 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
         if (outcome.kind === 'opened') onCancel?.();
         else setAskRefusal(t('pluginRuntime.actionUnavailable'));
         return false;
-    }, [accountLifetime, canSchedule, definition, folder, onCancel, onRun, original, roles.startOverrides, router, subject, target, directory]);
+    }, [accountLifetime, canSchedule, definition, folder, onCancel, onRun, original, roles.startOverrides, router, settings, subject, target, directory]);
     return (
         <WorkflowAccountLifetimeProvider value={props.accountLifetime}>
             <ExperimentStartWindow subject={subject} draft={start.draft} canSchedule={canSchedule && !props.experimentSeed}
                 strictComparators={props.experimentSeed !== undefined} requireComparator={props.experimentSeed?.requireComparator} onClose={props.onClose} setChrome={props.setChrome} onStart={begin}
                 busy={props.pending === true} blocked={props.startDisabled === true} problem={props.startProblem?.message ?? askRefusal}
                 notice={props.pendingApproval ? <WorkflowPendingRunApprovalNotice approval={props.pendingApproval} testID="experiment-start-approval" /> : null}
-                agents={roleIds.length > 0 ? (way) => <WorkflowRunRoles roles={experimentRolesFor(way, roles)} overrides={agentChoices} onChange={setChosenAgents} pending={props.pending === true || retainedRequest != null}
-                    prefix="experiment-start" engineOnly serverId={props.serverId} machineId={target?.machineId ?? null} directory={directory} /> : undefined}
+                agents={(way) => <>
+                    {roleIds.length > 0 ? <WorkflowRunRoles roles={experimentRolesFor(way, roles)} overrides={agentChoices} onChange={setChosenAgents} pending={locked}
+                        prefix="experiment-start" engineOnly serverId={props.serverId} machineId={target?.machineId ?? null} directory={directory} /> : null}
+                    <FieldItem label={t('leveledSettings.whileAgentsWork')}>
+                        <View style={styles.chips}>
+                            <WorkSettingOptions ids={WORKFLOW_SETTINGS_WITHOUT_SESSION_IDS} settings={settings} onChange={setChosenSettings} disabled={locked}
+                                decide={id => decideWorkSetting(id, { reading: settingsReading, nearer: [{ source: 'request', settings },
+                                    { source: 'workflow', settings: definition?.defaults.settings }] })}
+                                resetLabel={t('leveledSettings.work.useDefault')} testIDPrefix="experiment-start" />
+                        </View>
+                    </FieldItem>
+                </>}
                 place={startPlacement ? (
                     <FieldItem label={t('experiments.placeTitle')} supportingText={uncommitted ? t('experiments.rounds.uncommitted') : undefined}>
                         <WorkflowProjectTargetControl purpose="workflow" presentation={retainedRequest || !startPlacement.onChange ? 'value' : 'inline'} title={t('experiments.placeTitle')} accountLifetime={accountLifetime}
@@ -131,3 +151,7 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
         </WorkflowAccountLifetimeProvider>
     );
 }
+
+const styles = StyleSheet.create((theme) => ({
+    chips: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
+}));

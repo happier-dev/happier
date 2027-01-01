@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { SessionStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
-import { readLeveledSettingChoiceV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { readLeveledSettingChoiceV1, type LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import { t } from '@/text';
 
@@ -24,7 +24,7 @@ function StartedRow<Id extends OfferedLeveledSettingId>(props: Readonly<{ id: Id
     const setting = OFFERED_LEVELED_SETTINGS[id];
     const lock = started.fixed ? { organization: describeLeveledSettingPlace(source, names) } : null;
     const counts = { status: 'available' as const, value: read.value, source, lock, groupConflict: false };
-    return <LeveledSettingRow<Id> testID={props.testID} started title={t(setting.title)} options={setting.options} words={setting.words}
+    return <LeveledSettingRow<LeveledSettingValueV1<Id>> testID={props.testID} started title={t(setting.title)} options={setting.options} words={setting.words}
         state={{
             status: 'ready', own: { state: 'unset' }, counts, next: counts, names, lock, canEdit: false, binding: null, saving: false, failure: null,
             candidates: [{ source, names, value: read.value }],

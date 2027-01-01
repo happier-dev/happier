@@ -27,7 +27,7 @@ import {
 import { PortableRuntimeDescriptorV1Schema } from '../sessions/metadata/runtimeDescriptorV1.js';
 import { LeveledSettingChoicesV1Schema } from '../teams/leveledSettingChoicesV1.js';
 import { SessionStartSettingsV1Schema } from '../sessions/creation/sessionStartProvenanceV1.js';
-import { AcceptedHelperQuietReportV1Schema, AcceptedSessionMessageCollectV1Schema } from '../teams/managedDefaults.js';
+import { AcceptedHelperQuietReportV1Schema, AcceptedSessionMessageCollectV1Schema, AdmittedWorkCapacityHoldV1Schema } from '../teams/managedDefaults.js';
 import { WorkflowStepComposerDocumentSchema } from './workflowComposerDocumentV1.js';
 import { WorkflowRetryV1Schema } from './workflowRetryV1.js';
 import { WorkflowActionFieldBindingV1Schema, type WorkflowActionFieldBindingV1 } from './workflowActionFieldBindingV1.js';
@@ -279,6 +279,7 @@ export const WorkflowAcceptedStepExecutionSelectionV1Schema = lazyZodSchema(() =
   sessionMessageCollect: z.optional(AcceptedSessionMessageCollectV1Schema),
   startSettingsApplied: z.optional(SessionStartSettingsV1Schema),
   workStartPreferencesV1: z.optional(WorkStartPreferencesV1Schema),
+  workCapacityHold: z.optional(AdmittedWorkCapacityHoldV1Schema),
 }));
 export type WorkflowAcceptedStepExecutionSelectionV1 = z.infer<typeof WorkflowAcceptedStepExecutionSelectionV1Schema>;
 

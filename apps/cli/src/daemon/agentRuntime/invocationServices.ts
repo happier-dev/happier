@@ -41,6 +41,7 @@ import { createProviderCatalogAdmissionError } from "@/providers/settings/read";
 import type { CurrentMachineExecutionOriginContext } from "@/api/machine/resolveCurrentMachineExecutionOriginContext";
 import { createRunnerExecutionRunSnapshots } from "@/daemon/agentRuntime/runnerExecutionRunSnapshots";
 import { createRunnerManagedServicesClient, type RunnerManagedServicesCustodyDispatchV1, type RunnerManagedProviderCustodyScopeV1 } from "@/agent/runtime/session/process/runnerManagedServicesCustody";
+import { withAdmittedAgentAccountSettings } from '@/plugins/runtime/agentPluginSettings';
 import { openRequesterAccountSettings, readSessionRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
 import { deferSessionRpcEncryption } from "@/session/services/resolveSessionTransportContext";
 import { callSessionRpc } from "@/session/transport/rpc/sessionRpc";
@@ -1873,14 +1874,20 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           const readsOwnSettings = othersRun ? runAccountId !== ownerAccountId
             : settingsClosed || isAnotherAccountsSession(tracked, params.externalActionAccountId ?? null);
           const machineSettings = invocationProjection.services.settings;
+          const agentSettings = runSnapshot ? undefined : tracked.agentAccountSettings;
           return {
             ...invocationProjection,
-            // This computer's Account settings are its owner's. An Agent another person asked for gets that person's, or the defaults.
-            ...(readsOwnSettings ? { services: { ...invocationProjection.services, settings: {
-              forScope: scope => scope?.kind !== 'account' ? machineSettings.forScope(scope) : openRequesterAccountSettings({
-                registry: lease.registry, pluginId: retainedAgent.pluginId, signal,
-                source: settingsClosed ? null : readSessionRequesterPluginSettingsSource(tracked.requesterSessionRuntimeContext, signal),
-              }),
+            ...(readsOwnSettings || agentSettings ? { services: { ...invocationProjection.services, settings: {
+              forScope: scope => {
+                if (scope.kind !== 'account') return machineSettings.forScope(scope);
+                const own = readsOwnSettings ? openRequesterAccountSettings({
+                  registry: lease.registry, pluginId: retainedAgent.pluginId, signal,
+                  source: settingsClosed ? null : readSessionRequesterPluginSettingsSource(tracked.requesterSessionRuntimeContext, signal),
+                }) : machineSettings.forScope(scope);
+                return withAdmittedAgentAccountSettings(own, {
+                  pluginId: retainedAgent.pluginId, localId: retainedAgent.localAgentId,
+                }, agentSettings);
+              },
             } satisfies typeof machineSettings } } : {}),
             prepareAgentNativeLaunch,
             ...(nativeLaunchOperation || !runSnapshot && tracked.reopensSession ? {

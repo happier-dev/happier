@@ -36,6 +36,7 @@ describe('registered runtime-auth failure recovery', () => {
     ['full', 'provider_access_withdrawn', 'e2ee'], ['full', 'ask', 'e2ee'], ['full', 'pool', 'e2ee'],
     ['full', 'wrong_account', 'e2ee'], ['full', 'restart', 'e2ee'], ['restricted', 'continue', 'plain'],
     ['full', 'check_and_resume', 'e2ee'], ['restricted', 'cancel_wait', 'e2ee'],
+    ['full', 'admitted_ask', 'e2ee'], ['full', 'admitted_wait', 'e2ee'], ['full', 'admitted_inherit', 'e2ee'],
   ] as const)('holds a %s guest’s own lent account input through failure intake (%s, %s guest on another Account’s computer)', async (access, outcome, accountMode) => {
     const failureOccurredAt = 10_000;
     let nowMs = failureOccurredAt;
@@ -57,7 +58,8 @@ describe('registered runtime-auth failure recovery', () => {
           restrictedTarget: true,
           ...(accountMode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}),
         }) },
-        startValues: accountMode === 'plain' || outcome === 'ask' ? {} : { automaticUsageLimitWait: true },
+        startValues: accountMode === 'plain' || outcome === 'ask' ? {}
+          : { automaticUsageLimitWait: outcome !== 'admitted_wait' },
       },
       sessionGrantConnectedAccountAccess: new Map([[serviceId, {
         profileId: 'guest-account', credentialRevision, expiresAtMs: resetAtMs + 60_000,
@@ -119,13 +121,18 @@ describe('registered runtime-auth failure recovery', () => {
     const issueFingerprint = buildUsageLimitIssueFingerprint({
       v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', agentId: 'codex', occurredAt: failureOccurredAt, source: 'usage_limit',
     });
+    const admittedPreference = outcome === 'admitted_ask' ? 'ask'
+      : outcome === 'admitted_wait' || outcome === 'wrong_account' ? 'wait'
+        : outcome === 'admitted_inherit' ? 'inherit' : undefined;
     const runReport = async (localId: string, reportId: string) => {
       if (!app.server.listening) await app.listen({ host: '127.0.0.1', port: 0 });
       return reportConnectedServiceRuntimeAuthFailureToDaemon({
         sessionId, inputLocalId: localId, signal: controller.signal,
         createReportId: () => reportId,
         ...(outcome === 'restart' ? { modelSourceFailure: { runtimeIssueFingerprint: issueFingerprint, turnId: 'failed-turn' } } : {}),
-        notify: (body, options) => daemonPost('/connected-service-runtime-auth/failure', body, {
+        notify: (body, options) => daemonPost('/connected-service-runtime-auth/failure', {
+          ...body, ...(admittedPreference ? { usageLimitRecoveryPreference: admittedPreference } : {}),
+        }, {
           ...options, target: daemonTarget(),
         }),
         onScopedWaitScheduled: (event, attemptId) => { progress.push({ event, attemptId }); },
@@ -144,7 +151,9 @@ describe('registered runtime-auth failure recovery', () => {
     try {
       const reportId = `runtime-auth-report:${access}-guest`;
       const report = runReport(inputLocalId, reportId);
-      if (outcome === 'ask' || outcome === 'pool' || outcome === 'wrong_account') {
+      if (outcome === 'ask' || outcome === 'admitted_ask' || outcome === 'pool' || outcome === 'wrong_account') {
+        await vi.waitFor(() => expect(released || progress.length > 0).toBe(true));
+        expect(progress).toEqual([]);
         await expect(report).resolves.toMatchObject({ ok: true, result: { status: 'not_classified' } });
         expect(progress).toEqual([]);
         expect(scheduler.readForSession(sessionId)).toEqual([]);
@@ -214,7 +223,7 @@ describe('registered runtime-auth failure recovery', () => {
         await scheduler.wake({ sessionId, reason: 'manual' });
         await expect(repeatedFailure).resolves.toMatchObject({ ok: true, result: { kind: 'continued', localId: admittedLocalId } });
         expect(completeModelSourceRuntimeAuthFailure).not.toHaveBeenCalled();
-      } else if (outcome === 'continue') {
+      } else if (outcome === 'continue' || outcome === 'admitted_wait' || outcome === 'admitted_inherit') {
         nowMs = resetAtMs;
         await scheduler.wake({ sessionId, reason: 'manual' });
         await expect(report).resolves.toMatchObject({ ok: true, result: { kind: 'continued', localId: admittedLocalId } });

@@ -198,6 +198,8 @@ export type ActionExecutionOptions = PluginCancellationOptions & Readonly<{
   sessionAddress?: ActionSessionAddressV1;
   /** From an Account Action, address a declared daemon Action on this exact Machine in the same Home. */
   machineId?: string;
+  /** Owner-only, host-local continuation of an exact Session status read. */
+  captureSessionAutomaticFixRounds?: (rounds: number | null) => void;
   /** Requested Machine placement; the Action owner admits any required Project context. */
   externalActionTarget?: Extract<
     import('@happier-dev/protocol/actions').ActionExecutorContext['externalActionTarget'],

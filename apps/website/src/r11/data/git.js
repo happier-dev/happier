@@ -146,7 +146,7 @@ export default {
       lede: 'The session that opened a pull request on GitHub can watch over it. You choose how far it goes when a check turns red: from a ring on your phone to repairing it and pushing&nbsp;again.',
       ...scene(souffle, [
         ['You set how far', 'Notify is where it starts. Choose another for one session, or as the default for all of them.'],
-        ['Three rounds, then you', 'It doesn’t push all night. After three it stops and asks. You can change that number, or lift it.'],
+        ['Three rounds, then you', 'It doesn’t push all night. After three it stops and asks. You can change that number for one pull request or for a whole project, or lift it.'],
         ['Hands off the merge', 'It is told to work on this branch only, and never to force-push or merge. Questions of design come to you first.'],
         ['Review comments, too', 'What colleagues write on the pull request reaches the same session, and its replies are marked as an agent’s.'],
       ], ['/features/ci-releases', 'Read the log, run a job again'], ['/features/issues#pr-watch', 'Seeing a pull request through']),

@@ -1433,6 +1433,17 @@ export function createCliActionDeps(params: CliActionDepsParams,
     isWidgetScopeCurrent: () => widgetDeps.isWidgetScopeCurrent(), projectHomeAdmission });
   const messageActionDeps = createCliMessageActionDeps(params, { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, reopenRunForTerminalMessage, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome });
   const settingsDeps = createCliSettingsActionDeps(params, { callMachineAction,
+    readBotSettingsMetadata: async (sessionId, serverId, context) => {
+      const session = await resolveTransportForSession(sessionId, context.signal, { actionId: 'settings.get', context }, { sessionId, serverId });
+      if (!session.ok) return { ...executionRunActionFailure(session.code), effectAttempted: false };
+      if (readSessionAccessProjectionRoleV1(session.rawSession) !== 'owner') {
+        const { SESSION_OWNER_METADATA_REFUSAL_V1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+        return SESSION_OWNER_METADATA_REFUSAL_V1;
+      }
+      const metadata = readTransportSessionOwnerMetadata(session, context);
+      return metadata ? { ok: true, metadata, revision: session.rawSession.metadataVersion }
+        : { ...executionRunActionFailure('encryption_material_unavailable'), effectAttempted: false };
+    },
     renewKeptWorkflowStarts: async () => (await import('@/daemon/workflows/renewKeptWorkflowAccounts')).renewKeptWorkflowStarts(params),
     tellActionChoicesElsewhere: async choice => {
       const { credentials, serverHttpBaseUrl } = params;

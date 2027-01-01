@@ -10,7 +10,7 @@ import { SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE, type PreDispatchInputRe
 import { INPUT_STOPPED_BEFORE_READ, STEER_REQUIRES_OWN_TURN, isConditionalPendingSteerClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { normalizePendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputCausalPermissionAuthorityV1, readSessionMessageProvenance, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { assertSessionInputAdmissionReceiptForAuthorityV1, readAdmittedSessionSpawnUsageLimitRecoveryPreferenceV1, readSessionInputCausalPermissionAuthorityV1, readSessionMessageProvenance, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionInputForgeEvidenceV1, resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { readSessionMessageChoices, type SessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { fitHappierReplaySeedWithinTotalBudget } from '@happier-dev/agents/sessions/replay/happierReplayPrompt';
@@ -369,13 +369,14 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     const discussionAddressing = authority?.discussionAddressing;
     const followDelivery = authority?.v === 1 ? authority.followDeliveryV1 : undefined;
     if (followDelivery && !localId) return true;
-    const admittedFollow = (() => {
-      if (!followDelivery && !discussionAddressing) return undefined;
+    const usageLimitRecoveryPreference = readAdmittedSessionSpawnUsageLimitRecoveryPreferenceV1(authority ?? undefined);
+    const authorityReceipt = (() => {
+      if (!authority || (!followDelivery && !discussionAddressing && !usageLimitRecoveryPreference)) return undefined;
       try {
         return assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt: message.inputAdmissionReceipt });
       } catch { return undefined; }
     })();
-    if ((followDelivery || discussionAddressing) && !admittedFollow) {
+    if ((followDelivery || discussionAddressing || usageLimitRecoveryPreference) && !authorityReceipt) {
       try {
         opts.inFlightSteer?.rejectPromptBeforeProvider?.({ localIds, userMessageSeq, reason: 'unsupported_action' });
       } catch {
@@ -499,7 +500,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     })
       ? 'conditional_steer_unavailable' as const
       : 'steering_unavailable' as const;
+    const usageLimitAdmission = usageLimitRecoveryPreference ? { admittedUsageLimitRecoveryPreference: usageLimitRecoveryPreference } : {};
     const queueMode: PermissionModeQueuedPromptMode = {
+      ...usageLimitAdmission,
       ...(discussionAddressing ? { discussionAddressing } : {}),
       ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
       ...(message.callerInputConstraints ? { callerInputConstraints: message.callerInputConstraints } : {}),
@@ -518,16 +521,17 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     const attachments = readSessionAttachmentDescriptorsV1(message.meta);
     const forgeEvidence = readSessionInputForgeEvidenceV1(message.meta);
     const claimedOriginal = message[claimedPendingInputOriginal];
-    const queuedFollow = followDelivery && admittedFollow && localId
+    const queuedFollow = followDelivery && authorityReceipt && localId
       ? { delivery: followDelivery, localInputId: localId, userMessageSeq,
-        ...((admittedFollow.followRelations?.length || admittedFollow.followSources?.length) ? { followMatches: [
-          ...(admittedFollow.followRelations ?? []).map(({ relation }) => ({ kind: 'relation' as const, relation })),
-          ...(admittedFollow.followSources?.length ? [{ kind: 'rule' as const }] : []),
+        ...((authorityReceipt.followRelations?.length || authorityReceipt.followSources?.length) ? { followMatches: [
+          ...(authorityReceipt.followRelations ?? []).map(({ relation }) => ({ kind: 'relation' as const, relation })),
+          ...(authorityReceipt.followSources?.length ? [{ kind: 'rule' as const }] : []),
         ] } : {}),
       } : undefined;
     const quietFollowReport = queuedFollow && (message[quietClaimedFollowReport]
       || opts.holdFollowDelivery?.(queuedFollow, messageBindingAbortSignal));
     const queuedPrompt: PermissionModeQueuedPrompt = {
+      ...usageLimitAdmission,
       ...(claimedOriginal?.localId === localId ? { [claimedPendingInputOriginal]: [claimedOriginal] } : {}),
       ...(discussionAddressing ? { discussionAddressing } : {}),
       ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),

@@ -771,6 +771,31 @@ export const scopedPluginAccountSecretSettingsAdapter = createScopedPluginSettin
     accountLifetime: captureActiveServerAccountScopeLifetime,
 });
 
+/** Delete a raw Account value after the settings Action has admitted an undeclared reset. */
+export async function resetUndeclaredPluginWorkSetting(input: Readonly<{
+    pluginId: string;
+    fieldId: string;
+    target: ScopedPluginSettingsAccountTarget;
+    accountLifetime: ScopedPluginSettingsWatchInput['accountLifetime'];
+    expectedRevision?: number | 'absent';
+    isCurrent: () => boolean;
+    signal?: AbortSignal;
+}>): Promise<ScopedPluginSettingsWriteResult> {
+    const context = captureActiveAccountRequestContext(input.target);
+    if (!context || !input.accountLifetime?.isCurrent()
+        || !areAccountSettingsScopesEqual(context.lifetime.scope, input.accountLifetime.scope)) {
+        return { status: 'unavailable', reason: 'transport' };
+    }
+    const transport = createAccountRecordTransport(createAccountRecordReadContext(context), context);
+    const result = await transport.resetStoredField(input);
+    return isCurrent(context) ? result : withoutScopedPluginSettingsWriteSnapshot(result);
+}
+
+/** Read an admitted work setting's own value before any declared default is applied. */
+export function readPluginWorkSettingOwnSnapshot(input: ScopedPluginSettingsReadInput) {
+    return rawScopedPluginSettingsAdapter.read(input);
+}
+
 /** Only the admitted Action port reaches the incumbent storage writers directly. */
 export async function executePluginSettingsAdministrationStorageAction(
     input: Omit<Parameters<typeof import('@/sync/ops/actions/pluginSettingsAdministrationAction').executeScopedPluginSettingsAdministrationAction>[0],

@@ -20,6 +20,20 @@ const ownValue = (value: string) => /^(\d|Never$)/.test(value) ? ` ${value}` : `
 const en = {
   whileAgentsWork: 'While agents work',
   howWorkStarts: 'How work starts',
+  atOnce: {
+    title: 'Helpers at the same time',
+    description: 'More of them are faster and use more.',
+    amount: ({ count }: Count) => count === 1 ? 'One' : count === 2 ? 'Two' : count === 4 ? 'Four' : count === 8 ? 'Eight' : String(count),
+    upTo: ({ value }: Value) => `up to ${value}`,
+  },
+  limit: {
+    title: 'If an account reaches its limit',
+    description: 'An account has nothing left and the work isn’t done.',
+    short: 'Account limit',
+    ask: 'Ask me',
+    wait: 'Wait for the reset',
+    other: 'Use another account',
+  },
   quiet: {
     title: 'Tell the lead if a helper goes quiet',
     description: 'The helper keeps working. The lead hears it once each time.',
@@ -158,6 +172,18 @@ const en = {
     add: 'Add a setting',
     others: ({ count }: Count) => count === 1 ? 'One more setting stands here. Update this app to see it.' : `${count} more settings stand here. Update this app to see them.`,
   },
+  /** A value stored at a place that this app can’t show as a row there. */
+  more: {
+    here: 'One more setting here',
+    from: ({ name }: Name) => `One more setting from ${name}`,
+    tooOld: 'This app is too old to show it. It stays as it is, also when you change something above.',
+    away: 'Its plugin isn’t available to you here. It stays as it is, also when you change something above.',
+    withdrawn: 'It isn’t offered here any more. It stays as it is, also when you change something above.',
+  },
+  /** Whose settings stand in a section of their own. */
+  owner: { plugin: ({ name }: Name) => `From the plugin ${name}`, agent: ({ name }: Name) => `For the agent ${name}` },
+  /** Why the Home didn’t keep a value. */
+  refused: { notOffered: 'This setting isn’t offered any more. Reload the page to see what can be set here.', notHere: 'This setting can’t be set at this place.' },
   /** Beside a choice somebody added: the setting's own title. */
   takeOut: ({ name }: Name) => `Take out ${name}`,
   /** What will count, before a Session starts. */
@@ -238,6 +264,20 @@ export const leveledSettingsTranslations = {
   ca: {
     whileAgentsWork: 'Mentre els agents treballen',
     howWorkStarts: 'Com comença la feina',
+    atOnce: {
+      title: 'Ajudants alhora',
+      description: 'Més ajudants van més de pressa i consumeixen més.',
+      amount: ({ count }: Count) => count === 1 ? 'Un' : count === 2 ? 'Dos' : count === 4 ? 'Quatre' : count === 8 ? 'Vuit' : String(count),
+      upTo: ({ value }: Value) => `fins a ${value}`,
+    },
+    limit: {
+      title: 'Si un compte arriba al límit',
+      description: 'A un compte no li queda res i la feina no està acabada.',
+      short: 'Límit del compte',
+      ask: 'Pregunta’m',
+      wait: 'Espera que es reiniciï',
+      other: 'Fes servir un altre compte',
+    },
     quiet: {
       title: 'Avisa qui coordina si un ajudant deixa de donar senyals',
       description: 'L’ajudant continua treballant. Qui coordina rep un avís cada vegada.',
@@ -373,6 +413,15 @@ export const leveledSettingsTranslations = {
       add: 'Afegeix una opció',
       others: ({ count }: Count) => count === 1 ? 'Aquí hi ha una opció més. Actualitza l’aplicació per veure-la.' : `Aquí hi ha ${count} opcions més. Actualitza l’aplicació per veure-les.`,
     },
+    more: {
+      here: 'Una opció més aquí',
+      from: ({ name }: Name) => `Una opció més de ${name}`,
+      tooOld: 'Aquesta aplicació és massa antiga per mostrar-la. Es queda com està, encara que canviïs alguna cosa a dalt.',
+      away: 'El seu connector no està disponible per a tu aquí. Es queda com està, encara que canviïs alguna cosa a dalt.',
+      withdrawn: 'Aquí ja no s’ofereix. Es queda com està, encara que canviïs alguna cosa a dalt.',
+    },
+    owner: { plugin: ({ name }: Name) => `Del connector ${name}`, agent: ({ name }: Name) => `Per a l’agent ${name}` },
+    refused: { notOffered: 'Aquesta opció ja no s’ofereix. Torna a carregar la pàgina per veure què es pot definir aquí.', notHere: 'Aquesta opció no es pot definir en aquest lloc.' },
     takeOut: ({ name }: Name) => `Treu «${name}»`,
     start: {
       options: 'Opcions',
@@ -436,6 +485,20 @@ export const leveledSettingsTranslations = {
   de: {
     whileAgentsWork: 'Während Agenten arbeiten',
     howWorkStarts: 'Wie Arbeit beginnt',
+    atOnce: {
+      title: 'Helfer gleichzeitig',
+      description: 'Mehr Helfer sind schneller und verbrauchen mehr.',
+      amount: ({ count }: Count) => count === 1 ? 'Einer' : count === 2 ? 'Zwei' : count === 4 ? 'Vier' : count === 8 ? 'Acht' : String(count),
+      upTo: ({ value }: Value) => `bis zu ${value}`,
+    },
+    limit: {
+      title: 'Wenn ein Konto sein Limit erreicht',
+      description: 'Ein Konto hat nichts mehr übrig und die Arbeit ist nicht fertig.',
+      short: 'Kontolimit',
+      ask: 'Mich fragen',
+      wait: 'Auf das Zurücksetzen warten',
+      other: 'Ein anderes Konto verwenden',
+    },
     quiet: {
       title: 'Die Leitung informieren, wenn sich ein Helfer nicht mehr meldet',
       description: 'Der Helfer arbeitet weiter. Die Leitung bekommt jedes Mal einmal Bescheid.',
@@ -571,6 +634,15 @@ export const leveledSettingsTranslations = {
       add: 'Einstellung hinzufügen',
       others: ({ count }: Count) => count === 1 ? 'Hier steht eine weitere Einstellung. Aktualisiere die App, um sie zu sehen.' : `Hier stehen ${count} weitere Einstellungen. Aktualisiere die App, um sie zu sehen.`,
     },
+    more: {
+      here: 'Hier steht noch eine Einstellung',
+      from: ({ name }: Name) => `Noch eine Einstellung von ${name}`,
+      tooOld: 'Diese App ist zu alt, um sie anzuzeigen. Sie bleibt, wie sie ist, auch wenn du oben etwas änderst.',
+      away: 'Ihr Plugin ist hier für dich nicht verfügbar. Sie bleibt, wie sie ist, auch wenn du oben etwas änderst.',
+      withdrawn: 'Sie wird hier nicht mehr angeboten. Sie bleibt, wie sie ist, auch wenn du oben etwas änderst.',
+    },
+    owner: { plugin: ({ name }: Name) => `Vom Plugin ${name}`, agent: ({ name }: Name) => `Für den Agenten ${name}` },
+    refused: { notOffered: 'Diese Einstellung wird nicht mehr angeboten. Lade die Seite neu, um zu sehen, was du hier festlegen kannst.', notHere: 'Diese Einstellung kann an dieser Stelle nicht festgelegt werden.' },
     takeOut: ({ name }: Name) => `„${name}“ entfernen`,
     start: {
       options: 'Optionen',
@@ -634,6 +706,20 @@ export const leveledSettingsTranslations = {
   es: {
     whileAgentsWork: 'Mientras trabajan los agentes',
     howWorkStarts: 'Cómo empieza el trabajo',
+    atOnce: {
+      title: 'Ayudantes a la vez',
+      description: 'Más ayudantes van más rápido y consumen más.',
+      amount: ({ count }: Count) => count === 1 ? 'Uno' : count === 2 ? 'Dos' : count === 4 ? 'Cuatro' : count === 8 ? 'Ocho' : String(count),
+      upTo: ({ value }: Value) => `hasta ${value}`,
+    },
+    limit: {
+      title: 'Si una cuenta llega a su límite',
+      description: 'A una cuenta no le queda nada y el trabajo no está terminado.',
+      short: 'Límite de la cuenta',
+      ask: 'Pregúntame',
+      wait: 'Esperar a que se restablezca',
+      other: 'Usar otra cuenta',
+    },
     quiet: {
       title: 'Avisa a quien coordina si un ayudante deja de dar señales',
       description: 'El ayudante sigue trabajando. Quien coordina recibe un aviso cada vez.',
@@ -769,6 +855,15 @@ export const leveledSettingsTranslations = {
       add: 'Añadir un ajuste',
       others: ({ count }: Count) => count === 1 ? 'Aquí hay un ajuste más. Actualiza la aplicación para verlo.' : `Aquí hay ${count} ajustes más. Actualiza la aplicación para verlos.`,
     },
+    more: {
+      here: 'Un ajuste más aquí',
+      from: ({ name }: Name) => `Un ajuste más de ${name}`,
+      tooOld: 'Esta aplicación es demasiado antigua para mostrarlo. Se queda como está, aunque cambies algo arriba.',
+      away: 'Su plugin no está disponible para ti aquí. Se queda como está, aunque cambies algo arriba.',
+      withdrawn: 'Aquí ya no se ofrece. Se queda como está, aunque cambies algo arriba.',
+    },
+    owner: { plugin: ({ name }: Name) => `Del plugin ${name}`, agent: ({ name }: Name) => `Para el agente ${name}` },
+    refused: { notOffered: 'Este ajuste ya no se ofrece. Vuelve a cargar la página para ver qué se puede definir aquí.', notHere: 'Este ajuste no se puede definir en este lugar.' },
     takeOut: ({ name }: Name) => `Quitar «${name}»`,
     start: {
       options: 'Opciones',
@@ -832,6 +927,20 @@ export const leveledSettingsTranslations = {
   fr: {
     whileAgentsWork: 'Pendant que les agents travaillent',
     howWorkStarts: 'Comment le travail commence',
+    atOnce: {
+      title: 'Assistants en même temps',
+      description: 'Plus ils sont nombreux, plus ça va vite et plus ça consomme.',
+      amount: ({ count }: Count) => count === 1 ? 'Un' : count === 2 ? 'Deux' : count === 4 ? 'Quatre' : count === 8 ? 'Huit' : String(count),
+      upTo: ({ value }: Value) => `jusqu’à ${value}`,
+    },
+    limit: {
+      title: 'Si un compte atteint sa limite',
+      description: 'Un compte n’a plus rien et le travail n’est pas fini.',
+      short: 'Limite du compte',
+      ask: 'Me demander',
+      wait: 'Attendre la réinitialisation',
+      other: 'Utiliser un autre compte',
+    },
     quiet: {
       title: 'Préviens le responsable si un assistant ne donne plus de nouvelles',
       description: 'L’assistant continue de travailler. Le responsable reçoit un seul avis à chaque silence.',
@@ -967,6 +1076,15 @@ export const leveledSettingsTranslations = {
       add: 'Ajouter un réglage',
       others: ({ count }: Count) => count === 1 ? 'Un autre réglage se trouve ici. Mettez l’application à jour pour le voir.' : `${count} autres réglages se trouvent ici. Mettez l’application à jour pour les voir.`,
     },
+    more: {
+      here: 'Encore un réglage ici',
+      from: ({ name }: Name) => `Encore un réglage de ${name}`,
+      tooOld: 'Cette application est trop ancienne pour l’afficher. Il reste tel quel, même si vous changez quelque chose au-dessus.',
+      away: 'Son plugin n’est pas disponible pour vous ici. Il reste tel quel, même si vous changez quelque chose au-dessus.',
+      withdrawn: 'Il n’est plus proposé ici. Il reste tel quel, même si vous changez quelque chose au-dessus.',
+    },
+    owner: { plugin: ({ name }: Name) => `Du plugin ${name}`, agent: ({ name }: Name) => `Pour l’agent ${name}` },
+    refused: { notOffered: 'Ce réglage n’est plus proposé. Rechargez la page pour voir ce qui peut être défini ici.', notHere: 'Ce réglage ne peut pas être défini à cet endroit.' },
     takeOut: ({ name }: Name) => `Retirer « ${name} »`,
     start: {
       options: 'Options',
@@ -1030,6 +1148,20 @@ export const leveledSettingsTranslations = {
   it: {
     whileAgentsWork: 'Mentre gli agenti lavorano',
     howWorkStarts: 'Come inizia il lavoro',
+    atOnce: {
+      title: 'Assistenti allo stesso tempo',
+      description: 'Più assistenti sono più veloci e consumano di più.',
+      amount: ({ count }: Count) => count === 1 ? 'Uno' : count === 2 ? 'Due' : count === 4 ? 'Quattro' : count === 8 ? 'Otto' : String(count),
+      upTo: ({ value }: Value) => `fino a ${value}`,
+    },
+    limit: {
+      title: 'Se un account raggiunge il limite',
+      description: 'A un account non resta più nulla e il lavoro non è finito.',
+      short: 'Limite dell’account',
+      ask: 'Chiedimi',
+      wait: 'Aspetta il ripristino',
+      other: 'Usa un altro account',
+    },
     quiet: {
       title: 'Avvisa chi coordina se un assistente non dà più notizie',
       description: 'L’assistente continua a lavorare. Chi coordina riceve un avviso ogni volta.',
@@ -1165,6 +1297,15 @@ export const leveledSettingsTranslations = {
       add: 'Aggiungi un’impostazione',
       others: ({ count }: Count) => count === 1 ? 'Qui c’è un’altra impostazione. Aggiorna l’app per vederla.' : `Qui ci sono altre ${count} impostazioni. Aggiorna l’app per vederle.`,
     },
+    more: {
+      here: 'Qui c’è un’altra impostazione',
+      from: ({ name }: Name) => `Un’altra impostazione di ${name}`,
+      tooOld: 'Questa app è troppo vecchia per mostrarla. Resta com’è, anche se cambi qualcosa sopra.',
+      away: 'Il suo plugin non è disponibile per te qui. Resta com’è, anche se cambi qualcosa sopra.',
+      withdrawn: 'Qui non è più offerta. Resta com’è, anche se cambi qualcosa sopra.',
+    },
+    owner: { plugin: ({ name }: Name) => `Dal plugin ${name}`, agent: ({ name }: Name) => `Per l’agente ${name}` },
+    refused: { notOffered: 'Questa impostazione non è più offerta. Ricarica la pagina per vedere cosa si può impostare qui.', notHere: 'Questa impostazione non può essere definita in questo punto.' },
     takeOut: ({ name }: Name) => `Togli «${name}»`,
     start: {
       options: 'Opzioni',
@@ -1228,6 +1369,20 @@ export const leveledSettingsTranslations = {
   pt: {
     whileAgentsWork: 'Enquanto os agentes trabalham',
     howWorkStarts: 'Como o trabalho começa',
+    atOnce: {
+      title: 'Assistentes ao mesmo tempo',
+      description: 'Mais assistentes são mais rápidos e consomem mais.',
+      amount: ({ count }: Count) => count === 1 ? 'Um' : count === 2 ? 'Dois' : count === 4 ? 'Quatro' : count === 8 ? 'Oito' : String(count),
+      upTo: ({ value }: Value) => `até ${value}`,
+    },
+    limit: {
+      title: 'Se uma conta atingir o limite',
+      description: 'Uma conta não tem mais nada e o trabalho não terminou.',
+      short: 'Limite da conta',
+      ask: 'Perguntar-me',
+      wait: 'Esperar que reinicie',
+      other: 'Usar outra conta',
+    },
     quiet: {
       title: 'Avise quem coordena se um assistente deixar de dar notícias',
       description: 'O assistente continua trabalhando. Quem coordena recebe um aviso a cada vez.',
@@ -1363,6 +1518,15 @@ export const leveledSettingsTranslations = {
       add: 'Adicionar uma definição',
       others: ({ count }: Count) => count === 1 ? 'Há mais uma definição aqui. Atualize a aplicação para a ver.' : `Há mais ${count} definições aqui. Atualize a aplicação para as ver.`,
     },
+    more: {
+      here: 'Mais uma definição aqui',
+      from: ({ name }: Name) => `Mais uma definição de ${name}`,
+      tooOld: 'Esta aplicação é demasiado antiga para a mostrar. Fica como está, mesmo que altere algo acima.',
+      away: 'O plugin dela não está disponível para si aqui. Fica como está, mesmo que altere algo acima.',
+      withdrawn: 'Já não é oferecida aqui. Fica como está, mesmo que altere algo acima.',
+    },
+    owner: { plugin: ({ name }: Name) => `Do plugin ${name}`, agent: ({ name }: Name) => `Para o agente ${name}` },
+    refused: { notOffered: 'Esta definição já não é oferecida. Recarregue a página para ver o que pode ser definido aqui.', notHere: 'Esta definição não pode ser definida neste local.' },
     takeOut: ({ name }: Name) => `Retirar “${name}”`,
     start: {
       options: 'Opções',
@@ -1426,6 +1590,20 @@ export const leveledSettingsTranslations = {
   ja: {
     whileAgentsWork: 'エージェントの作業中',
     howWorkStarts: '作業の始め方',
+    atOnce: {
+      title: '同時に動くヘルパー',
+      description: '多いほど速くなりますが、使用量も増えます。',
+      amount: ({ count }: Count) => `${count}体`,
+      upTo: ({ value }: Value) => `${value}まで`,
+    },
+    limit: {
+      title: 'アカウントが上限に達したら',
+      description: 'アカウントの残りがなく、作業がまだ終わっていないときです。',
+      short: 'アカウントの上限',
+      ask: '自分に確認する',
+      wait: 'リセットを待つ',
+      other: '別のアカウントを使う',
+    },
     quiet: {
       title: 'ヘルパーから連絡が途絶えたらリーダーに知らせる',
       description: 'ヘルパーは作業を続けます。リーダーへの通知はそのたびに1回だけです。',
@@ -1561,6 +1739,15 @@ export const leveledSettingsTranslations = {
       add: '設定を追加',
       others: ({ count }: Count) => `ほかに${count}件の設定があります。表示するにはアプリを更新してください。`,
     },
+    more: {
+      here: 'ここにはもう1件設定があります',
+      from: ({ name }: Name) => `${name}の設定がもう1件あります`,
+      tooOld: 'このアプリは古いため表示できません。上で何かを変更しても、この設定はそのまま残ります。',
+      away: 'この設定のプラグインはここでは利用できません。上で何かを変更しても、この設定はそのまま残ります。',
+      withdrawn: 'この設定はここでは提供されなくなりました。上で何かを変更しても、この設定はそのまま残ります。',
+    },
+    owner: { plugin: ({ name }: Name) => `プラグイン「${name}」の設定`, agent: ({ name }: Name) => `エージェント「${name}」用` },
+    refused: { notOffered: 'この設定は提供されなくなりました。ページを再読み込みして、ここで設定できる項目を確認してください。', notHere: 'この設定はこの場所では設定できません。' },
     takeOut: ({ name }: Name) => `「${name}」を外す`,
     start: {
       options: 'オプション',
@@ -1624,6 +1811,20 @@ export const leveledSettingsTranslations = {
   pl: {
     whileAgentsWork: 'Gdy agenci pracują',
     howWorkStarts: 'Jak zaczyna się praca',
+    atOnce: {
+      title: 'Pomocnicy jednocześnie',
+      description: 'Im ich więcej, tym szybciej i tym większe zużycie.',
+      amount: ({ count }: Count) => String(count),
+      upTo: ({ value }: Value) => `do ${value}`,
+    },
+    limit: {
+      title: 'Gdy konto osiągnie limit',
+      description: 'Na koncie nic nie zostało, a praca nie jest skończona.',
+      short: 'Limit konta',
+      ask: 'Zapytaj mnie',
+      wait: 'Poczekaj na odnowienie',
+      other: 'Użyj innego konta',
+    },
     quiet: {
       title: 'Powiadom koordynatora, gdy pomocnik przestanie się odzywać',
       description: 'Pomocnik pracuje dalej. Koordynator dostaje za każdym razem jedno powiadomienie.',
@@ -1759,6 +1960,15 @@ export const leveledSettingsTranslations = {
       add: 'Dodaj ustawienie',
       others: ({ count }: Count) => `Inne ustawienia w tym miejscu: ${count}. Zaktualizuj aplikację, aby je zobaczyć.`,
     },
+    more: {
+      here: 'Jeszcze jedno ustawienie w tym miejscu',
+      from: ({ name }: Name) => `Jeszcze jedno ustawienie z ${name}`,
+      tooOld: 'Ta aplikacja jest zbyt stara, aby je pokazać. Pozostaje bez zmian, także gdy zmienisz coś powyżej.',
+      away: 'Jego wtyczka nie jest tu dla Ciebie dostępna. Pozostaje bez zmian, także gdy zmienisz coś powyżej.',
+      withdrawn: 'Nie jest tu już oferowane. Pozostaje bez zmian, także gdy zmienisz coś powyżej.',
+    },
+    owner: { plugin: ({ name }: Name) => `Z wtyczki ${name}`, agent: ({ name }: Name) => `Dla agenta ${name}` },
+    refused: { notOffered: 'To ustawienie nie jest już oferowane. Odśwież stronę, aby zobaczyć, co można tu ustawić.', notHere: 'Tego ustawienia nie można ustawić w tym miejscu.' },
     takeOut: ({ name }: Name) => `Usuń „${name}”`,
     start: {
       options: 'Opcje',
@@ -1822,6 +2032,20 @@ export const leveledSettingsTranslations = {
   ru: {
     whileAgentsWork: 'Пока агенты работают',
     howWorkStarts: 'Как начинается работа',
+    atOnce: {
+      title: 'Помощники одновременно',
+      description: 'Чем их больше, тем быстрее и тем выше расход.',
+      amount: ({ count }: Count) => String(count),
+      upTo: ({ value }: Value) => `до ${value}`,
+    },
+    limit: {
+      title: 'Если аккаунт достиг лимита',
+      description: 'На аккаунте ничего не осталось, а работа не закончена.',
+      short: 'Лимит аккаунта',
+      ask: 'Спросить меня',
+      wait: 'Подождать сброса',
+      other: 'Использовать другой аккаунт',
+    },
     quiet: {
       title: 'Сообщить руководителю, если помощник перестанет выходить на связь',
       description: 'Помощник продолжает работать. Руководителю каждый раз приходит одно уведомление.',
@@ -1957,6 +2181,15 @@ export const leveledSettingsTranslations = {
       add: 'Добавить настройку',
       others: ({ count }: Count) => `Других настроек здесь: ${count}. Обновите приложение, чтобы их увидеть.`,
     },
+    more: {
+      here: 'Здесь есть ещё одна настройка',
+      from: ({ name }: Name) => `Ещё одна настройка от ${name}`,
+      tooOld: 'Это приложение слишком старое, чтобы её показать. Она останется как есть, даже если вы измените что-то выше.',
+      away: 'Её плагин вам здесь недоступен. Она останется как есть, даже если вы измените что-то выше.',
+      withdrawn: 'Здесь она больше не предлагается. Она останется как есть, даже если вы измените что-то выше.',
+    },
+    owner: { plugin: ({ name }: Name) => `Из плагина ${name}`, agent: ({ name }: Name) => `Для агента ${name}` },
+    refused: { notOffered: 'Эта настройка больше не предлагается. Обновите страницу, чтобы увидеть, что здесь можно задать.', notHere: 'Эту настройку нельзя задать в этом месте.' },
     takeOut: ({ name }: Name) => `Убрать «${name}»`,
     start: {
       options: 'Параметры',
@@ -2020,6 +2253,20 @@ export const leveledSettingsTranslations = {
   'zh-Hans': {
     whileAgentsWork: 'Agent 工作时',
     howWorkStarts: '工作如何开始',
+    atOnce: {
+      title: '同时工作的助手',
+      description: '助手越多越快，用量也越多。',
+      amount: ({ count }: Count) => `${count} 个`,
+      upTo: ({ value }: Value) => `最多 ${value}`,
+    },
+    limit: {
+      title: '如果账号达到上限',
+      description: '账号额度已用完，但工作还没完成。',
+      short: '账号上限',
+      ask: '问我',
+      wait: '等待重置',
+      other: '使用另一个账号',
+    },
     quiet: {
       title: '助手不再发来消息时通知负责人',
       description: '助手会继续工作。每次只通知负责人一次。',
@@ -2155,6 +2402,15 @@ export const leveledSettingsTranslations = {
       add: '添加设置',
       others: ({ count }: Count) => `这里还有 ${count} 项设置。请更新应用查看。`,
     },
+    more: {
+      here: '这里还有一项设置',
+      from: ({ name }: Name) => `${name} 还有一项设置`,
+      tooOld: '此应用版本太旧，无法显示它。即使你更改上面的内容，它也会保持原样。',
+      away: '它的插件在这里对你不可用。即使你更改上面的内容，它也会保持原样。',
+      withdrawn: '这里不再提供这项设置。即使你更改上面的内容，它也会保持原样。',
+    },
+    owner: { plugin: ({ name }: Name) => `来自插件 ${name}`, agent: ({ name }: Name) => `用于智能体 ${name}` },
+    refused: { notOffered: '不再提供这项设置。请重新加载页面，查看这里可以设置什么。', notHere: '无法在此处设置这一项。' },
     takeOut: ({ name }: Name) => `移除“${name}”`,
     start: {
       options: '选项',
@@ -2218,6 +2474,20 @@ export const leveledSettingsTranslations = {
   'zh-Hant': {
     whileAgentsWork: 'Agent 工作時',
     howWorkStarts: '工作如何開始',
+    atOnce: {
+      title: '同時工作的助手',
+      description: '助手越多越快，用量也越多。',
+      amount: ({ count }: Count) => `${count} 個`,
+      upTo: ({ value }: Value) => `最多 ${value}`,
+    },
+    limit: {
+      title: '如果帳號達到上限',
+      description: '帳號額度已用完，但工作還沒完成。',
+      short: '帳號上限',
+      ask: '問我',
+      wait: '等待重設',
+      other: '使用另一個帳號',
+    },
     quiet: {
       title: '助手不再傳來訊息時通知負責人',
       description: '助手會繼續工作。每次只通知負責人一次。',
@@ -2353,6 +2623,15 @@ export const leveledSettingsTranslations = {
       add: '新增設定',
       others: ({ count }: Count) => `這裡還有 ${count} 項設定。請更新應用程式查看。`,
     },
+    more: {
+      here: '這裡還有一項設定',
+      from: ({ name }: Name) => `${name} 還有一項設定`,
+      tooOld: '此應用程式版本太舊，無法顯示它。即使你變更上面的內容，它也會保持原樣。',
+      away: '它的外掛在這裡對你不可用。即使你變更上面的內容，它也會保持原樣。',
+      withdrawn: '這裡不再提供這項設定。即使你變更上面的內容，它也會保持原樣。',
+    },
+    owner: { plugin: ({ name }: Name) => `來自外掛 ${name}`, agent: ({ name }: Name) => `用於代理 ${name}` },
+    refused: { notOffered: '不再提供這項設定。請重新載入頁面，查看這裡可以設定什麼。', notHere: '無法在此處設定這一項。' },
     takeOut: ({ name }: Name) => `移除「${name}」`,
     start: {
       options: '選項',

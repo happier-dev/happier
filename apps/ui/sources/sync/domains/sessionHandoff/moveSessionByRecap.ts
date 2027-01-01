@@ -1,3 +1,4 @@
+import { readAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { isSessionStartOutcomeUnknownV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -199,13 +200,16 @@ export async function moveSessionByRecap(input: Readonly<{
         const { upToSeqInclusive, firstPrompt, draft } = copy;
         const dataKey = firstPrompt ? null : await input.readDataKey();
         if (!firstPrompt && !dataKey) return failure('content_unavailable');
+        const moved = await projectMovedSessionStart({ session, target: { serverId, machineId: targetMachineId }, directory, requestId });
+        const agent = moved.start.agentTarget?.identity;
+        const agentAccountSettings = agent && readAgentAccountStartSettingsV1(
+            session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.work, agent,
+        );
         const copiesSession = projectCopiedSessionStart({
-            ...recapSource, sessionId: session.id, upToSeqInclusive, requestId, createdAtMs: Date.now(), draft,
+            ...recapSource, sessionId: session.id, sourceMetadata: metadata, upToSeqInclusive, requestId, createdAtMs: Date.now(), draft, agentAccountSettings,
             ...(dataKey ? { firstPrompt: false, dataKey } : { firstPrompt: true }),
         });
-        const started = await input.startThere(
-            await projectMovedSessionStart({ session, target: { serverId, machineId: targetMachineId }, directory, requestId }),
-            { copiesSession });
+        const started = await input.startThere(moved, { copiesSession });
         if (!started.ok) return started;
         // Without its id nobody can open the copy, or say that there is none.
         return started.sessionId ? { ...done, copySessionId: started.sessionId } : failure('outcome_unknown');
@@ -308,6 +312,10 @@ export async function moveSessionByRecap(input: Readonly<{
         const plain = session.encryptionMode === 'plain';
         const dataKey = plain ? null : await input.readDataKey();
         if (!plain && !dataKey) return failure('content_unavailable');
+        const agent = moved.start.agentTarget?.identity;
+        const agentAccountSettings = dataKey && agent && readAgentAccountStartSettingsV1(
+            session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.work, agent,
+        );
         const leave = async () => {
             const refused = await stop();
             if (refused) return refused;
@@ -327,6 +335,7 @@ export async function moveSessionByRecap(input: Readonly<{
                 sessionRollbackRangesV1: current?.sessionRollbackRangesV1, forkV1: current?.forkV1 });
             let started = await input.startThere(startInput, { movesSession: {
                 sessionId: session.id, sourceMachineId, dataKey, recap,
+                ...(agentAccountSettings ? { agentAccountSettings } : {}),
                 ...(tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs }),
                 onSecretsSent: secrets => { sentSecrets = secrets; },
                 leave: leftAtSeq === undefined ? leave : async () => leftAtSeq,

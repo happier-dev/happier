@@ -1,3 +1,9 @@
+import { acceptsBotSettingTargetV1 } from '../settingsDeclarationGetInputV1.js';
+import { SettingsDeclarationActionOutputSchemasV1 } from '../settingsDeclarationActionFamily.js';
+import { readRecord } from '../../inputs/inputRecords.js';
+import { readSessionBotFromMetadataV1, readSessionBotSettingsV1, SESSION_BOT_SETTING_IDS_V1, SessionBotSettingsChangeV1Schema } from '../../sessions/identity/sessionBotV1.js';
+import { readSessionOwnLeveledSettingV1, readSessionStartLeveledSettingV1 } from '../../sessions/metadata/sessionMetadataSchemasV1.js';
+import type { LeveledSettingIdV1 } from '../../teams/leveledSettingsV1.js';
 import { projectStoredAccountSettingsV1 } from '../../account/settings/accountSettings.js';
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema, HomeSessionDefaultsProjectionV1Schema } from '../../home/governance/projection.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '../actionExecutionResult.js';
@@ -5,12 +11,12 @@ import { ProjectSessionDefaultsGetOutputV1Schema } from '../../projects/loadMana
 import { ProjectOrganizationUpdateOutputV1Schema } from '../../projects/projectOrganizationV1.js';
 import { ProjectSourcesUpdateOutputV1Schema } from '../../projects/sources/projectSourceV1.js';
 import type { ProjectSessionDefaultsLeafV1 } from '../../projects/projectSessionDefaultsStorageV1.js';
-import { PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 } from '../actionIds.js';
+import { PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_BOT_SET_ACTION_ID_V1 } from '../actionIds.js';
 import type { LeveledSettingDeclarationV1, SettingsDeclarationTargetV1 } from '../settingsDeclarationGetInputV1.js';
 import type { ActionExecutorContext } from '../executor/types.js';
 import type { SettingsOwnerActionExecuteV1 } from './settingsOwnerActions.js';
 import { sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
-import { LEVELED_SETTINGS_V1, projectStoredAccountLeveledSettingsV1, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
+import { HELPER_QUIET_REPORT_SETTING_ID, isLeveledSettingIdV1, LEVELED_SETTINGS_V1, type LeveledSettingDescriptorV1, type LeveledSettingTargetV1, projectStoredAccountLeveledSettingsV1, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
 import { resolveLeveledSettingV1, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
 
 export { HELPER_QUIET_REPORT_SETTING_ANCHOR } from '../settingsDeclarationGetInputV1.js';
@@ -19,19 +25,35 @@ export type LeveledSettingRevision = number | 'absent';
 export type LeveledSettingTarget = Extract<SettingsDeclarationTargetV1, { kind: LeveledSettingDeclarationV1['targetKinds'][number] }>;
 
 export type LeveledSettingActionParams = Readonly<{
-  setting: LeveledSettingDeclarationV1;
+  setting: LeveledActionSettingV1;
   execute: SettingsOwnerActionExecuteV1;
   context: ActionExecutorContext;
   actionId: 'settings.get' | 'settings.set' | 'settings.reset';
   memberSettings?: LeveledSettingChoicesV1;
+  memberReadFailure?: NonNullable<ManagedSessionDefaultsContext['readFailures']>['member'];
   value?: JsonValue;
 }>;
 
-function isLeveledSettingTarget(setting: LeveledSettingDeclarationV1, target: SettingsDeclarationTargetV1): target is LeveledSettingTarget {
-  return setting.targetKinds.some(kind => kind === target.kind);
+export type LeveledActionSettingV1 = Readonly<{
+  anchor: string;
+  id: string;
+  targetKinds: readonly LeveledSettingTargetV1[];
+  descriptor?: LeveledSettingDescriptorV1<JsonValue | undefined>;
+}>;
+
+const declarationUnavailable = { ok: false as const, error: 'setting_declaration_unavailable', errorCode: 'setting_declaration_unavailable' };
+
+function readActionSettingDescriptor(setting: LeveledActionSettingV1) {
+  return setting.descriptor ?? (isLeveledSettingIdV1(setting.id) ? LEVELED_SETTINGS_V1[setting.id] : undefined);
 }
 
-export function prepareLeveledSettingIntent(setting: LeveledSettingDeclarationV1, input: Readonly<{
+function isLeveledSettingTarget(setting: LeveledActionSettingV1, target: SettingsDeclarationTargetV1): target is LeveledSettingTarget | Extract<SettingsDeclarationTargetV1, { kind: 'bot' }> {
+  return target.kind === 'bot'
+    ? !setting.descriptor && acceptsBotSettingTargetV1(setting.id)
+    : setting.targetKinds.some(kind => kind === target.kind);
+}
+
+export function prepareLeveledSettingIntent(setting: LeveledActionSettingV1, input: Readonly<{
   key?: string;
   target?: SettingsDeclarationTargetV1;
   value?: JsonValue;
@@ -39,23 +61,32 @@ export function prepareLeveledSettingIntent(setting: LeveledSettingDeclarationV1
   reversal?: unknown;
   expectedSettingsVersion?: number;
   expectedRevision?: LeveledSettingRevision;
-}>) {
+}>, deferWorkValidation = false) {
   const { target, expectedSettingsVersion, expectedRevision } = input;
   const refuse = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
   if (input.key !== undefined) return refuse('setting_key_unsupported');
   if (target && !isLeveledSettingTarget(setting, target)) return refuse('setting_target_mismatch');
   if (input.expected !== undefined || input.reversal !== undefined
     || (expectedSettingsVersion !== undefined && (target || expectedRevision !== undefined && expectedSettingsVersion !== expectedRevision))
-    || (expectedRevision === 'absent' && target?.kind !== 'project')) {
+    || (expectedRevision === 'absent' && target?.kind !== 'project' && (target !== undefined || setting.id === HELPER_QUIET_REPORT_SETTING_ID))) {
     return refuse('setting_conditional_mutation_unsupported');
   }
-  const choice = input.value === undefined ? undefined : LEVELED_SETTINGS_V1[setting.id].schema.safeParse(input.value);
-  if (choice && !choice.success) return refuse('invalid_setting_value');
-  return { ok: true as const, target, value: choice?.data, expectedRevision: expectedRevision ?? expectedSettingsVersion };
+  const descriptor = readActionSettingDescriptor(setting);
+  if (input.value !== undefined && !descriptor && (!target || !deferWorkValidation)) return declarationUnavailable;
+  const choice = input.value === undefined ? undefined : descriptor?.read(input.value);
+  if (choice && !choice.ok) return refuse('invalid_setting_value');
+  return { ok: true as const, target, value: choice?.value ?? input.value, expectedRevision: expectedRevision ?? expectedSettingsVersion };
 }
 
-export function resolveLeveledSettingActionValue(setting: LeveledSettingDeclarationV1, context: ManagedSessionDefaultsContext) {
-  const effective = resolveLeveledSettingV1({ ...context, id: setting.id });
+export function resolveLeveledSettingActionValue(setting: LeveledActionSettingV1, context: ManagedSessionDefaultsContext,
+  missingSource: keyof NonNullable<ManagedSessionDefaultsContext['readFailures']> = 'member') {
+  const descriptor = readActionSettingDescriptor(setting);
+  if (!descriptor) {
+    const source = context.readFailures?.member ? 'member' : missingSource;
+    return { status: 'unavailable' as const, source, failure: context.readFailures?.[source] ?? declarationUnavailable,
+      lock: null, groupConflict: false };
+  }
+  const effective = resolveLeveledSettingV1({ ...context, id: setting.id, descriptor });
   return 'failure' in effective ? { ...effective, failure: ActionExecuteFailureSchema.parse(effective.failure) } : effective;
 }
 
@@ -63,7 +94,7 @@ export function readLeveledAccountSettingChoices(raw: Readonly<Record<string, un
   return projectStoredAccountLeveledSettingsV1(projectStoredAccountSettingsV1(raw));
 }
 
-export function changeLeveledSettingChoice(setting: LeveledSettingDeclarationV1, choices: LeveledSettingChoicesV1 | undefined, value: JsonValue | undefined) {
+export function changeLeveledSettingChoice(setting: LeveledActionSettingV1, choices: LeveledSettingChoicesV1 | undefined, value: JsonValue | undefined) {
   const { id } = setting;
   if (value === undefined ? !choices || !Object.hasOwn(choices, id) : choices && sameStrictJsonValue(choices[id], value)) return choices;
   const next = { ...choices };
@@ -72,15 +103,76 @@ export function changeLeveledSettingChoice(setting: LeveledSettingDeclarationV1,
   return next;
 }
 
-export function describeLeveledSettingChoice(setting: LeveledSettingDeclarationV1, choices: LeveledSettingChoicesV1 | undefined,
-  revision: Readonly<{ settingsVersion?: number; revision?: LeveledSettingRevision }>, context: ManagedSessionDefaultsContext) {
-  const choice = readLeveledSettingChoiceV1(choices, setting.id);
-  return { anchor: setting.anchor, ...revision, effective: resolveLeveledSettingActionValue(setting, context),
+export function describeLeveledSettingChoice(setting: LeveledActionSettingV1, choices: LeveledSettingChoicesV1 | undefined,
+  revision: Readonly<{ settingsVersion?: number; revision?: LeveledSettingRevision }>, context: ManagedSessionDefaultsContext,
+  source: keyof NonNullable<ManagedSessionDefaultsContext['readFailures']> = 'member') {
+  const descriptor = readActionSettingDescriptor(setting);
+  const choice = descriptor ? readLeveledSettingChoiceV1(choices, setting.id, descriptor)
+    : choices && Object.hasOwn(choices, setting.id) ? { ok: false as const } : undefined;
+  return { anchor: setting.anchor, ...revision, effective: resolveLeveledSettingActionValue(setting, context, source),
     ...(choice === undefined ? { unset: true as const }
       : !choice.ok ? { unreadable: true as const } : { value: choice.value }) };
 }
 
-export async function describeLeveledAccountSettingChoice(setting: LeveledSettingDeclarationV1, choices: LeveledSettingChoicesV1 | undefined,
+export function describeLeveledBotSettingChoice(
+  setting: Readonly<{ id: LeveledSettingIdV1; anchor: string }>,
+  metadata: unknown,
+  revision: number,
+) {
+  const choices = readSessionBotSettingsV1(metadata);
+  const choice = readLeveledSettingChoiceV1(choices, setting.id);
+  const started = readSessionStartLeveledSettingV1(metadata, setting.id);
+  const current = readSessionOwnLeveledSettingV1(metadata, setting.id, { started, choices });
+  return {
+    anchor: setting.anchor, revision, ...(started ? { started } : {}),
+    ...(choice === undefined ? { unset: true as const }
+      : !choice.ok ? { unreadable: true as const } : { value: choice.value }),
+    effective: {
+      ...(current ? { status: 'available' as const, source: current.source, value: current.value }
+        : { status: 'unavailable' as const, source: 'bot' }),
+      lock: null, groupConflict: false,
+    },
+  };
+}
+
+export function describeCommittedBotSettingChoice(settings: unknown, metadata: unknown, revision: number) {
+  const choices = readRecord(settings);
+  const id = SESSION_BOT_SETTING_IDS_V1.find(key => Object.hasOwn(choices, key));
+  return id === undefined ? undefined : describeLeveledBotSettingChoice({ id, anchor: LEVELED_SETTINGS_V1[id].settingsAnchor }, metadata, revision);
+}
+
+export type ReadBotSettingsMetadata = (sessionId: string, serverId: string, context: ActionExecutorContext) => Promise<
+  Readonly<{ ok: true; metadata: Record<string, unknown>; revision: number }>
+  | Readonly<{ ok: false; errorCode: string; error: string; effectAttempted?: false }>>;
+
+export async function executeBotSettingDeclaration(params: Pick<LeveledSettingActionParams, 'actionId' | 'context' | 'value'> & Readonly<{
+  setting: Pick<LeveledSettingDeclarationV1, 'id' | 'anchor'>;
+  target: Extract<SettingsDeclarationTargetV1, { kind: 'bot' }>;
+  readMetadata?: ReadBotSettingsMetadata;
+  execute?: SettingsOwnerActionExecuteV1;
+  expectedRevision?: LeveledSettingRevision;
+}>) {
+  const { actionId, context, setting, target: { sessionId, serverId }, readMetadata, execute, value, expectedRevision } = params;
+  const refuse = (errorCode: string) => ({ ok: false as const, effectAttempted: false as const, errorCode, error: errorCode });
+  if (actionId === 'settings.get') {
+    if (!readMetadata) return refuse('setting_not_bound');
+    const snapshot = await readMetadata(sessionId, serverId, context);
+    if (!snapshot.ok) return snapshot;
+    if (!readSessionBotFromMetadataV1(snapshot.metadata)) return refuse('setting_target_mismatch');
+    return describeLeveledBotSettingChoice(setting, snapshot.metadata, snapshot.revision);
+  }
+  if (!execute) return refuse('setting_not_bound');
+  const change = SessionBotSettingsChangeV1Schema.safeParse({ [setting.id]: value ?? null });
+  if (!change.success) return refuse('invalid_setting_value');
+  const bot = { kind: 'bot' } as const;
+  const result = await execute({ actionId: SESSION_BOT_SET_ACTION_ID_V1, context, input: { sessionId, bot, expectedBot: bot,
+    settings: change.data, ...(typeof expectedRevision === 'number' ? { expectedMetadataRevision: expectedRevision } : {}) } });
+  if (!result.ok) return result;
+  const parsed = SettingsDeclarationActionOutputSchemasV1[actionId].safeParse(readRecord(result.result).setting);
+  return parsed.success ? parsed.data : refuse('invalid_response');
+}
+
+export async function describeLeveledAccountSettingChoice(setting: LeveledActionSettingV1, choices: LeveledSettingChoicesV1 | undefined,
   settingsVersion: number, readHomeContext: () => Promise<ManagedSessionDefaultsContext>, home?: ManagedSessionDefaultsContext) {
   return describeLeveledSettingChoice(setting, choices, { settingsVersion }, {
     ...(home ?? (choices && Object.hasOwn(choices, setting.id) ? {} : await readHomeContext())),
@@ -98,11 +190,12 @@ export async function readLeveledSettingHomeContext(
 }
 
 export async function executeLeveledHomeSetting(params: LeveledSettingActionParams & Readonly<{ expectedRevision?: number }>) {
-  const { setting, actionId, execute, context, memberSettings, value, expectedRevision } = params;
+  const { setting, actionId, execute, context, memberSettings, memberReadFailure, value, expectedRevision } = params;
   const describe = (homeDefaults: ManagedSessionDefaultsContext['homeDefaults'], revision?: number) =>
     describeLeveledSettingChoice(setting, homeDefaults?.settings, revision === undefined ? {} : { revision }, {
       homeDefaults, memberDefaults: { settings: memberSettings },
-    });
+      ...(memberReadFailure ? { readFailures: { member: memberReadFailure } } : {}),
+    }, 'home');
   if (actionId === 'settings.get') {
     const result = await execute({ actionId: 'home.governance.get', input: { projection: 'session_defaults' }, context });
     if (!result.ok) return result;
@@ -132,7 +225,7 @@ export async function executeLeveledProjectSetting(params: LeveledSettingActionP
   target: Extract<LeveledSettingTarget, { kind: 'project' }>;
   expectedRevision?: LeveledSettingRevision;
 }>) {
-  const { setting, actionId, execute, context, target, memberSettings, value, expectedRevision } = params;
+  const { setting, actionId, execute, context, target, memberSettings, memberReadFailure, value, expectedRevision } = params;
   if (!target.scope || target.scope === 'shared' && !target.sourceId) {
     return { ok: false as const, errorCode: 'setting_target_mismatch', error: 'setting_target_mismatch' };
   }
@@ -150,14 +243,15 @@ export async function executeLeveledProjectSetting(params: LeveledSettingActionP
   const describe = (current: ProjectSessionDefaultsLeafV1 | null) => {
     const defaults = current?.defaults;
     const effectiveContext = { ...snapshot.context, memberDefaults: { ...snapshot.context.memberDefaults, settings: memberSettings },
+      ...(memberReadFailure ? { readFailures: { ...snapshot.context.readFailures, member: memberReadFailure } } : {}),
       ...(scope === 'personal-project' ? { personalProjectDefaults: defaults } : { projectDefaults: defaults }) };
     if (failure) return { anchor: setting.anchor, unreadable: true as const,
-      effective: resolveLeveledSettingActionValue(setting, effectiveContext) };
-    return describeLeveledSettingChoice(setting, defaults?.settings, { revision: current?.revision ?? 'absent' }, effectiveContext);
+      effective: resolveLeveledSettingActionValue(setting, effectiveContext, scope) };
+    return describeLeveledSettingChoice(setting, defaults?.settings, { revision: current?.revision ?? 'absent' }, effectiveContext, scope);
   };
   if (actionId === 'settings.get') return describe(row);
   if (failure) return failure;
-  if (scope === 'personal-project') {
+  if (scope === 'personal-project' && (actionId === 'settings.set' || isLeveledSettingIdV1(setting.id))) {
     const { effective } = describe(row);
     if (effective.source === 'team') {
       if (effective.status === 'unavailable') return effective.failure;

@@ -24,7 +24,7 @@ import type { createRoleSourceReader, RoleSourceReader } from '@/session/roles/r
 import type { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { WorkflowSessionConversation } from '@/daemon/workflows/sessionStepExecutor';
-import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { projectStoredAccountLeveledSettingsV1, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { KeptWorkflowSavedSettingsV1, KeptWorkflowWorkSettingsV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import type { WorkflowAuthorizedSession, WorkflowSessionAuthorizationHeaders } from '@/daemon/workflows/authorizedSession';
@@ -35,10 +35,13 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 
 /** Combine the settings readable at this occurrence with the private choices from the saved copy. */
 export function bindKeptWorkflowPrivateSettings(
-  shared: ManagedSessionDefaultsContext, { member, project }: KeptWorkflowWorkSettingsV1,
+  shared: ManagedSessionDefaultsContext, saved: KeptWorkflowWorkSettingsV1 | null | undefined,
 ): ManagedSessionDefaultsContext {
+  const { member, project } = saved ?? {};
+  // A start kept without its choices, or with ones that can't be opened, asks at the account limit. Opened without a choice follows Happier's.
+  const memberSettings = saved === null || saved === undefined ? { [USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID]: null } : member;
   return { ...shared,
-    memberDefaults: member ? { settings: member } : null,
+    memberDefaults: memberSettings ? { settings: memberSettings } : null,
     personalProjectDefaults: project ? { settings: project } : null };
 }
 

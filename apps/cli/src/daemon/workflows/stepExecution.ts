@@ -1,3 +1,4 @@
+import { projectUsageLimitRecoveryAdmissionV1, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID } from '@happier-dev/protocol/teams/managedDefaults';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { openSessionInputWaitDeadline } from '@/session/services/sessionInputWaitDeadline';
@@ -457,6 +458,15 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
 
 export type WorkflowSessionInputAdmissionOutcomeV2 = SessionInputAdmissionResultV1;
 
+export function readWorkflowStepUsageLimitRecoveryPreference(
+  selection: Pick<import('@happier-dev/protocol/workflows/workflowV1').WorkflowAcceptedStepExecutionSelectionV1, 'startSettingsApplied'>,
+) {
+  const started = selection.startSettingsApplied;
+  return started ? projectUsageLimitRecoveryAdmissionV1(
+    started[USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID]?.usageLimitRecoveryDecision,
+  ) ?? 'inherit' : undefined;
+}
+
 /**
  * Session arm for a workflow child invocation. Pending admission and permission
  * settlement remain owned by the incumbent Session sender/materializer.
@@ -469,6 +479,7 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
   /** Accepted Workflow depth supplied by the host, not portable authored input. */
   workDepth?: number;
   workStartPreferencesV1?: import('@happier-dev/protocol/sessions/workStartPreferencesV1').WorkStartPreferencesV1;
+  usageLimitRecoveryPreference?: import('@happier-dev/protocol/teams/managedDefaults').UsageLimitRecoveryAdmissionV1;
   executionRunTarget?: Readonly<{
     runId: string;
     resultContract: ExecutionRunResultContractV1;
@@ -523,6 +534,7 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
       ...(params.sourceAuthority ? { sourceAuthority: params.sourceAuthority } : {}),
       ...(params.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.actionRequestAttributionV1 } : {}),
       ...(params.approvalProfileId !== undefined ? { approvalProfileId: params.approvalProfileId } : {}),
+      usageLimitRecoveryPreference: params.usageLimitRecoveryPreference,
     },
   );
   const displayText = typeof params.displayText === 'string' && params.displayText.trim().length > 0

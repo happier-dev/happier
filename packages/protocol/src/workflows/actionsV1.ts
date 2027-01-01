@@ -1,4 +1,5 @@
 import { RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
+import { LeveledSettingChoicesV1Schema } from '../teams/leveledSettingsV1.js';
 import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { readActionErrorCodeV1 } from '../actions/actionErrorClassV1.js';
 import { ActionFailureCauseV1Schema } from '../actions/actionFailureCauseV1.js';
@@ -314,6 +315,7 @@ export const WorkflowRunStartRequestV1Schema = lazyZodSchema(() => z.strictObjec
   /** Optional authored display metadata; admission freezes its absence as null. */
   metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
   inputs: z.optional(WorkflowInputsV1Schema),
+  settings: z.optional(LeveledSettingChoicesV1Schema),
   executionTarget: zMini.optional(WorkflowRunExecutionTargetV1Schema),
   newSessionPlacement: WorkflowAcceptedWorkspaceTargetV1Schema.shape.newSessionPlacement,
   roleOverrides: zMini.optional(WorkflowRoleOverridesV1Schema),

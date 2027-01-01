@@ -61,6 +61,7 @@ it('keeps later Pending input behind a single-account refusal until quota resets
                 claimed.push(localId);
                 return { type: 'materialized', localId, seq: claimed.length, content: localId };
             },
+            readAdmittedUsageLimitRecoveryPreference: () => undefined,
             readRolePromptOrganization: async () => ({}),
             setSessionRuntimeControls: () => undefined,
             subscribeExecutionRunWorkerUpdates: () => () => undefined,

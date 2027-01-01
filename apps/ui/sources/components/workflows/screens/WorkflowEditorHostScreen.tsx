@@ -1345,6 +1345,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         testSelection?: WorkflowTestSelectionRequestV1,
         resolvedTestStep?: Parameters<WorkflowRunComposerModalProps['onRun']>[5],
         workflowStartFormDisclosure?: Parameters<WorkflowRunComposerModalProps['onRun']>[6],
+        settings?: Parameters<WorkflowRunComposerModalProps['onRun']>[7],
     ): Promise<void> => {
         const authoredDraft = draftStore.get();
         if (planPendingRef.current || authoredDraft === null) return;
@@ -1429,6 +1430,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 executionTarget: admittedTarget,
                 source,
                 ...(inputs === undefined ? {} : { inputs }),
+                ...(settings === undefined ? {} : { settings }),
                 ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }),
                 ...(testSelection === undefined ? {} : { testSelection }),
                 workflowStartFormDisclosure,
@@ -1756,8 +1758,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             presentation="selects" onChange={changeReviewedEngine}
             testIDPrefix="workflow-run-inputs-review-engine" /> } : {}),
         choosingTests,
-        onRun: (inputs, roleOverrides, visibleTeamId, directory, testSelection, resolvedTestStep, workflowStartFormDisclosure) => {
-            void startRun(inputs, roleOverrides, visibleTeamId, directory, testSelection, resolvedTestStep, workflowStartFormDisclosure);
+        onRun: (inputs, roleOverrides, visibleTeamId, directory, testSelection, resolvedTestStep, workflowStartFormDisclosure, settings) => {
+            void startRun(inputs, roleOverrides, visibleTeamId, directory, testSelection, resolvedTestStep, workflowStartFormDisclosure, settings);
         },
         onCancel: dismissInputSheet,
         pending: planPending || runNow.isPending(pendingRunId ?? ''),

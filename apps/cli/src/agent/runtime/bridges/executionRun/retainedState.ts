@@ -1,4 +1,6 @@
 import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { AdmittedAgentAccountSettingsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { UsageLimitRecoveryAdmissionV1Schema } from '@happier-dev/protocol/teams/managedDefaults';
 import { z } from 'zod/mini';
 import { HeldExecutionRunAgentSchema } from '@/subprocess/supervision/sessionHolder';
 import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
@@ -79,12 +81,14 @@ const RetainedRunStateSchema = z.strictObject({
   effectiveEngine: z.optional(z.strictObject({ agentId: z.string().check(z.minLength(1)), modelId: z.optional(z.string()) })),
   effortOptionId: z.optional(z.string().check(z.minLength(1))),
   launch: z.optional(z.strictObject({
+    agentAccountSettings: z.optional(AdmittedAgentAccountSettingsV1Schema),
     projectRef: z.optional(QualifiedProjectKeyV1Schema),
     projectSourceRef: z.optional(ProjectSourcesReadInputV1Schema),
     runnerAgentTarget: z.optional(AgentExecutionTargetV1Schema),
     reviewOutputSelection: z.optional(z.nullable(ReviewOutputSelectionSchema)),
     codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
     nativeSandbox: SessionOwnerCompatibilityViewV1Schema.shape.nativeSandbox,
+    usageLimitRecoveryPreference: z.optional(UsageLimitRecoveryAdmissionV1Schema),
     ...AgentSessionToolPolicyShapeV1,
     selectionSource: z.optional(z.enum(['explicit', 'inherited', 'independent', 'retained'])),
     modelSelectionSource: z.optional(AgentSessionModelSelectionSourceV1Schema),

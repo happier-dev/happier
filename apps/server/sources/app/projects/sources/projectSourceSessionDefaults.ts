@@ -4,6 +4,7 @@ import type { ProjectSessionDefaultsLeafV1 } from '@happier-dev/protocol/project
 import type { ProjectSourcesUpdateInputV1, ProjectSourcesFailureV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { replaceStoredSessionDefaultsV1 } from '@happier-dev/protocol/teams';
+import { validateLeveledPluginChoicesInTx } from '@/app/plugins/availability/validateLeveledPluginChoices';
 import { managedPlacementAudienceInTx } from '@/app/teams/managedPlacementAudience';
 import type { Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
@@ -41,6 +42,7 @@ export async function readProjectSourcesSessionDefaultsInTx(tx: Tx, sourceIds: r
 /** Parent Source lock owns first insertion; prepare all refusals before either record is mutated. */
 export async function prepareProjectSourceSessionDefaultsInTx(tx: Tx, input: Readonly<{
     sourceId: string;
+    actorAccountId: string;
     patch: NonNullable<ProjectSourcesUpdateInputV1['patch']['sessionDefaults']>;
     audience: () => Promise<readonly string[]>;
 }>): Promise<Readonly<{ ok: true; sessionDefaults: ProjectSessionDefaultsLeafV1; write: (() => Promise<void>) | null }> | ProjectSourcesFailureV1> {
@@ -53,6 +55,10 @@ export async function prepareProjectSourceSessionDefaultsInTx(tx: Tx, input: Rea
     if (previous.sessionDefaults && sameStrictJsonValue(row?.defaults, replacement)) {
         return { ok: true, sessionDefaults: previous.sessionDefaults, write: null };
     }
+    const error = await validateLeveledPluginChoicesInTx(tx, input.actorAccountId, [{
+        place: 'project', previous: previous.sessionDefaults?.defaults?.settings, next: input.patch.defaults?.settings,
+    }]);
+    if (error) return { ok: false, error };
     const placement = input.patch.defaults?.placement;
     if (placement?.kind === 'machine' && !sameStrictJsonValue(previous.sessionDefaults?.defaults?.placement, placement)) {
         const accountIds = await input.audience();

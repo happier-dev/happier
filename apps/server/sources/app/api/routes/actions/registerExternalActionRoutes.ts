@@ -1,6 +1,8 @@
 import type { output } from 'zod/mini';
 import { BROKER_JOBS_PATH_V1, BrokerApiKeyPressDetailsV1Schema, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readBotSettingActionTargetV1 } from '@happier-dev/protocol/actions/settingsDeclarationGetInputV1';
+import { SETTINGS_GET_ACTION_ID_V1, isSettingsDeclarationWriteActionIdV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readDirectModelGrantRequirementInTx } from '@/app/session/secretGrants/directModelChange';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
@@ -1207,6 +1209,13 @@ export function registerExternalActionRoutes(
                 kind: "machine" as const,
                 machineId: body.data.machineId,
             };
+            if (target.kind === 'session' && body.data.envelope.v === 1
+                && (actionId.data === SETTINGS_GET_ACTION_ID_V1 || isSettingsDeclarationWriteActionIdV1(actionId.data))) {
+                const bot = readBotSettingActionTargetV1(actionId.data, body.data.envelope.input);
+                if (bot?.sessionId !== target.sessionId || bot.serverId !== homeId) {
+                    return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
+                }
+            }
             let pendingResetStartAdmission: ExternalActionExecutionAuthorizationBindingV1['pendingResetStartAdmission'];
             let approvalDecisionAdmission: ExternalActionExecutionAuthorizationBindingV1['approvalDecisionAdmission'];
             let deploymentReadAdmission: ExternalActionExecutionAuthorizationBindingV1['deploymentReadAdmission'];
@@ -2162,6 +2171,8 @@ export function registerExternalActionRoutes(
                 requestId: envelope.requestId, actionId: actionId.data, phase: 'action_request',
             });
             const homeCloudFailure = (error: unknown): ActionExecuteResult => {
+                const refusal = parseActionExecuteFailure(error);
+                if (refusal) return refusal;
                 if (!isPluginError(error)) throw error;
                 return { ok: false, ...normalizeActionExecutorThrownError(error, actionId.data) };
             };

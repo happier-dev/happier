@@ -1509,7 +1509,8 @@ describe('useWorkflowRunNowController', () => {
     await act(async () => {
       outcome = await hook
         .getCurrent()
-        .runNow({ runId: RUN_ID, source, metadata: { title: 'Frozen title' } });
+        .runNow({ runId: RUN_ID, source, metadata: { title: 'Frozen title' },
+          settings: { coordinationHelperQuietReport: { afterMinutes: 2 } } });
     });
 
     expect(outcome!?.run.id).toBe(RUN_ID);
@@ -1518,6 +1519,7 @@ describe('useWorkflowRunNowController', () => {
     expect(startInput().runId).toBe(RUN_ID);
     expect(executeMock.mock.calls[0]?.[0].input).toMatchObject({
       metadata: { title: 'Frozen title' },
+      settings: { coordinationHelperQuietReport: { afterMinutes: 2 } },
     });
     // The admitted Run reaches the one Account-scoped row map keyed by runId,
     // so the exact route can open it without any list being loaded.

@@ -58,6 +58,7 @@ import { cancelStoredSessionUsageLimitWait } from '@/daemon/connectedServices/us
 import { settleLostRuntimeAuthUsageLimitWait } from '@/daemon/connectedServices/usageLimitRecovery/settleLostRuntimeAuthUsageLimitWait';
 import { tryReadSessionMetadataRecord, resolvePersistedConnectedServiceSwitchSessionState, resolveInactiveConnectedServiceSessionContext } from '@/daemon/connectedServices/sessionAuthSwitch/persistedState';
 import { resolveConnectedServiceMaterializationIdentityFromTrackedSession, resolveSessionConnectedServiceSwitchContinuity } from '@/daemon/connectedServices/sessionAuthSwitch/continuity';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { createStartingMachinePoolWorkers } from '@/daemon/lifecycle/startingMachinePoolWorkers';
 import { isCurrentTrackedSession, trackedSessionAfterExit, trackedSessionOnProcess, trackedSessionsForProcess } from '@/daemon/sessions/sessionTrackingKey';
@@ -844,6 +845,8 @@ import { createRuntimeAuthRecoverySchedulerForDaemon } from '../connectedService
 import { DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS } from '../connectedServices/runtimeAuth/runtimeAuthRecoveryBackoff';
 import { ConnectedServiceTemporaryThrottleRetryScheduler } from '../connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { readTemporaryThrottleUsageLimitReadiness } from '../connectedServices/runtimeAuth/readTemporaryThrottleUsageLimitReadiness';
+import { resolveAutomaticUsageLimitWait } from '@/session/usageLimitRecoveryControls/buildUsageLimitRecoveryIntent';
+import { readUsageLimitPoolHold } from '../connectedServices/runtimeAuth/ConnectedServiceRecoveryPolicy';
 import { recoverConnectedServiceRuntimeFailure, readConnectedServiceRuntimeAuthFailureSourceBinding } from '../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
 import { connectedServiceRecoveryScopeKey } from '../connectedServices/runtimeRegistry/target';
 import {
@@ -2441,6 +2444,15 @@ export async function startDaemonSessionControlRuntime(
     ? providerAccountUsageStores.forAccount({ serverId: params.serverId, accountId: params.externalActionAccountId })
     : createProviderAccountUsageStore();
   if (!params.externalActionAccountId) registerRuntimeAuthQuotaSubscription(providerAccountUsageStore);
+  const wakeRunUsageLimitWaitsAfterPoolChange = (input: Readonly<{
+    store: ProviderAccountUsageStore;
+    serviceId?: ConnectedAccountServiceKey;
+    groupId?: string;
+  }>) => {
+    if (isRuntimePublicationQuiescing()) return;
+    void temporaryThrottleScheduler.wakeMatchingPoolRecoveries(input).catch(error =>
+      logger.warn('[DAEMON RUN] Usage-limit check after a pool switch failed', serializeAxiosErrorForLog(error)));
+  };
   const providerAccountUsagePersistence =
     createProviderAccountUsagePersistenceScheduler({
       credentials: params.credentials,
@@ -2955,7 +2967,14 @@ export async function startDaemonSessionControlRuntime(
           token: params.credentials.token,
           nowMs: () => Date.now(),
           leases: qualifiedConnectedAccountAuthGroupSwitchLeases,
-          applyGeneration: async () => ({ ok: true }),
+          applyGeneration: async (generation) => {
+            if (generation.activeProfileId) wakeRunUsageLimitWaitsAfterPoolChange({
+              store: providerAccountUsageStore,
+              serviceId: buildQualifiedPluginContributionKey(generation.serviceId),
+              groupId: generation.groupId,
+            });
+            return { ok: true };
+          },
           prepareCandidateForSwitch:
             prepareQualifiedAuthGroupCandidateForSwitch,
         })
@@ -2977,6 +2996,10 @@ export async function startDaemonSessionControlRuntime(
     return ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group: request.group, ...result });
   });
   // The daemon supplies the exact connected account when the Session reports its failed turn.
+  const admittedUsageLimitPolicyBySession = new WeakMap<TrackedSession, {
+    inputLocalId: string;
+    preference: UsageLimitRecoveryAdmissionV1 | undefined;
+  }>();
   const modelSourceRefusals = new WeakMap<TrackedSession, {
     classification: ConnectedServiceRuntimeFailureClassification;
     reported: boolean;
@@ -3227,7 +3250,7 @@ export async function startDaemonSessionControlRuntime(
   };
   const recoverConnectedAccountRequestAuthFailure = async (
     input: Readonly<{
-      subject: Pick<ConnectedAccountRequestAuthSubject, 'parentSessionId' | 'modelSourceSessionId' | 'isCurrent'>
+      subject: Pick<ConnectedAccountRequestAuthSubject, 'parentSessionId' | 'modelSourceSessionId' | 'isCurrent' | 'readUsageLimitRecoveryPreference'>
         & Readonly<{ bindingAuthority?: Pick<ConnectedAccountRequestAuthBindingAuthority, 'accountId' | 'readAccountRuntime'> }>;
       resolved: ConnectedAccountRequestAuthResolvedBinding;
       failure: ConnectedAccountRequestAuthRecoveryInput['failure'];
@@ -3237,6 +3260,12 @@ export async function startDaemonSessionControlRuntime(
   ): Promise<RequestAuthQuotaFailureOutcome> => {
     input.signal.throwIfAborted();
     const parentSessionId = input.subject.parentSessionId;
+    const sourceSession = input.subject.modelSourceSessionId
+      ? findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.subject.modelSourceSessionId)
+      : undefined;
+    const usageLimitRecoveryPreference = sourceSession
+      ? admittedUsageLimitPolicyBySession.get(sourceSession)?.preference
+      : input.subject.readUsageLimitRecoveryPreference?.();
     return await withSessionProcessContext(parentSessionId ?? null, async (accountContext) => {
       if (!input.subject.isCurrent()) return { status: 'stale_context' };
       if (parentSessionId)
@@ -3276,6 +3305,7 @@ export async function startDaemonSessionControlRuntime(
           resolved: input.resolved,
           failure: input.failure,
           signal: input.signal,
+          usageLimitRecoveryPreference,
           onClassifiedFailure: async ({ serviceId, ...failure }, action) => {
             if (!bindingAccount || !input.subject.isCurrent() || (failure.kind !== 'usage_limit' && action !== 'switch_account')) return;
             const switching = action === 'switch_account' && failure.groupId !== null
@@ -3392,7 +3422,7 @@ export async function startDaemonSessionControlRuntime(
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
     const service = parseQualifiedPluginContributionKey(classification.serviceId);
     const { kind, profileId, groupId, groupGeneration, expectedCredentialRevision } = classification;
-    if (!tracked || tracked.scopedSessionRequester || !service || !profileId || !groupId
+    if (readUsageLimitPoolHold(classification) || !tracked || tracked.scopedSessionRequester || !service || !profileId || !groupId
       || typeof groupGeneration !== 'number' || !expectedCredentialRevision || (kind !== 'usage_limit' && kind !== 'auth_expired')
       || tracked.spawnOptions?.runtimeDescriptorV1?.agent.source !== 'cloud'
       || !await readsPoolForEveryRequest(tracked, buildQualifiedPluginContributionKey(service))) return false;
@@ -7721,6 +7751,11 @@ export async function startDaemonSessionControlRuntime(
       // Session application carries the canonical qualified service key; first-party
       // scalars persist only inside the bounded V2/V3 compatibility seams.
       applyGeneration: async (generation) => {
+        if (generation.activeProfileId) wakeRunUsageLimitWaitsAfterPoolChange({
+          store: accountContext?.providerAccountUsageStore ?? providerAccountUsageStore,
+          serviceId: input.serviceId,
+          groupId: generation.groupId,
+        });
         if (input.applyGeneration) return await input.applyGeneration(generation);
         if (input.sessionId === null) throw new Error('execution_run_generation_application_unavailable');
         return await buildConnectedServiceAuthApplicationSession({
@@ -9521,7 +9556,7 @@ export async function startDaemonSessionControlRuntime(
     return await withSessionAccountContext(input.sessionId, async (accountContext) => {
       // A request-time sign-in uses the Session's own wait setting when its pool runs out.
       // A scheduled usage-limit recovery rechecks the pool using current quota.
-      if (modelSourceRefusal?.usedUp && !input.requestedSwitch && !input.quotaObserved
+      if (modelSourceRefusal?.usedUp && !readUsageLimitPoolHold(input.classification) && !input.requestedSwitch && !input.quotaObserved
         && !input.classification.allowUnprovenUsageLimitRetry
         && !(input.recoveryInvocationSource === 'scheduler_retry' && input.classification.kind === 'usage_limit')) {
         const signInPool = admittedSource && (accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
@@ -9532,7 +9567,8 @@ export async function startDaemonSessionControlRuntime(
           ? accountContext.readAccountSettingsSnapshot().settings : getActiveAccountSettingsSnapshot()?.settings;
         const preservePoolWait = input.classification.kind === 'usage_limit'
           && (modelSourceRefusal.classification.usageLimitRecoveryStartedAtMs !== undefined
-            || (signInPool && accountSettings?.usageLimitRecoverySettingsV1?.mode === 'auto_wait'));
+            || (signInPool && resolveAutomaticUsageLimitWait(accountSettings?.usageLimitRecoverySettingsV1?.mode,
+              input.classification.usageLimitRecoveryPreference)));
         return { status: 'pool_used_up' as const, resetsAtMs: modelSourceRefusal.resetsAtMs,
           ...(preservePoolWait ? { preservePoolWait: true as const } : {}) };
       }
@@ -9544,7 +9580,7 @@ export async function startDaemonSessionControlRuntime(
         && modelSourceRefusal.classification.expectedCredentialRevision === input.classification.expectedCredentialRevision) {
         const settings = accountContext
           ? accountContext.readAccountSettingsSnapshot().settings : getActiveAccountSettingsSnapshot()?.settings;
-        if (settings?.usageLimitRecoverySettingsV1?.mode !== 'auto_wait') {
+        if (!resolveAutomaticUsageLimitWait(settings?.usageLimitRecoverySettingsV1?.mode, input.classification.usageLimitRecoveryPreference)) {
           return { status: 'awaiting_limit_reset' as const };
         }
       }
@@ -11075,6 +11111,11 @@ export async function startDaemonSessionControlRuntime(
                 }) ?? 'unavailable';
               } : undefined,
               switchCoordinator: {
+                observeCurrentGenerationForRecovery: async (input) => {
+                  if (!coordinator || !isCurrent()) return { status: 'stale_context', generation: selection.kind === 'group' ? selection.generation : 0 };
+                  await executionRunAccountAccess.assertCurrent(parentSessionId, context);
+                  return await coordinator.observeCurrentGenerationForRecovery({ ...input, serviceId: service });
+                },
                 confirmMemberQuotaExhausted: async (input) => {
                   if (!coordinator || !isCurrent()) return 'unavailable';
                   return await coordinator.confirmMemberQuotaExhausted({ ...input, serviceId: service });
@@ -16065,6 +16106,11 @@ export async function startDaemonSessionControlRuntime(
       localServicesPublicPreview:
         localServicesRuntimeActionRoutes.publicPreviewRoutes,
       agentRuntimeDaemonServices: {
+        commitSessionTurnAdmission: (tracked, inputId, preference) => {
+          if (admittedUsageLimitPolicyBySession.get(tracked)?.inputLocalId !== inputId) {
+            admittedUsageLimitPolicyBySession.set(tracked, { inputLocalId: inputId, preference });
+          }
+        },
         authorizeExecutionRunAction: async (operation, { sessionId, trackedSession, signal: requestSignal }) => {
           const child = operation.executionRun;
           if (!child || !isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)) return false;
@@ -18623,6 +18669,7 @@ export async function startDaemonSessionControlRuntime(
           const spawnOptions = {
             ...buildSpawnSessionOptionsFromRespawnDescriptorV1(request.respawn),
             secretReferenceOverlay: request.secretReferenceOverlay,
+            agentAccountSettings: request.agentAccountSettings,
           };
           const promoted = await promoteForegroundDaemonServiceAuthority({
             happyHomeDir: configuration.happyHomeDir,
@@ -20309,6 +20356,10 @@ export async function startDaemonSessionControlRuntime(
         const changedServiceIds = notification.connectedServiceRefs === undefined
           ? null
           : new Set(notification.connectedServiceRefs.map(buildQualifiedPluginContributionKey));
+        if (!notification.quotaRefreshOnly) {
+          if (changedServiceIds === null) wakeRunUsageLimitWaitsAfterPoolChange({ store: providerAccountUsageStore });
+          else for (const serviceId of changedServiceIds) wakeRunUsageLimitWaitsAfterPoolChange({ store: providerAccountUsageStore, serviceId });
+        }
         const affectedTargets = ownedConnectedServiceRuntimeRegistry.listTargets().filter((target) => (
           changedServiceIds === null
           || parseConnectedServiceBindingSelections(target.connectedServicesBindingsRaw)

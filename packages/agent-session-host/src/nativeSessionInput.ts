@@ -1,3 +1,4 @@
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { AgentStartSessionCallerV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { materializeActionRequestAttributionV1, sameActionRequestPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -91,6 +92,7 @@ export type NativeAgentNewTurnAdmissionOptions = Readonly<{
     keepsGitName?: true;
     /** Home confirmed the present Session owner or an editor who may still steer sent this Pending input. */
     verifiedPresentPendingInput?: 'owner' | 'editor';
+    usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
 }>;
 
 export function copyCausalPermissionAuthorityForNativeRuntime(
