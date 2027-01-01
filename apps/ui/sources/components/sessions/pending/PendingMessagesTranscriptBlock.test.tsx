@@ -774,6 +774,30 @@ describe('PendingMessagesTranscriptBlock', () => {
         await expectSendNowAction({ localId: 'p1', deliveryIntent: 'interrupt_and_send' });
     });
 
+    it.each([
+        { how: 'kept until Home answers', keeps: true, alerts: 0 },
+        { how: 'not kept', keeps: false, alerts: 1 },
+    ])('reports a Remove Home could not confirm only when it is $how', async ({ keeps, alerts }) => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const row: PendingMessage = { ...queuedMessage('p1', 1), source: 'local_outbound', deliveryStatus: 'queued',
+            sendState: 'unconfirmed', pendingOutboxOperation: 'enqueue' };
+        const onEditPendingMessage = vi.fn(async () => {
+            if (keeps) storage.getState().upsertPendingMessage('s1', { ...row, pendingOutboxOperation: 'cancel' });
+            return { outcome: 'delivery_unknown' as const, status: 'not_removed' as const };
+        });
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', pendingMessages: [row], discardedMessages: [], onEditPendingMessage,
+        }));
+        expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:p1')?.props.children)
+            .toBe(t('session.pendingMessages.deliveryStatus.waitingForHome'));
+        await hoverPendingMessageRow(screen, 'p1');
+        await screen.pressByTestIdAsync('pendingMessages.remove:p1');
+        await vi.waitFor(() => expect(onEditPendingMessage).toHaveBeenCalledOnce());
+        await act(async () => { await Promise.resolve(); });
+        expect(modalAlert).toHaveBeenCalledTimes(alerts);
+        await screen.unmount();
+    });
+
     it('removes at once when Ctrl or Cmd is held, without explaining the shortcut first', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         modalConfirm.mockResolvedValue(false);

@@ -594,13 +594,17 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     [accountActorViewerScope, pendingRecoveryExecutor, props.sessionId]);
 
     const handleRemove = React.useCallback((message: PendingMessage, primaryModifier = false) => runPendingDeliveryAction(message, async () => {
+        // While Home can't answer, the removal is kept on this device and the row says so itself.
+        const removalKept = (outcome: string) => outcome === 'delivery_unknown'
+            && (storage.getState().sessionPending[props.sessionId]?.messages ?? []).some(row => row.id === message.id
+                && getPendingMessageVisualState(row).kind === 'cancelling');
         try {
             // Undo gives the words back, so nothing is asked first.
             const taken = await props.onEditPendingMessage?.({
                 id: message.id, text: message.text, displayText: message.displayText, message, mode: 'remove',
             });
             if (taken) {
-                if (taken.status === 'not_removed' && !isActionApprovalDeclinedErrorCode(taken.failure?.errorCode)) {
+                if (taken.status === 'not_removed' && !removalKept(taken.outcome) && !isActionApprovalDeclinedErrorCode(taken.failure?.errorCode)) {
                     const fallback = t('session.pendingMessages.errors.deleteFailed');
                     Modal.alert(t('common.error'), taken.failure
                         ? resolveActionExecutionFailureMessage(taken.failure, fallback) ?? fallback : fallback);
@@ -614,13 +618,14 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             if (!confirmed) return;
             const result = await executePendingRecovery('session.pending.withdraw', message);
             const settled = SessionPendingWithdrawResultV1Schema.safeParse(result);
-            if (settled.success && settled.data.outcome !== 'removed') {
+            if (settled.success && settled.data.outcome !== 'removed'
+                && !removalKept(settled.data.outcome)) {
                 Modal.alert(t('common.error'), t('session.pendingMessages.errors.deleteFailed'));
             }
         } catch (e) {
             Modal.alert(t('common.error'), e instanceof Error ? e.message : t('session.pendingMessages.errors.deleteFailed'));
         }
-    }), [executePendingRecovery, props.onEditPendingMessage, runPendingDeliveryAction]);
+    }), [executePendingRecovery, props.onEditPendingMessage, props.sessionId, runPendingDeliveryAction]);
 
     // The same public Action agents use (`session.draft.open`): the saved draft keeps the text and attachments.
     const handleOpenLaunchDraft = React.useCallback((draftId: string) => {
@@ -889,7 +894,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         ? t((retryableFirstTurn ? deliveryBlockedPresentation?.labelKey : null)
                             ?? 'session.pendingMessages.errors.sendFailed')
                     : visualState.kind === 'cancelling'
-                        ? t('common.remove')
+                        ? t('session.pendingMessages.deliveryStatus.removing')
                     : visualState.kind === 'cancel_failed'
                         ? t('common.error')
                     // An answer returned as information starts no turn: it goes along with the next one.

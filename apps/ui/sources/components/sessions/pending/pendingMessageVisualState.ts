@@ -749,7 +749,10 @@ function projectPendingMessageVisualState(
     if (!hasDurableServerPendingTruth && message.sendState === 'unconfirmed') {
         return {
             kind: 'send_unconfirmed',
-            statusLabelKey: 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain',
+            // A kept send goes out again by itself, once, when Home answers. A direct one doesn't, so the person has to check.
+            statusLabelKey: message.pendingOutboxOperation === 'enqueue'
+                ? 'session.pendingMessages.deliveryStatus.waitingForHome'
+                : 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain',
             showSpinner: true,
             iconName: 'cloud-arrow-up',
             ...(message.source === 'local_outbound' && !message.pendingOutboxOperation ? { deliveryMutationPolicy: 'effect_possible' } : {}),

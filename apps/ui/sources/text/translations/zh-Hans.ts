@@ -11060,6 +11060,8 @@ export const zhHans: TranslationStructure = {
           held: '暂缓',
           delivering: '正在递送',
           queuedInClaude: '已在 Claude 中排队 · 当前步骤完成后发送',
+          waitingForHome: '正在等待此 Home',
+          removing: '正在移除…',
           notStarted: '未启动',
           nextTurn: '等待下一轮',
         },

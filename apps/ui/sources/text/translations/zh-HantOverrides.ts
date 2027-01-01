@@ -9682,6 +9682,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     held: '暫緩',
                     delivering: '正在傳送',
                     queuedInClaude: '已在 Claude 中排隊 · 目前步驟完成後傳送',
+                    waitingForHome: '正在等待此 Home',
+                    removing: '正在移除…',
                     notStarted: '未啟動',
                     nextTurn: '等待下一輪',
                 },

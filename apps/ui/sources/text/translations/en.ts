@@ -12121,6 +12121,8 @@ const enSession = {
       held: 'Held',
       delivering: 'Delivering',
       queuedInClaude: 'Queued in Claude · sends after the current step',
+      waitingForHome: 'Waiting for this Home',
+      removing: 'Removing…',
       notStarted: 'Didn’t start',
       nextTurn: 'Waiting for the next turn',
     },

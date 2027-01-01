@@ -11921,6 +11921,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
             held: 'Задержано',
             delivering: 'Доставляется',
             queuedInClaude: 'В очереди в Claude · отправится после текущего шага',
+            waitingForHome: 'Ожидание этого Home',
+            removing: 'Удаление…',
             notStarted: 'Не запущено',
             nextTurn: 'Ждёт следующего хода',
           },

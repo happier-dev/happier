@@ -144,7 +144,7 @@ describe('pendingQueueV2 requested-action replay', () => {
     }
     await expect(send).resolves.toMatchObject({ accepted: false });
     expect(readVisualState()).toMatchObject({ kind: 'send_unconfirmed',
-      statusLabelKey: 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain' });
+      statusLabelKey: 'session.pendingMessages.deliveryStatus.waitingForHome' });
 
     await expect(retryPendingOutboxOperationV2({ sessionId, localId, outboxScope, serverWireMode: 'pending_input_v1',
       request: async () => currentPendingAck('enqueue', { localId }),
@@ -174,7 +174,7 @@ describe('pendingQueueV2 requested-action replay', () => {
     expect(rows).toHaveLength(1);
     expect(getPendingMessageVisualState(rows[0]!)).toMatchObject({
       kind: 'send_unconfirmed',
-      statusLabelKey: 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain',
+      statusLabelKey: 'session.pendingMessages.deliveryStatus.waitingForHome',
     });
     expect(await loadPendingOutboxForSession(sessionId, outboxScope)).toEqual([
       expect.objectContaining({ localId, operation: 'enqueue' }),

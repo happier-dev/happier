@@ -11686,6 +11686,8 @@ localTailscale: {
           held: '保留中',
           delivering: '配信中',
           queuedInClaude: 'Claude で待機中 · 現在のステップが終わると送信',
+          waitingForHome: 'この Home の応答を待っています',
+          removing: '削除中…',
           notStarted: '開始されませんでした',
           nextTurn: '次のターンを待機中',
         },
