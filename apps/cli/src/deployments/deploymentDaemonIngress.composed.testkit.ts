@@ -1,11 +1,11 @@
-import { machineMetadataKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { expect } from 'vitest';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { io } from 'socket.io-client';
 import { ACTION_SPECS } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-    encodeBase64, signMachineInstallationProof, readMachineAdminAccessV1, type ActionExecutorDeps } from '@happier-dev/protocol';
+    decodeBase64, encodeBase64, signMachineInstallationProof, readMachineAdminAccessV1, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { getMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MACHINE_ADMIN_ACCESS_ACTION_IDS } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
 import type { MachineMetadataFieldPortV1, MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import { getMachineSetupDesiredV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
@@ -40,6 +40,7 @@ import { decodeStoredCredentials, encodeStoredCredentials } from '@/persistence'
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import * as installationStore from '@/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { ApiClient } from '@/api/api';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
@@ -560,8 +561,15 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         if (input.publishInstallationPublicKey) {
             const metadata = readMetadata();
             if (metadata.status !== 'ready') throw new Error('Expected the enrolled Machine metadata');
+            const installation = readS0Installation(home);
+            const installationXWingPublicKey = await readInstallationXWingPublicKey(installation);
             const written = await captureMetadataPort().compareAndSwap({
-                metadata: { ...metadata.metadata, ...machineMetadataKeysFixture(encodeBase64(home.keys.publicKey, 'base64url')) },
+                metadata: {
+                    ...metadata.metadata,
+                    installationPublicKey: installation.publicKey,
+                    installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(
+                        decodeBase64(installationXWingPublicKey, 'base64url')),
+                },
                 expectedMetadataVersion: metadata.metadataVersion,
             });
             expect(written).toMatchObject({ status: 'applied' });
