@@ -489,6 +489,9 @@ function DatabaseConsoleBody(props: Readonly<{
   const recoverWriteAccess = error?.sentAsWrite === true && isDatabaseWritePolicyRefusal(error.code);
   const access = useDatabaseAccess(props.targetKey,
     recoverWriteAccess && 'environment' in descriptor.target && Boolean(host?.renderEnvironmentAccessSettings));
+  // An edited statement's missing value is found here, a saved question's by the Action that holds its defaults.
+  const valueMissing = error?.code === 'database_saved_query_parameter_missing'
+    || error?.code === 'invalid_parameters' && error.message === 'missing_parameter_value';
   const errorMessage = readModeRefusal
     ? error?.sentAsAnalyze
       ? translate('plugins.database.console.analyzeReadOnly', 'Analyze runs read-only.')
@@ -499,10 +502,10 @@ function DatabaseConsoleBody(props: Readonly<{
       ? translate('plugins.database.console.ownTransaction', 'The Console runs every statement in a transaction of its own, so this one can’t run here.')
     : refusedReason === 'incomplete_sql_input'
       ? translate('plugins.database.console.incompleteSql', 'This SQL isn’t complete. Look for an open quote or comment.')
+    : valueMissing
+      ? translate('plugins.database.console.parameterMissing', 'Fill in every value first, or choose NULL for an empty one.')
     : error?.code === 'invalid_parameters'
-      ? error.message === 'missing_parameter_value'
-        ? translate('plugins.database.console.parameterMissing', 'Fill in every value first, or choose NULL for an empty one.')
-        : translate('plugins.database.console.parameterMismatch', 'A value doesn’t fit the type chosen for it.')
+      ? translate('plugins.database.console.parameterMismatch', 'A value doesn’t fit the type chosen for it.')
     // The answer was lost: a read changed nothing, a write may have. The cause itself stays in the details.
     : error?.outcomeUnknown ? error.sentAsWrite
       ? translate('plugins.database.failure.database_outcome_unknown',
@@ -731,7 +734,7 @@ function DatabaseConsoleBody(props: Readonly<{
                 : translate('plugins.database.console.stopped', 'Stopped.')}
             />
           </ContentInset>
-        ) : writeSetup ?? readRecovery.render({ size: 'pane', retryLabel: translate('plugins.database.console.dismiss', 'Dismiss') }) ?? (sql.error?.refusal ? (
+        ) : writeSetup ?? readRecovery.render({ size: 'pane', retryLabel: translate('plugins.database.console.dismiss', 'Dismiss') }) ?? (sql.error?.refusal && !valueMissing ? (
           <Stack gap="xsmall">
             <Action.Failure execution={sql.error.refusal} />
             <ContentInset><Text tone="secondary" value={translate('plugins.database.console.nothingChanged', 'Nothing was changed.')} /></ContentInset>

@@ -45,6 +45,7 @@ import { HappierPageChromeProvider } from '@happier-dev/plugin-ui/presentation';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { completePresentationPluginUiDataClient } from '../../../../../../apps/ui/sources/dev/testkit/pluginUiDataClient';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import {
   ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1,
@@ -484,6 +485,8 @@ async function mountWorkbench(
             ok: false as const,
             errorCode: error.code,
             error: error.message,
+            // The real host names where the Action failed, and the Console shows such a refusal through another branch.
+            failureCause: projectActionFailureCauseV1(error, 'action.handler'),
           };
         throw error;
       }
@@ -1261,6 +1264,8 @@ describe('saved queries in the Console', () => {
     await act(async () => control.press('Run'));
     await settle();
     expect(console.execution.get('run').error?.code).toBe('database_saved_query_parameter_missing');
+    expect(document.body.textContent).toContain('Fill in every value first, or choose NULL for an empty one.');
+    expect(document.body.textContent).not.toContain('Nothing was changed.');
     await act(async () => typeInto('Value of ?1', 'weekly'));
     await act(async () => typeInto('Value of ?1', ''));
     await act(async () => control.press('Run'));
