@@ -3009,7 +3009,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!source) throw new Error(say('plugins.design.ui.theFormatToCopyIs', 'The format to copy is unavailable.'));
       if (source.viewportId === undefined) {
         const viewports = designToggledViewports(designWorkWithEffectiveViewports(snapshot, breakpointProjection), viewport.id, 'enable');
-        if (viewports) await writeViewports(snapshot, viewports, refuse);
+        if (viewports) return writeViewports(snapshot, viewports, refuse);
         return;
       }
       const frame = { ...source, frameId: globalThis.crypto.randomUUID(), viewportId: viewport.id };
@@ -3965,24 +3965,21 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   /** Viewports: one `viewports/update` per change (a preset on or off, a size added, renamed, resized or deleted). */
   function updateViewports(change: (work: DesignWorkV1) => ReturnType<DesignViewportsChange>) {
-    enqueue(async (snapshot, refuse) => {
+    void enqueueReopeningMutation(async (refuse, snapshot) => {
       const viewports = change(snapshot);
-      if (viewports) await writeViewports(snapshot, viewports, refuse);
-    });
+      if (viewports) return writeViewports(snapshot, viewports, refuse);
+    }, undefined, ({ result }) => reopen(undefined, readRevision(result)));
   }
 
   async function writeViewports(snapshot: DesignWorkV1, viewports: DesignWorkV1['viewports'], refuse: RefuseSave) {
     const result = await input.executeAction(DESIGN_ACTION_IDS.viewports, { ...mutationBasis(), viewports }, options);
     if (!root || input.signal.aborted) return;
-    if (repo || viewports.length === 0) {
-      // Empty explicit viewports return to inherited widths. Reopen to read that external projection.
-      await adoptMutation(result, 'viewport', undefined, refuse);
-      return;
-    }
     if (awaitingApproval(result, 'viewport', refuse)) {
-      await reopen();
+      if (!repo) await reopen();
       return;
     }
+    // Empty explicit viewports return to inherited widths. Reopen to read that external projection.
+    if (repo || viewports.length === 0) return { result };
     const revision = readRevision(result);
     const next = setDesignWorkViewports(snapshot, viewports, revision.bodyVersion);
     layerHistory.invalidate(entry => historyLost(entry, snapshot, next));

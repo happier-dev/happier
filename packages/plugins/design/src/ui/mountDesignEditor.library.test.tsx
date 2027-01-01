@@ -981,7 +981,7 @@ describe('Studio component library', () => {
       async execute(id: string, value: unknown) {
         if (id === 'discussion.list') return emptyDiscussions;
         if (id === 'artifact.list') return { items: Object.keys(systems).map(artifactId => ({ artifactId, access: 'owner', header: header(artifactId) })), nextCursor: null };
-        if (id === DESIGN_ACTION_IDS.edit) return designActions[id].run(value as never, context);
+        if (id === DESIGN_ACTION_IDS.edit || id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value as never, context);
         const action = designBlockActions[id as keyof typeof designBlockActions];
         if (!action) throw new Error(id);
         return action.run(value as never, context);
@@ -1411,6 +1411,40 @@ describe('Studio component library', () => {
       expect(undo().disabled).toBe(true);
     },
   );
+
+  it('reopens the saved Home design after deleting its last explicit viewport', async () => {
+    const work = createPricingWork();
+    work.viewports = [{ id: 'extra', name: 'Extra viewport', width: 720, height: 640, frameOnly: true }];
+    for (const frame of Object.values(work.frames)) delete frame.viewportId;
+    const server = versionedHome(work, {});
+    const inherited = { breakpoints: [620], personalBreakpoints: [] };
+    const reopen = vi.fn(async () => ({ ...await server.reopen(), breakpointProjection: inherited }));
+    const execute = vi.fn(server.execute);
+    const onStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
+    const { host } = await mount(work, execute, { reopen, onStatus });
+    expect(host.querySelector('[data-dce-placement="pricing-page:extra"]')).not.toBeNull();
+    await act(async () => button(host, 'Pricing: rename or link to a Project')!.click());
+    await act(async () => button(host, 'Viewports…')!.click());
+    const remove = button(host, 'Delete Extra viewport')!;
+    expect(remove.disabled).toBe(false);
+    reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error', message: 'Design could not be opened.' }));
+    await act(async () => remove.click());
+    const saved = await server.reopen();
+    expect(saved.revision.bodyVersion).toBe(2);
+    expect(saved.work.viewports).toEqual([]);
+    await vi.waitFor(() => expect(onStatus.mock.lastCall?.[1]?.label).toBe('Retry'));
+    await server.execute(DESIGN_ACTION_IDS.edit, {
+      ref: home('work'), expectedRevision: saved.revision, mutationId: 'peer-viewport-edit', frameId,
+      expectedFrameRevision: saved.work.frames[frameId]!.frameRevision,
+      operations: [{ op: 'set_attributes', nodeId: layerIdByName(saved.work, frameId, 'Hero'), attributes: { 'data-name': 'Peer Hero' } }],
+    });
+    await act(async () => onStatus.mock.lastCall![1]!.run());
+    expect(execute.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.viewports)).toHaveLength(1);
+    expect(reopen).toHaveBeenCalledTimes(2);
+    expect(server.head('work').bodyVersion).toBe(3);
+    expect(host.querySelector('[data-dce-placement="pricing-page:bp-620"]')).not.toBeNull();
+    expect(button(host, 'Actions for Peer Hero')).toBeDefined();
+  });
 
   async function openLibrarySheet(host: HTMLElement) {
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
