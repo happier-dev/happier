@@ -3141,18 +3141,24 @@ const GITHUB_ISSUE_COMMENT_READ = {
   localId: GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback,
 };
 
-function useGithubIssueCommentOffer(input: TriageDetailSurfaceInputV1, enabled: boolean): void {
+function GithubIssueCommentOffer({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): null {
   const request = useTriageDetailRequest(input);
   const routingToken = useGithubRoutingToken(input);
   const { execute: post } = useExecutePluginAction(GITHUB_COMMENT_CREATE_ACTION);
   const { execute: read } = useExecutePluginAction(GITHUB_ISSUE_COMMENT_READ);
-  const offer = React.useMemo<TriageIssueCommentOfferV1 | null>(() => enabled ? {
+  const { state: { rows: knownComments } } = useGithubFeedbackComments(false);
+  const offer = React.useMemo<TriageIssueCommentOfferV1>(() => ({
     sourceName: 'GitHub',
     prepare(body) {
       const prepared = buildGithubCommentCreateInputV1(input, body);
       if (prepared === null) return null;
+      // The first lookup also sees older pages the person hasn't opened. Later
+      // reads may settle this press only with a comment beyond that baseline.
+      const beforePost = new Set(knownComments.map(({ id }) => id));
+      let attemptedPost = false;
       return {
         async post(signal) {
+          attemptedPost = true;
           const result = await post(prepared, { signal });
           return projectTriageSourceWriteSettlementV1(result, readGithubCommentCreateSettlementV1);
         },
@@ -3163,17 +3169,22 @@ function useGithubIssueCommentOffer(input: TriageDetailSurfaceInputV1, enabled: 
             const parsed = execution.status === 'success' ? GithubFeedbackResultV1Schema.safeParse(execution.result) : null;
             if (!parsed?.success || parsed.data.kind !== 'comments') return null;
             const page = parsed.data;
+            if (!attemptedPost) {
+              for (const { id } of page.rows) beforePost.add(id);
+            }
+            const later = page.rows.filter(row => !beforePost.has(row.id));
             return {
-              match: page.rows.some(row => row.truncated !== true && row.body === prepared.body && row.byViewer === true),
+              match: later.some(row => row.truncated !== true && row.body === prepared.body && row.byViewer === true),
               incomplete: page.omittedRowCount > 0 || page.projectionTruncated || page.incomplete !== undefined
-                || page.rows.some(row => row.truncated === true || (row.body === prepared.body && row.byViewer === undefined)),
+                || later.some(row => row.truncated === true || (row.body === prepared.body && row.byViewer === undefined)),
               cursor: page.previousCursor,
             };
           }, signal),
       };
     },
-  } : null, [enabled, input, post, read, request, routingToken]);
+  }), [input, knownComments, post, read, request, routingToken]);
   useTriageIssueCommentOffer(offer);
+  return null;
 }
 
 /** GitHub's comment-create result in the shared write vocabulary; the posted comment rides on `applied`. */
@@ -4674,7 +4685,6 @@ function GithubDetailBody({
     launched.observation.entryRef.kindId,
   ]);
   const input = launched;
-  useGithubIssueCommentOffer(input, kindId === 'issue' && input.panel === 'overview');
   const openingDetail = React.useMemo(() => {
     if ((kindId !== 'issue' && kindId !== 'pull-request') || input.detailData === undefined) return undefined;
     const parsed = GithubIssueOpeningDetailV1Schema.safeParse(input.detailData);
@@ -4788,6 +4798,7 @@ function GithubDetailBody({
   if (input.panel !== undefined) {
     return withChecks(
       <Screen safeArea>
+        {kindId === 'issue' && input.panel === 'overview' ? <GithubIssueCommentOffer input={input} /> : null}
         <TriageDetailPanel
           scrollOwner={input.panelScrollOwner}
           panel={input.panel}

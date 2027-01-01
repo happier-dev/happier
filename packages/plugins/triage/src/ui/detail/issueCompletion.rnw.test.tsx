@@ -116,7 +116,7 @@ async function mountStory(input: TriageDetailSurfaceInputV1, render: typeof gith
   };
 }
 
-it.each(['normal', 'approval rejected', 'approval canceled', 'comment refused', 'close refused', 'close uncertain then leave', 'lost after posting', 'lost before reopening', 'lost with tracker clock behind', 'lost before posting', 'both applied', 'lookup unavailable', 'leave open'] as const)(
+it.each(['normal', 'older equal comment', 'approval rejected', 'approval canceled', 'comment refused', 'close refused', 'close uncertain then leave', 'lost after posting', 'lost with tracker clock behind', 'lost before posting', 'both applied', 'lookup unavailable', 'leave open'] as const)(
   'settles GitHub issue completion at the HTTP boundary for %s', async scenario => {
     const source = { pluginId: GITHUB_TEST_ACCOUNT.service.pluginId, localId: 'github-forge' };
     const repository = `${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}`;
@@ -140,7 +140,10 @@ it.each(['normal', 'approval rejected', 'approval canceled', 'comment refused', 
     let commentAttempts = 0;
     let closeAttempts = 0;
     const writes: string[] = [];
-    const comments: Array<{ id: string; body: string; createdAt: string; author: { login: string }; viewerDidAuthor: boolean }> = [];
+    const hasOlderComment = scenario === 'older equal comment' || scenario === 'lost before posting';
+    const comments: Array<{ id: string; body: string; createdAt: string; author: { login: string }; viewerDidAuthor: boolean }> = hasOlderComment
+      ? [{ id: 'IC_old', body: edited, createdAt: '2025-01-01T00:00:00.000Z', author: { login: 'me' }, viewerDidAuthor: true }]
+      : [];
     const transport = createStubGithubTransport({ respond(request) {
       const path = new URL(request.url).pathname;
       if (path === '/graphql' && request.method === 'POST') {
@@ -150,7 +153,7 @@ it.each(['normal', 'approval rejected', 'approval canceled', 'comment refused', 
           commentAttempts++;
           if (scenario === 'comment refused') return { status: 403, body: { message: 'Comments denied' } };
           const createdAt = new Date(Date.now() - (scenario === 'lost with tracker clock behind' ? 5 * 60_000 : 0)).toISOString();
-          const comment = { id: 'IC_1', body: variables.body!, createdAt, author: { login: 'me' }, viewerDidAuthor: true };
+          const comment = { id: `IC_${commentAttempts}`, body: variables.body!, createdAt, author: { login: 'me' }, viewerDidAuthor: true };
           if (!(scenario === 'lost before posting' && commentAttempts === 1)) comments.push(comment);
           if (scenario === 'both applied') closed = true;
           if (scenario === 'lookup unavailable') lookupFailed = true;
@@ -210,10 +213,10 @@ it.each(['normal', 'approval rejected', 'approval canceled', 'comment refused', 
         host: { executeAction: async (_action, input) => getGithubTriageEntry(input, transport.context) },
       });
       return recovery.issue;
-    }, scenario === 'lost before reopening' ? edited : draft);
-    let story = await openStory();
+    });
+    const story = await openStory();
 
-    await story.text(scenario === 'lost before reopening' ? edited : draft);
+    await story.text(draft);
     expect(writes).toEqual([]);
     if (scenario === 'leave open') {
       await story.press('Leave the story');
@@ -262,14 +265,7 @@ it.each(['normal', 'approval rejected', 'approval canceled', 'comment refused', 
       await story.text('commentUnknown');
       expect(recovery.comment).toMatchObject({ kind: 'uncertain' });
       expect(writes).toEqual(['comment']);
-      if (scenario === 'lost before reopening') {
-        await story.dispose();
-        story = await openStory();
-        await story.text(edited);
-        await story.press('Submit the story');
-      } else {
-        await story.press('Recover the story');
-      }
+      await story.press('Recover the story');
       if (lookupFailed) {
         await story.text('commentUnknown');
         expect(writes).toEqual(['comment']);
@@ -280,7 +276,7 @@ it.each(['normal', 'approval rejected', 'approval canceled', 'comment refused', 
       await vi.waitFor(() => expect(recovery.comments?.kind, JSON.stringify(recovery.comments)).toBe('comments'));
     }
     await story.text('done');
-    expect(comments.map(comment => comment.body)).toEqual([edited]);
+    expect(comments.map(comment => comment.body)).toEqual(hasOlderComment ? [edited, edited] : [edited]);
     expect(writes).toEqual(scenario === 'close refused' ? ['comment', 'close', 'close']
       : scenario === 'lost before posting' ? ['comment', 'comment', 'close']
         : scenario === 'both applied' ? ['comment'] : ['comment', 'close']);

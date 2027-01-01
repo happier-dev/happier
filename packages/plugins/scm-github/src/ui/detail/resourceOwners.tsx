@@ -188,10 +188,10 @@ export function GithubDetailChecksFromOverview({ overview, children }: Readonly<
 }
 
 /** Declares this panel needs `id` for as long as its own tab interval is active. */
-function useResourceDemand(id: GithubDetailResourceIdV1): void {
+function useResourceDemand(id: GithubDetailResourceIdV1, enabled = true): void {
   const acquire = React.useContext(DemandContext);
   const { active } = useTabPanelActivity();
-  React.useEffect(() => (active && acquire !== null ? acquire(id) : undefined), [acquire, active, id]);
+  React.useEffect(() => (enabled && active && acquire !== null ? acquire(id) : undefined), [acquire, active, enabled, id]);
 }
 
 function required<T>(value: T | null, name: string): T {
@@ -214,8 +214,8 @@ export function useGithubTimeline(): GithubPagedControllerV1<GithubProjectedTime
   return required(React.useContext(TimelineContext), 'GitHub timeline');
 }
 
-export function useGithubFeedbackComments(): GithubFeedbackConnectionControllerV1<GithubFeedbackCommentV1> {
-  useResourceDemand('comments');
+export function useGithubFeedbackComments(demand = true): GithubFeedbackConnectionControllerV1<GithubFeedbackCommentV1> {
+  useResourceDemand('comments', demand);
   return required(React.useContext(FeedbackContext), 'GitHub feedback').comments;
 }
 
