@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 const cliRoot = fileURLToPath(new URL('../..', import.meta.url));
 const owner = new URL('./compileCache.ts', import.meta.url).href;
+const sourceLoader = fileURLToPath(new URL('../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
 
 type CompileCacheRun = Readonly<{ dir: string | null; mode: number | null; stderr: string }>;
 
@@ -32,7 +33,9 @@ function runCompileCacheOwner(
   delete env.HAPPIER_STACK_QA_CLI_COMPILE_CACHE_DIR;
   try {
     prepare({ temp, home, env });
-    const child = spawnSync(process.execPath, ['--no-warnings', '--import', 'tsx', '--input-type=module', '-e', code, '--', ...args], {
+    const child = spawnSync(process.execPath, [
+      '--no-warnings', '--conditions=happier-source', '--import', sourceLoader, '--input-type=module', '-e', code, '--', ...args,
+    ], {
       cwd: cliRoot, env, encoding: 'utf8',
     });
     expect(child.status).toBe(0);

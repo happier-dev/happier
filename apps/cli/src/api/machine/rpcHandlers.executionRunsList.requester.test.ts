@@ -94,8 +94,8 @@ describe('DAEMON_EXECUTION_RUNS_LIST requester scope', () => {
           }
           await run.outcome();
         }
-        const page = run.readRun()!;
         await vi.waitFor(async () => {
+          const page = run.readRun()!;
           const entry = DaemonExecutionRunListResponseSchema.parse(await list({})).runs.find(row => row.runId === page.runId);
           expect(entry?.status).toBe(page.status);
           if (situation === 'idle') {

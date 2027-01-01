@@ -24,6 +24,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { createBotTemplateActionExecuteV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
 import { projectBotTemplateArtifactHeaderV1, type BotTemplateReleaseV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SessionDirectoryIntentKindV1Schema } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { SessionCreationTargetPreparationRequestV1Schema, SessionCreationTargetPreparationResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 
 // The Machine transport boundary: the only request these cases send answers that the chosen folder exists.
@@ -218,7 +219,7 @@ describe('createActionToolExecutorBridge composed host policy', () => {
       directory: { kind: 'local', path: '/private/submitted-path' },
     } }, 'parent-session');
     expect(ActionExecuteFailureSchema.parse(result)).toMatchObject({ errorCode: 'invalid_parameters', details: {
-      issues: [{ code: 'invalid_union', path: ['directory', 'kind'], acceptedValues: ['path', 'managed'] }],
+      issues: [{ code: 'invalid_union', path: ['directory', 'kind'], acceptedValues: SessionDirectoryIntentKindV1Schema.options }],
     } });
     expect(JSON.stringify(result)).not.toContain('/private/submitted-path');
   });

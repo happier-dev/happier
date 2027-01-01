@@ -21,6 +21,7 @@ import { readAccountNoticeArtifactV1, AccountNoticePushDataV1Schema, ServiceHeal
 import { RunFollowUpdateNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 
 import { logger } from '@/ui/logger';
+import type { ExpoPushActivityNotificationSender } from './sendExpoPushActivityNotification';
 import type {
   PinnedHttpStreamRequest,
   PinnedHttpStreamResponse,
@@ -127,7 +128,7 @@ describe('dispatchActivityNotificationAsync', () => {
 
   it.each([
     { topic: 'connected_service_credential_health' as const, status: 'reconnect_required' as const },
-    { topic: 'connected_service_quota_recovered' as const, recoveryReason: 'automatic_quota_reset' as const },
+    { topic: 'connected_service_quota_recovered' as const, recoveryReason: 'automatic_quota_reset' as const, issueFingerprint: 'health-startup' },
   ])('omits an absent Session before the real plugin channel validates $topic data', async eventDetails => {
     const requests: unknown[] = [];
     const pluginNotifications = createStablePluginNotificationsOwner({
@@ -146,7 +147,7 @@ describe('dispatchActivityNotificationAsync', () => {
       settings: accountSettingsParse({}),
       pluginNotifications,
       channels: ['acme.delivery/credential-health'],
-      event: { ...eventDetails, serviceId: 'acme.accounts/work', profileId: 'primary', issueFingerprint: 'health-startup' },
+      event: { ...eventDetails, serviceId: 'acme.accounts/work', profileId: 'primary' },
       dedupeWindowMs: 0,
     })).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
     expect(requests[0]).toMatchObject({ data: {
@@ -1668,7 +1669,7 @@ describe('dispatchActivityNotificationAsync', () => {
   });
 
   it.each([undefined, 'session-reset'])('delivers automatic reset receipts without inventing a session (%s)', async (sessionId) => {
-    const sendToAllDevicesAsync = vi.fn(async () => { return true; });
+    const sendToAllDevicesAsync = vi.fn<ExpoPushActivityNotificationSender['sendToAllDevicesAsync']>().mockResolvedValue(true);
     const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => true as const);
     const event = {
       topic: 'connected_service_quota_recovered' as const,

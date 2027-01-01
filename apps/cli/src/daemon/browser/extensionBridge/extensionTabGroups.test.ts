@@ -312,12 +312,14 @@ describe('browser extension tab groups', () => {
         await ext.detachAll({});
       } else {
         abort.abort();
-        await expect(interrupted).resolves.toMatchObject({ status: 'failed' });
+        await expect(interrupted).resolves.toMatchObject({ ok: false, errorCode: 'request_aborted' });
       }
       const reattach = phase === 'lookup' ? undefined : ext.attachTab(77, undefined, 'new');
       await new Promise<void>(resolve => setImmediate(resolve));
       release.resolve();
-      await expect(interrupted).resolves.toMatchObject({ status: 'failed' });
+      await expect(interrupted).resolves.toMatchObject(phase === 'withdraw and reattach'
+        ? { status: 'failed' }
+        : { ok: false, errorCode: 'request_aborted' });
       if (reattach) await expect(reattach).resolves.toMatchObject({ status: 'attached' });
       // Flush the old native command before checking the real extension and daemon inventories.
       await new Promise<void>(resolve => setImmediate(resolve));
@@ -350,7 +352,7 @@ describe('browser extension tab groups', () => {
       const attaching = ext.attachTab(77, abort.signal, 'abandoned');
       const reply = await held.promise;
       abort.abort();
-      await expect(attaching).resolves.toMatchObject({ status: 'failed' });
+      await expect(attaching).resolves.toMatchObject({ ok: false, errorCode: 'request_aborted' });
       if (reattach) {
         await ext.detachAll({});
         await expect(ext.attachTab(77, undefined, 'replacement')).resolves.toMatchObject({ status: 'attached' });
@@ -666,7 +668,7 @@ describe('browser extension tab groups', () => {
     }
     try {
       ext.mock.chrome.tabGroups.update.mockRejectedValueOnce(new Error('Chrome refused to name the group'));
-      await expect(ext.attachTab(77)).resolves.toMatchObject({ status: 'failed' });
+      await expect(ext.attachTab(77)).resolves.toMatchObject({ ok: false, errorCode: 'bridge_command_failed', error: 'Chrome refused to name the group' });
       expect(ext.mock.tabs.get(77)?.groupId).toBe(previousGroupId);
       expect(ext.mock.chrome.tabs.remove).not.toHaveBeenCalled();
       expect(ext.controller.getAttachedTabs().size).toBe(0);
@@ -695,7 +697,8 @@ describe('browser extension tab groups', () => {
         expect(id).toBe(beta);
         throw new Error('Chrome refused to name Beta');
       });
-      await expect(ext.attachTab(77, undefined, 'beta-view', 'surface-sess-beta')).resolves.toMatchObject({ status: 'failed' });
+      await expect(ext.attachTab(77, undefined, 'beta-view', 'surface-sess-beta'))
+        .resolves.toMatchObject({ ok: false, errorCode: 'bridge_command_failed', error: 'Chrome refused to name Beta' });
       const restored = ext.mock.tabs.get(77)!.groupId;
       expect(restored).not.toBe(beta);
       if (otherAlphaTab) expect(restored).toBe(alpha);
@@ -1477,7 +1480,7 @@ describe('browser extension tab groups', () => {
         if (mode === 'another Session') {
           ext.mock.chrome.debugger.attach.mockRejectedValueOnce(new Error('Chrome refused to attach'));
           await expect(ext.attachTab(77, undefined, destination.viewId, destination.browserSessionId))
-            .resolves.toMatchObject({ status: 'failed' });
+            .resolves.toMatchObject({ ok: false, errorCode: 'bridge_command_failed', error: 'Chrome refused to attach' });
           expect(oldEvents()).toMatchObject([{ reasonCode: 'user_revoked' }]);
           expect((await ext.popup()).notices).toContainEqual(
             expect.objectContaining({ actionLabel: 'Hand back', groupKey: identity.browserSessionId }),
@@ -1520,7 +1523,8 @@ describe('browser extension tab groups', () => {
         return id;
       });
       ext.mock.chrome.debugger.attach.mockRejectedValueOnce(new Error('Chrome refused to attach'));
-      await expect(ext.attachTab(77, undefined, 'destination', destination)).resolves.toMatchObject({ status: 'failed' });
+      await expect(ext.attachTab(77, undefined, 'destination', destination))
+        .resolves.toMatchObject({ ok: false, errorCode: 'bridge_command_failed', error: 'Chrome refused to attach' });
       const oldView = () => ext.routes.listViews(identity.browserSessionId, ext.context)
         .find(view => view.viewId === identity.viewId);
       expect(ext.mock.tabs.get(77)?.groupId === oldGroup).toBe(survives);
@@ -1753,7 +1757,9 @@ describe('browser extension tab groups', () => {
         await ext.mock.sendPopupMessage({ kind: 'popup_detach_all' });
         release.resolve();
       }
-      await expect(moving).resolves.toMatchObject({ status: 'failed' });
+      await expect(moving).resolves.toMatchObject(mode === 'save refused'
+        ? { ok: false, errorCode: 'bridge_command_failed', error: 'Chrome refused to save' }
+        : { status: 'failed' });
       expect(ext.routes.listViews('surface-sess-beta', ext.context).some(view => view.viewId === 'moved')).toBe(false);
       if (mode === 'save refused') {
         expect(ext.mock.tabs.get(77)?.groupId).toBe(alpha);

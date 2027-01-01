@@ -142,9 +142,9 @@ it.each((['create', 'existing'] as const).flatMap(kind => [true, false].map(refu
             current.environment.revision++;
             return { status: 200, data: { ok: true, environmentId: current.environment.id, revision: current.environment.revision } };
         });
-        const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
+        const operation = fixture.inHome(() => createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-                scopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)), settingsSecretsReadKeys: [] }, isCurrent: async () => true });
+                scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] }, isCurrent: async () => true }));
         const acquire = async (): Promise<never> => {
             nativeAcquisitions++;
             throw createActionExecuteFailureError({ ok: false, error: 'native_acquisition_reached', errorCode: 'native_acquisition_reached' });

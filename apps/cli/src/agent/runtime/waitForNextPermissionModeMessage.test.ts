@@ -259,9 +259,10 @@ describe('waitForNextPermissionModeMessage', () => {
     queue.push('quiet-original', { permissionMode: 'default' });
     const waitingForMetadata = createDeferred<void>();
     const session = asSessionClient({
-      // A claimed quiet note stays counted at the Home until a turn carries it.
+      // Home proved that version 1 includes the held quiet note. An additional pending message still gets its own turn.
       getPendingQueueState: () => ({ known: true as const, pendingCount: waitingAtHome, pendingBlockedCount: 0, pendingVersion: 1 }),
-      hasPendingProviderInput: (localId: string) => localId === 'quiet-original',
+      hasOnlyRetainedPendingContext: (state: { pendingCount: number; pendingVersion: number }) =>
+        state.pendingVersion === 1 && state.pendingCount === 1,
       materializeNextPendingMessageSafely: vi.fn(async () => ({ type: 'no_pending' as const })),
       async waitForMetadataUpdate(signal?: AbortSignal) {
         waitingForMetadata.resolve();

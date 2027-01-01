@@ -247,9 +247,11 @@ describe("reportRequesterMachineUse HTTP & 409 storm cost contract", () => {
         const row = () => kvStore.get(`Bearer ${token}::${requesterMachineNoticeKey(machineId)}`);
         use("cli", true);
         await vi.waitFor(() => expect(lines()).toEqual([expect.stringContaining(requesterMachineNoticeEnglish.scopedStart)]));
+        expect(row()?.value).toBe(encodePlainKv("without_sign_in"));
         use("cli", true);
         use("agent", false);
-        await vi.waitFor(() => expect(row()?.value).toBe(encodePlainKv({})));
+        await vi.waitFor(() => expect(kvConflicts).toBe(1));
+        expect(row()?.value).toBe(encodePlainKv("without_sign_in"));
         use("cli", false);
         await vi.waitFor(() => expect(lines()).toHaveLength(2));
         expect(lines()[1]).toContain(requesterMachineNoticeEnglish.toldOnce);

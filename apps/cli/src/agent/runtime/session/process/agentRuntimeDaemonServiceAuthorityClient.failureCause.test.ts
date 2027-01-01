@@ -24,7 +24,8 @@ const servers: Server[] = [];
 const processIdentityMock = vi.hoisted(() => vi.fn());
 const runnerIdentityMock = vi.hoisted(() => vi.fn());
 // Only OS process identity is substituted; daemon HTTP uses a real loopback server.
-vi.mock('@/daemon/processIdentity', () => ({
+vi.mock(import('@/daemon/processIdentity'), async (importOriginal) => ({
+  ...await importOriginal(),
   readProcessIdentityByPid: processIdentityMock,
 }));
 vi.mock(

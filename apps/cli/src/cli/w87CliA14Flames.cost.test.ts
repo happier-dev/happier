@@ -401,12 +401,10 @@ describe('W87 A14 CLI Top-7 non-protocol flame cost contracts', () => {
     // Logger timestamp formatting must not construct Intl.DateTimeFormat even when called!
     let dtfCalls = 0;
     const OrigDTF = Intl.DateTimeFormat;
-    vi.stubGlobal('Intl', {
-      ...Intl,
-      DateTimeFormat: new Proxy(OrigDTF, {
-        construct(t, a, nt) { dtfCalls += 1; return Reflect.construct(t, a, nt); },
-      }),
+    const spyDTF = new Proxy(OrigDTF, {
+      construct(t, a, nt) { dtfCalls += 1; return Reflect.construct(t, a, nt); },
     });
+    vi.stubGlobal('Intl', Object.create(Intl, { DateTimeFormat: { value: spyDTF } }));
     const { logger } = await import('@/ui/logger');
     const ts = logger.localTimezoneTimestamp();
     expect(ts).toMatch(/^\d{2}:\d{2}:\d{2}\.\d{3}$/);

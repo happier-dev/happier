@@ -124,7 +124,7 @@ describe('W85 CLI cold-start flame cost contracts', () => {
         return Reflect.construct(t, a, nt);
       },
     });
-    vi.stubGlobal('Intl', { ...Intl, DateTimeFormat: spyDTF });
+    vi.stubGlobal('Intl', Object.create(Intl, { DateTimeFormat: { value: spyDTF } }));
     vi.resetModules();
     await import('@/ui/logger');
     expect(constructed).toBe(0);

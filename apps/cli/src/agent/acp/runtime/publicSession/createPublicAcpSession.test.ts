@@ -4189,7 +4189,7 @@ describe('createPublicAcpSession', () => {
           const events: AgentSessionRuntimeEvent[] = [];
           const watch = runtime.watch(event => events.push(event));
           try {
-            expect(runtime.runtimeCapabilities?.sessionCapabilities.sessionFork).toMatchObject({
+            expect(runtime.runtimeCapabilities?.sessionCapabilities?.sessionFork).toMatchObject({
               conversation: 'supported', fromMessage: 'unsupported',
             });
             await runtime.send({ inputIds: [method], input: { text: input }, delivery: { kind: 'newTurn', turnId: method } });

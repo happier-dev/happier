@@ -98,7 +98,7 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
       + ' github/inspect-principal',
     'scm-gitlab': 'triage/prepare-gitlab-review-workspace',
     sentry: 'sentry/list-instances sentry/list-projects sentry/read-issue sentry/list-issue-events sentry/read-event sentry/list-tag-values'
-      + ' sentry/get-issue automation/setup-issue-transition-v1',
+      + ' automation/setup-issue-transition-v1',
     'seo-dataforseo': 'keywords/metrics keywords/ideas serp/top backlinks/summary keywords/gap backlinks/broken',
     seo: 'search/sync cwv/sync cwv/crux-sync cwv/lab-run deploy-impact/learn crawls/run gsc/sync',
     social: 'write-weekly-learnings media/prepare',

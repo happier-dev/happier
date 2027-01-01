@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 
 import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -85,6 +86,7 @@ describe('observeExternalSessionBirth', () => {
     if (scenario === 'different submission') expect(result).toBeNull();
     if (scenario === 'unstarted configured sandbox') expect(result).toEqual({
       type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId: 'committed-session',
+      initialInputLocalId: buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: correspondence.sessionCreationTag }),
     });
     if (scenario === 'matching submission' || scenario === 'started configured sandbox') expect(result).toMatchObject({ type: 'success', sessionId: 'committed-session',
       initialInput: { status: 'outcomeUnknown', localId: expect.any(String) } });

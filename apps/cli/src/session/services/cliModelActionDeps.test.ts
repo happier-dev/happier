@@ -94,7 +94,7 @@ describe('CLI model transition recovery', () => {
   });
 
   it.each([
-    ['the Home refuses it', 'session_team_credential_binding_rejected', 'This Team model is turned off. Choose another model.',
+    ['the Home refuses it', 'session_team_credential_binding_rejected', 'You no longer have access to this shared model. Choose another model.',
       { success: false, error: 'session_team_credential_binding_rejected', reason: 'disabled' }],
     ['the Home cannot be reached', 'publication_failed_rolled_back',
       'The model change couldn’t be saved, so the previous model is still in use. Choose the model again.', new Error('connect ECONNREFUSED')],
@@ -115,7 +115,9 @@ describe('CLI model transition recovery', () => {
     const deps = createCliSessionModelActionDeps({
       token: 'fixture-token', credentials: { token: 'fixture-token', encryption: null }, sessionId: '', mode: 'plain', ctx: null,
     }, { projectHomeId: 'fixture-home', resolveServerRequestHeaders: () => null });
-    await expect(deps.sessionModelUnarm!({ sessionId, context: {} })).resolves.toMatchObject({ ok: false, errorCode, error });
+    const result = await deps.sessionModelUnarm!({ sessionId, context: {} });
+    expect(result).toMatchObject({ ok: false, errorCode, error });
+    if ('reason' in answer) expect(result).toHaveProperty('details.reason', answer.reason);
   });
 
   it('forwards a Connected Account selection to the active runner without applying the ambient connection', async () => {

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TrackedSession } from '@/daemon/types';
 import {
   SPAWN_SESSION_ERROR_CODES,
+  type SpawnSessionErrorCode,
   type SpawnSessionOptions,
 } from '@/session/shared/spawnSessionContract';
 
@@ -114,16 +115,17 @@ describe('createSessionRunnerRespawnManager', () => {
     }
   });
 
-  it.each([
-    SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
-    SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
-    SPAWN_SESSION_ERROR_CODES.BACKEND_DISABLED,
-    SPAWN_SESSION_ERROR_CODES.SESSION_INITIAL_ACCESS_NOT_AUTHENTICATED,
-    SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
-    SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING,
-  ].map(errorCode => ({ errorCode, expectedCode: String(errorCode) })).concat([{
-    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, expectedCode: 'team_credential_access_removed',
-  }]))('settles an awaiting restart after one permanent replacement refusal ($expectedCode)', async ({ errorCode, expectedCode }) => {
+  it.each<{ errorCode: SpawnSessionErrorCode; expectedCode: string }>([
+    ...[
+      SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
+      SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
+      SPAWN_SESSION_ERROR_CODES.BACKEND_DISABLED,
+      SPAWN_SESSION_ERROR_CODES.SESSION_INITIAL_ACCESS_NOT_AUTHENTICATED,
+      SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
+      SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING,
+    ].map(errorCode => ({ errorCode, expectedCode: String(errorCode) })),
+    { errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, expectedCode: 'team_credential_access_removed' },
+  ])('settles an awaiting restart after one permanent replacement refusal ($expectedCode)', async ({ errorCode, expectedCode }) => {
     vi.useFakeTimers();
     const failure = { ok: false, status: 'partial_failure' } as const;
     const handoff = createVersionRuntimeRefreshAttemptHandoff<RestartSessionRunnerCompletion>({

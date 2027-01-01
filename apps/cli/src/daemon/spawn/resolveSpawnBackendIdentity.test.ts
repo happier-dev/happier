@@ -176,8 +176,12 @@ describe('resolveSpawnBackendIdentity credential precedence', () => {
     const creationTarget = resolveSessionCreationAgentTarget(AgentExecutionTargetV1Schema.parse({
       kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
     }));
+    const sessionModeDescriptor = getResolvedContributionRegistry().agentDefinitionsById.get('codex')
+      ?.richDefinition?.definition.sessionModeDescriptor;
+    expect(sessionModeDescriptor).toBeDefined();
     expect(creationTarget).toEqual({
-      agentId: 'codex', nativeSandboxAvailable: true, backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      agentId: 'codex', nativeSandboxAvailable: true, sessionModeDescriptor,
+      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
     });
 
     const result = await resolveSpawnBackendIdentity({

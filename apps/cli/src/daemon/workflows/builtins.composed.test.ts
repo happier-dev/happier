@@ -3778,7 +3778,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       objective: 'Reduce price page latency', measurement: './latency-suite',
       conditions: [{ kind: 'measure', id: 'speed', name: 'Page latency', measure: 'p95', unit: 's',
         subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }],
-      mode: 'keep_trying', boldness: 'big_steps', maxTries: 4, maxElapsedMs: 60_000,
+      // Two real rounds took 70–97 seconds on loaded workers.
+      mode: 'keep_trying', boldness: 'big_steps', maxTries: 4, maxElapsedMs: 180_000,
     });
     h.retainSnapshot(runId, snapshot);
     const running = scenario === 'restart'
@@ -3910,7 +3911,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       objective: 'Reduce price page latency', measurement: './latency-suite',
       conditions: [{ kind: 'measure', id: 'speed', name: 'Page latency', measure: 'p95', unit: 's',
         subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }],
-      mode: 'keep_trying', boldness: 'big_steps', strikes: 1, maxTries: 4, maxElapsedMs: 60_000,
+      // Leave time for the different-beginning round after the first three versions.
+      mode: 'keep_trying', boldness: 'big_steps', strikes: 1, maxTries: 4, maxElapsedMs: 180_000,
     });
 
     expect(outcome).toMatchObject({ state: 'succeeded' });

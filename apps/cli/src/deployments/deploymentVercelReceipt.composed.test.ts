@@ -329,7 +329,7 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
                     pluginIds: [REQUESTER_ACCOUNT_MCP_AGENT_PLUGIN.manifest.id, githubManifest.id],
                 }),
             });
-            await runWithServerHttpBaseUrl(origin, () => ensureCliActionPolicySettings(credentials, origin));
+            await runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => ensureCliActionPolicySettings(credentials, origin));
             const snapshot = getActiveAccountSettingsSnapshot();
             if (!snapshot) throw new Error('Expected Vercel Session requester policy');
             sourceSession = await startRequesterAccountMcpSession({ credentials, snapshot, serverId, homeServerIdentityId: serverIdentityId,

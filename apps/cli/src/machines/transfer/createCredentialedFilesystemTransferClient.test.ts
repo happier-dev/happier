@@ -377,8 +377,6 @@ describe('credentialed deployment archive byte transport', () => {
                 serverHttpBaseUrl: fixture.serverHttpBaseUrl, machineId: fixture.job.machineId,
                 installationId: fixture.installed.installationId, deploymentRoot: receivingRoot });
             const archiveCopyRequest = { archive: { ...transport,
-                image: { service: 'app', platform: 'linux/amd64', configDigest: `sha256:${'a'.repeat(64)}`,
-                    manifestDigest: `sha256:${'b'.repeat(64)}` },
                 holder: { serverId: fixture.homeIdentityId, machineId: 'holder', installationId: 'holder-installation',
                     rootPath: sourceRoot, path: archivePath } },
                 destination: { rootPath: receivingArchiveRoot, path: receivingPath }, context,
