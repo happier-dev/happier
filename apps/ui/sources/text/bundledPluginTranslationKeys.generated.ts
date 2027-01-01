@@ -11441,10 +11441,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.subject.deploymentEnvironment'
     | 'plugins.triage.surface.actions.subject.deploymentReceipt'
     | 'plugins.triage.surface.actions.subject.errorIssue'
+    | 'plugins.triage.surface.actions.subject.everything'
     | 'plugins.triage.surface.actions.subject.issue'
     | 'plugins.triage.surface.actions.subject.other'
     | 'plugins.triage.surface.actions.subject.pullRequest'
     | 'plugins.triage.surface.actions.subject.workflowRun'
+    | 'plugins.triage.surface.actions.takesTaskOnTasks'
     | 'plugins.triage.surface.actions.title'
     | 'plugins.triage.surface.actions.unavailable'
     | 'plugins.triage.surface.actions.unknown'
@@ -24313,10 +24315,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.subject.deploymentEnvironment",
   "plugins.triage.surface.actions.subject.deploymentReceipt",
   "plugins.triage.surface.actions.subject.errorIssue",
+  "plugins.triage.surface.actions.subject.everything",
   "plugins.triage.surface.actions.subject.issue",
   "plugins.triage.surface.actions.subject.other",
   "plugins.triage.surface.actions.subject.pullRequest",
   "plugins.triage.surface.actions.subject.workflowRun",
+  "plugins.triage.surface.actions.takesTaskOnTasks",
   "plugins.triage.surface.actions.title",
   "plugins.triage.surface.actions.unavailable",
   "plugins.triage.surface.actions.unknown",

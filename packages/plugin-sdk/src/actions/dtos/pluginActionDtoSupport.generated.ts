@@ -1118,6 +1118,7 @@ export type PluginActionWorkflowStepV1 = {
     result: ActionDtoShape_fc47f8a28d61a2db;
     retry?: ActionDtoShape_0ab369cf0f150183;
     onFailure?: ActionDtoShape_e9a1f2aae4b71bc9;
+    oneAtATime?: true | undefined;
     name?: string | undefined;
     inputMode?: 'none' | undefined;
     metricReaction?: ActionDtoShape_9d3db1335f1c1c25;
@@ -1215,6 +1216,7 @@ export type PluginActionWorkflowRepetitionV1<Input extends boolean = false> = In
             notifyBlockId: string;
             crossingInputs?: Record<string, "limit" | "period" | "value" | "view"> | undefined;
         };
+        oneAtATime?: true | undefined;
         reviewVerification?: undefined | {
             kind: "result";
             producer: {
@@ -1686,6 +1688,7 @@ export type PluginActionWorkflowRepetitionV1<Input extends boolean = false> = In
             then: "continue" | "stop";
             steps?: readonly PluginActionWorkflowBlockV1<true>[] | undefined;
         }> | undefined;
+        oneAtATime?: true | undefined;
         name?: string | undefined;
         inputMode?: "none" | undefined;
         metricReaction?: undefined | {
@@ -2211,6 +2214,7 @@ export type PluginActionWorkflowRepetitionV1<Input extends boolean = false> = In
             notifyBlockId: string;
             crossingInputs?: Record<string, "limit" | "period" | "value" | "view"> | undefined;
         };
+        oneAtATime?: true | undefined;
         reviewVerification?: undefined | {
             kind: "result";
             producer: {
@@ -2682,6 +2686,7 @@ export type PluginActionWorkflowRepetitionV1<Input extends boolean = false> = In
             then: "continue" | "stop";
             steps?: readonly PluginActionWorkflowBlockV1[] | undefined;
         }> | undefined;
+        oneAtATime?: true | undefined;
         name?: string | undefined;
         inputMode?: "none" | undefined;
         metricReaction?: undefined | {
@@ -3237,6 +3242,7 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
         notifyBlockId: string;
         crossingInputs?: Record<string, "limit" | "period" | "value" | "view"> | undefined;
     };
+    oneAtATime?: true | undefined;
     reviewVerification?: undefined | {
         kind: "result";
         producer: {
@@ -3648,6 +3654,7 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
         then: "continue" | "stop";
         steps?: readonly PluginActionWorkflowBlockV1<true>[] | undefined;
     }> | undefined;
+    oneAtATime?: true | undefined;
     name?: string | undefined;
     execution?: undefined | {
         allowedTools?: string[] | undefined;
@@ -4042,6 +4049,7 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
         then: "continue" | "stop";
         steps?: readonly PluginActionWorkflowBlockV1<true>[] | undefined;
     }> | undefined;
+    oneAtATime?: true | undefined;
     metricReaction?: undefined | {
         name: string;
         homeThreshold: {
@@ -4516,6 +4524,7 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
         then: "continue" | "stop";
         steps?: readonly PluginActionWorkflowBlockV1<true>[] | undefined;
     }> | undefined;
+    oneAtATime?: true | undefined;
     name?: string | undefined;
     inputMode?: "none" | undefined;
     metricReaction?: undefined | {
@@ -5570,6 +5579,7 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
         notifyBlockId: string;
         crossingInputs?: Record<string, "limit" | "period" | "value" | "view"> | undefined;
     };
+    oneAtATime?: true | undefined;
     reviewVerification?: undefined | {
         kind: "result";
         producer: {
@@ -5981,6 +5991,7 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
         then: "continue" | "stop";
         steps?: readonly PluginActionWorkflowBlockV1[] | undefined;
     }> | undefined;
+    oneAtATime?: true | undefined;
     name?: string | undefined;
     execution?: undefined | {
         allowedTools?: string[] | undefined;
@@ -6375,6 +6386,7 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
         then: "continue" | "stop";
         steps?: readonly PluginActionWorkflowBlockV1[] | undefined;
     }> | undefined;
+    oneAtATime?: true | undefined;
     metricReaction?: undefined | {
         name: string;
         homeThreshold: {
@@ -6849,6 +6861,7 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
         then: "continue" | "stop";
         steps?: readonly PluginActionWorkflowBlockV1[] | undefined;
     }> | undefined;
+    oneAtATime?: true | undefined;
     name?: string | undefined;
     inputMode?: "none" | undefined;
     metricReaction?: undefined | {
@@ -7859,6 +7872,7 @@ export type PluginActionWorkflowIngressBlockV1 = (Omit<Readonly<{
     pauseForReview?: boolean | undefined;
     onFailure?: ActionDtoShape_e9a1f2aae4b71bc9;
     metricReaction?: ActionDtoShape_9d3db1335f1c1c25;
+    oneAtATime?: true | undefined;
     reviewVerification?: ActionDtoShape_ef9fd81cfb70b7c1;
     name?: string | undefined;
     execution?: ActionDtoShape_86b47ba7defeeb8d;
@@ -7874,6 +7888,7 @@ export type PluginActionWorkflowIngressBlockV1 = (Omit<Readonly<{
     output?: ActionDtoShape_2e3ba1bcd12fc666;
     pauseForReview?: boolean | undefined;
     onFailure?: ActionDtoShape_e9a1f2aae4b71bc9;
+    oneAtATime?: true | undefined;
     name?: string | undefined;
     execution?: ActionDtoShape_86b47ba7defeeb8d;
     onlyWhen?: PluginActionWorkflowConditionV1 | undefined;
@@ -7892,6 +7907,7 @@ export type PluginActionWorkflowIngressBlockV1 = (Omit<Readonly<{
     workflowRef: string;
     id: string;
     onFailure?: ActionDtoShape_e9a1f2aae4b71bc9;
+    oneAtATime?: true | undefined;
     metricReaction?: ActionDtoShape_9d3db1335f1c1c25;
     name?: string | undefined;
     execution?: ActionDtoShape_86b47ba7defeeb8d;
@@ -7905,6 +7921,7 @@ export type PluginActionWorkflowIngressBlockV1 = (Omit<Readonly<{
     result: ActionDtoShape_fc47f8a28d61a2db;
     retry?: ActionDtoShape_0ab369cf0f150183;
     onFailure?: ActionDtoShape_e9a1f2aae4b71bc9;
+    oneAtATime?: true | undefined;
     name?: string | undefined;
     inputMode?: 'none' | undefined;
     metricReaction?: ActionDtoShape_9d3db1335f1c1c25;
