@@ -69,6 +69,42 @@ describe('buildNewSessionAgentPickerOptions', () => {
         expect(options([]).selectableBackendEntries).toEqual([]);
     });
 
+    it('uses the same computer rows and groups for a plan step and New Session', () => {
+        const ready = createEntry({ backendId: 'claude', kind: 'builtInAgent', title: 'Claude', catalogAgentId: 'claude' });
+        const missing = createEntry({ backendId: 'codex', kind: 'builtInAgent', title: 'Codex', catalogAgentId: 'codex' });
+        const facts = MachineAgentInventoryItemSchema.parse({
+            agentId: 'codex', title: 'Codex', installed: false, version: null, latestVersion: null,
+            update: { supported: true, command: null }, signIn: { status: 'unknown', loginSupport: 'login_terminal' },
+            platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null },
+            dependencies: [],
+        });
+        const agent = projectMachineAgent({
+            agentId: 'codex', title: 'Codex', facts, checking: false, stale: false, connectedServices: [], job: null,
+        });
+        const readyAgent = projectMachineAgent({
+            agentId: 'claude', title: 'Claude', facts: {
+                ...facts, agentId: 'claude', title: 'Claude', installed: true, version: '1.0.0',
+                signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
+            }, checking: false, stale: false, connectedServices: [], job: null,
+        });
+        const computer = {
+            selectedProfileId: null, profileMap: new Map(), resolvedBackendEntries: [missing, ready],
+            getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: (entry: ResolvedBackendCatalogEntry) => entry === ready,
+            selectedMachineId: 'machine-1', capabilityServerId: 'server-1', projectionCurrent: true,
+            selectedPath: '/repo', selectedBackendTargetKey: missing.backendTargetKey,
+            getBackendEntryMachineAgent: (entry: ResolvedBackendCatalogEntry) => entry === missing ? agent : readyAgent,
+            machineAgentsStatus: 'ready' as const,
+        };
+        const newSession = buildNewSessionAgentPickerOptions({ ...computer, renderMachineAgentSetup: () => null }).agentPickerOptions!;
+        const step = buildNewSessionAgentPickerOptions({ ...computer, stepChoice: true }).agentPickerOptions!;
+        const rows = (items: typeof step) => items.map(({ id, sectionId, subtitle, statusMarker }) =>
+            ({ id, sectionId, subtitle, marked: Boolean(statusMarker) }));
+        expect(rows(step)).toEqual(rows(newSession));
+        expect(step.map(({ id, disabled }) => [id, Boolean(disabled)])).toEqual([
+            [ready.backendTargetKey, false], [missing.backendTargetKey, true],
+        ]);
+    });
+
     it.each([[false, undefined, false], [false, 'machine', false], [false, 'member', true], [true, undefined, true]] as const)(
       'offers the rail install action by requester scope (%s, %s)', (canManageMachine, executionScope, allowed) => {
         const entry = createEntry({ backendId: 'codex', kind: 'builtInAgent', title: 'Codex', providerId: 'codex',

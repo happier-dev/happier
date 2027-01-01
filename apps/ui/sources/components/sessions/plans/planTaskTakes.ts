@@ -2,10 +2,13 @@ import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happi
 import {
     admitSelectedTaskStartsV1,
     InternalTaskReadOutputSchema,
+    InternalTaskListOutputSchema,
     InternalTaskTransitionOutputSchema,
     type InternalTaskPlanCreateInputSchema,
     type InternalTaskScope,
 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { isTodoBlockerFinishedV1, readTodoClaimedSessionIdV1, readTodoResponsibleAccountIdV1, resolveTodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+
 import { log } from '@/log';
 import { t } from '@/text';
 
@@ -39,6 +42,41 @@ async function releasePlanTakes(execute: ExecuteTask, takes: readonly BoundTaskV
     }
 }
 
+export type PlanStartTask = Extract<ReturnType<typeof InternalTaskListOutputSchema.parse>, { status: 'ok' }>['todos'][number];
+
+export function isPlanStepSettled(todo: PlanStartTask): boolean {
+    const state = resolveTodoStateV1(todo);
+    return isTodoBlockerFinishedV1(state) || state === 'ready_for_review';
+}
+
+export function readOtherPlanStepClaim(todo: PlanStartTask, leadSessionId: string): string | undefined {
+    const holder = readTodoClaimedSessionIdV1(todo);
+    return holder === leadSessionId ? undefined : holder;
+}
+
+export async function readPlanStartTasks(execute: ExecuteTask, taskIds: readonly string[], observeScope?: InternalTaskScope) {
+    const selection = taskIds.map(taskId => ({ taskId }));
+    const admission = observeScope
+        ? InternalTaskListOutputSchema.parse(await execute('tasks.internal.list', {
+            selection: { kind: 'ids', tasks: selection.map(task => ({ ...task, ownerAccountId: observeScope.accountId })) },
+        }))
+        : await admitSelectedTaskStartsV1(execute, selection);
+    if (admission.status !== 'ok') throw taskFailure('reason' in admission ? admission.reason : 'task_read_unavailable');
+    const byId = new Map(admission.todos.filter(todo => (todo.ownerAccountId ?? admission.scope.accountId) === admission.scope.accountId)
+        .map(todo => [todo.id, todo]));
+    const selected = taskIds.map(taskId => {
+        const todo = byId.get(taskId);
+        if (!todo) throw taskFailure('task_read_unavailable');
+        return todo;
+    });
+    const outside = new Set(selected.filter(todo => {
+        const responsible = readTodoResponsibleAccountIdV1(todo);
+        return (responsible !== undefined && responsible !== admission.scope.accountId)
+            || (todo.ask && todo.ask.to !== admission.scope.accountId && todo.ask.answer === undefined);
+    }).map(todo => todo.id));
+    return { scope: admission.scope, selected, outside };
+}
+
 type PlanSource = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan']['source'];
 
 /** Take the work before sending Start. A pre-send refusal only unwinds Takes made by this press. */
@@ -46,21 +84,25 @@ export async function takePlanTasks(
     execute: ExecuteTask,
     sessionId: string,
     source: PlanSource,
+    ownsSession: boolean,
     taskIds: readonly string[],
     markTakeUnconfirmed: (check: () => Promise<boolean>) => void,
+    route: (rows: readonly PlanStartTask[], outside: ReadonlySet<string>) => Promise<ReadonlySet<string> | undefined>,
 ): Promise<{ release?: () => Promise<void> } | null> {
+    if (!taskIds.length) {
+        await route([], new Set());
+        return {};
+    }
     const takes: BoundTaskVersion[] = [];
     const acquired: BoundTaskVersion[] = [];
     try {
-        const admission = await admitSelectedTaskStartsV1(execute, taskIds.map(taskId => ({ taskId })));
-        if (admission.status !== 'ok') throw taskFailure('reason' in admission ? admission.reason : 'task_read_unavailable');
-        const byId = new Map(admission.todos.filter(todo => (todo.ownerAccountId ?? admission.scope.accountId) === admission.scope.accountId)
-            .map(todo => [todo.id, todo]));
-        const rows = taskIds.map(taskId => {
-            const todo = byId.get(taskId);
-            if (!todo) throw taskFailure('task_read_unavailable');
+        const { scope, selected, outside } = await readPlanStartTasks(execute, taskIds);
+        const retained = await route(selected, outside);
+        // Recipients still omit work already given elsewhere. They cannot take for the lead.
+        if (!ownsSession) return {};
+        const rows = selected.filter(todo => !retained || retained.has(todo.id)).map(todo => {
             if (todo.readiness?.ready === false && todo.readiness.reason === 'on_hold') throw taskFailure('on_hold');
-            return { todo, scope: admission.scope };
+            return { todo, scope };
         });
         // Rejoin or refuse an existing claim before writing any new claims on this press.
         const claimed = rows.filter(({ todo }) => todo.readiness?.ready === false && todo.readiness.reason === 'task_claimed');

@@ -62,7 +62,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     const { account } = taskSave;
     const outsideEntry = useSharedSessionTaskItems(account?.scope, sessionId)?.outsideEntry;
     const stepAgents = usePlanStepAgentDraft({
-        tasks, taskSave, serverId,
+        tasks, taskSave, serverId, sessionId, begunTaskIds,
         editable: canSendMessages && (offer.status === 'waiting' || continuing),
     });
     const input = usePlanInputDelivery(account, sessionId, `plan-offer:${offerId}`);
@@ -76,7 +76,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                 const submitsInput = decision === 'start' || decision === 'change';
                 const revisedPlan = edited ? AuthoredPlanV1Schema.parse(reviseAuthoredPlan({ ...plan, tasks: stepAgents.draftTasks }, edited)) : undefined;
                 if (decision === 'change' && !revisedPlan) return 'not_released';
-                const prepared = decision === 'start' && tasks.length ? await taskSave.prepareStart(account, stepAgents.draftTasks) : undefined;
+                const prepared = decision === 'start' && tasks.length ? await taskSave.prepareStart(account, stepAgents.draftTasks, stepAgents.assignments) : undefined;
                 if (prepared === null) return 'not_released';
                 const admittedAccount = prepared?.account ?? account;
                 const responseId = submitsInput ? randomUUID() : undefined;
@@ -122,7 +122,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                         ? () => sendConfirmedPlanInput(target, changedPlanAnswer('session_plan_offer', revisedPlan), t('session.planOutput.changedInChat'))
                         : () => sendConfirmedPlanAdoption({
                             ...target, opening: hasBegun ? 'The person approved the remaining work. Continue from the work already begun.' : 'The person started this plan.',
-                            plan, begunParts: offer.begunParts, saved: prepared?.forAgent ?? null, displayText: t('session.planOutput.startPlanMessage'),
+                            plan, included: prepared?.included, begunParts: offer.begunParts, saved: prepared?.forAgent ?? null, displayText: t('session.planOutput.startPlanMessage'),
                         });
                     settle = input.stage(admittedAccount, submit, { offerAnswer: { responseId, retry: answer } });
                     if (!settle) return 'not_released';
@@ -178,9 +178,9 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         startHeld: startsTasks && planTasksHoldStart(taskSave.state),
         startLabel: resumeOnly ? t('common.continue') : undefined,
         taskSaveNews: taskSave.state.kind === 'saved',
-        onStart: offerActions && (!continuing || startsTasks) ? async () => { await decide('start'); } : undefined,
+        onStart: offerActions && (!continuing || startsTasks) && taskSave.hasWorkToStart !== false ? async () => { await decide('start'); } : undefined,
         onWait: offerActions && continuing ? async () => { await decide('wait'); } : undefined,
-        onSave: offerActions && tasks.length > 0 && canSavePlanTasks(taskSave.state) ? () => { void taskSave.save(undefined, stepAgents.draftTasks); } : undefined,
+        onSave: offerActions && tasks.length > 0 && canSavePlanTasks(taskSave.state) ? () => { void taskSave.save(undefined, stepAgents.draftTasks, stepAgents.assignments); } : undefined,
         onEdit: offerActions ? edited => decide('change', edited) : undefined,
         onRetry: retry,
         onDecline: canDecide && !delivery && !continuing ? async () => { await decide('decline'); } : undefined,
@@ -191,7 +191,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         {...text}
         tasks={canSendMessages && tasks.length > 0 && ((offer.status === 'waiting' || continuing) && !changed || taskSave.state.kind === 'saved')
             ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={state.kind === 'overtaken'} onSaveAsNew={async () => {
-                await taskSave.saveAsNew(undefined, stepAgents.draftTasks);
+                await taskSave.saveAsNew(undefined, stepAgents.draftTasks, stepAgents.assignments);
             }} /> : null}
         saved={canSendMessages ? savedPlanTasks(taskSave) : undefined}
         supplement={<>

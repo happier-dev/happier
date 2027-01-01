@@ -232,8 +232,8 @@ it.each([
     await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Try again' })); });
   }
   expect(actions).toEqual(['tasks/create-v1', ...(share === null ? [] : ['tasks.internal.share', 'tasks.internal.edit']),
-    ...(retry ? [...(share === 'refused' ? ['tasks.internal.share'] : []),
-      ...(retry === 'lost' ? ['tasks.internal.read'] : []), 'tasks.internal.edit'] : [])]);
+    ...(retry ? [...(retry === 'lost' ? ['tasks.internal.read'] : []),
+      ...(share === 'refused' ? ['tasks.internal.share'] : []), 'tasks.internal.edit'] : [])]);
   expect(owner).toBe(share !== null && asked ? person : undefined);
   if (share === 'lost') expect(presentActionFailure).not.toHaveBeenCalled();
   if (share !== null) {

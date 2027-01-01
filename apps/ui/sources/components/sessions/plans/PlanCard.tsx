@@ -15,6 +15,8 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { joinList } from '@/utils/text/joinList';
+import { PlanStepAssignmentRow } from './PlanStepAssignmentRow';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { PlanCardFlow } from './PlanCardFlow';
@@ -144,9 +146,12 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
 
     const tasks = saved ? null : props.tasks;
     const tasksWithStart = props.framed && model.taskSaveNews && !saved;
+    const people = [...new Map(content.steps.flatMap(({ who }) => who?.kind === 'person' ? [[who.id, who.name] as const] : [])).values()];
+    // A step for a person becomes a Task of theirs, so starting saves too.
+    const savesToo = people.length > 0 && model.onSave && !model.startLabel;
     const planFooter = (
         <PlanFooter
-            model={model}
+            model={savesToo ? { ...model, startLabel: t('session.planOutput.saveAndStart') } : model}
             phone={phone}
             testID={testID}
             saved={saved}
@@ -177,7 +182,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
         {startEditing ? <IconButton testID={`${testID}-edit`} iconName="pencil-simple" variant="plain" accessibilityLabel={t('common.edit')} onPress={() => startEditing()} /> : null}
     </> : null;
     // Every step this chat doesn't do itself gets an Agent of its own.
-    const helpers = model.lead?.helpers ?? content.steps.filter(step => step.who && step.who.kind !== 'lead').length;
+    const helpers = model.lead?.helpers ?? content.steps.filter(({ who }) => who && who.kind !== 'lead' && who.kind !== 'person').length;
     const canShowFlow = !props.findActive && content.steps.some(step => step.blockedBy?.length);
     const flowShown = canShowFlow && stepView === 'flow';
     const renderAgentPicker = open ? model.renderStepAgentPicker : undefined;
@@ -213,7 +218,10 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                     <View style={styles.markRow}>
                         <View style={styles.mark}>{model.lead.mark}</View>
                         <Text style={[styles.quiet, styles.grow]}>
-                            {helpers
+                            {people.length ? t('session.planOutput.leadsWithPeople', {
+                                name: model.lead.name, count: helpers + people.length,
+                                helpers: joinList([...(helpers ? [t('session.planOutput.helperAgents', { count: helpers })] : []), ...people]),
+                            }) : helpers
                                 ? t('session.planOutput.leadsWithHelpers', { name: model.lead.name, count: helpers })
                                 : t('session.planOutput.leads', { name: model.lead.name })}
                         </Text>
@@ -316,6 +324,7 @@ function PlanStepRow({ step, number, marked, leadMark, renderField, renderAgentP
                     <StepFacts who={picker ?? (name ? <Text selectable style={styles.quiet}>{name}</Text> : null)}
                         detail={step.detail ? field(`${step.id}:details`, step.detail, quiet) : null} parts={toggle} />
                 ) : name || step.detail ? <Text selectable style={styles.quiet}>{[name, step.detail].filter(Boolean).join(' · ')}</Text> : null}
+                <PlanStepAssignmentRow step={step} />
                 {parts && open ? <PlanPartsList parts={parts} {...(renderField ? { renderPart: (index, part, textProps) => renderField(`${step.id}:part:${index}`, part, textProps) } : {})} /> : null}
                 {test ? field(`${step.id}:howTested`, test, quiet) : null}
             </View>

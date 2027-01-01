@@ -137,7 +137,8 @@ import { DEFAULT_AGENT_ID, getAgentCore, isBundledAgentId, resolveBundledAgentId
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { useEnabledAgentIds } from '@/agents/hooks/useEnabledAgentIds';
 import { buildBackendTargetRouteParams, resolveBackendTargetFromRouteParams } from '@/agents/backendCatalog/backendTargetRouteParams';
-import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { resolveNewSessionAgentCatalog } from './screenModel/resolveNewSessionAgentCatalog';
+import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
 import { createTemporaryComputerCreatorDependencies } from './creator/temporaryComputerCreatorDependencies';
@@ -1628,24 +1629,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const enabledAgentIds = useEnabledAgentIds();
     const { snapshot: acpCatalog } = useAcpCatalog(temporaryComputerTargetScope);
     const acpCatalogReady = acpCatalog?.catalog.status === 'ready' && !acpCatalog.stale;
-    const resolvedBackendEntries = React.useMemo(() => {
-        return getResolvedBackendCatalogEntries({
-            enabledAgentIds,
-            acpCatalogSnapshot: acpCatalog?.catalog,
-            backendEnabledByTargetKey,
-            collapseConfiguredBackendProviderSentinels: true,
-            mergedProviderProjectionById: currentProjectionInputs?.mergedProviderProjectionById ?? null,
-            mergedBackendProjectionById: currentProjectionInputs?.mergedBackendProjectionById ?? null,
-            discoveredBackendIds: currentProjectionInputs?.discoveredBackendIds,
-        });
-    }, [
-        currentProjectionInputs?.discoveredBackendIds,
-        currentProjectionInputs?.mergedBackendProjectionById,
-        currentProjectionInputs?.mergedProviderProjectionById,
+    const resolvedBackendEntries = React.useMemo(() => resolveNewSessionAgentCatalog(currentProjectionInputs, {
         enabledAgentIds,
-        acpCatalog,
+        acpCatalogSnapshot: acpCatalog?.catalog,
         backendEnabledByTargetKey,
-    ]);
+    }), [currentProjectionInputs, enabledAgentIds, acpCatalog, backendEnabledByTargetKey]);
     const resolvedBackendTargets = React.useMemo(
         () => resolvedBackendEntries.map((entry) => entry.backendTarget),
         [resolvedBackendEntries],

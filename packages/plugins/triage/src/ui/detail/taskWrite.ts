@@ -21,6 +21,7 @@ import { TriageSetTaskOriginErrorResultV1Schema } from '../../actions/taskOrigin
 import type { TriageCreateTaskActionInputV1, TriageEditTaskActionInputV1 } from '../../actions/tasksProtocol.js';
 import { triageTaskLinkInvocationFailureV1, triageTaskWriteInvocationFailureV1 } from '../../actions/taskWriteFailure.js';
 import { isTaskVersionConflict } from '../taskWriteMessage.js';
+import { giveTaskToPerson, type TaskPersonAssignment } from '../../internalTasks/giveTaskToPerson.js';
 import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import { internalTaskEditFieldsV1, internalTaskWriteFailureV1, projectInternalTaskWriteResultV1 } from '../../internalTasks/source.js';
 
@@ -68,58 +69,19 @@ type CreatedTaskPersonWrite = CreatedTaskPerson & Readonly<{
   expectedVersion?: number;
   failure: TaskWriteFailure | null;
 }>;
-type TaskPersonAssignment = Readonly<{
-  scope: CreatedTaskPerson['scope'];
-  address: Pick<PluginActionInputById['tasks.internal.share'], 'taskId' | 'ownerAccountId'>;
-  personId: string;
-  fields?: NonNullable<PluginActionInputById['tasks.internal.edit']['fields']>;
-  expectedVersion?: number;
-  share: boolean;
-  shareFailure?: TaskWriteFailure | null;
-  recover?: boolean;
-}>;
 type ExistingTaskAssignment = TaskPersonAssignment & Readonly<{
   label: string;
   readAccessNote?(): Promise<string | undefined>;
 }>;
 
-/** Home admits the explicit Ask and the owner change together, after any grant needed to open the Task. */
-async function giveTaskToPerson(host: Pick<PluginUiHostApi, 'executeAction'>, assignment: TaskPersonAssignment, signal: AbortSignal) {
-  const { address, personId } = assignment;
-  let { expectedVersion } = assignment;
-  let shareFailure = assignment.shareFailure ?? null;
-  let grantApplied = false;
-  if (assignment.share) {
-    try {
-      const grant = await host.executeAction('tasks.internal.share', { scope: assignment.scope, ...address,
-        principal: { kind: 'account', accountId: personId }, accessLevel: 'edit' }, { signal });
-      if (grant.status === 'applied') {
-        expectedVersion = grant.todo.version ?? expectedVersion;
-        shareFailure = null;
-        grantApplied = true;
-      } else shareFailure = internalTaskWriteFailureV1(grant);
-    } catch (error) {
-      shareFailure = triageTaskWriteInvocationFailureV1(error);
-    }
-  }
-  if (signal.aborted) return { expectedVersion, shareFailure, grantApplied };
-  // A lost edit response can only be resolved by an exact read before another edit.
-  if (assignment.recover) {
-    const read = await host.executeAction('tasks.internal.read', address, { signal });
-    if (signal.aborted || read.status !== 'applied') return { expectedVersion, shareFailure, grantApplied };
-    expectedVersion = read.todo.version;
-    if (read.todo.owner === personId && read.todo.ask?.to === personId) return { edited: read, expectedVersion, shareFailure, grantApplied };
-  }
-  try {
-    const edited = await host.executeAction('tasks.internal.edit', {
-      ...address, fields: { ...assignment.fields, owner: personId }, ask: { ask: personId },
-      ...(expectedVersion === undefined ? {} : { expectedVersion }),
-    }, { signal });
-    return { edited, expectedVersion, shareFailure, grantApplied };
-  } catch (error) {
-    return { failure: triageTaskWriteInvocationFailureV1(error), expectedVersion, shareFailure, grantApplied };
-  }
+function giveFromTaskPage(host: Pick<PluginUiHostApi, 'executeAction'>, assignment: TaskPersonAssignment, signal: AbortSignal) {
+  return giveTaskToPerson({
+    read: (input, signal) => host.executeAction('tasks.internal.read', input, { signal }),
+    share: (input, signal) => host.executeAction('tasks.internal.share', input, { signal }),
+    edit: (input, signal) => host.executeAction('tasks.internal.edit', input, { signal }),
+  }, assignment, signal);
 }
+
 type TaskWriteChoice = Readonly<{
   sourceInstanceId: string;
   baseVersion?: number;
@@ -395,7 +357,7 @@ function createTaskWriteOperation(onProjection?: (read: () => TaskWriteSnapshot)
       active = controller;
       publish({ ...snapshot, busy: true, createdTaskPerson: assignment });
       try {
-        const answer = await giveTaskToPerson(host, { scope, address, personId: person.id, expectedVersion,
+        const answer = await giveFromTaskPage(host, { scope, address, personId: person.id, expectedVersion,
           share: shouldShare, shareFailure, recover: failure?.kind === 'uncertain' || isTaskVersionConflict(failure) }, signal);
         ({ expectedVersion, shareFailure } = answer);
         if (answer.failure !== undefined) {
@@ -454,7 +416,7 @@ function createTaskWriteOperation(onProjection?: (read: () => TaskWriteSnapshot)
           const result = await host.executeAction(TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, edit, { signal: controller.signal });
           return operation.settle(host, onApplied, { ok: true, result });
         }
-        const answer = await giveTaskToPerson(host, { ...assignment, fields }, controller.signal);
+        const answer = await giveFromTaskPage(host, { ...assignment, fields }, controller.signal);
         const { edited } = answer;
         const result = edited === undefined ? answer.failure ?? { kind: 'uncertain' as const } : projectInternalTaskWriteResultV1(edited);
         const needsAccess = result.kind === 'refused' && result.reason === 'task_share_required';

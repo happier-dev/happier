@@ -1,10 +1,11 @@
-import { TaskPlanBatchRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { TaskAccessGrantSetRequestV1Schema, TaskPlanBatchRequestV1Schema, TaskResourceMutateRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { onTestFinished } from 'vitest';
 
 import { renderHook } from '@/dev/testkit';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { installRealActionExecutorModuleLoader, serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import type { KvItem } from '@/sync/api/account/apiKv';
 import { publishActivePluginCollectionChanges } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
 import { planSyncActionsFromChanges } from '@/sync/runtime/orchestration/changesPlanner';
@@ -22,7 +23,8 @@ function readPlain(row: KvItem): { t: 'plain'; v: Record<string, unknown> } {
 }
 
 /** A Home that keeps Tasks as the real one does, with the App's real Task Actions in front of it. */
-export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = false, readSession, readMessages }: {
+export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = false, readSession, readMessages, route }: {
+    route?: (request: ServedHomeRequest) => Promise<Response | undefined>;
     versioned?: boolean; rejectChatWrite?: boolean; readSession?: () => Promise<Response>; readMessages?: () => Promise<Response>;
 } = {}) {
     onTestFinished(await installRealActionExecutorModuleLoader());
@@ -37,9 +39,16 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
     let writes = 0;
     let titleReads = 0;
     const batches: ReturnType<typeof TaskPlanBatchRequestV1Schema.parse>[] = [];
+    const grants = new Map<string, Set<string>>();
+    const asks: string[] = [];
+    let refuseGrant = false;
+    let loseAskReply = false;
+    let loseTakeReply = false;
+    let unreadableTakeId: string | undefined;
+    let viewOnly = false;
     let discussionTaskId: string | undefined;
     let unavailableTaskId: string | undefined;
-    const taskResource = (row: KvItem) => ({ ownerAccountId: 'owner', taskId: row.key.slice('todo.'.length), access: 'owner',
+    const taskResource = (row: KvItem) => ({ ownerAccountId: 'owner', taskId: row.key.slice('todo.'.length), access: viewOnly ? 'view' : 'owner',
         encryptionMode: 'plain', encryptedDataKey: null, version: row.version, content: readPlain(row) });
     const routeWrite = async (response: Response | null) => {
         if (!response) throw new Error('KV write fixture did not respond');
@@ -49,8 +58,11 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
         return deliver ? await deliver(response) : response;
     };
     const served = await serveActionHomes({
-        homes: [{ key: 'home', serverUrl: 'https://plan-save.test', accountId: 'owner', currentAccount: true }],
-        async route({ url, method, path, body }) {
+        homes: [{ key: 'home', serverUrl: 'https://plan-save.test', accountId: 'owner', ...(route ? { serverIdentityId: 'srv_plan_save' } : {}), currentAccount: true }],
+        async route(request) {
+            const other = await route?.(request);
+            if (other) return other;
+            const { url, method, path, body } = request;
             if (url.pathname === '/v2/sessions/lead') {
                 return readSession ? readSession() : Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'lead' })));
             }
@@ -95,7 +107,46 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
             }
             const exact = versioned && /^\/v1\/tasks\/owner\/([^/]+)$/.exec(path);
             const exactRow = exact && rows.get(`todo.${decodeURIComponent(exact[1]!)}`);
-            if (exactRow) return Response.json(taskResource(exactRow));
+            const grantPath = versioned && /^\/v1\/tasks\/owner\/([^/]+)\/grants$/.exec(path);
+            if (method === 'PUT' && grantPath) {
+                if (viewOnly || refuseGrant) return Response.json({ error: 'task_access_forbidden' }, { status: 403 });
+                const { principal, accessLevel } = TaskAccessGrantSetRequestV1Schema.parse(body);
+                if (principal.kind !== 'account' || accessLevel !== 'edit') throw new Error('Expected a direct edit grant');
+                const taskId = decodeURIComponent(grantPath[1]!);
+                const recipients = grants.get(taskId) ?? new Set<string>();
+                const changed = !recipients.has(principal.accountId);
+                recipients.add(principal.accountId);
+                grants.set(taskId, recipients);
+                return Response.json({ changed });
+            }
+            if (exactRow && method === 'PUT') {
+                const { ask, content, expectedVersion } = TaskResourceMutateRequestV1Schema.parse(body);
+                if (viewOnly) return Response.json({ error: 'task_access_forbidden' }, { status: 403 });
+                if (expectedVersion !== exactRow.version) return Response.json({ error: 'task_version_conflict' }, { status: 409 });
+                const taskId = exactRow.key.slice(5);
+                if (ask?.kind === 'asked' && !grants.get(taskId)?.has(ask.accountId)) {
+                    return Response.json({ error: 'task_share_required' }, { status: 409 });
+                }
+                const row = { ...exactRow, version: exactRow.version + 1, value: encodePlain(content) };
+                rows.set(row.key, row);
+                if (loseTakeReply && content.t === 'plain' && 'state' in content.v && content.v.state === 'started') {
+                    loseTakeReply = false;
+                    unreadableTakeId = taskId;
+                    throw new TypeError('Connection lost after the take committed');
+                }
+                if (ask?.kind === 'asked') {
+                    asks.push(taskId);
+                    if (loseAskReply) {
+                        loseAskReply = false;
+                        throw new TypeError('Connection lost after the Ask committed');
+                    }
+                }
+                return Response.json(taskResource(row));
+            }
+            if (exactRow) {
+                if (exactRow.key === `todo.${unreadableTakeId}`) throw new TypeError('Connection still unavailable for this Task');
+                return Response.json(taskResource(exactRow));
+            }
             if (path === '/v1/tasks') {
                 if (versioned) {
                     const selection = url.searchParams.get('selection');
@@ -128,7 +179,8 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
             if (response && method === 'POST' && path === '/v1/kv') {
                 return routeWrite(response);
             }
-            return response ?? undefined;
+            return response ?? (route ? createEmptyAccountBootstrapHttpResponse(url.pathname + url.search,
+                { method, body: body === undefined ? undefined : JSON.stringify(body) }) : undefined) ?? undefined;
         },
     });
     onTestFinished(served.dispose);
@@ -139,11 +191,38 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
     };
     return {
         offer,
+        taskStore: {
+            read: async (key: string) => {
+                const row = rows.get(key);
+                return row ? { key, version: row.version, value: readPlain(row).v } : { key, value: null, version: -1 };
+            },
+            list: async () => [...rows.values()].map(row => ({ key: row.key, version: row.version, value: readPlain(row).v })),
+            mutate: async (mutations: readonly { key: string; version: number; value: unknown }[]) => {
+                const response = await served.fetch(new URL('/v1/kv', 'https://plan-save.test'), {
+                    method: 'POST', body: JSON.stringify({ mutations: mutations.map(({ key, version, value }) =>
+                        ({ key, version, value: value === null ? null : encodePlain({ t: 'plain', v: value }) })) }),
+                });
+                return response.json();
+            },
+        },
         mount: (initialProps = offer) => renderHook(usePlanTaskSave, { initialProps }),
         get lookups() { return lookups; },
         get writes() { return writes; },
         get titleReads() { return titleReads; },
-        batches, chatWrites, chatRows, chatLookups,
+        batches, chatWrites, chatRows, chatLookups, asks, grants,
+        refuseGrant: (value: boolean) => { refuseGrant = value; },
+        loseNextAskReply: () => { loseAskReply = true; },
+        loseNextTakeReply: () => { loseTakeReply = true; },
+        restoreTakeRead: () => { unreadableTakeId = undefined; },
+        reclaim: (taskId: string) => {
+            const row = rows.get(`todo.${taskId}`)!;
+            const envelope = readPlain(row);
+            delete envelope.v.ask;
+            delete envelope.v.owner;
+            rows.set(row.key, { ...row, version: row.version + 1, value: encodePlain(envelope) });
+        },
+        setViewOnly: () => { viewOnly = true; },
+        task: (taskId: string) => readPlain(rows.get(`todo.${taskId}`)!).v,
         discuss: (id: string) => { discussionTaskId = id; },
         /** Somebody starts it somewhere else. */
         begin: (id: string, sessionId?: string) => {

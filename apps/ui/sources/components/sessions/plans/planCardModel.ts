@@ -1,5 +1,6 @@
 import type * as React from 'react';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import type { PlanStepAssignment, PlanStepAssignmentResult } from './planStepAssignments';
 import type { PlanStepAgentV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
 /** Who will do a step, as the plan or the Session says it. Absent when nobody said. */
@@ -7,16 +8,21 @@ export type PlanCardStepWho =
     /** The conversation the plan stands in does it itself. */
     | Readonly<{ kind: 'lead' }>
     | Readonly<{ kind: 'agent'; name: string; mark: React.ReactNode }>
-    | Readonly<{ kind: 'atStart' }>;
+    | Readonly<{ kind: 'atStart' }>
+    | PlanStepAssignment;
 
 /** One step or proposed Task, as its source wrote it. */
 export type PlanCardStep = Readonly<{
     id: string; title: string; detail?: string; howTested?: string; who?: PlanCardStepWho;
+    assignment?: PlanStepAssignmentResult;
+    retryAssignment?: () => Promise<void>;
+    /** The saved Task of this step has a page here. */
+    openTask?: () => void;
     blockedBy?: readonly string[];
     parts?: readonly string[];
 }>;
 export type PlanStepAgentPicker = (stepId: string, label: string, mark?: React.ReactNode) => React.ReactNode;
-export type PlanStepAgentChoice = (taskId: string, agent: PlanStepAgentV1) => void;
+export type PlanStepAgentChoice = (taskId: string, agent: PlanStepAgentV1 | PlanStepAssignment) => void;
 /** What says the work succeeded: a name with its measure, or plain words when that is all the source has. */
 export type PlanCardCheck = Readonly<{ id: string; name: string; measure?: string }>;
 export type PlanCardGroup = Readonly<{ id: string; title: string; items: readonly PlanCardStep[] }>;

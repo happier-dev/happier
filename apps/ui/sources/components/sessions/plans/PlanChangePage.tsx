@@ -64,7 +64,7 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
     const save = usePlanTaskSave({ sessionId, serverId, source, tasks: plan.tasks, milestones: plan.milestones, visible: true });
     const { state, compare, openHref, taskHref, useNewVersion: changeJob } = save;
     const { lead } = usePlanCardContext(sessionId, serverId, false);
-    const stepAgents = usePlanStepAgentDraft({ tasks: plan.tasks, taskSave: save, serverId, editable: save.ready, version: plan.version });
+    const stepAgents = usePlanStepAgentDraft({ tasks: plan.tasks, taskSave: save, serverId, sessionId, editable: save.ready, version: plan.version });
     const steps = stepAgents.decorate(plan.tasks.map(({ id, title }) => ({ id: planTaskStepId(id), title })));
     const byId = new Map(steps.map(step => [step.id, step]));
     const renderNewTaskAgent = (taskId: string) => {
@@ -105,7 +105,7 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
             </View> : undefined}
             answers={change ? [
                 <RoundButton key="leave" testID="plan-change-leave" size="small" display="secondary" disabled={using || choosing} title={t('session.planOutput.leaveAsIs')} onPress={leave} />,
-                <RoundButton key="use" testID="plan-change-use" size="small" loading={using} disabled={using || choosing} title={t('session.planOutput.useNewPlan')} action={async () => { await changeJob(stepAgents.draftTasks); }} />,
+                <RoundButton key="use" testID="plan-change-use" size="small" loading={using} disabled={using || choosing} title={t('session.planOutput.useNewPlan')} action={async () => { await changeJob(stepAgents.draftTasks, stepAgents.assignments); }} />,
             ] : undefined}
         >
             {choosing ? <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state" {...planTaskChoiceProps(save, serverId, 'plan-change-state')} /> : null}
@@ -120,7 +120,7 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
                     <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state"
                         onOpen={openHref ? () => router.push(openHref as never) : undefined}
                         onCheck={async () => { await save.check(); }}
-                        onSaveAsNew={async () => { await save.saveAsNew(undefined, stepAgents.draftTasks); }}
+                        onSaveAsNew={async () => { await save.saveAsNew(undefined, stepAgents.draftTasks, stepAgents.assignments); }}
                         onCompare={() => void compare()} />
                 </>}
         </PlanChangeFrame>

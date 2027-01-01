@@ -211,3 +211,12 @@ describe('closed Bots entries summary', () => {
     expect(read({ 'home-a': rows }, deadline! + 300_000)).toBe(stale);
   });
 });
+
+it('offers only Bots the person can write to when choosing who starts a Task', () => {
+    const read = createBotsPresentationReader(['home'], undefined, true);
+    const bot = { path: '/repo', bot: { kind: 'bot' as const } };
+    expect(read({ home: {
+        writable: createSessionListRenderableSessionFixture({ id: 'writable', accessLevel: 'edit', metadata: bot }),
+        reader: createSessionListRenderableSessionFixture({ id: 'reader', accessLevel: 'view', metadata: bot }),
+    } }, 0).map(({ sessionId }) => sessionId)).toEqual(['writable']);
+});

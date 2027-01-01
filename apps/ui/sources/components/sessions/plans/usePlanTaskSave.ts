@@ -25,12 +25,15 @@ import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orches
 import { HappyError } from '@/utils/errors/errors';
 import { readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { readSessionPresentationSnapshotsBySessionId, type SessionPresentationSnapshotResult } from '@/sync/ops/sessionPendingNavigationDetails';
 import { recordSessionWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 
 import { canCopyPlanTasks, canSavePlanTasks, type PlanTaskSaveState, type PlanVersionChange, type PlanTaskChoice } from './planTaskSaveState';
-import { takePlanTasks, taskFailure } from './planTaskTakes';
+import { isPlanStepSettled, readOtherPlanStepClaim, readPlanStartTasks, takePlanTasks, taskFailure, type PlanStartTask } from './planTaskTakes';
+import { isPlanBotSession, startSavedPlanBotStep } from './startSavedPlanBotStep';
 import { buildPlanChangeRoute, isPlanChangeSourceKind } from './planChangeRoute';
 import { projectPlanVersionPicture } from './planVersionPicture';
+import { giveSavedPlanStep, type PlanStepAssignmentResult, type PlanStepAssignments } from './planStepAssignments';
 
 type PlanInput = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan'];
 type ListedTasks = Extract<ReturnType<typeof InternalTaskListOutputSchema.parse>, { status: 'ok' }>;
@@ -62,7 +65,10 @@ type ChoiceRequest = Readonly<{
     shownChange?: PlanVersionChange;
     pressedAccount?: ServerAccountScopeLifetime;
 }>;
-type Presentation = Readonly<{ state: PlanTaskSaveState; saved?: SavedPlanTasks; openTaskId?: string; review?: string; useTasks?: PlanInput['useTasks']; taskChoice?: Choice }>;
+type Presentation = Readonly<{
+    stepAssignments?: ReadonlyMap<string, PlanStepAssignmentResult>;
+    hasWorkToStart?: boolean;
+    state: PlanTaskSaveState; saved?: SavedPlanTasks; openTaskId?: string; review?: string; useTasks?: PlanInput['useTasks']; taskChoice?: Choice }>;
 
 const UNSAVED: Presentation = { state: { kind: 'unsaved' } };
 const UNSURE: Presentation = { state: { kind: 'unsure' } };
@@ -156,6 +162,8 @@ type Offer = {
     lookedUp?: 'open' | 'answered';
     lookup?: Promise<void>;
     lastWrite?: PlanInput;
+    pressedAssignments?: PlanStepAssignments;
+    assignmentOperation?: 'save' | 'copy' | 'revise';
     choiceRequest?: ChoiceRequest;
     checkUnconfirmedTake?: () => Promise<boolean>;
     pending?: Promise<SavedPlanTasks | null>;
@@ -182,7 +190,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
 
     const [published, setPublished] = React.useState<{ offer: Offer; value: Presentation } | null>(null);
     const known = published?.offer === offer;
-    const { state, saved = null, openTaskId, taskChoice } = known ? published.value : UNSAVED;
+    const { state, saved = null, openTaskId, taskChoice, stepAssignments, hasWorkToStart } = known ? published.value : UNSAVED;
     const publish = React.useCallback((value: Presentation) => {
         offer.presented = value;
         setPublished({ offer, value });
@@ -258,7 +266,19 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         }
     }, [executeValue]);
 
-    const readOfferedPlan = React.useEffectEvent(() => ask(makePlan(), true));
+    const readOfferedPlan = React.useEffectEvent(async () => {
+        const reply = await ask(makePlan(), true);
+        const presented = presentReply(reply, 'lookup');
+        if (!presented || reply?.status !== 'plan_applied' || answered || kind === 'session_work' || !reply.tasks.length) return presented;
+        try {
+            const { selected, outside } = await readPlanStartTasks(executeValue, reply.tasks.map(({ taskId }) => taskId), reply.scope);
+            return { ...presented, hasWorkToStart: selected.some(todo =>
+                !isPlanStepSettled(todo) && !outside.has(todo.id) && !readOtherPlanStepClaim(todo, sessionId)) };
+        } catch {
+            // An unreadable projection leaves the existing Start check available.
+            return presented;
+        }
+    });
     const hasTasks = tasks.length > 0;
     const waits = awaitsLookup(state);
     React.useEffect(() => {
@@ -282,9 +302,9 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                 return;
             }
             offer.lookedUp = moment;
-            offer.lookup = readOfferedPlan().then(reply => {
+            offer.lookup = readOfferedPlan().then(presented => {
                 if (active.current !== offer || !isCurrent() || offer.presented !== seen) return;
-                publish(presentReply(reply, 'lookup') ?? seen);
+                publish(presented ?? seen);
             }).finally(() => { offer.lookup = undefined; });
         };
         const watch = !answered && hasTasks && kind !== 'session_work'
@@ -302,9 +322,45 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         };
     }, [visible, answered, binding, ready, hasPlan, hasTasks, kind, offer, state.kind, waits, isCurrent, publish]);
 
+    const giveSteps = React.useCallback(async (
+        account: ServerAccountScopeLifetime, saved: SavedPlanTasks, plan: PlanInput,
+        only?: string, previous?: Presentation['stepAssignments'], skipRecorded = false,
+    ) => {
+        if (!offer.pressedAssignments?.size) return previous;
+        const outcomes = new Map(previous);
+        const controller = new AbortController();
+        const retirement = account.onRetire(() => controller.abort());
+        const read = createFrontDoorActionExecute();
+        try {
+            for (const { planTaskId, taskId } of saved.tasks) {
+                if (!account.isCurrent() || (active.current && active.current !== offer)) break;
+                if (only !== undefined && only !== planTaskId) continue;
+                const pick = offer.pressedAssignments.get(planTaskId);
+                const prior = outcomes.get(planTaskId);
+                if (pick?.kind !== 'person' || prior?.kind === 'given' || (skipRecorded && prior)) continue;
+                const task = plan.tasks.find(({ id }) => id === planTaskId);
+                // Only a new part without an outside Task to adopt was offered with a direct edit grant.
+                const share = (offer.assignmentOperation === 'save' || offer.assignmentOperation === 'copy') &&
+                    task?.about === undefined && plan.useTasks?.[planTaskId] === undefined &&
+                    !(prior && 'grantApplied' in prior && prior.grantApplied);
+                const result = await giveSavedPlanStep((action, input, signal) => action === 'tasks.internal.read'
+                    ? read(action, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                        serverId: account.scope.serverId, expectedAccountId: account.scope.accountId, signal })
+                    : executeCaptured(account, action, input, { confirmed: true, retainEffectResult: true, signal }),
+                { scope: account.scope, address: { taskId, ownerAccountId: account.scope.accountId },
+                    personId: pick.id, share, recover: true }, controller.signal);
+                outcomes.set(planTaskId, prior && 'grantApplied' in prior && prior.grantApplied && 'grantApplied' in result
+                    ? { ...result, grantApplied: true } : result);
+            }
+            return outcomes;
+        } finally {
+            retirement.dispose();
+        }
+    }, [executeCaptured, offer]);
+
     const run = React.useCallback((
         operation: Exclude<Operation, 'lookup'>, shownChange?: PlanVersionChange, pressedAccount?: ServerAccountScopeLifetime,
-        pressedTasks?: Readonly<PlanInput['tasks']>, ownsSession?: boolean, retry?: ChoiceRequest,
+        pressedTasks?: Readonly<PlanInput['tasks']>, ownsSession?: boolean, retry?: ChoiceRequest, assignments?: PlanStepAssignments,
     ): Promise<SavedPlanTasks | null> => {
         const selectTasks = operation === 'save' && !retry ? selectTasksBeforeSave : undefined;
         // The press can outlive the view while the Run owner answers. An updated offer still supersedes this view.
@@ -342,13 +398,17 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             plan = pressedTasks ? { ...makePlan(), tasks: [...pressedTasks] } : offer.lastWrite ?? makePlan();
         }
 
+        if (!retry && (operation === 'save' || operation === 'copy' || operation === 'revise')) {
+            offer.pressedAssignments = assignments;
+            offer.assignmentOperation = operation;
+        }
         const comparing = operation === 'compare';
         const reading = comparing || operation === 'check';
         const bindBegunTasks = !reading && !retry && begunTaskIds?.size && plan !== offer.lastWrite;
         if (!reading && !selectTasks && !bindBegunTasks) offer.lastWrite = plan;
         const inFlight: Presentation = comparing
             ? { state: { kind: 'changed', look: 'reading' }, openTaskId: prior.openTaskId }
-            : { state: { kind: reading ? 'checking' : 'saving' } };
+            : { state: { kind: reading ? 'checking' : 'saving' }, stepAssignments: prior.stepAssignments };
         publish(inFlight);
         const account = pressedAccount ?? readServerAccountScopeOwnerLifetime(binding);
         const request = async (): Promise<Presentation | null> => {
@@ -391,11 +451,17 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                 if (await offer.checkUnconfirmedTake()) offer.checkUnconfirmedTake = undefined;
                 else result = UNSURE;
             }
+            if (operation === 'check') result = { ...result, stepAssignments: prior.stepAssignments };
             // Another offer or Account never gets this answer. Leaving the page keeps it, so a pressed Start still goes on.
             if ((active.current !== null && active.current !== offer) || !account.isCurrent()) return null;
             if (comparing && offer.presented !== inFlight) return null;
             offer.choiceRequest = result.taskChoice ? { operation, plan, prior, shownChange, pressedAccount } : undefined;
-            if (plan.revision && result.state.kind !== 'unsure' && !result.taskChoice) offer.lastWrite = undefined;
+            if (!comparing && result.saved) {
+                const stepAssignments = await giveSteps(account, result.saved, plan, undefined, prior.stepAssignments, operation === 'check');
+                result = { ...result, stepAssignments };
+                if ((active.current !== null && active.current !== offer) || !account.isCurrent()) return null;
+            }
+            if (plan.revision && !offer.pressedAssignments?.size && result.state.kind !== 'unsure' && !result.taskChoice) offer.lastWrite = undefined;
             publish(result);
             const savedWork = result.saved;
             if (plan.source.kind === 'session_work' && !comparing && savedWork?.tasks.length
@@ -411,7 +477,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         }).finally(() => { offer.pending = undefined; });
         offer.pending = pending;
         return pending;
-    }, [binding, offer, isCurrent, hasPlan, publish, ask, makePlan, readReview, readChoices, executeValue, selectTasksBeforeSave, begunTaskIds, sessionId]);
+    }, [binding, offer, isCurrent, hasPlan, publish, ask, makePlan, readReview, readChoices, executeValue, selectTasksBeforeSave, begunTaskIds, sessionId, giveSteps]);
 
     const chooseTask = React.useCallback((task: PlanTaskChoice['task']) => {
         const { taskChoice } = offer.presented;
@@ -432,43 +498,145 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     const markTakeUnconfirmed = React.useCallback((check: () => Promise<boolean>) => {
         if (active.current !== offer || !isCurrent()) return;
         offer.checkUnconfirmedTake = check;
-        publish(UNSURE);
+        publish({ ...UNSURE, stepAssignments: offer.presented.stepAssignments });
     }, [isCurrent, offer, publish]);
 
-    const prepareStart = React.useCallback(async (
-        pressedAccount?: ServerAccountScopeLifetime, pressedTasks?: Readonly<PlanInput['tasks']>,
+    const runPlanTakes = React.useCallback(async (
+        account: ServerAccountScopeLifetime, ownsSession: boolean, rows: SavedPlanTasks['tasks'],
+        select: (outside: ReadonlySet<string>, settled: ReadonlySet<string>, otherClaim: boolean) => ReadonlySet<string> | undefined,
+        picks?: PlanStepAssignments,
     ) => {
-        if (!binding) return null;
-        const account = pressedAccount ?? readServerAccountScopeOwnerLifetime(binding);
-        const admitsBegun = begunTaskIds?.size ? await resolveSessionOwnedByViewer(sessionId, account) : undefined;
-        if (admitsBegun === null) throw taskFailure('task_scope_mismatch');
-        const saved = await run('save', undefined, pressedAccount, pressedTasks, admitsBegun);
-        if (!saved) return null;
-        const owned = admitsBegun ?? await resolveSessionOwnedByViewer(sessionId, account);
-        if (owned === null) throw taskFailure('task_scope_mismatch');
-        // A recipient keeps the Tasks in their own list without handing their ids to this agent.
-        if (!owned) return { forAgent: null, account, release: undefined };
-        const remaining = begunTaskIds ? saved.tasks.filter(task => !begunTaskIds.has(task.planTaskId)) : saved.tasks;
-        if (!remaining.length) return { forAgent: saved, account, release: undefined };
         const read = createFrontDoorActionExecute();
-        const signal = new AbortController();
-        const retirement = account.onRetire(() => signal.abort());
+        const controller = new AbortController();
+        const signal = controller.signal;
+        const retirement = account.onRetire(() => controller.abort());
+        async function routeSteps(selected: readonly PlanStartTask[], outside: ReadonlySet<string>) {
+            const holders = new Map(selected.flatMap(todo => {
+                const session = readOtherPlanStepClaim(todo, sessionId);
+                return session && !isPlanStepSettled(todo) ? [[todo.id, session] as const] : [];
+            }));
+            const bots = [...picks ?? []].filter(([, pick]) => pick.kind === 'bot');
+            const holderIds = ownsSession ? [...holders.values()] : [];
+            const sessionIds = [...new Set([...holderIds, ...bots.map(([, pick]) => pick.id)])];
+            const sessions: ReadonlyMap<string, SessionPresentationSnapshotResult> = sessionIds.length
+                ? await readSessionPresentationSnapshotsBySessionId(account.scope, sessionIds, { isCurrent: account.isCurrent, signal })
+                : new Map();
+            const assignedElsewhere = new Set([...outside, ...holders.keys()]);
+            const settled = new Set(selected.filter(isPlanStepSettled).map(todo => todo.id));
+            // An unexpected claim still gets the existing Task-taken refusal if this press cannot proceed.
+            const otherClaim = ownsSession && holderIds.some(holder => !isPlanBotSession(sessions.get(holder)));
+            const retained = select(assignedElsewhere, settled, otherClaim);
+            if (!bots.length) return retained;
+            const outcomes = new Map(offer.presented.stepAssignments);
+            const byPlanTaskId = new Map(rows.map(({ planTaskId, taskId }) => [planTaskId, taskId]));
+            const byTaskId = new Map(selected.map(todo => [todo.id, todo]));
+            for (const [planTaskId, pick] of bots) {
+                if (outcomes.get(planTaskId)?.kind === 'given') continue;
+                if (!account.isCurrent() || (active.current && active.current !== offer)) break;
+                const taskId = byPlanTaskId.get(planTaskId);
+                const todo = taskId === undefined ? undefined : byTaskId.get(taskId);
+                if (!todo) continue;
+                outcomes.set(planTaskId, await startSavedPlanBotStep((input, machineId, signal) =>
+                    executeCaptured(account, 'action.invoke', input, {
+                        confirmed: true, retainEffectResult: true, defaultSessionId: pick.id, signal,
+                        ...(machineId ? { externalActionTarget: { kind: 'machine', machineId } } : {}),
+                    }), account, todo, pick.id, sessions.get(pick.id), outside.has(todo.id), outcomes.get(planTaskId), signal));
+            }
+            if (account.isCurrent() && (!active.current || active.current === offer)) {
+                publish({ ...offer.presented, stepAssignments: outcomes });
+            }
+            return retained;
+        }
         try {
-            const taken = await takePlanTasks(async (action, input) => {
+            return await takePlanTasks(async (action, input) => {
                 if (!account.isCurrent()) throw taskFailure('task_scope_mismatch');
                 // Reads belong to the pressed Start, which already retains its save across navigation.
                 const result = action === 'tasks.internal.read' || action === 'tasks.internal.list'
                     ? await read(action, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-                        serverId: account.scope.serverId, expectedAccountId: account.scope.accountId, signal: signal.signal })
+                        serverId: account.scope.serverId, expectedAccountId: account.scope.accountId, signal })
                     : await executeCaptured(account, action, input, { confirmed: true, retainEffectResult: true });
                 requireActionSuccess(result);
                 return result.result;
-            }, sessionId, { kind, id }, remaining.map(({ taskId }) => taskId), markTakeUnconfirmed);
-            return taken && { ...taken, forAgent: saved, account };
+            }, sessionId, { kind, id }, ownsSession, rows.map(({ taskId }) => taskId), markTakeUnconfirmed, routeSteps);
         } finally {
             retirement.dispose();
         }
-    }, [binding, run, sessionId, executeCaptured, kind, id, begunTaskIds, markTakeUnconfirmed]);
+    }, [executeCaptured, id, kind, markTakeUnconfirmed, offer, publish, sessionId]);
+
+    const retryStepAssignment = React.useCallback(async (stepId: string) => {
+        const prior = offer.presented;
+        const result = prior.stepAssignments?.get(stepId);
+        if (active.current !== offer || !binding || !isCurrent() || offer.pending || !prior.saved
+            || (result?.kind !== 'refused' && result?.kind !== 'uncertain')) return;
+        const account = readServerAccountScopeOwnerLifetime(binding);
+        const saved = prior.saved;
+        const pick = offer.pressedAssignments?.get(stepId);
+        if (pick?.kind === 'bot') {
+            const work = runPlanTakes(account, false, saved.tasks.filter(row => row.planTaskId === stepId),
+                () => undefined, new Map([[stepId, pick]]));
+            offer.pending = work.then(() => saved).finally(() => { offer.pending = undefined; });
+            await offer.pending;
+            return;
+        }
+        if (!offer.lastWrite) return;
+        offer.pending = giveSteps(account, saved, offer.lastWrite, stepId, prior.stepAssignments).then(stepAssignments => {
+            if (active.current === offer && account.isCurrent()) publish({ ...prior, stepAssignments });
+            return saved;
+        }).finally(() => { offer.pending = undefined; });
+        await offer.pending;
+    }, [binding, isCurrent, giveSteps, offer, publish, runPlanTakes]);
+
+    const prepareStart = React.useCallback(async (
+        pressedAccount?: ServerAccountScopeLifetime, pressedTasks?: Readonly<PlanInput['tasks']>,
+        assignments?: PlanStepAssignments, fullPlanOnly = false,
+    ) => {
+        if (!binding || (offer.pending && offer.presented.state.kind === 'saved')) return null;
+        const account = pressedAccount ?? readServerAccountScopeOwnerLifetime(binding);
+        const admitsBegun = begunTaskIds?.size ? await resolveSessionOwnedByViewer(sessionId, account) : undefined;
+        if (admitsBegun === null) throw taskFailure('task_scope_mismatch');
+        const saved = await run('save', undefined, pressedAccount, pressedTasks, admitsBegun, undefined, assignments);
+        if (!saved) return null;
+        const picks = offer.pressedAssignments ??= assignments;
+        const offered = pressedTasks ?? tasks;
+        let included: ReadonlySet<string> | undefined;
+        const savedTasks = saved.tasks;
+        function select(outside: ReadonlySet<string>, settled: ReadonlySet<string>, otherClaim: boolean) {
+            const excluded = new Set(savedTasks.flatMap(({ planTaskId, taskId }) =>
+                picks?.has(planTaskId) || outside.has(taskId) ? [planTaskId] : []));
+            if (!excluded.size && !settled.size) return undefined;
+            if (fullPlanOnly && otherClaim) throw taskFailure('task_claimed');
+            // A step waiting on work routed elsewhere cannot be started in this Session.
+            for (let changed = true; changed;) {
+                changed = false;
+                for (const task of offered) {
+                    if (excluded.has(task.id) || ![...task.blockedBy ?? [], task.baseFromTaskId].some(id => id !== undefined && excluded.has(id))) continue;
+                    excluded.add(task.id);
+                    changed = true;
+                }
+            }
+            const included = new Set(savedTasks.filter(({ planTaskId, taskId }) => !excluded.has(planTaskId) && !settled.has(taskId)).map(({ planTaskId }) => planTaskId));
+            if (!included.size && otherClaim) throw taskFailure('task_claimed');
+            if (fullPlanOnly && included.size) throw taskFailure('plan_native_partial_start_unavailable');
+            if (fullPlanOnly && picks?.size) throw taskFailure('plan_native_partial_start_unavailable');
+            return included;
+        }
+        const owned = admitsBegun ?? await resolveSessionOwnedByViewer(sessionId, account);
+        if (owned === null) throw taskFailure('task_scope_mismatch');
+        if (offer.pending) return null;
+        const remaining = saved.tasks.filter(({ planTaskId }) => !owned || !begunTaskIds?.has(planTaskId));
+        const forAgent = () => included ? { tasks: saved.tasks.filter(({ planTaskId }) => included?.has(planTaskId)) } : saved;
+        const start = runPlanTakes(account, owned, remaining, (outside, settled, otherClaim) => {
+            included = select(outside, settled, otherClaim);
+            return included && new Set(remaining.filter(({ planTaskId }) => included?.has(planTaskId)).map(({ taskId }) => taskId));
+        }, picks);
+        offer.pending = start.then(() => saved, () => null).finally(() => { offer.pending = undefined; });
+        try {
+            const taken = await start;
+            return taken && included?.size !== 0 ? { ...taken, forAgent: owned ? forAgent() : null, included, account } : null;
+        } finally {
+            await offer.pending;
+        }
+    }, [binding, run, runPlanTakes, sessionId, begunTaskIds, offer, tasks]);
 
     // Task pages show the App's own Account; a plan on another Home has none to open here.
     const appScope = useActiveServerAccountScope();
@@ -479,7 +647,8 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     const openHref = openTaskId ? taskHref(openTaskId) : null;
     const shownChange = state.kind === 'changed' ? state.change : undefined;
     return {
-        state, saved, taskChoice, chooseTask, cancelTaskChoice,
+        hasWorkToStart,
+        state, saved, taskChoice, chooseTask, cancelTaskChoice, stepAssignments, retryStepAssignment,
         /** Somebody has answered whether this plan is saved. */
         known,
         account: binding ? readServerAccountScopeOwnerLifetime(binding) : null,
@@ -491,13 +660,13 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         taskHref,
         /** Its own page says what a new version does to the saved job. */
         changeHref: state.kind === 'changed' && isPlanChangeSourceKind(kind) ? buildPlanChangeRoute({ sessionId, serverId: home, source: { kind, id } }) : null,
-        save: React.useCallback((pressedAccount?: ServerAccountScopeLifetime, pressedTasks?: Readonly<PlanInput['tasks']>) =>
-            run('save', undefined, pressedAccount, pressedTasks), [run]),
+        save: React.useCallback((pressedAccount?: ServerAccountScopeLifetime, pressedTasks?: Readonly<PlanInput['tasks']>, assignments?: PlanStepAssignments) =>
+            run('save', undefined, pressedAccount, pressedTasks, undefined, undefined, assignments), [run]),
         check: React.useCallback(() => run('check'), [run]),
-        saveAsNew: React.useCallback((pressedAccount?: ServerAccountScopeLifetime, pressedTasks?: Readonly<PlanInput['tasks']>) =>
-            run('copy', undefined, pressedAccount, pressedTasks), [run]),
+        saveAsNew: React.useCallback((pressedAccount?: ServerAccountScopeLifetime, pressedTasks?: Readonly<PlanInput['tasks']>, assignments?: PlanStepAssignments) =>
+            run('copy', undefined, pressedAccount, pressedTasks, undefined, undefined, assignments), [run]),
         compare: React.useCallback(async () => { await run('compare'); }, [run]),
-        useNewVersion: React.useCallback((pressedTasks?: Readonly<PlanInput['tasks']>) =>
-            run('revise', shownChange, undefined, pressedTasks), [run, shownChange]),
+        useNewVersion: React.useCallback((pressedTasks?: Readonly<PlanInput['tasks']>, assignments?: PlanStepAssignments) =>
+            run('revise', shownChange, undefined, pressedTasks, undefined, undefined, assignments), [run, shownChange]),
     };
 }

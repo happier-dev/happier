@@ -6,32 +6,57 @@ import { formatBackendTargetKeyV2, parseBackendTargetKeyV2 } from '@happier-dev/
 import type { PlanOutputV1, PlanStepAgentV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
 import { useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
-import { buildSessionAgentPickerOptions, resolveSessionAgentPickerOptionIcon } from '@/components/sessions/agentPicker/buildSessionAgentPickerOptions';
+import { resolveSessionAgentPickerOptionIcon } from '@/components/sessions/agentPicker/buildSessionAgentPickerOptions';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { usePluginUiPeopleDirectory } from '@/components/plugins/surfaces/usePluginUiPeopleDirectory';
+import { useOrderedBots, useOrderedBotNames } from '@/components/sessions/bots/botsSummary';
+import { useActiveServerAccountScope, useSessionSelector } from '@/sync/store/hooks';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
 
 import type { PlanCardStep, PlanStepAgentChoice, PlanStepAgentPicker } from './planCardModel';
+import type { PlanStepAssignment, PlanStepAssignments } from './planStepAssignments';
+import { usePlanMachineAgentOptions } from './usePlanMachineAgentOptions';
+import { usePlanPageNavigation } from './OfferedPlanTasks';
+import { PLAN_STEP_WHO_ICON } from './planStepPresentation';
 import { canCopyPlanTasks, canSavePlanTasks } from './planTaskSaveState';
 import type { usePlanTaskSave } from './usePlanTaskSave';
 
 export const planTaskStepId = (taskId: string) => `task:${taskId}:title`;
 
+type StepPick = PlanStepAgentV1 | PlanStepAssignment;
+
+function isAssignment(pick: StepPick | undefined): pick is PlanStepAssignment {
+    return typeof pick === 'object' && (pick.kind === 'person' || pick.kind === 'bot');
+}
+
 function usePlanStepAgents(
-    tasks: PlanOutputV1['tasks'], serverId?: string | null, scope?: ServerAccountScope, onChoose?: PlanStepAgentChoice, stepIdOf = planTaskStepId,
+    tasks: PlanOutputV1['tasks'], serverId: string | null | undefined, scope: ServerAccountScope | undefined, onChoose: PlanStepAgentChoice | undefined, stepIdOf = planTaskStepId,
     /** The plan as its Agent wrote it, before anybody chose. */
-    authored: PlanOutputV1['tasks'] = tasks,
+    authored: PlanOutputV1['tasks'], sessionId: string, assignments: PlanStepAssignments,
+    taskSave: ReturnType<typeof usePlanTaskSave> | null, begunTaskIds?: ReadonlySet<string>,
 ) {
     const { entries } = useRoleEngineCatalog(serverId, scope);
     const identityScope = { machineId: null, serverId: serverId ?? null, current: scope !== undefined };
+    const navigate = usePlanPageNavigation();
     const byStep = new Map(tasks?.map(task => [stepIdOf(task.id), task]));
     const targets = new Map(entries.map(entry => [entry.backendTargetKey, entry]));
     const decorate = (steps: readonly PlanCardStep[]): PlanCardStep[] => steps.map(step => {
         const task = byStep.get(step.id);
         if (!task) return step;
+        const picked = assignments.get(task.id);
+        const assignment = taskSave?.stepAssignments?.get(task.id);
+        const savedTaskId = assignment && taskSave?.saved?.tasks.find(({ planTaskId }) => planTaskId === task.id)?.taskId;
+        const taskPage = savedTaskId === undefined ? null : taskSave?.taskHref(savedTaskId);
+        if (picked) return {
+            ...step, who: picked, assignment, ...(taskPage && navigate ? { openTask: () => navigate(taskPage) } : {}),
+            retryAssignment: taskSave && (assignment?.kind === 'refused' || assignment?.kind === 'uncertain')
+                ? () => taskSave.retryStepAssignment(task.id) : undefined,
+        };
         const { agent } = task;
         if (agent === undefined || agent === 'at_start') return { ...step, who: { kind: 'atStart' } };
         if (agent === 'lead') return { ...step, who: { kind: 'lead' } };
@@ -43,15 +68,16 @@ function usePlanStepAgents(
         const task = byStep.get(stepId);
         const planned = authored?.find(({ id }) => id === task?.id)?.agent;
         // Where the plan itself says this chat there is nothing to choose.
-        return task && !(planned === 'lead' && task.agent === 'lead') ? (
-            <StepAgentPicker taskId={task.id} title={task.title} planned={planned} label={label} mark={mark} agent={task.agent}
-                entries={entries} identityScope={identityScope} onChoose={onChoose} />
+        return task && scope && !begunTaskIds?.has(task.id) && !(planned === 'lead' && task.agent === 'lead') ? (
+            <StepAgentPicker taskId={task.id} title={task.title} planned={planned} label={label} mark={mark}
+                picked={assignments.get(task.id) ?? task.agent} scope={scope} sessionId={sessionId}
+                canOfferTask={!task.about && taskSave !== null && (canCopyPlanTasks(taskSave.state) || (!taskSave.saved && taskSave.state.kind !== 'changed'))} onChoose={onChoose} />
         ) : null;
     } : undefined;
     return { decorate, renderPicker };
 }
 
-type AgentPicks = ReadonlyMap<string, PlanStepAgentV1>;
+type AgentPicks = ReadonlyMap<string, StepPick>;
 type OfferPicks = ReadonlyMap<string, AgentPicks>;
 const drafts = new WeakMap<ServerAccountScopeLifetime, StoreApi<OfferPicks>>();
 const emptyDrafts = createStore<OfferPicks>(() => new Map());
@@ -66,11 +92,13 @@ function accountDrafts(account: ServerAccountScopeLifetime) {
 }
 
 /** One press-time Task projection for the label, Save and Start. An edit of the plan's words starts from it too. */
-export function usePlanStepAgentDraft({ tasks, taskSave, serverId, editable, version, stepIdOf }: Readonly<{
+export function usePlanStepAgentDraft({ tasks, taskSave, serverId, sessionId, editable, version, stepIdOf, begunTaskIds }: Readonly<{
     tasks: PlanOutputV1['tasks'];
     taskSave: ReturnType<typeof usePlanTaskSave> | null;
     serverId?: string | null;
+    sessionId: string;
     editable: boolean;
+    begunTaskIds?: ReadonlySet<string>;
     version?: number | readonly [requestId: string, createdAt?: number | null];
     stepIdOf?: typeof planTaskStepId;
 }>) {
@@ -87,8 +115,15 @@ export function usePlanStepAgentDraft({ tasks, taskSave, serverId, editable, ver
         } : undefined;
     const draftTasks = React.useMemo(() => selected && tasks ? tasks.map(task => {
         const agent = selected.get(task.id);
-        return agent === undefined ? task : { ...task, agent };
+        return agent === undefined || isAssignment(agent) ? task : { ...task, agent };
     }) : tasks, [tasks, selected]);
+    const assignments = React.useMemo(() => {
+        const picks = new Map<string, PlanStepAssignment>();
+        for (const [id, pick] of selected ?? []) {
+            if (isAssignment(pick) && !begunTaskIds?.has(id) && tasks?.some(task => task.id === id)) picks.set(id, pick);
+        }
+        return picks;
+    }, [selected, tasks, begunTaskIds]);
     const shownTasks = React.useMemo(() => {
         if (!saved || copying) return draftTasks;
         const byId = new Map(saved.tasks.map(task => [task.planTaskId, task]));
@@ -97,50 +132,104 @@ export function usePlanStepAgentDraft({ tasks, taskSave, serverId, editable, ver
             return savedTask ? { ...task, agent: savedTask.agent } : task;
         });
     }, [copying, draftTasks, saved]);
-    return { ...usePlanStepAgents(shownTasks, serverId, account?.scope, choose, stepIdOf, tasks), draftTasks };
+    return { ...usePlanStepAgents(shownTasks, serverId, account?.scope, choose, stepIdOf, tasks, sessionId, assignments, taskSave, begunTaskIds), draftTasks, assignments };
 }
 
 const agentKey = (agent: PlanStepAgentV1 | undefined) => agent === undefined || typeof agent === 'string' ? agent ?? 'at_start' : formatBackendTargetKeyV2(agent);
 
-function StepAgentPicker({ taskId, title, planned, label, mark, agent, entries, identityScope, onChoose }: Readonly<{
+function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, sessionId, canOfferTask, onChoose }: Readonly<{
     taskId: string;
     title: string;
     planned?: PlanStepAgentV1;
     label: string;
     mark?: React.ReactNode;
-    agent?: PlanStepAgentV1;
-    entries: Parameters<typeof buildSessionAgentPickerOptions>[0]['entries'];
-    identityScope: Parameters<typeof buildSessionAgentPickerOptions>[0]['identityScope'];
+    picked?: StepPick;
+    scope: ServerAccountScope;
+    sessionId: string;
+    canOfferTask: boolean;
     onChoose: PlanStepAgentChoice;
 }>) {
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
     const quiet = theme.colors.text.secondary;
+    const pickedId = isAssignment(picked) ? `${picked.kind}:${picked.id}` : agentKey(picked);
+    const { options, status, refresh } = usePlanMachineAgentOptions(scope, sessionId, pickedId, open);
+    const appScope = useActiveServerAccountScope(undefined, open);
+    const bots = useOrderedBots(open && areServerAccountScopesEqual(appScope, scope), true);
+    const botNames = useOrderedBotNames(bots);
+    const people = usePluginUiPeopleDirectory({ scope, enabled: open });
+    // The plan goes to this chat's Agent, which decides who does a step nobody was named for.
+    const leadName = useSessionSelector(open ? sessionId : '', scope.serverId, session => session ? getSessionWorkContextParts(session, scope.serverId).agentLabel : null);
+    const categoryTitles = {
+        agents: t('agentInput.chipPicker.agentsTitle'),
+        bots: t('bots.title'),
+        people: t('agentInput.suggestionGroups.people'),
+        ...Object.fromEntries(options.flatMap(({ sectionId, sectionLabel }) =>
+            sectionId && sectionLabel ? [[`agent:${sectionId}`, sectionLabel]] : [])),
+    };
+    const assignments = new Map<string, PlanStepAssignment>();
     const items = (): DropdownMenuItem[] => {
-        const agents = buildSessionAgentPickerOptions({
-            entries, identityScope, resolvePresentation: () => ({ disabled: false, muted: false }), resolveBehavior: () => ({}),
-        }).map(({ id, label: name, icon }) => ({ id, title: name, icon }));
-        const byPlan = planned === undefined ? null : agentKey(planned);
-        const choices = [
-            { id: 'lead', title: t('session.planOutput.thisChat'), icon: <Icon name="chat-circle" size={16} color={quiet} /> },
-            // The list of Agents can be long; this choice stays in sight above it.
-            { id: 'at_start', title: t('session.planOutput.chosenAtStart'), subtitle: t('session.planOutput.chosenAtStartDetail'),
-                icon: <Icon name="sparkle" size={16} color={quiet} /> },
-            ...agents,
-        ].map(choice => ({
-            ...choice, testID: `plan-step-agent-option:${choice.id}`, checked: choice.id === agentKey(agent), category: t('agentInput.chipPicker.agentsTitle'),
-            ...(choice.id === byPlan ? { subtitle: t('session.planOutput.asThePlanSays') } : {}),
+        const agents = options.map(option => ({
+            id: option.id, title: option.label, icon: option.icon, subtitle: option.subtitle,
+            disabled: option.disabled, rightElement: option.statusMarker, accessibilityLabel: option.accessibilityLabel,
+            category: option.sectionId ? `agent:${option.sectionId}` : 'agents',
         }));
+        const byPlan = planned === undefined ? null : agentKey(planned);
+        const choices: DropdownMenuItem[] = [
+            ...agents,
+            { id: 'lead', title: t('session.planOutput.thisChat'), icon: <Icon name="chat-circle" size={16} color={quiet} /> },
+            { id: 'at_start', title: t('session.planOutput.chosenAtStart'), subtitle: leadName ? t('session.planOutput.chosenAtStartDetail', { name: leadName }) : undefined,
+                icon: <Icon name="sparkle" size={16} color={quiet} /> },
+        ].map(choice => ({
+            category: 'agents', ...choice,
+            ...(choice.id === byPlan && !choice.subtitle && !('rightElement' in choice && choice.rightElement) ? { subtitle: t('session.planOutput.asThePlanSays') } : {}),
+        }));
+        const botItems = bots.flatMap((bot, index) => {
+            const name = botNames[index];
+            if (bot.serverId !== scope.serverId || !name) return [];
+            const id = `bot:${bot.sessionId}`;
+            assignments.set(id, { kind: 'bot', id: bot.sessionId, name });
+            return [{ id, title: name, category: 'bots', icon: <Icon name={PLAN_STEP_WHO_ICON.bot} size={16} color={quiet} /> }];
+        });
+        const personItems = people.people.flatMap(person => {
+            if (person.accountId === scope.accountId) return [];
+            const id = `person:${person.accountId}`;
+            assignments.set(id, { kind: 'person', id: person.accountId, name: person.name });
+            return [{ id, title: person.name, category: 'people', icon: <Icon name={PLAN_STEP_WHO_ICON.person} size={16} color={quiet} />,
+                subtitle: canOfferTask ? t('sessionWork.cameBack.person.getsTask') : person.note }];
+        });
+        const peopleControls: DropdownMenuItem[] = people.continuation ? [{
+            id: 'people:more', title: people.continuation.label, category: 'people',
+            disabled: people.continuation.loading, keepMenuOpen: true,
+        }] : people.status === 'failed' ? [{
+            id: 'people:retry', title: t('common.retry'), category: 'people', keepMenuOpen: true,
+        }] : [];
+        const statusRow: DropdownMenuItem[] = status?.modelSummary ? [{
+            id: 'agents:status', title: status.modelSummary, category: 'agents', disabled: true,
+        }] : status?.refreshProbe?.refreshErrorMessage ? [{
+            id: 'agents:retry', title: t('common.retry'), subtitle: status.refreshProbe.refreshErrorMessage,
+            category: 'agents', keepMenuOpen: true,
+        }] : [];
         // What the plan says leads the menu.
-        return [...choices.filter(({ id }) => id === byPlan), ...choices.filter(({ id }) => id !== byPlan)];
+        const planFirst = [...choices.filter(({ id }) => id === byPlan), ...choices.filter(({ id }) => id !== byPlan)];
+        return [...planFirst, ...statusRow, ...botItems, ...personItems, ...peopleControls]
+            .map(choice => ({ ...choice, testID: `plan-step-agent-option:${choice.id}`, checked: choice.id === pickedId }));
     };
     return (
         <View style={styles.anchor}>
-            <DropdownMenu open={open} onOpenChange={setOpen} items={open ? items() : []} selectedId={agentKey(agent)}
-                matchTriggerWidth={false} minWidth={250} gap={4} showCategoryTitles placement="bottom" popoverPhonePresentation="sheet" popoverAccessibilityLabel={title}
+            <DropdownMenu open={open} onOpenChange={setOpen} items={open ? items() : []} selectedId={pickedId}
+                matchTriggerWidth={false} minWidth={250} gap={4} categoryTitles={categoryTitles} placement="bottom" popoverPhonePresentation="sheet" popoverAccessibilityLabel={title}
                 trigger={({ open: shown, toggle }) => <RoundButton testID={`plan-step-agent:${taskId}`} size="small" display="inverted" title={label} textStyle={styles.name}
                     leading={mark} trailing={<Icon name="caret-down" size={11} color={quiet} />} expanded={shown} onPress={toggle} />}
-                onSelect={id => onChoose(taskId, id === 'lead' || id === 'at_start' ? id : parseBackendTargetKeyV2(id))}
+                onSelect={id => {
+                    const assignment = assignments.get(id);
+                    if (assignment) onChoose(taskId, assignment);
+                    else if (id === 'agents:retry') void refresh();
+                    else if (id === 'people:more') people.continuation?.load();
+                    else if (id === 'people:retry') people.retry?.();
+                    else if (id === 'lead' || id === 'at_start') onChoose(taskId, id);
+                    else if (options.some(option => option.id === id && !option.disabled)) onChoose(taskId, parseBackendTargetKeyV2(id));
+                }}
             />
         </View>
     );

@@ -11,6 +11,8 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { ALL_SESSIONS_RECORDING_VISIBLE, type SessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
 
+import { isWritableSessionSelectionCandidate } from '@/components/sessions/selection/sessionSelectionCandidates';
+
 import { orderBots, readBotActivity, type BotOrderRow, type OrderedBot } from './botActivity';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { t } from '@/text';
@@ -49,6 +51,7 @@ export function useBotsHomeServerIds(): readonly string[] {
 export function createBotsPresentationReader(
   serverIds: readonly string[],
   isSessionVisible: SessionRecordingVisibility = ALL_SESSIONS_RECORDING_VISIBLE,
+  writableOnly = false,
 ): (rowsByServerId: SessionListBotRowsByServerId, nowMs: number) => readonly OrderedBot[] {
   let readRows: ReadonlyArray<SessionListBotRowsByServerId[string]> | null = null;
   let source: readonly BotOrderRow[] = [];
@@ -64,7 +67,8 @@ export function createBotsPresentationReader(
       homeSources = rows.map((homeRows, index) => {
         if (readRows && homeRows === readRows[index]) return homeSources[index]!;
         const prior = new Map(homeSources[index]?.map(row => [row.sessionId, row]));
-        return homeRows ? Object.values(homeRows).filter(session => isSessionVisible({ serverId: serverIds[index]!, sessionId: session.id })).map(session => {
+        return homeRows ? Object.values(homeRows).filter(session => isSessionVisible({ serverId: serverIds[index]!, sessionId: session.id })
+          && (!writableOnly || isWritableSessionSelectionCandidate(session))).map(session => {
           const previousRow = prior.get(session.id);
           if (previousRow?.session === session) return previousRow;
           const serverId = serverIds[index]!;
@@ -147,10 +151,11 @@ function useBotsSelection<T>(
 }
 
 /** N3/N4 consume the full projection; closed entries alone take three faces. */
-export function useOrderedBots(enabled = true): readonly OrderedBot[] {
+export function useOrderedBots(enabled = true, writableOnly = false): readonly OrderedBot[] {
   const serverIds = useBotsHomeServerIds();
   const isSessionVisible = useSessionRecordingVisibility(enabled);
-  const read = React.useMemo(() => enabled ? createBotsPresentationReader(serverIds, isSessionVisible) : () => EMPTY_ORDER, [enabled, serverIds, isSessionVisible]);
+  const read = React.useMemo(() => enabled ? createBotsPresentationReader(serverIds, isSessionVisible, writableOnly) : () => EMPTY_ORDER,
+    [enabled, serverIds, isSessionVisible, writableOnly]);
   return useBotsSelection(serverIds, read, enabled, undefined, isSessionVisible);
 }
 

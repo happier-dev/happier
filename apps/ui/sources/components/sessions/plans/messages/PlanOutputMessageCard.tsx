@@ -307,6 +307,7 @@ function PlanOutputWithTasks(props: PlanOutputBodyProps) {
     });
     const stepAgents = usePlanStepAgentDraft({
         tasks: props.payload.tasks,
+        sessionId: props.sessionId,
         taskSave,
         serverId: props.serverId,
         version: props.payload.generatedAtMs,
@@ -407,11 +408,12 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
     const handleStart = () => {
         setStarting(true);
         fireAndForget(runUnlessOvertaken(async account => {
-            const prepared = taskSave ? await taskSave.prepareStart(account ?? undefined, props.draftTasks) : null;
+            const prepared = taskSave ? await taskSave.prepareStart(account ?? undefined, props.draftTasks, props.stepAgents?.assignments) : null;
             if (taskSave && !prepared) return 'not_released';
             const delivery = await sendPlanAdoption({
                 sessionId: props.sessionId, serverId, localId: offerKey,
-                plan: props.payload, saved: prepared?.forAgent ?? null, displayText: t('session.planOutput.startPlanMessage'),
+                plan: props.payload, saved: prepared?.forAgent ?? null,
+                included: prepared?.included, displayText: t('session.planOutput.startPlanMessage'),
                 accountLifetime: prepared?.account ?? account ?? undefined,
             });
             return delivery.persistence === 'pending' || delivery.providerAcceptancePending ? 'queued_input' : 'delivered_input';
@@ -432,7 +434,7 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
     const saveTasks = async (save: NonNullable<typeof taskSave>['save']) => {
         setStarting(false);
         await runUnlessOvertaken(async account => {
-            await save(account ?? undefined, archived ? undefined : props.draftTasks);
+            await save(account ?? undefined, archived ? undefined : props.draftTasks, archived ? undefined : props.stepAgents?.assignments);
             return 'not_released';
         }, 'save').catch(() => undefined);
     };
@@ -469,7 +471,7 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
             onCancelEdit: runs.onCancelEdit,
             state: cardState, primary: archived ? 'save' : 'start',
             startHeld: Boolean(taskSave && planTasksHoldStart(taskSave.state)),
-            onStart: canStart ? handleStart : undefined,
+            onStart: canStart && taskSave?.hasWorkToStart !== false ? handleStart : undefined,
             onDecline: canStart && offerKey ? handleDecline : undefined,
             onSave: canSave && taskSave && canSavePlanTasks(taskSave.state)
                 ? () => { void saveTasks(taskSave.save); } : undefined,

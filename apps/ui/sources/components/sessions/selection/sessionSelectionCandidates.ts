@@ -11,7 +11,7 @@ import { shallow } from 'zustand/shallow';
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 import type { SessionSelectionCandidate } from './projectSessionSelectionRows';
 
-export function isWritableSessionSelectionCandidate(session: SessionSelectionCandidate): boolean {
+export function isWritableSessionSelectionCandidate(session: Session | SessionListRenderableSession): boolean {
     return session.access?.capabilities.submitAgentInput === true && isUserFacingSession(session);
 }
 

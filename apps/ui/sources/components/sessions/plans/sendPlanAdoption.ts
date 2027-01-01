@@ -1,6 +1,6 @@
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionPlanOfferV1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
-import { parsePlanOutputV1, type AuthoredPlanV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import { parsePlanOutputV1, type PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
 import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -17,7 +17,8 @@ type PlanInput = Readonly<{
 }>;
 
 export type PlanAdoption = PlanInput & Readonly<{
-    plan: Pick<AuthoredPlanV1, 'summary'> & Partial<AuthoredPlanV1>;
+    plan: Pick<PlanOutputV1, 'summary'> & Partial<PlanOutputV1>;
+    included?: ReadonlySet<string>;
     saved: SavedTasks | null;
     opening?: string;
     begunParts?: SessionPlanOfferV1['begunParts'];
@@ -45,18 +46,27 @@ export function readAdoptedRunPlan(text: string | undefined) {
     }
 }
 
-function planAdoptionMessage({ plan, saved, opening, begunParts }: PlanAdoption): string {
+function planAdoptionMessage({ plan, saved, opening, begunParts, included, displayText }: PlanAdoption): string {
     const committed = new Map(saved?.tasks.map(task => [task.planTaskId, task]));
-    const tasks = plan.tasks?.map(task => {
+    const tasks = (included ? plan.tasks?.filter(({ id }) => included.has(id)) : plan.tasks)?.map(task => {
         const savedTask = committed.get(task.id);
         return savedTask ? { ...task, agent: savedTask.agent } : task;
     });
+    // Free-form plan words can describe work that was given to another person or Bot.
+    const committedPlan = included ? {
+        summary: displayText,
+        sections: [],
+        milestones: plan.milestones?.flatMap(({ id, title }) =>
+            id !== undefined && tasks?.some(task => task.milestoneId === id) ? [{ id, title }] : []),
+        runRef: plan.runRef,
+        generatedAtMs: plan.generatedAtMs,
+    } : plan;
     const wire = {
-        ...plan,
+        ...committedPlan,
         tasks,
         kind: 'plan_output.v1',
-        risks: plan.risks ?? [],
-        milestones: plan.milestones ?? [],
+        risks: 'risks' in committedPlan ? committedPlan.risks ?? [] : [],
+        milestones: committedPlan.milestones ?? [],
         begunParts,
         taskIds: saved?.tasks.map(({ planTaskId, taskId }) => ({ planTaskId, taskId })),
         jobTaskId: saved?.jobTaskId,

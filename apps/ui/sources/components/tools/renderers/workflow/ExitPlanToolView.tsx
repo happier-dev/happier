@@ -167,10 +167,10 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const taskSave = approval?.taskSave ?? null;
     const outsideEntry = useSharedSessionTaskItems(taskSave?.account?.scope, source.sessionId)?.outsideEntry;
     const stepAgents = usePlanStepAgentDraft({
-        tasks: tasks ?? undefined, taskSave, serverId: source.serverId, editable: Boolean(canInteract),
+        tasks: tasks ?? undefined, taskSave, serverId: source.serverId, sessionId: source.sessionId, editable: Boolean(canInteract),
         version: approval ? [approval.occurrence.id, occurrenceFacts.requestCreatedAt] : undefined, stepIdOf: nativeTaskStepId,
     });
-    const { draftTasks } = stepAgents;
+    const { draftTasks, assignments } = stepAgents;
     const answersHeld = source.useAnswersHeld?.(Boolean(canInteract) && executionRun === undefined) === true;
     const currentRequest = React.useRef(activeRequest);
     currentRequest.current = canInteract ? activeRequest : null;
@@ -222,13 +222,13 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
                 setIsResponded(outcome !== 'waiting');
                 return outcome;
             };
-            await approval.start(start, draftTasks);
+            await approval.start(start, draftTasks, assignments);
         } catch (error) {
             console.error('Failed to approve plan:', error);
         } finally {
             setIsApproving(false);
         }
-    }, [actions, source, sessionId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, approval, occurrenceFacts, offered, draftTasks]);
+    }, [actions, source, sessionId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, approval, occurrenceFacts, offered, draftTasks, assignments]);
 
     const handleApproveOptions = React.useCallback(() => {
         if (!canInteract || isApproving || isRejecting || !hasLivePlanRequest()) return;
@@ -442,18 +442,18 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         model: {
             ...context, outsideEntry, content, state, renderStepAgentPicker: stepAgents.renderPicker, primary: 'start', startHeld: approval?.startHeld, answersHeld,
             taskSaveNews: Boolean(taskSave && taskSave.state.kind !== 'unsaved'),
-            onStart: hasDecision && (offered === null || offered.start) ? () => handleApprove() : undefined,
+            onStart: hasDecision && taskSave?.hasWorkToStart !== false && (offered === null || offered.start) ? () => handleApprove() : undefined,
             onDecline: hasDecision && (offered === null || offered.decline) ? handleReject : undefined,
             // A plan that isn't here whole can't be sent back as the whole changed plan.
             onEdit: hasDecision && takesChanges && incomplete === undefined ? edit : undefined,
             onSave: hasDecision && taskSave && canSavePlanTasks(taskSave.state) ? () => {
-                if (hasLivePlanRequest()) void taskSave.save(undefined, draftTasks);
+                if (hasLivePlanRequest()) void taskSave.save(undefined, draftTasks, assignments);
             } : undefined,
         },
         // Tasks that were never saved don't come from a plan that was replaced.
         tasks: taskSave && tasks && (!overtaken || taskSave.state.kind === 'saved')
             ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={overtaken && state.kind !== 'started'} onSaveAsNew={hasDecision ? async () => {
-                if (hasLivePlanRequest()) await taskSave.saveAsNew(undefined, draftTasks);
+                if (hasLivePlanRequest()) await taskSave.saveAsNew(undefined, draftTasks, assignments);
             } : null} /> : null,
         saved: hasDecision ? savedPlanTasks(taskSave) : undefined,
         settlementNotice: approval?.retryTaskLinks ? <PlanTasksNotSent {...approval.retryTaskLinks} /> : null,
@@ -487,7 +487,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
                 <View>
                     {!mountedComposer && takesChanges ? <RoundButton testID="exit-plan-request-changes" size="small" display="ghost"
                         title={t('tools.exitPlanMode.requestChanges')} onPress={handleRequestChanges} disabled={busy} /> : null}
-                    {offered ? null : <RoundButton testID="exit-plan-approve-menu" size="small" display="ghost"
+                    {offered || taskSave?.hasWorkToStart === false ? null : <RoundButton testID="exit-plan-approve-menu" size="small" display="ghost"
                         title={t('tools.exitPlanMode.approve')} trailing={<Text>⌄</Text>}
                         onPress={handleApproveOptions} disabled={busy} />}
                     {declineOnly ? <Text>{t('agentInput.permissionRedirect.declineOnly')}</Text> : null}

@@ -5,13 +5,15 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { act, createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { KvItem } from '@/sync/api/account/apiKv';
+import { sync } from '@/sync/sync';
 
+import { sendPlanAdoption } from './sendPlanAdoption';
 import { mountPlanSaveHome } from './planSaveHomeTestHelpers';
 import { planTasksHoldStart } from './planTaskSaveState';
 import { usePlanTaskSave } from './usePlanTaskSave';
@@ -19,7 +21,166 @@ import { usePlanTaskSave } from './usePlanTaskSave';
 installDisconnectedServerSocketBoundary();
 afterEach(standardCleanup);
 
-it('shows Tasks saved on another open device with one lookup for its change', async () => {
+const giveReview = new Map([['review', { kind: 'person' as const, id: 'peer', name: 'Taylor' }]]);
+
+it('saves edited terms and gives the selected step with one graph write and one Ask, even on two presses', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    const card = await home.mount({ ...home.offer, visible: false,
+        tasks: [home.offer.tasks[0]!, { ...home.offer.tasks[1]!, title: 'Review the revised draft', details: 'Check the chart', howTested: 'Compare the totals' }] });
+    await act(async () => {
+        const first = card.getCurrent().save(undefined, undefined, giveReview);
+        const second = card.getCurrent().save(undefined, undefined, giveReview);
+        expect(second).toBe(first);
+        await first;
+    });
+    const review = card.getCurrent().saved!.tasks[1]!.taskId;
+    expect(home.writes).toBe(1);
+    expect(home.asks).toEqual([review]);
+    expect(home.grants.get(review)).toEqual(new Set(['peer']));
+    expect(home.task(review)).toMatchObject({
+        title: 'Review the revised draft', notes: 'Check the chart', howTested: 'Compare the totals', owner: 'peer', ask: { to: 'peer' },
+    });
+});
+
+it('keeps a refused gift with its maker and retries just that row', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    home.refuseGrant(true);
+    const card = await home.mount({ ...home.offer, visible: false });
+    await act(async () => { await card.getCurrent().save(undefined, undefined, giveReview); });
+    const review = card.getCurrent().saved!.tasks[1]!.taskId;
+    expect(home.task(review).owner ?? 'owner').toBe('owner');
+    expect(card.getCurrent().stepAssignments?.get('review')).toMatchObject({ kind: 'refused', reason: 'task_share_required' });
+    home.refuseGrant(false);
+    await act(async () => { await card.getCurrent().retryStepAssignment?.('review'); });
+    expect(home.asks).toEqual([review]);
+    expect(home.writes).toBe(1);
+});
+
+it('recovers the committed gift after a lost Ask response without another gift', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    home.loseNextAskReply();
+    const card = await home.mount({ ...home.offer, visible: false });
+    await act(async () => { await card.getCurrent().save(undefined, undefined, giveReview); });
+    await act(async () => { await card.getCurrent().retryStepAssignment?.('review'); });
+    expect(card.getCurrent().stepAssignments?.get('review')).toMatchObject({ kind: 'given' });
+    expect(home.asks).toHaveLength(1);
+    expect(home.writes).toBe(1);
+});
+
+it('prepares only the agent step when Start includes a step given to a person', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    const card = await home.mount({ ...home.offer, visible: false });
+    const submit = vi.spyOn(sync, 'submitMessage').mockResolvedValue({
+        type: 'success', persistence: 'pending', wake: { attempted: false, state: 'not_needed' },
+    });
+    onTestFinished(() => { submit.mockRestore(); });
+    await act(async () => {
+        const start = await card.getCurrent().prepareStart(undefined, undefined, giveReview);
+        expect(start?.forAgent?.tasks.map(({ planTaskId }) => planTaskId)).toEqual(['build']);
+        await sendPlanAdoption({
+            sessionId: 'lead', plan: {
+                summary: 'Please also review the confidential draft',
+                sections: [],
+                tasks: [...home.offer.tasks],
+            }, included: start?.included, saved: start?.forAgent ?? null, displayText: 'Start plan',
+        });
+    });
+    const [build, review] = card.getCurrent().saved!.tasks;
+    expect(home.task(build!.taskId)).toMatchObject({ state: 'started' });
+    expect(home.task(review!.taskId)).toMatchObject({ state: 'unstarted', owner: 'peer' });
+    const text = submit.mock.calls[0]![1];
+    expect(text).not.toContain('confidential draft');
+    expect(JSON.parse(text.slice('@happier/plan.adopt\n'.length))).toMatchObject({
+        tasks: [{ id: 'build' }],
+        taskIds: [{ planTaskId: 'build', taskId: build!.taskId }],
+    });
+});
+
+it('keeps the Bot choice on the card while the saved step waits for its prerequisite', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    const card = await home.mount({ ...home.offer, visible: false });
+    await act(async () => {
+        const start = await card.getCurrent().prepareStart(undefined, undefined, new Map([
+            ['review', { kind: 'bot', id: 'existing-bot-session', name: 'Reviewer' }],
+        ]));
+        expect(start?.forAgent?.tasks.map(({ planTaskId }) => planTaskId)).toEqual(['build']);
+    });
+    const review = card.getCurrent().saved!.tasks[1]!.taskId;
+    expect(card.getCurrent().stepAssignments?.get('review')).toMatchObject({
+        kind: 'blocked', reason: 'blocker_not_terminal',
+    });
+    expect(home.task(review)).toMatchObject({ state: 'unstarted' });
+    expect(home.asks).toHaveLength(0);
+});
+
+it('still excludes a Task given to another person when Start runs from a fresh card', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    const writer = await home.mount({ ...home.offer, visible: false });
+    await act(async () => { await writer.getCurrent().save(undefined, undefined, giveReview); });
+    const reopened = await home.mount({ ...home.offer, visible: false });
+    await act(async () => {
+        const start = await reopened.getCurrent().prepareStart();
+        expect([...start?.included ?? []]).toEqual(['build']);
+    });
+    const review = writer.getCurrent().saved!.tasks[1]!.taskId;
+    expect(home.task(review)).toMatchObject({ state: 'unstarted', owner: 'peer' });
+    expect(home.asks).toEqual([review]);
+});
+
+it.each([false, true])('excludes a saved gift on a fresh card in a Session the presser does not own (native: %s)', async native => {
+    const home = await mountPlanSaveHome({ versioned: true, readSession: async () => Response.json(
+        createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'lead', accessLevel: 'edit' })),
+    ) });
+    const writer = await home.mount({ ...home.offer, visible: false });
+    await act(async () => { await writer.getCurrent().save(undefined, undefined, giveReview); });
+    const reopened = await home.mount({ ...home.offer, visible: false });
+    await act(async () => {
+        const start = reopened.getCurrent().prepareStart(undefined, undefined, undefined, native);
+        if (native) {
+            await expect(start).rejects.toMatchObject({ code: 'plan_native_partial_start_unavailable' });
+        } else {
+            expect(await start).toMatchObject({ forAgent: null, included: new Set(['build']) });
+        }
+    });
+    const [build, review] = writer.getCurrent().saved!.tasks;
+    expect(home.task(build!.taskId)).toMatchObject({ state: 'unstarted' });
+    expect(home.asks).toEqual([review!.taskId]);
+});
+
+it.each([false, true])('keeps recorded gifts through Check after a lost lead take (refused: %s)', async refused => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    home.refuseGrant(refused);
+    home.loseNextTakeReply();
+    const card = await home.mount({ ...home.offer, visible: false });
+    await act(async () => { expect(await card.getCurrent().prepareStart(undefined, undefined, giveReview)).toBeNull(); });
+    expect(card.getCurrent().state.kind).toBe('unsure');
+    home.restoreTakeRead();
+    const review = home.asks[0];
+    if (review) home.reclaim(review);
+    home.refuseGrant(false);
+    await act(async () => { await card.getCurrent().check(); });
+    expect(card.getCurrent().state.kind).toBe('saved');
+    expect(home.asks).toEqual(refused ? [] : [review]);
+    expect(card.getCurrent().stepAssignments?.get('review')).toMatchObject({ kind: refused ? 'refused' : 'given' });
+    if (refused) {
+        await act(async () => { await card.getCurrent().retryStepAssignment?.('review'); });
+        expect(home.asks).toHaveLength(1);
+    }
+});
+
+it('keeps the graph saved when the Task Home refuses a view-only maker', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    home.setViewOnly();
+    const card = await home.mount({ ...home.offer, visible: false });
+    await act(async () => { await card.getCurrent().save(undefined, undefined, giveReview); });
+    const review = card.getCurrent().saved!.tasks[1]!.taskId;
+    expect(card.getCurrent().stepAssignments?.get('review')).toMatchObject({ kind: 'refused', reason: 'task_access_forbidden' });
+    expect(home.grants.size).toBe(0);
+    expect(home.asks).toHaveLength(0);
+    expect(home.task(review).owner ?? 'owner').toBe('owner');
+});
+
+it('shows Tasks saved on another open device with one lookup and one work read for its change', async () => {
     const home = await mountPlanSaveHome({ versioned: true });
     const reader = await home.mount();
     const writer = await home.mount({ ...home.offer, visible: false });
@@ -32,10 +193,11 @@ it('shows Tasks saved on another open device with one lookup for its change', as
     await vi.waitFor(() => expect(reader.getCurrent().saved).toMatchObject({
         jobTaskId: writer.getCurrent().saved?.jobTaskId, tasks: writer.getCurrent().saved?.tasks,
     }));
-    expect(home.lookups - before).toBe(1);
+    // The saved-plan lookup and the selected work read, which also loads the parent job.
+    expect(home.lookups - before).toBe(3);
 
     await act(async () => home.pushTaskChange(2));
-    expect(home.lookups - before).toBe(1);
+    expect(home.lookups - before).toBe(3);
 });
 
 it('folds changes during a lookup into one follow-up read', async () => {
@@ -299,7 +461,7 @@ it('a fresh card finds the same saved Tasks once when the offer becomes visible'
     await second.rerender({ ...home.offer, tasks: home.offer.tasks.map(task => ({ ...task })) });
     await second.rerender({ ...home.offer, visible: false });
     await second.rerender(home.offer);
-    expect(home.lookups).toBe(before + 1);
+    expect(home.lookups).toBe(before + 2);
     expect(home.writes).toBe(1);
 });
 

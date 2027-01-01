@@ -12,7 +12,8 @@ import { t } from '@/text';
 
 import type { PlanCardStep, PlanStepAgentPicker } from './planCardModel';
 import { PlanFlowParts, PlanFlowPartsCount, planFlowPartsHeight } from './PlanStepParts';
-import { readPlanStepAgent } from './planStepPresentation';
+import { PlanStepAssignmentRow } from './PlanStepAssignmentRow';
+import { readPlanStepAgent, readPlanStepAssignment } from './planStepPresentation';
 
 const keyOf = (step: PlanCardStep) => step.id;
 const passThroughScroller = (children: React.ReactNode) => <>{children}</>;
@@ -42,7 +43,7 @@ export function PlanCardFlow({ steps, leadMark, renderAgentPicker, testID }: Rea
         title: step => step.title,
         glyph: step => readPlanStepAgent(step, leadMark).mark,
         titleMeta: step => readPlanStepAgent(step, leadMark).label,
-        accessibilityLabel: step => [step.title, readPlanStepAgent(step, leadMark).label, step.parts?.length ? t('session.planOutput.partsCount', { count: step.parts.length }) : null, after(step)].filter(Boolean).join('. '),
+        accessibilityLabel: step => [step.title, readPlanStepAgent(step, leadMark).label, readPlanStepAssignment(step)?.words, step.parts?.length ? t('session.planOutput.partsCount', { count: step.parts.length }) : null, after(step)].filter(Boolean).join('. '),
     };
     const flow: CollectionProps<PlanCardStep>['flow'] = {
         graphFit: 'width',
@@ -68,6 +69,7 @@ export function PlanCardFlow({ steps, leadMark, renderAgentPicker, testID }: Rea
                 {selected.detail ? <Text selectable style={styles.quiet}>{selected.detail}</Text> : null}
                 {selected.howTested ? <Text selectable style={styles.quiet}>{t('session.planOutput.howTested')}{': '}{selected.howTested}</Text> : null}
                 {agent?.label ? renderAgentPicker?.(selected.id, agent.label, agent.mark) : null}
+                <PlanStepAssignmentRow step={selected} />
             </View> : null}
         </CoreCollectionScope>
     );

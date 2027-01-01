@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { PlanStepAssignments } from './planStepAssignments';
 import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey, type SessionPendingRequest } from '@happier-dev/session-core/pending';
 import { buildReducerStoredPermissionFromCompletedRequest } from '@happier-dev/session-core/reducer';
@@ -50,7 +51,7 @@ type SendAnswer = () => Promise<'waiting' | void>;
 export type NativePlanRequest = Readonly<{ id: string; turnId?: string; createdAt?: number | null; requestCreatedAt?: number | null; createdAtIsTranscriptOnly?: true; revisesPlanRequestId?: string }>;
 
 export type ExitPlanApproval = Readonly<{
-    start: (send: SendAnswer, pressedTasks?: readonly PlanOutputTaskV1[]) => Promise<boolean>;
+    start: (send: SendAnswer, pressedTasks?: readonly PlanOutputTaskV1[], assignments?: PlanStepAssignments) => Promise<boolean>;
     /** Saving the Tasks the plan proposes. Absent when it proposes none. */
     taskSave: ReturnType<typeof usePlanTaskSave> | null;
     taskTitles: readonly string[];
@@ -131,9 +132,9 @@ export function useExitPlanApproval(
         pending.current = activeRequest;
         return () => { pending.current = null; };
     }, [activeRequest]);
-    const answer = (send: SendAnswer, approving: boolean, pressedTasks?: readonly PlanOutputTaskV1[]) => start(async () => {
+    const answer = (send: SendAnswer, approving: boolean, pressedTasks?: readonly PlanOutputTaskV1[], assignments?: PlanStepAssignments) => start(async () => {
         if (activeRequest === null || pending.current !== activeRequest) return 'not_released';
-        const prepared = approving && tasks ? await taskSave.prepareStart(undefined, pressedTasks) : null;
+        const prepared = approving && tasks ? await taskSave.prepareStart(undefined, pressedTasks, assignments, true) : null;
         if (approving && tasks && !prepared) return 'not_released';
         let outcome: Awaited<ReturnType<SendAnswer>>;
         try {
@@ -151,7 +152,7 @@ export function useExitPlanApproval(
         return outcome === 'waiting' ? 'queued_native_answer' : approving ? 'native_answer' : 'revision_requested';
     });
     return {
-        start: (send, pressedTasks) => answer(send, true, pressedTasks),
+        start: (send, pressedTasks, assignments) => answer(send, true, pressedTasks, assignments),
         taskSave: tasks ? taskSave : null,
         taskTitles,
         taskStartApproved: Boolean(tasks && (state.status === 'started' || taskLinks.approved)),

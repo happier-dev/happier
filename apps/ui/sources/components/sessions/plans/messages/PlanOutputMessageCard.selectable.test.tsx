@@ -899,14 +899,17 @@ describe('PlanOutputMessageCard (selection)', () => {
     const pending = new Map([serverId, focusedId].map(id => [id, createSessionPendingHttpBoundary(sessionId)] as const));
     const pendingPath = `/v2/sessions/${sessionId}/pending`;
     for (const [id, boundary] of pending) {
-      homes.answer(id, 'GET /v1/tasks', { body: { tasks: [], selectionApplied: true } });
-      homes.answer(id, 'GET /v1/kv', { body: { items: [] } });
-      homes.answer(id, 'POST /v1/kv/bulk', { body: { values: [] } });
-      homes.answer(id, 'GET /v1/tasks', { body: { tasks: [] } });
-      homes.answer(id, 'POST /v1/kv', { select: input => {
-        const { mutations } = input as { mutations: { key: string; version: number }[] };
-        return { body: { success: true, results: mutations.map(({ key, version }) => ({ key, version: version + 1 })) } };
-      } });
+      const kv = createAccountKvHttpFixture();
+      const answerKv = async (_body: unknown, request: { url: string; init?: RequestInit }) => {
+        const response = await kv.handleFetch(request.url, request.init);
+        if (!response) throw new Error('Expected the Task KV endpoint');
+        return { status: response.status, body: await response.json() };
+      };
+      homes.answer(id, 'GET /v1/tasks', { status: 404,
+        body: { statusCode: 404, error: 'Not Found', message: 'Route GET:/v1/tasks not found' } });
+      homes.answer(id, 'GET /v1/kv', { select: answerKv });
+      homes.answer(id, 'POST /v1/kv/bulk', { select: answerKv });
+      homes.answer(id, 'POST /v1/kv', { select: answerKv });
       homes.answer(id, `GET ${pendingPath}`, { body: { pending: [], discarded: [], pendingVersion: 2, pendingCount: 0 } });
       homes.answer(id, `POST ${pendingPath}`, { select: async (_body, request) => {
         const response = boundary.handle(request.url, request.init);
