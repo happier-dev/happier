@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS, HAPPIER_WORK_PANE_METRICS, HappierProgress } from '@happier-dev/plugin-ui/presentation';
 
+import { Typography } from '@/constants/Typography';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
@@ -21,6 +22,8 @@ type ReadyQuestion = Readonly<{
     dismissAction?: React.ReactNode;
     /** The foot's words for this question alone; "Submit answer" without them. */
     sendLabel?: string;
+    /** How many of its parts are answered: the foot says it beside the Send that waits for them. */
+    hint?: string;
     label: string;
     send: () => Promise<GroupedQuestionResult>;
     remember?: RememberQuestionAnswer;
@@ -44,6 +47,7 @@ type QuestionGroupState = Readonly<{
     ready: readonly GroupedQuestion[];
     dismissAction?: React.ReactNode;
     sendLabel?: string;
+    hint?: string;
     /** What the person adds to the only question's answer, in the foot beside its Send. */
     footNote?: React.ReactNode;
     total: number;
@@ -92,6 +96,7 @@ function createReadyQuestionGroup() {
             total: entries.length,
             dismissAction: entries[0]?.question.dismissAction,
             sendLabel: entries[0]?.question.sendLabel,
+            hint: entries[0]?.question.hint,
         });
     }
     function readComposerQuestion() {
@@ -223,7 +228,7 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
     const asker = React.useContext(QuestionGroupAsker);
     const ref = React.useRef(question);
     ref.current = question;
-    const { id, label, dismissAction, sendLabel } = question;
+    const { id, label, dismissAction, sendLabel, hint } = question;
     const hasComposerReply = question.replyFromComposer !== undefined;
     const remember = question.remember;
     const rememberKind = remember?.destination.kind;
@@ -232,7 +237,7 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
     const rememberHome = rememberRef?.serverId;
     React.useLayoutEffect(() => {
         if (!group) return;
-        return group.register({ id, label, asker, dismissAction, sendLabel,
+        return group.register({ id, label, asker, dismissAction, sendLabel, hint,
             watchWithdrawal: question.watchWithdrawal,
             sendDetached: () => ref.current.id === id
                 ? ref.current.sendDetached?.() ?? Promise.resolve('replaced')
@@ -253,7 +258,7 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
                     ? ref.current.replyFromComposer?.(text) ?? Promise.resolve('replaced')
                     : Promise.resolve('replaced'),
             } : {}) }, ready);
-    }, [asker, group, id, label, ready, dismissAction, sendLabel, hasComposerReply, rememberKind, rememberArtifactId, rememberHome, question.watchWithdrawal]);
+    }, [asker, group, id, label, ready, dismissAction, sendLabel, hint, hasComposerReply, rememberKind, rememberArtifactId, rememberHome, question.watchWithdrawal]);
     return null;
 }
 
@@ -356,7 +361,7 @@ export function QuestionSendBar({ group, chrome, questionCount = 0, single = fal
 }>) {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
-    const { ready, total: grouped, waiting, sendingCount, dismissAction, sendLabel, footNote } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
+    const { ready, total: grouped, waiting, sendingCount, dismissAction, sendLabel, hint, footNote } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
     const answered = sendingCount || ready.length;
     const total = Math.max(grouped, answered, questionCount - waiting);
     const label = t('sessionWork.needsYou.answered', { answered, total });
@@ -371,6 +376,7 @@ export function QuestionSendBar({ group, chrome, questionCount = 0, single = fal
     const sendsComposer = single && answered === 0 && composer?.typed === true;
     return (
         <QuestionSendFrame chrome={chrome}>
+            {single && hint ? <Text testID="ask-user-question.hint" style={styles.hint}>{hint}</Text> : null}
             <View style={[styles.sendBar, chrome === 'inline' ? styles.sendBarInline : null]}>
                 {single && footNote ? footNote : null}
                 {single ? <View style={[styles.singleAction, footNote ? styles.singleActionBesideNote : null]}>{dismissAction}</View> : (
@@ -472,6 +478,13 @@ const styles = StyleSheet.create((theme) => ({
     sendBarInline: {
         paddingLeft: theme.space.s12,
         paddingRight: theme.space.s12,
+    },
+    // Above the buttons, as in the question's own foot, so neither gives up room on a phone.
+    hint: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+        paddingHorizontal: theme.space.s12,
+        paddingTop: theme.space.s8,
     },
     singleAction: {
         flex: 1,

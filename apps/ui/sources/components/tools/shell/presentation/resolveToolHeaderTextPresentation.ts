@@ -90,7 +90,8 @@ function compactSubAgentRunSubtitle(subtitle: string | null, normalizedToolName:
     return text ? normalizeActivityPreviewText(text) || null : null;
 }
 
-function readToolCallPurpose(description: string | null | undefined, title: string): string | null {
+/** What the Agent says a call is for, when it said so in a phrase that isn't the title itself. */
+export function readToolCallPurpose(description: string | null | undefined, title: string): string | null {
     const purpose = typeof description === 'string' ? description.trim() : '';
     if (!/\s/.test(purpose) || purpose === title.trim()) return null;
     return purpose.startsWith('{') || purpose.startsWith('[') ? null : purpose;
@@ -107,11 +108,6 @@ export function resolveToolHeaderTextPresentation(params: {
     answeringAccountActor?: TranscriptAccountActor | null;
     /** The call's child transcript messages, for a subtitle that counts them. */
     messages?: readonly Message[];
-    /**
-     * Lead a work call with the agent's own purpose (`description`, #996). Default on. An approval passes
-     * `false`: the person decides on the call itself, never on the agent's account of it.
-     */
-    purposeLead?: boolean;
 }): ToolHeaderTextPresentation {
     const { tool, metadata } = params;
     const actor = tool.permission?.status === 'approved'
@@ -189,7 +185,7 @@ export function resolveToolHeaderTextPresentation(params: {
 
     // A work call (read, edit, search, run, look up) leads with what the agent said it is for, when it said so in
     // a phrase; what it touched (a path, the command) stays beside it. A bare word is a kind marker, not a purpose.
-    const purpose = params.purposeLead === false ? null : readToolCallPurpose(tool.description, title);
+    const purpose = readToolCallPurpose(tool.description, title);
     if (purpose && resolveToolWorkKind(normalizedToolName) !== 'other') {
         return {
             normalizedToolName,

@@ -17,6 +17,7 @@ import { buildPermissionToolCallRoute, canOpenPermissionToolCallRoute } from '@/
 import { t } from '@/text';
 import { usePermissionPromptModel } from '@/components/tools/shell/permissions/presentation/usePermissionPromptModel';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { readToolCallPurpose } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
 import { formatPermissionRequestDisplayHeadline } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ActionApprovalFieldsCard } from '@/components/approvals/ActionApprovalFieldsCard';
@@ -35,7 +36,9 @@ import {
     resolveToolViewDetailLevelDefaultForChromeMode,
     type ToolViewDetailLevelSetting,
 } from '@/components/tools/normalization/policy/resolveToolViewDetailDefaultsForChromeMode';
+import { normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
 import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2';
+import { isShellToolNameAlias } from '@happier-dev/protocol/tools/v2/aliases';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { PromptResponseOrigin } from './executionRunPromptResponseTarget';
 import { isAnswerKeptForRequest, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -73,8 +76,8 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
         toolName: props.request.tool, toolInput: props.request.arguments, metadata: props.metadata }),
     [props.metadata, props.request.arguments, props.request.tool]);
     // A call that came without its own details: the Agent's words stand there as its words, never as the operation.
-    const agentWords = React.useMemo(() => buildAgentRequestSemanticSummary({ kind: 'permission',
-        toolName: props.request.tool, toolInput: props.request.arguments }).agentWords, [props.request.arguments, props.request.tool]);
+    const { agentWords, shellCommand } = React.useMemo(() => buildAgentRequestSemanticSummary({ kind: 'permission',
+        toolName: props.request.tool, toolInput: props.request.arguments }), [props.request.arguments, props.request.tool]);
     const mcpFacts = React.useMemo(() => mcp ? { unrepresentable: null, rows: mcp.argumentFacts.map(fact => ({
         kind: 'value' as const, path: fact.key, title: fact.label, value: fact.value })) } : null, [mcp]);
     const mcpEffect = mcp?.badges.includes('destructive') ? 'destructive' as const : mcp?.badges.includes('read_only') ? 'read' as const : null;
@@ -126,6 +129,15 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
             ? 'summary'
             : previewDetailLevel;
     const isPreviewVisible = inlineDetailLevel !== 'title' && inlineDetailLevel !== 'compact';
+    // The whole command stands right below: the title says what it is for instead of repeating it (the transcript row's
+    // own words for the call), or names its first line. With nothing below, the title is the command.
+    const commandTitle = React.useMemo(() => {
+        if (!shellCommand || !isShellToolNameAlias(props.request.tool.trim()) || !(inputPreview || isPreviewVisible)) return null;
+        const purpose = readToolCallPurpose(normalizeToolCallForRendering(model.tool).description, shellCommand);
+        const text = formatPermissionRequestDisplayHeadline({ toolName: props.request.tool, toolInput: props.request.arguments,
+            metadata: props.metadata, commandBelow: { purpose } });
+        return text ? { text, lines: purpose ? 2 : 1 } : null;
+    }, [inputPreview, isPreviewVisible, model.tool, props.metadata, props.request.arguments, props.request.tool, shellCommand]);
 
     // Who is asking and where ("Codex · nl2"), from the Work byline owner, so the card names its subject
     // on every width even when the command preview is hidden (lab mb B: "{Agent} wants to … on {machine}").
@@ -212,12 +224,15 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
             <Icon name="arrow-square-out" size={PROMPT_CARD_ICON_SIZE} color={theme.colors.text.secondary} />
         </Pressable>
     ) : null;
+    const title = headline ?? (mcp ? mcp.title : headerText.title);
     const request = (
+        <View role="group" accessibilityLabel={title}>
         <ApprovalPromptChrome
             testID="permission-prompt-card"
             // An agent's ask the person did not start: the shared needs-you edge, for whoever can answer it.
             tone={props.canApprovePermissions && !answerWaits ? 'attention' : 'neutral'}
-            title={headline ?? (mcp ? mcp.title : headerText.title)}
+            title={commandTitle?.text ?? title}
+            titleNumberOfLines={commandTitle?.lines}
             subtitle={effectiveSubtitle}
             icon="lock"
             chrome={chrome}
@@ -292,6 +307,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                 inlineBody
             ) : null}
         </ApprovalPromptChrome>
+        </View>
     );
     return (
         <NativePlanApprovalScope toolName={props.request.tool} input={props.request.arguments} answersWithCard

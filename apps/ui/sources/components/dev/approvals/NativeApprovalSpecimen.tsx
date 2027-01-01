@@ -28,6 +28,8 @@ export type NativeApprovalSpecimenState =
   | 'shared'
   | 'child'
   | 'push'
+  | 'script'
+  | 'scriptUntold'
   | 'waiting'
   | 'waitingOffline'
   | 'taken'
@@ -81,6 +83,13 @@ const EDIT = {
       'await db.payments.upsert(event, { onConflict: "stripe_event_id" })',
   },
 };
+// Several commands in one call, as an agent sends them when it finishes a piece of work.
+const SCRIPT = `sed -i 's|<meta charset="utf-8">|&<meta name="viewport" content="width=device-width, initial-scale=1">|' index.html sale.html
+sed -i 's|<a href="index.html">|<a href="index.html" aria-current="page">|' index.html
+printf '%s\\n' 'nav a[aria-current="page"]{font-weight:bold;text-decoration:none}' >> style.css
+git diff; cat style.css`;
+const SCRIPT_CHOICES = [once('once', 'Allow once'), reject('reject', 'Deny'), { ...reject('stop', 'Stop'), decision: 'abort' as const }];
+
 const OFFERS: Readonly<
   Record<
     Exclude<NativeApprovalSpecimenState, 'answered'>,
@@ -174,6 +183,15 @@ const OFFERS: Readonly<
       { ...reject('reject', 'No, and provide feedback'), allowsFeedback: true },
       { ...reject('stop', 'Stop'), decision: 'abort' as const },
     ],
+  },
+  script: {
+    request: { tool: 'Bash', arguments: { command: SCRIPT,
+      description: 'Apply the headline and three accessibility fixes, then show the changes' } } as unknown as typeof EDIT,
+    choices: SCRIPT_CHOICES,
+  },
+  scriptUntold: {
+    request: { tool: 'Bash', arguments: { command: SCRIPT } } as unknown as typeof EDIT,
+    choices: SCRIPT_CHOICES,
   },
   // Answered while the Session's computer was off: the Home keeps the answer.
   waiting: {

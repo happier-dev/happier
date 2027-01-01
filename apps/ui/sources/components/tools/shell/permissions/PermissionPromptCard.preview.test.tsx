@@ -384,6 +384,53 @@ describe('PermissionPromptCard (preview)', () => {
         expect(screen.getTextContent()).not.toContain('Clean up');
     });
 
+    describe('a command with its whole text below the title', () => {
+        const command = 'sed -i "s/a/b/" index.html sale.html\ngit diff; cat style.css';
+        const purpose = 'Apply the headline and show the changes';
+        const head = async (input: Record<string, unknown>, tool = 'Bash') => {
+            const request: PendingPermissionRequest = { id: 'p-command', kind: 'permission', tool, arguments: input, createdAt: 1 };
+            const screen = await renderWithSessionTranscriptSource(<PermissionPromptCard sessionId="session-1" request={request}
+                location={null} metadata={null} canApprovePermissions />);
+            const drawn = (text: unknown) => screen.tree.root.findAll(node => String(node.type) === 'Text' && node.props.children === text);
+            const title = screen.tree.root.findAll(node => node.props.testID === 'permission-prompt-card' && Object.hasOwn(node.props, 'title'))[0]?.props.title;
+            return { screen, title, lines: drawn(title)[0]?.props.numberOfLines,
+                name: screen.tree.root.findAll(node => String(node.type) === 'View' && node.props.role === 'group')[0]?.props.accessibilityLabel };
+        };
+        const run = async (text: string) => (await import('@/text')).t('tools.common.permissionSummary.run', { command: text });
+
+        it('is titled by what the Agent says it is for, and keeps the command in its block and its name', async () => {
+            toolDetailSetting = 'summary';
+            const { screen, title, name } = await head({ command, description: purpose });
+            expect(title).toBe(purpose);
+            expect(screen.getTextContent()).toContain(command);
+            expect(name).toBe(await run(command));
+        });
+
+        it.each([{ command }, { command, description: 'execute' }, { command, description: command }])(
+            'is titled by its first line on one line without a description of its own (%#)', async (input) => {
+                toolDetailSetting = 'summary';
+                const { screen, title, lines } = await head(input);
+                expect(title).toBe(await run('sed -i "s/a/b/" index.html sale.html'));
+                expect(lines).toBe(1);
+                expect(screen.getTextContent()).toContain(command);
+            });
+
+        it('stays titled by the whole command where no block shows it', async () => {
+            toolDetailSetting = 'title';
+            const { title, lines } = await head({ command, description: purpose });
+            toolDetailSetting = 'summary';
+            expect(title).toBe(await run(command));
+            expect(lines).toBeUndefined();
+        });
+
+        it('leaves an edit titled by its file, whatever the Agent says about it', async () => {
+            toolDetailSetting = 'summary';
+            const { title } = await head({ file_path: 'src/app.ts', old_string: 'a', new_string: 'b', description: purpose }, 'Edit');
+            expect(title).not.toBe(purpose);
+            expect(title).toBeTruthy();
+        });
+    });
+
     it('says that the Agent named no command and quotes its words, at every detail level', async () => {
         const { PermissionPromptCard } = await import('./PermissionPromptCard');
         const request: PendingPermissionRequest = { id: 'p-words', kind: 'permission', tool: 'execute',

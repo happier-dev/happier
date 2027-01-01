@@ -31,11 +31,4 @@ describe('resolveToolHeaderTextPresentation: a call\'s purpose', () => {
         expect(question.title).not.toBe('Worker question');
     });
 
-    it('keeps an approval on the call itself: the command leads, never the agent\'s description of it', () => {
-        const tool = makeToolCall({ name: 'Bash', description: 'Run the settings suite', input: { command: 'rm -rf build' } });
-        const model = resolveToolHeaderTextPresentation({ metadata: null, tool, purposeLead: false });
-        expect(model.title).not.toBe('Run the settings suite');
-        expect(model.subtitle).toBe('rm -rf build');
-    });
-
 });

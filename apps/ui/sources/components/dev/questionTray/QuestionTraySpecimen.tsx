@@ -22,7 +22,7 @@ const noSuggestions = async () => [];
 const answerNowhere = async () => {};
 const NO_KINDS = Object.freeze([]);
 
-export const QUESTION_TRAY_SCENES = ['recommended', 'ownWords', 'note', 'set', 'freeText', 'secret', 'replacement', 'closed', 'loading', 'waiting', 'waitingSet', 'taken', 'refused', 'asleep', 'asleepStays', 'answerConsent'] as const;
+export const QUESTION_TRAY_SCENES = ['recommended', 'ownWords', 'note', 'parts', 'set', 'freeText', 'secret', 'replacement', 'closed', 'loading', 'waiting', 'waitingSet', 'taken', 'refused', 'asleep', 'asleepStays', 'answerConsent'] as const;
 export type QuestionTrayScene = (typeof QUESTION_TRAY_SCENES)[number];
 
 const question = (
@@ -101,6 +101,9 @@ const SCENES: Record<
       INSTALL,
     ),
   },
+  parts: {
+    'dev-question-parts': question('dev-turn-1', {}, [...INSTALL, ...DEVICE]),
+  },
   loading: {
     'dev-question-install': question('dev-turn-1', {}, INSTALL),
   },
@@ -169,7 +172,7 @@ type AnswerQuestion = NonNullable<ReturnType<typeof createReadOnlySessionTranscr
 
 /**
  * Dev-only: the composer's question tray drawn by the real tray, prompt card and question form. `recommended` marks the
- * choice the agent recommends, `ownWords` also takes the person's own answer, `note` shows a recommendation that names no choice, `set` is two waiting questions sent
+ * choice the agent recommends, `ownWords` also takes the person's own answer, `note` shows a recommendation that names no choice, `parts` is one question with two parts, `set` is two waiting questions sent
  * with one Send, `loading` a kept answer that can't be read yet, `waiting` an answer the Home keeps until the computer is on (`waitingSet`: one of two questions),
  * `taken` that answer once the agent has it and `refused` once the agent did not accept it, `asleep` and `asleepStays` an open question whose
  * computer sleeps and is or isn't woken by the answer, `answerConsent` an agent asking to send some answers by itself. It docks on the real composer, or stands alone in a fixed room. Narrow windows page the tray as a phone

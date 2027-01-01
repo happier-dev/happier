@@ -1450,6 +1450,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     // A grouped question goes out with the set's one Send, so its own line would describe a button it lacks; while
     // the computer is away the agent has no next step. In the conversation the next step is what is read below.
     const showsFooterHint = !pageAlone && (footerHint.kind === 'progress' || presentation !== 'transcript' && !computerAway && (!grouped || sendFooter?.single === true));
+    // A question with several parts says in the tray's fixed foot how many are answered: here it would scroll away.
+    const hintInBar = dismissInBar && questions.length > 1;
     // The person's own words always have a field in sight: the message field (the tray's one question), the foot, or below
     // the choices where the foot has no room for it (a phone, several questions) or it needs its own line of help.
     const answerFieldInFoot = showActions
@@ -1595,6 +1597,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     question={{ id: groupedQuestionId,
                         dismissAction: dismissInBar ? dismissAction : null,
                         sendLabel: submitLabel,
+                        ...(hintInBar && showActions && showsFooterHint ? { hint: formatFooterHint(footerHint) } : {}),
                         label: questions[0]?.question ?? '', send: handleSubmit,
                         ...(rememberAnswer ? { remember: rememberAnswer } : {}),
                         ...(watchWithdrawal ? { watchWithdrawal, sendDetached: () => handleSubmit(undefined, true) } : {}),
@@ -1653,7 +1656,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         testIDPrefix="ask-user-question"
                     />
                 ) : null}
-                {showActions && (showsFooterHint || !dismissInBar) && (
+                {showActions && !hintInBar && (showsFooterHint || !dismissInBar) && (
                     <View style={[styles.footer, !answerFieldInFoot && !showsFooterHint && styles.footerBelowField, pageAlone && styles.footerWithPage]}>
                         {showsFooterHint ? (
                             <Text testID="ask-user-question.hint" style={styles.footerHint}>{formatFooterHint(footerHint)}</Text>

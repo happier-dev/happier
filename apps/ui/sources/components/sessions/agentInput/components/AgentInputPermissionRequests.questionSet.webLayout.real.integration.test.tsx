@@ -66,7 +66,7 @@ afterEach(async () => {
 
 /** Two waiting questions in the real tray, the first one answered unless `answer` is false. */
 async function renderQuestionTray(
-    width: number, roomPx: number, answer = true, answerUserAction?: () => Promise<void>, scene: 'set' | 'recommended' = 'set', serverId?: string,
+    width: number, roomPx: number, answer = true, answerUserAction?: () => Promise<void>, scene: 'set' | 'recommended' | 'parts' = 'set', serverId?: string,
 ) {
     // react-native-web reads its window from the document element, which jsdom leaves at zero.
     Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width });
@@ -353,6 +353,7 @@ describe('one waiting question in the composer tray', () => {
         expect(foot?.contains(dismiss)).toBe(true);
         expect(dismiss.getAttribute('aria-disabled')).not.toBe('true');
         expect(container.querySelector('[data-testid="question-group-progress"]')).toBeNull();
+        expect(foot?.querySelector('[data-testid="ask-user-question.hint"]')).toBeNull();
         expect(submit.getAttribute('aria-disabled')).toBe('true');
 
         await act(async () => { container.querySelector<HTMLElement>('[data-testid="ask-user-question.option:0:0"]')!.click(); });
@@ -364,6 +365,26 @@ describe('one waiting question in the composer tray', () => {
         await act(async () => { submit.click(); });
         expect(sendAnswer).toHaveBeenCalledOnce();
     });
+
+    it.each([{ width: 1440, height: 900 }, { width: 390, height: 844 }])(
+        'says beside its Send how many parts are answered while the parts are scrolled, at $width wide', async ({ width, height }) => {
+            const container = await renderQuestionTray(width, 220, false, undefined, 'parts');
+            const readLayout = () => measureWebLayout(container, { viewport: { width, height }, settle: (replay) => act(replay) });
+            const before = await readLayout();
+            const questions = before.rect('agentInput.permissionRequests.scroll');
+            const hint = before.rect('ask-user-question.hint');
+            expect(container.querySelectorAll('[data-testid="ask-user-question.hint"]')).toHaveLength(1);
+            expect(questions.clipped).toBe(true);
+            expect(hint.text).toBe('0 of 2 answered');
+            expect(hint.top).toBeGreaterThanOrEqual(questions.bottom);
+            expect(before.rect('ask-user-question.submit').top).toBeGreaterThanOrEqual(hint.bottom);
+
+            await act(async () => { container.querySelector<HTMLElement>('[data-testid="ask-user-question.option:0:0"]')!.click(); });
+            const after = await readLayout();
+            expect(after.rect('ask-user-question.hint').text).toBe('1 of 2 answered');
+            // Answering a part moves neither the parts nor the buttons.
+            expect(after.rect('ask-user-question.submit').top).toBe(before.rect('ask-user-question.submit').top);
+        });
 });
 
 describe('two waiting questions in the composer tray, as a browser lays them out', () => {
