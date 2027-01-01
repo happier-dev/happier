@@ -30,7 +30,6 @@ import {
 } from './homeAccountChange';
 import { retireRefusedHomeRequests, subscribeFocusedConnection, sync, syncHydrateLocalState, syncRestore, syncSwitchServer, type SyncServerTarget } from '@/sync/sync';
 import { abortServerFetches } from '@/sync/http/client';
-import { isSignInRenewalRefusal } from '@/auth/flows/authenticationFailure';
 import { Modal } from '@/modal/ModalManager';
 import { flushMountedWindowDrafts, prepareMountedWindowPresentationTransfer } from '@/utils/navigation/runGuardedNavigation';
 import { subscribeKeylessEncryptedAccount } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -134,8 +133,13 @@ export function commitHomeApplicationCarrierEligibility(
     });
 }
 
-async function awaitColdRestore(): Promise<void> {
-    while (coldRestore) await coldRestore.promise.catch(() => undefined);
+async function awaitColdRestore(): Promise<typeof coldRestore> {
+    let attempt: typeof coldRestore = null;
+    while (coldRestore) {
+        attempt = coldRestore;
+        await attempt.promise.catch(() => undefined);
+    }
+    return attempt;
 }
 let lastAppliedGeneration = -1;
 // The private credential identity the singleton Sync runtime was applied with
@@ -339,16 +343,16 @@ async function isSignInRefused(snapshot: Readonly<ReturnType<typeof getActiveSer
         return !tokenExpiresSoon(credentials.token);
     }
     try {
-        const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
-        const renewed = await refreshStoredCredentialsForServer({
-            serverUrl: target.serverUrl, serverId: target.serverId, credentials: { token: credentials.token }, force: true,
-            ...(target.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
-            ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
-            ...(target.certificateEndpoint ? { certificateEndpoint: target.certificateEndpoint } : {}),
+        const { renewRefusedHomeSignIn } = await import('@/auth/storage/refreshStoredCredentials');
+        const result = await renewRefusedHomeSignIn({
+            serverId: target.serverId,
+            serverUrl: target.serverUrl,
+            ...homeTransportFields(target),
+            token: credentials.token,
         });
-        return renewed?.token === credentials.token;
-    } catch (error) {
-        return isSignInRenewalRefusal(error);
+        return result.kind === 'refused';
+    } catch {
+        return false;
     }
 }
 
@@ -887,6 +891,9 @@ async function ensureHomeTransportForActiveSwitch(
             credentials,
             ...(applicationCarrierEligibility ? { applicationCarrierEligibility } : {}),
             ...(signal ? { certificate: { signal }, probeReadinessOnce: true } : onReadyLease ? { onReadyLease } : {}),
+            ...(attemptSignal && credentials && !isSignInHeldForNewKey(credentials) ? {
+                renewRefusedSignIn: { serverId: snapshot.serverId, signal: signal ?? attemptSignal },
+            } : {}),
             // Recovery holds its proof without publishing until the admission supervisor hands it off.
             acquireNative: signal && irohRuntime
                 ? (input) => irohRuntime.acquireHomeRuntimeOrigin({ ...input, signal })
@@ -1095,7 +1102,7 @@ async function retryActiveHomeConnection(certificateChange?: Readonly<{
 }
 
 async function applyPendingServerSwitches(carrierRecovery?: FailedCarrierAdmission): Promise<AuthCredentials | null> {
-    await awaitColdRestore();
+    const restored = await awaitColdRestore();
     while (true) {
         const snapshot = getActiveServerSnapshot();
         const targetGeneration = Math.max(requestedGeneration, snapshot.generation);
@@ -1104,6 +1111,12 @@ async function applyPendingServerSwitches(carrierRecovery?: FailedCarrierAdmissi
         if (!isActiveSwitchTargetCurrent(snapshot, targetGeneration)) continue;
         const credentials = resolved ? readObservedHomeCredential(snapshot.serverId, resolved) : null;
         if (resolved && !credentials) continue;
+        // A switch joining the cold opening consumes its refusal. A later sign-in
+        // or an explicit Retry starts a new admission with its own authority.
+        if (restored && !restored.admission.retired()
+            && capturePublicationTargetForSnapshot(restored.snapshot)
+            && areCredentialsEqual(credentials, restored.admission.readCredentials())
+            && readHomeAdmission(snapshot)?.verdict.kind === 'auth_failed') return credentials;
         const canReuseAppliedRuntime = (
             targetGeneration <= lastAppliedGeneration
             && isAppliedActiveServerRuntimeAvailable()

@@ -8,3 +8,9 @@ const { expectColdHomeLaunch } = await import('./coldHomeLaunchTestHarness');
 it.each(['refused-paired', 'refused-0.2', 'refused-key', 'refused-key-request', 'refused-key-login-off', 'refused-no-challenge'] as const)('withdraws an open workspace once its Home refuses the sign-in and its renewal, and keeps the key (%s)', async connection => {
     await expectColdHomeLaunch('home', connection);
 });
+
+it.each(['cold-recovery-key', 'cold-refresh-credential', 'cold-renewal-refused', 'cold-renewal-policy-refused', 'cold-renewal-offline', 'cold-token-only'] as const)(
+    'settles a cold launch after its Home refuses the saved sign-in (%s)', async connection => {
+        await expectColdHomeLaunch('home', connection);
+    },
+);

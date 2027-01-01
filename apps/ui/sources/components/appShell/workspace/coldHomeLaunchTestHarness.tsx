@@ -45,6 +45,8 @@ await initializeRealAppRuntimeForTests();
 // Load the Session graph during collection: on a cold worker its transform alone outlasts a test's time limit.
 await import('@/components/sessions/shell/SessionDestinationBody');
 
+type ColdRenewal = 'cold-recovery-key' | 'cold-refresh-credential' | 'cold-renewal-refused' | 'cold-renewal-policy-refused' | 'cold-renewal-offline' | 'cold-token-only';
+
 type RefusalFixture = Readonly<{
     title: string;
     tokenOnly?: true;
@@ -71,8 +73,12 @@ type RefusalFixture = Readonly<{
 
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
-    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'interrupted-first-key-unanswered' | 'second-tab-key' | 'second-tab-key-revoked' | 'second-tab-home-list' | 'refused-paired' | 'refused-0.2' | 'refused-key' | 'refused-key-request' | 'refused-key-login-off' | 'refused-no-challenge' | RefusalFixture = 'blocked',
+    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'interrupted-first-key-unanswered' | 'second-tab-key' | 'second-tab-key-revoked' | 'second-tab-home-list' | 'refused-paired' | 'refused-0.2' | 'refused-key' | 'refused-key-request' | 'refused-key-login-off' | 'refused-no-challenge' | ColdRenewal | RefusalFixture = 'blocked',
 ) {
+    const coldRenewal = typeof connection === 'string' && (
+        connection === 'cold-recovery-key' || connection === 'cold-refresh-credential' || connection === 'cold-renewal-refused'
+        || connection === 'cold-renewal-policy-refused' || connection === 'cold-renewal-offline' || connection === 'cold-token-only'
+    );
     const isInterruptedFirstKey = connection === 'interrupted-first-key' || connection === 'interrupted-first-key-unanswered';
     const isSecondTabKey = connection === 'second-tab-key' || connection === 'second-tab-key-revoked';
     const isRefusedKey = connection === 'refused-key' || connection === 'refused-key-request';
@@ -147,9 +153,20 @@ export async function expectColdHomeLaunch(
     const secondTabSignIn = { currentAccount: true, signInId: 'this-browser' } as const;
     const token = createAccountTokenForTests(accountId, isSecondTabKey ? secondTabSignIn : undefined);
     const liveOptIn = connection === 'token-only-live-opt-in';
+    const renewalSignIn = { currentAccount: true, signInId: 'cold-device' } as const;
+    const renewable = {
+        token: createAccountTokenForTests(accountId, renewalSignIn),
+        ...(connection === 'cold-token-only' ? {} : {
+            secret: Buffer.alloc(32, 7).toString('base64url'), encryptionOffAtMs: 1, custody: 'historical' as const,
+        }),
+        ...(connection === 'cold-refresh-credential' ? { refreshCredential: `hpr1.cold-device.${'a'.repeat(43)}` } : {}),
+    };
+    const successorToken = createAccountTokenForTests(accountId, {
+        ...renewalSignIn, expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 1,
+    });
     const firstKey = isInterruptedFirstKey
         ? await (await import('@/dev/testkit/fixtures/accountEncryptionFirstKey')).createAccountEncryptionFirstKeyFixture({ accountId }) : null;
-    const credentials = firstKey ? { token: firstKey.currentCredentials.token } : liveOptIn || isSecondTabKey || (typeof connection === 'object' && connection.tokenOnly)
+    const credentials = coldRenewal ? renewable : firstKey ? { token: firstKey.currentCredentials.token } : liveOptIn || isSecondTabKey || (typeof connection === 'object' && connection.tokenOnly)
         ? { token }
         : connection === 'refused-paired' ? {
             token: createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'paired-device' }), refreshCredential: 'hpr1.paired-device.secret',
@@ -178,6 +195,18 @@ export async function expectColdHomeLaunch(
     }
     const selectedIdentityRead = createDeferred<void>();
     const carrierFailure = typeof connection === 'object' ? connection.carrier : undefined;
+    const releaseRenewal = createDeferred<void>();
+    let renewalAttempts = 0;
+    let refusedPings = 0;
+    let renewalLostNetwork = false;
+    const renewalDescriptor = {
+        v: 1, homeServerIdentityId: descriptorIdentity, canonicalServerUrl: serverUrl, revision: 1,
+        endpoints: [
+            { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] },
+            { kind: 'https', url: serverUrl },
+        ],
+    } as const;
+    if (coldRenewal) vi.stubGlobal('SharedWorker', undefined);
     let keepNextReadPending = false;
     if (carrierFailure) {
         vi.stubGlobal('SharedWorker', class TestSharedWorker {});
@@ -339,6 +368,10 @@ export async function expectColdHomeLaunch(
             await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation', descriptor: { v: 1,
                 homeServerIdentityId: descriptorIdentity, canonicalServerUrl: home.serverUrl, revision: 1, endpoints: [{ kind: 'https', url: home.serverUrl }] } });
         } } : {}),
+        ...(coldRenewal ? { prepareHome: async () => {
+            const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+            await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation', descriptor: renewalDescriptor });
+        } } : {}),
         ...(carrierFailure || dualCarrier ? { prepareHome: async (home: Readonly<{ serverUrl: string }>) => {
             const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
             await adoptHomeProfile({
@@ -368,6 +401,36 @@ export async function expectColdHomeLaunch(
         request: async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (new Headers(init?.headers).has('Authorization')) authenticatedRequests.push(String(input));
+            if (coldRenewal) {
+                if (renewalLostNetwork) throw new TypeError('Failed to fetch');
+                if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                    const features = createRootLayoutFeaturesResponse({
+                        capabilities: { serverIdentity: { serverIdentityId: descriptorIdentity }, auth: { keyChallenge: { v2: true } } },
+                    });
+                    return Response.json({ ...features, homeConnectionDescriptor: renewalDescriptor });
+                }
+                if (path === '/v1/auth/challenge') {
+                    return Response.json({ challengeId: 'cmcoldrenewal000000000001', nonce: Buffer.alloc(32, 1).toString('base64'),
+                        issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                        audience: { origin: serverUrl, serverIdentityId: descriptorIdentity } });
+                }
+                if (path === '/v1/auth' || path === '/v1/auth/refresh-credential') {
+                    renewalAttempts++;
+                    await releaseRenewal.promise;
+                    if (connection === 'cold-renewal-refused') return Response.json({ error: 'invalid_token' }, { status: 401 });
+                    if (connection === 'cold-renewal-policy-refused') return Response.json({ error: 'method_not_available' }, { status: 403 });
+                    if (connection === 'cold-renewal-offline') {
+                        renewalLostNetwork = true;
+                        throw new TypeError('Failed to fetch');
+                    }
+                    return Response.json({ token: successorToken,
+                        ...(path === '/v1/auth/refresh-credential' ? { refreshCredential: `hpr1.cold-device.${'b'.repeat(43)}` } : {}) });
+                }
+                if (new Headers(init?.headers).get('Authorization') === `Bearer ${credentials.token}`) {
+                    if (path === '/v1/auth/ping') refusedPings++;
+                    return Response.json({ error: 'invalid_token' }, { status: 401 });
+                }
+            }
             if (liveAnswer && (new Headers(init?.headers).has('Authorization') || path === '/v1/auth/refresh-credential' || path === '/v1/auth/challenge')) return liveAnswer(path, new Headers(init?.headers).get('Authorization'));
             if (publicFeatures && path === '/v1/features') return Response.json(publicFeatures);
             const identityRead = path === '/v1/account/encryption/currentness' || path === '/v1/account/encryption';
@@ -446,6 +509,45 @@ export async function expectColdHomeLaunch(
         expect(storage.getState().sessions['uncached-session']).toBeUndefined();
         if (coldDocument) expect(curtain()).toBe('up');
         await screen.update(<App boot={false} />);
+        if (coldRenewal) {
+            const signIn = () => screen.findHostByTestId('home-admission-restore');
+            const { areCredentialsEqual, TokenStorage } = await import('@/auth/storage/tokenStorage');
+            const readStored = () => TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: restore.serverId });
+            await vi.waitFor(() => expect(refusedPings).toBeGreaterThan(0));
+            if (connection !== 'cold-token-only') {
+                await vi.waitFor(() => expect(renewalAttempts, 'renew the refused sign-in before settling launch').toBe(1));
+                await paint();
+                expect(signIn()).toBeNull();
+                expect(admit()).toBe(0);
+                await act(async () => { releaseRenewal.resolve(); });
+            }
+            if (connection === 'cold-renewal-refused' || connection === 'cold-renewal-policy-refused' || connection === 'cold-token-only') {
+                await vi.waitFor(() => expect(signIn()).not.toBeNull());
+                expect(admit()).toBe(0);
+            } else if (connection === 'cold-renewal-offline') {
+                await vi.waitFor(() => expect(retry()).not.toBeNull());
+                expect(signIn()).toBeNull();
+                expect(admit()).toBe(0);
+            } else {
+                await vi.waitFor(() => expect(admit()).toBe(1), { timeout: 8000 });
+                expect(signIn()).toBeNull();
+            }
+            await paint();
+            expect(renewalAttempts).toBe(connection === 'cold-token-only' ? 0 : 1);
+            const stored = await readStored();
+            if (connection === 'cold-recovery-key' || connection === 'cold-refresh-credential') {
+                expect(stored?.token === successorToken).toBe(true);
+                expect(stored && 'secret' in stored && stored.secret === renewable.secret).toBe(true);
+                if (connection === 'cold-refresh-credential') {
+                    expect(stored?.refreshCredential === `hpr1.cold-device.${'b'.repeat(43)}`).toBe(true);
+                }
+            } else {
+                expect(areCredentialsEqual(stored, credentials)).toBe(true);
+            }
+            expect(stored && 'encryptionOffAtMs' in stored ? stored.encryptionOffAtMs : undefined)
+                .toBe(connection === 'cold-token-only' ? undefined : renewable.encryptionOffAtMs);
+            return;
+        }
         if (typeof connection === 'object' && connection.tokenOnly) {
             await vi.waitFor(() => expect(screen.findHostByTestId('home-admission-restore')).not.toBeNull());
             expect(admit()).toBe(0);
@@ -1163,6 +1265,7 @@ export async function expectColdHomeLaunch(
         releaseBlockedRead.resolve();
         releasePublicIdentity.resolve();
         carrierVerification.resolve();
+        releaseRenewal.resolve();
         fade.resolve();
         browserCarrierBoundary.acquire.mockReset();
         inventoryDemand?.mockRestore();

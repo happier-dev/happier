@@ -71,11 +71,14 @@ function homeCarrierFailure(
     return classification?.authRefusal ? new HomeCarrierAuthenticationRefusal(classification.authRefusal, error) : error;
 }
 
+type RefusedSignInScope = Readonly<{ serverId: string; signal: AbortSignal }>;
+
 export type HomeCarrierAcquisitionInput = Readonly<{
     applicationCarrierEligibility?: HomeApplicationCarrierEligibility;
     descriptor: HomeConnectionDescriptorV1;
     verification: IrohHomeTunnelVerification;
     credentials?: AuthCredentials;
+    renewRefusedSignIn?: RefusedSignInScope;
     certificateScope?: 'home' | 'accountService';
     directoryEnrollment?: true;
     certificate?: Readonly<{ attempt?: HomeCertificateAttempt; signal?: AbortSignal }>;
@@ -142,6 +145,7 @@ async function verifyApplicationOrigin(input: Readonly<{
     reuseVerifiedHttps?: true;
     signal?: AbortSignal;
     probeReadinessOnce?: true;
+    renewRefusedSignIn?: RefusedSignInScope;
 }>): Promise<void> {
     const result = await probeIrohHomeTunnelOrigin(input.runtimeOrigin, {
         remoteHostId: input.serverIdentityId,
@@ -155,6 +159,7 @@ async function verifyApplicationOrigin(input: Readonly<{
         ...(input.reuseVerifiedHttps ? { reuseVerifiedHttps: input.reuseVerifiedHttps } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
         ...(input.probeReadinessOnce ? { probeReadinessOnce: true } : {}),
+        renewRefusedSignIn: input.renewRefusedSignIn,
     });
     if (result.ok) return;
     const message = `${IROH_HOME_TUNNEL_PROBE_FAILED_ERROR}:${result.reason}`;
@@ -271,6 +276,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 canonicalServerUrl: input.descriptor.canonicalServerUrl,
                 serverIdentityId: input.descriptor.homeServerIdentityId,
                 verification: input.verification,
+                renewRefusedSignIn: input.renewRefusedSignIn,
                 certificateEndpoint,
                 ...(input.probeReadinessOnce ? { probeReadinessOnce: true } : {}),
                 ...(resolveIndependentHttpsServerOrigin(runtimeOrigin) ? { redirect: 'error' } : {}),

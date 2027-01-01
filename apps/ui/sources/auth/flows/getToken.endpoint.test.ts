@@ -8,7 +8,7 @@ import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains
 import { adoptHomeProfile, resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
 import { HappyError } from '@/utils/errors/errors';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from './authenticationFailure';
+import { createAuthenticationFailure, HOME_IDENTITY_MISMATCH_AUTH_CODE, isSignInRenewalRefusal } from './authenticationFailure';
 import type { AuthGetTokenAtEndpointParams } from './getToken';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -201,10 +201,20 @@ describe('explicit endpoint authentication foundations', () => {
             const failure: unknown = await result.catch((error: unknown) => error);
             expect(failure).toMatchObject({ kind: 'auth', status: 401 });
             // The Home answered for good: a renewal ends here, unlike a gateway's own 401.
-            const { isSignInRenewalRefusal } = await import('./authenticationFailure');
             expect(isSignInRenewalRefusal(failure)).toBe(refusals.at(-1) !== 'gateway');
         }
         expect(proofs).toEqual(suites);
+    });
+
+    it.each([
+        { body: { error: 'method_not_available' }, refused: true },
+        { body: { error: 'account-disabled' }, refused: true },
+        { body: { error: 'provider-required', provider: 'github' }, refused: true },
+        { body: { error: 'not-eligible' }, refused: true },
+        { body: null, refused: false },
+        { body: { error: 'forbidden' }, refused: false },
+    ])('classifies a renewal HTTP 403 with body $body', ({ body, refused }) => {
+        expect(isSignInRenewalRefusal(createAuthenticationFailure(403, body))).toBe(refused);
     });
 
     it('sends an upgrade bearer only when redeeming the existing Account proof', async () => {
