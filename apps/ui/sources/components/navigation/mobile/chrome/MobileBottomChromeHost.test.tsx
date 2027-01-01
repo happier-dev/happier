@@ -447,17 +447,23 @@ describe('MobileBottomChromeHost mounted chrome', () => {
         await act(async () => arrival.beginHomeArrival({ onButton: true }));
         expect(screen.findAllByType(MainAppTabBar)).toHaveLength(0);
         expect(screen.findHostByTestId('chrome-height')?.props.children).toBe(56);
-        // Ready: the move is poised, but Welcome is still whole in front. The bar waits for Home's page.
-        native.animations.length = 0;
-        await act(async () => arrival.moveHomeArrival(null));
-        expect(screen.findAllByType(MainAppTabBar)).toHaveLength(0);
-        // The move's first frame: the bar slides in on the page's clock, not before Welcome's words have gone.
-        await act(async () => { await new Promise(resolve => requestAnimationFrame(() => resolve(null))); });
-        expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
-        expect(native.animations.map(animation => animation.delay)).toContain(arrival.HOME_ARRIVAL_PAGE_DISSOLVE.delayMs);
-        await act(async () => arrival.finishHomeArrival());
-        await finishAnimations();
-        await screen.unmount();
+        vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'performance'] });
+        try {
+            // Ready: Home is poised behind Welcome. Hold the browser's paint while React commits.
+            native.animations.length = 0;
+            await act(async () => arrival.moveHomeArrival(null));
+            expect(screen.findAllByType(MainAppTabBar)).toHaveLength(0);
+            // The first paint releases the bar on the page's clock.
+            await act(async () => vi.advanceTimersToNextFrame());
+            expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
+            expect(native.animations.map(animation => animation.delay)).toContain(arrival.HOME_ARRIVAL_PAGE_DISSOLVE.delayMs);
+            await act(async () => arrival.finishHomeArrival());
+            await finishAnimations();
+        } finally {
+            vi.useRealTimers();
+            await act(async () => arrival.finishHomeArrival());
+            await screen.unmount();
+        }
     });
     it('mounts the one host with the web workspace shell, not behind the route layout that commits seconds later', async () => {
         // The production export loads routes as async chunks: the route layout (and a host mounted there) committed
