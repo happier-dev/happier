@@ -58,14 +58,17 @@ export function buildAutomationRuleOccupancyWhere(
     };
 }
 
-export function leasedAutomationRunClaimWhere(machineId: string): Prisma.AutomationRunWhereInput {
+export function leasedAutomationRunClaimStateWhere(): Prisma.AutomationRunWhereInput {
     return {
-        assignments: runAssignmentClaimWhere(machineId),
         OR: [
             { state: { in: [...machineClaimStates] } },
             { state: pendingPauseState, workflowCustodyState: 'pending' },
         ],
     };
+}
+
+export function leasedAutomationRunClaimWhere(machineId: string): Prisma.AutomationRunWhereInput {
+    return { assignments: runAssignmentClaimWhere(machineId), ...leasedAutomationRunClaimStateWhere() };
 }
 
 type ClaimExclusion = Readonly<{ kind: 'trigger' | 'rule' | 'run'; id: string }>;

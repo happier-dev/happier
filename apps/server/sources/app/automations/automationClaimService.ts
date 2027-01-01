@@ -50,6 +50,7 @@ import { AUTOMATION_RUN_RELEASED_STATES } from "./automationTypes";
 import {
     buildAutomationRuleOccupancyWhere,
     buildAutomationRunClaimEligibilityBaseWhere,
+    leasedAutomationRunClaimStateWhere,
     leasedAutomationRunClaimWhere,
     readAutomationRunClaimEligibilityWhereInTx,
 } from './automationRunClaimEligibility';
@@ -499,26 +500,46 @@ export async function listDirectRunClaimDeadlines(params: Readonly<{
     machineId: string;
     installationId?: string;
 }>): Promise<NonNullable<AutomationV3WorkerAssignmentsResponse['directRunClaimDeadlines']>> {
-    const runs = await db.automationRun.findMany({
+    const leasedState = leasedAutomationRunClaimStateWhere();
+    const placement = params.installationId
+        ? { machineId: params.machineId, installationId: params.installationId }
+        : undefined;
+    const pendingRun = {
+        workflowCustodyState: 'pending',
+        OR: [{ state: 'queued' }, leasedState],
+    } satisfies Prisma.AutomationRunWhereInput;
+    const query = {
         where: {
-            workflowCustodyState: { not: null },
+            machineId: params.machineId,
             OR: [
-                { originKind: 'direct', accountId: params.accountId, leaseExpiresAt: { not: null }, ...leasedAutomationRunClaimWhere(params.machineId) },
-                ...(params.installationId ? [{
-                    workflowCustodyState: 'pending',
-                    AND: [{ OR: [
-                        { originKind: 'direct', accountId: { not: params.accountId }, assignments: { some:
-                            pressedWorkflowRunAssignmentWhere({ machineId: params.machineId, installationId: params.installationId }) } },
-                        { originKind: 'automation', assignments: { some:
-                            pressedWorkflowRunAssignmentWhere({ machineId: params.machineId, installationId: params.installationId }, true) } },
-                    ] }, { OR: [{ state: 'queued' }, leasedAutomationRunClaimWhere(params.machineId)] }],
-                } satisfies Prisma.AutomationRunWhereInput] : []),
+                { run: {
+                    originKind: 'direct',
+                    accountId: params.accountId,
+                    workflowCustodyState: { not: null },
+                    leaseExpiresAt: { not: null },
+                    ...leasedState,
+                } },
+                ...(placement ? [
+                    {
+                        ...pressedWorkflowRunAssignmentWhere(placement),
+                        run: { ...pendingRun, originKind: 'direct', accountId: { not: params.accountId } },
+                    },
+                    {
+                        ...pressedWorkflowRunAssignmentWhere(placement, true),
+                        run: { ...pendingRun, originKind: 'automation' },
+                    },
+                ] : []),
             ],
         },
-        select: { id: true, dueAt: true, leaseExpiresAt: true },
-        orderBy: { id: "asc" },
-    });
-    return runs.map(run => ({
+        select: { run: { select: { id: true, dueAt: true, leaseExpiresAt: true } } },
+        orderBy: { runId: 'asc' },
+    } satisfies Prisma.AutomationRunAssignmentFindManyArgs;
+    // SQLite loads the related Run separately. Keep its deadline in the same
+    // read view as the assignment and eligibility check.
+    const rows = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
+        ? await inReadSnapshot(tx => tx.automationRunAssignment.findMany(query))
+        : await db.automationRunAssignment.findMany({ ...query, relationLoadStrategy: 'join' });
+    return rows.map(({ run }) => ({
         runId: run.id,
         // Claim eligibility follows workerLeaseContract: dueAt <= now and leaseExpiresAt <= now.
         nextClaimAt: Math.max(run.dueAt.getTime(), run.leaseExpiresAt?.getTime() ?? 0),
