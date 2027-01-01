@@ -3018,6 +3018,8 @@ export function createCodexAppServerRuntime(
         if (method === 'configWarning' && message && isCodexNativeSandboxUnavailableWarning(message)) {
           nativeSandboxUnavailable = true;
         }
+        // Codex sends successful reviews as guardian warnings too. The tool already shows that it ran.
+        if (method === 'guardianWarning' && params.host.transcripts && message?.startsWith('Automatic approval review approved (')) return;
         if (message) publishNotice(notificationParams, { type: 'message', message: redactBugReportSensitiveText(message) }, method !== 'warning');
       });
     }

@@ -1268,14 +1268,19 @@ it('shows the native Codex configuration warning once in the Session', () => wit
   } finally { await session.dispose(); }
 }));
 
-it.each(['Session', 'attached Run'] as const)('shows a Codex guardian warning once in a %s', surface => withCodexEngine(async engine => {
+it.each(['Session', 'attached Run'] as const)('shows guardian warnings but omits an automatic approval sentence in a %s', surface => withCodexEngine(async engine => {
   const conversation = surface === 'Session' ? await openSession(engine, 'First message')
     : await startRun(engine, 'First message', { attached: createRunParentSession(engine) });
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     // The audit's guardianWarning replay uses the schema emitted by Codex 0.177.3.
     const message = 'Automatic review is off: too many denials';
+    const approvedPrefix = 'Automatic approval review approved (';
+    const refusal = 'Automatic approval review denied (risk: high): It deletes files.';
     await engine.vendor.replay!([
+      { method: 'guardianWarning', params: { threadId: '$conversation',
+        message: `${approvedPrefix}risk: low, authorization: high): Reads the project.` } },
+      { method: 'guardianWarning', params: { threadId: '$conversation', message: refusal } },
       { method: 'guardianWarning', params: { threadId: '$conversation', message } },
     ]);
     await engine.vendor.say('Ready.');
@@ -1288,6 +1293,8 @@ it.each(['Session', 'attached Run'] as const)('shows a Codex guardian warning on
         return row.role === 'agent' ? row.content.flatMap(content => content.type === 'text' ? [content.text] : []) : [];
       }).join('\n');
       expect(displayed.split(message)).toHaveLength(2);
+      expect(displayed).toContain(refusal);
+      expect(displayed).not.toContain(approvedPrefix);
     });
   } finally { await conversation.dispose(); }
 }));
