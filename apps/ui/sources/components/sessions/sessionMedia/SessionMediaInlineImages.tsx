@@ -6,6 +6,7 @@ import {
     View,
     type ImageLoadEvent,
 } from 'react-native';
+import { SvgAst } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -17,7 +18,7 @@ import {
     type AttachmentImagePreviewModalImage,
 } from '@/components/sessions/attachments/preview/AttachmentImagePreviewModal';
 import * as FlashListCompat from '@/components/ui/lists/flashListCompat/FlashListCompat';
-import { parseSafeNativeSvgXml, SafeNativeSvgXml } from '@/components/ui/media/SafeNativeSvgXml';
+import { parseSafeNativeSvgXml } from '@/components/ui/media/SafeNativeSvgXml';
 import type { SessionMediaInlineImageSummary } from '@/sync/domains/sessionMedia/sessionMediaMessageMeta';
 
 import { resolveSessionMediaImageMimeType } from './sessionMediaPresentation';
@@ -151,12 +152,9 @@ function SessionMediaInlineImagePreviewTile(props: Readonly<{
     });
     const [failedPreviewUri, setFailedPreviewUri] = React.useState<string | null>(null);
     const nativeSvgXml = Platform.OS !== 'web' && preview.status === 'loaded' ? preview.svgXml : null;
-    const nativeSvgRejected = React.useMemo(
-        () => (nativeSvgXml ? parseSafeNativeSvgXml(nativeSvgXml) === null : false),
-        [nativeSvgXml],
-    );
+    const nativeSvgAst = React.useMemo(() => nativeSvgXml ? parseSafeNativeSvgXml(nativeSvgXml) : null, [nativeSvgXml]);
     const previewUnavailable = preview.status === 'error'
-        || nativeSvgRejected
+        || (nativeSvgXml !== null && nativeSvgAst === null)
         || (preview.status === 'loaded' && preview.uri === failedPreviewUri);
     const accessibilityLabel = resolveSessionMediaAccessibilityLabel(props.media);
 
@@ -180,10 +178,10 @@ function SessionMediaInlineImagePreviewTile(props: Readonly<{
             style={previewUnavailable ? undefined : [styles.tile, thumbnailSize]}
         >
             {preview.status === 'loaded' && !previewUnavailable ? (
-                nativeSvgXml ? (
+                nativeSvgAst ? (
                     // SVG stays supported, but only after the daemon preview path has read an authorized session file.
                     // Never render transcript-inline XML, provider URLs, or file:// sources here.
-                    <SafeNativeSvgXml xml={nativeSvgXml} width="100%" height="100%" />
+                    <SvgAst ast={nativeSvgAst} override={{ width: '100%', height: '100%' }} />
                 ) : (
                     <Image
                         testID={`${props.previewTestIDPrefix}:${props.media.path}`}
