@@ -3564,6 +3564,9 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
                   invocation: { ...invocation, requesterPolicy: { actionId: id, requestId, approvalRequired: false } },
                 });
               } else {
+                // A finite archive leg has its own signed request. The deployment
+                // request still identifies its parent and authorizes the leg.
+                const requestId = deploymentAdmission ? randomUUID() : admittedContext.actionRequestId;
                 const invokePhase = async (method: string, payload: unknown) => callExactMachineRpc({ credentials: home.credentials, serverUrl: home.serverApiUrl,
                   machineId, method, request: payload,
                   requireCurrentMachine: true, timeoutMs: null,
@@ -3573,7 +3576,7 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
                         installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey,
                         deploymentArchive: { origin: deploymentAdmission.archiveOrigin, receiver: deploymentAdmission.receiver } } } : {}),
                   ...(admittedContext.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
-                  ...(admittedContext.actionRequestId ? { requestId: admittedContext.actionRequestId } : {}), ...(signal ? { signal } : {}) });
+                  ...(requestId ? { requestId } : {}), ...(signal ? { signal } : {}) });
                 const method = (await loadActionSpec(id)).bindings?.rpcMethod;
                 const response = id === 'action.operations.get'
                   ? await executeActionOperationActionV1({ actionId: id,

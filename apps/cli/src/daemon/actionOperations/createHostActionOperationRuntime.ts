@@ -388,7 +388,10 @@ export function createHostActionOperationRuntime(deps: Readonly<{
       ? request.actionId
       : null;
     const deploymentRequestId = readDeploymentOperationRequestId(request.actionId, request.input);
-    const requestId = deploymentRequestId || request.actionRequestId?.trim()
+    // Each admitted archive transfer is signed separately. Its Workflow request identifies
+    // the parent step, and Home can assign a new transport ID when relaying the signed call.
+    const archiveRequestId = deploymentChildIdentity ? request.rpcContext?.workspaceSyncSourceExecution?.requestId : undefined;
+    const requestId = archiveRequestId || deploymentRequestId || request.actionRequestId?.trim()
       || readRequestId(request.actionId, request.input);
     const retainedOperation = request.actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && requestId
       ? store.findByRequestIdentity(scope, request.actionId, requestId) : null;

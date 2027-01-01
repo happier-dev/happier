@@ -30,6 +30,8 @@ import {
 } from '@happier-dev/protocol';
 import { ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
+import { buildDeploymentFleetWorkflowDefinition } from '@happier-dev/deployments';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
@@ -43,6 +45,7 @@ import { seedCliDataKeyAuthForServer } from '../../../../packages/tests/src/test
 import { startTestDaemon } from '../../../../packages/tests/src/testkit/daemon/daemon';
 import { db } from '../../../server/sources/storage/db';
 import { createDeploymentSocketHome } from '../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
+import { automationRoutes } from '../../../server/sources/app/api/routes/automations/automationRoutes';
 import { registerPeerMediationGrantRoutes } from '../../../server/sources/app/api/routes/machines/peer/mediation/registerPeerMediationGrantRoutes';
 import { createAccountTokenForTests } from '../../../server/sources/testkit/lightSqliteHarness';
 import { createProjectAccountSnapshotMutation } from '@/workspaces/projectAccountRows';
@@ -52,12 +55,18 @@ import { createOwnServerDockerBoundary } from './targets/ownServer/ownServerDepl
 
 describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deployment', () => {
     let home: Awaited<ReturnType<typeof createDeploymentSocketHome>> | undefined;
+    let workflowFeatures: ReturnType<typeof createEnvKeyScope> | undefined;
     const processes: Awaited<ReturnType<typeof startTestDaemon>>[] = [];
     afterEach(async () => {
         const stopped = await Promise.allSettled(processes.splice(0).map(process => process.stop()));
         const finishedHome = home;
         home = undefined;
-        await finishedHome?.close();
+        try {
+            await finishedHome?.close();
+        } finally {
+            workflowFeatures?.restore();
+            workflowFeatures = undefined;
+        }
         for (const result of stopped) if (result.status === 'rejected') throw result.reason;
     });
 
@@ -66,8 +75,16 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
         { topology: 'two successive late servers', lateJoin: true, changeWhileJoining: false },
         { topology: 'changed folder during join', lateJoin: true, changeWhileJoining: true },
     ])('serves the captured mount through redeploy and retained rollback with a $topology', async ({ lateJoin, changeWhileJoining }) => {
+        const workflowJoin = lateJoin && !changeWhileJoining;
+        if (workflowJoin) {
+            workflowFeatures = createEnvKeyScope(['HAPPIER_FEATURE_WORKFLOWS__ENABLED', 'HAPPIER_FEATURE_AUTOMATIONS__ENABLED']);
+            workflowFeatures.patch({ HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' });
+        }
         const socketHome = await createDeploymentSocketHome({ encryptionMode: 'e2ee', enrollPqAccount: true, requireE2ee: true,
-            configureApp: app => registerPeerMediationGrantRoutes(app),
+            configureApp: app => {
+                registerPeerMediationGrantRoutes(app);
+                if (workflowJoin) automationRoutes(app);
+            },
             prepareMachineContent: (encryptionKey, metadata) => createMachineContentCodec({ encryptionMode: 'e2ee',
                 encryptionKey, encryptionVariant: 'dataKey' }).encodeStored(metadata) });
         home = socketHome;
@@ -141,8 +158,10 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
             await adoptServerProfileHomeConnectionDescriptor({ descriptor, expectedProfileId: serverId, observation: 'exact', createIfMissing: true });
             const executor = createCliActionExecutorFromCredentials({ credentials, readCredentials: async () => credentials,
                 externalActionClient: true, machineId: controller.machineId, serverId, serverIdentityId: serverId, serverApiUrl: baseUrl });
-            const invoke = async (actionId: ActionId, input: unknown) => {
+            const invoke = async (actionId: ActionId, input: unknown, workflowTarget = false) => {
                 const result = await executor.execute(actionId, input, { surface: 'cli', serverId,
+                    ...(workflowTarget ? { externalActionTarget: { kind: 'machine', machineId: controller.machineId,
+                        project: { machineId: controller.machineId, directory: controller.directory } } } : {}),
                     actionRequestId: randomUUID(), authority: 'present_user', presentUserConfirmation: { actionId } });
                 if (!result.ok) {
                     const cause = result.failureCause;
@@ -155,8 +174,8 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
                 }
                 return result.result;
             };
-            const settle = async (actionId: ActionId, input: unknown) => {
-                const output = await invoke(actionId, input);
+            const settle = async (actionId: ActionId, input: unknown, workflowTarget = false) => {
+                const output = await invoke(actionId, input, workflowTarget);
                 const parsed = ActionApprovalRequestCreatedResultSchema.safeParse(output);
                 if (!parsed.success) return output;
                 const { artifactId } = parsed.data;
@@ -244,11 +263,14 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
             await writeFile(join(folder, marker), 'working tree only\n');
             let expectedBuilds = 2;
             if (lateJoin) {
-                const addMember = async (label: string) => {
+                const startJoiningMachine = async (label: string) => {
                     const runner = await startMachine(label);
                     runners.push(runner);
                     await runner.docker.registerImage('web', 'split-folder-a', { archiveLoadOnly: true });
                     await runner.docker.registerImage('web', 'split-folder-b', { archiveLoadOnly: true });
+                    return runner;
+                };
+                const replaceMembership = async (runner: Awaited<ReturnType<typeof startJoiningMachine>>) => {
                     const before = await readEnvironment();
                     const link = before.targetLinks.find(link => link.id === runtimeTargetLinkId);
                     if (!link) throw new Error('Expected the serving runtime target');
@@ -267,9 +289,8 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
                         activeDeploymentId: second, members: expect.arrayContaining([expect.objectContaining({
                             machineId: runner.machineId, installationId: runner.installationId, state: 'joining',
                         })]) }));
-                    return runner;
                 };
-                const runner = await addMember('runner-b');
+                const runner = await startJoiningMachine('runner-b');
                 if (!changeWhileJoining) {
                     const metadata = DeploymentReceiptGetResultV1Schema.parse(await invoke(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
                         { ...address, deploymentId: second }));
@@ -278,13 +299,36 @@ describe.skipIf(process.platform !== 'linux')('E2EE split folder Compose deploym
                     const serving = readDeploymentReceiptArtifactV1(metadata.deployment, await runWithServerHttpBaseUrl(baseUrl,
                         () => artifacts.read(metadata.deployment.contentArtifactId)));
                     if (!serving.ok) throw new Error('Expected the serving receipt content');
-                    const joinServing = () => settle(DEPLOYMENT_DEPLOY_ACTION_ID_V1, {
-                        ...address, targetLinkId: runtimeTargetLinkId, sourceIntent: serving.content.sourceIntent, requestKey: randomUUID(),
-                    });
-                    await requireServing(await joinServing(), 'captured B\n', secondImage.configDigest, second);
-                    await addMember('runner-c');
-                    await requireServing(await joinServing(), 'captured B\n', secondImage.configDigest, second);
+                    const joinServing = async (joining: Awaited<ReturnType<typeof startJoiningMachine>>) => {
+                        const before = await readEnvironment();
+                        const link = before.targetLinks.find(link => link.id === runtimeTargetLinkId);
+                        if (link?.source.kind !== 'host') throw new Error('Expected the serving host runtime target');
+                        const existingRunners = runners.filter(member => member !== joining);
+                        const containerIds = await Promise.all(existingRunners.map(member => member.docker.readContainerIds()));
+                        const runId = randomUUID();
+                        const workflow = buildDeploymentFleetWorkflowDefinition({
+                            serverId, environment: before, runtimeLink: { ...link, source: link.source }, requestId: runId,
+                            change: { kind: 'add', member: { machineId: joining.machineId, installationId: joining.installationId },
+                                sourceIntent: serving.content.sourceIntent },
+                        });
+                        await settle('workflow.run.start', { runId, executionTarget: { kind: 'session' },
+                            source: { kind: 'inline', definition: workflow.definition }, inputs: workflow.inputs }, true);
+                        const wait = WorkflowRunWaitResultV1Schema.parse(await invoke('workflow.run.wait', { runId, timeoutSeconds: 60 }, true));
+                        const invocations = WorkflowInvocationListResultV1Schema.parse(
+                            await invoke('workflow.run.invocations.list', { runId, includeContent: true }, true));
+                        const deployment = invocations.invocationDetails?.find(detail => detail.progress.invocationPath.blockId === 'deploy');
+                        expect(wait, JSON.stringify(deployment?.progress)).toMatchObject({
+                            observation: 'terminal', run: { id: runId, state: 'succeeded' },
+                        });
+                        runtimeTargetLinkId = (await readEnvironment()).environment.runtimeTargetLinkId;
+                        await requireServing(deployment?.progress.result, 'captured B\n', secondImage.configDigest, second);
+                        expect(await Promise.all(existingRunners.map(member => member.docker.readContainerIds()))).toEqual(containerIds);
+                    };
+                    await joinServing(runner);
+                    await joinServing(await startJoiningMachine('runner-c'));
                     await enableStartFirst();
+                } else {
+                    await replaceMembership(runner);
                 }
                 const thirdImage = await registerBuild('split-folder-c');
                 expectedBuilds++;
