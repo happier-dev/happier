@@ -1615,6 +1615,31 @@ it('delivers a real hinted Task KV publication using the existing normalized cha
     });
 });
 
+it('keeps watching after the page that asked closes, and stops with the Account', async () => {
+    await withRowReadClient(() => undefined, async () => {
+        const account = captureActiveServerAccountScopeLifetime();
+        if (!account) throw new Error('Expected Account lifetime');
+        // A page opened with its Home in the address reads through its own binding, which ends when that page closes.
+        let pageOpen = true;
+        const closePage = new Set<() => void>();
+        const page = { scope: account.scope, accountLifetime: account, isCurrent: () => pageOpen && account.isCurrent(),
+            onRetire: (cancel: () => void) => { closePage.add(cancel); return { dispose: () => { closePage.delete(cancel); } }; } };
+        const client = createPluginUiDataClient({ pluginId, accountLifetime: page,
+            readAvailability: () => createPluginAccountAvailabilityReader({ scope: account.scope,
+                snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [] } }) });
+        const listener = vi.fn();
+        await client.watchAccountData({ kind: 'internalTasks' }, listener);
+        pageOpen = false;
+        for (const cancel of [...closePage]) cancel();
+        publishActivePluginCollectionChanges([{ kind: 'kv', entityId: 'todo.own-task', cursor: 100, changedAt: 1 }]);
+        expect(listener).toHaveBeenCalledTimes(1);
+        const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        retireActiveServerAccountScopeLifetime();
+        publishActivePluginCollectionChanges([{ kind: 'kv', entityId: 'todo.own-task', cursor: 101, changedAt: 1 }], undefined, account.scope);
+        expect(listener).toHaveBeenCalledTimes(1);
+    });
+});
+
 it('observes external core Task changes through AccountChange without fetching', async () => {
     await withRowReadClient(() => undefined, async () => {
         const lifetime = captureActiveServerAccountScopeLifetime();

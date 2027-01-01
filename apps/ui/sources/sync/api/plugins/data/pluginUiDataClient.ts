@@ -24,6 +24,7 @@ import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage'
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 import {
     createActivePluginAccountKvClient,
@@ -703,8 +704,10 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
         openCollectionQuery,
         async watchAccountData(selection: Parameters<PluginUiDataClient['watchAccountData']>[0], listener: Parameters<PluginUiDataClient['watchAccountData']>[1], options?: Readonly<{ signal?: AbortSignal }>) {
             assertBindingCurrent(options?.signal);
+            // A plugin keeps its data across its pages (the Task list does): what it watches ends with its own signal or
+            // with the Account, never with the page that happened to ask first.
             const watch = registerActivePluginAccountDataChangeWatch({ pluginId: input.pluginId, selection,
-                lifetime: input.accountLifetime, onInvalidated: listener });
+                lifetime: readServerAccountScopeOwnerLifetime(input.accountLifetime), onInvalidated: listener });
             const cancellation = mergeAbortSignals([input.signal, options?.signal]);
             const signal = cancellation.signal;
             const dispose = () => { watch.dispose(); signal?.removeEventListener('abort', dispose); cancellation.dispose(); };
