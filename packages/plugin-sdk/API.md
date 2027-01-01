@@ -3116,6 +3116,7 @@
 | `./protocol` | `ActionOperationGetV1Response` | type | any |
 | `./protocol` | `ActionOperationGetV1ResponseProtocolSchema` | value | any |
 | `./protocol` | `ApprovalProfileIdV1ProtocolSchema` | value | any |
+| `./protocol` | `ArtifactBodyEditionFactsV1` | type | any |
 | `./protocol` | `CHANNEL_DELIVERIES_COLLECTION_ID` | value | any |
 | `./protocol` | `CHANNEL_STATE_COLLECTION_ID` | value | any |
 | `./protocol` | `CONVERSATION_CHANNEL_RELATION_ID_PRINTABLE_ASCII_PATTERN_V1` | value | any |
@@ -3506,6 +3507,7 @@
 | `./protocol` | `projectDeploymentPreviewStateV1` | value | any |
 | `./protocol` | `projectNativeJsonValueForTransport` | value | any |
 | `./protocol` | `readAccountLocalCheckoutChoiceV1` | value | any |
+| `./protocol` | `readArtifactBodyEditionFactsV1` | value | any |
 | `./protocol` | `readDeploymentArtifactJsonBodyV1` | value | any |
 | `./protocol` | `readDeploymentDomainArtifactV1` | value | any |
 | `./protocol` | `readDeploymentDomainServingUrlV1` | value | any |

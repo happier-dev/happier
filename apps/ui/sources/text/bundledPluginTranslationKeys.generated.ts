@@ -5621,6 +5621,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.office.inspect'
     | 'plugins.documentPreviews.officePage.addToMessage'
     | 'plugins.documentPreviews.officePage.allChanges'
+    | 'plugins.documentPreviews.officePage.anotherPicture'
     | 'plugins.documentPreviews.officePage.answerFirst'
     | 'plugins.documentPreviews.officePage.applyAgain'
     | 'plugins.documentPreviews.officePage.before'
@@ -5632,6 +5633,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.copied'
     | 'plugins.documentPreviews.officePage.copy'
     | 'plugins.documentPreviews.officePage.couldNotCheck'
+    | 'plugins.documentPreviews.officePage.croppedSame'
+    | 'plugins.documentPreviews.officePage.effectsGone'
     | 'plugins.documentPreviews.officePage.empty'
     | 'plugins.documentPreviews.officePage.follows'
     | 'plugins.documentPreviews.officePage.font'
@@ -5647,28 +5650,39 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.keepAll'
     | 'plugins.documentPreviews.officePage.kept'
     | 'plugins.documentPreviews.officePage.leaveIt'
+    | 'plugins.documentPreviews.officePage.mayRemain'
     | 'plugins.documentPreviews.officePage.moreRows'
+    | 'plugins.documentPreviews.officePage.newText'
     | 'plugins.documentPreviews.officePage.newWords'
     | 'plugins.documentPreviews.officePage.next'
+    | 'plugins.documentPreviews.officePage.noAnswer'
     | 'plugins.documentPreviews.officePage.noMessage'
     | 'plugins.documentPreviews.officePage.notAdded'
+    | 'plugins.documentPreviews.officePage.notSentYet'
     | 'plugins.documentPreviews.officePage.notUndone'
     | 'plugins.documentPreviews.officePage.ofChanges'
     | 'plugins.documentPreviews.officePage.ok'
     | 'plugins.documentPreviews.officePage.onSlide'
     | 'plugins.documentPreviews.officePage.ordinals'
+    | 'plugins.documentPreviews.officePage.otherSlidesAsWere'
     | 'plugins.documentPreviews.officePage.paragraph'
     | 'plugins.documentPreviews.officePage.paragraphNew'
     | 'plugins.documentPreviews.officePage.paragraphNth'
     | 'plugins.documentPreviews.officePage.paragraphNthUnder'
     | 'plugins.documentPreviews.officePage.paragraphUnder'
     | 'plugins.documentPreviews.officePage.password'
+    | 'plugins.documentPreviews.officePage.pictureBefore'
+    | 'plugins.documentPreviews.officePage.pictureKind'
+    | 'plugins.documentPreviews.officePage.pictureNotTaken'
+    | 'plugins.documentPreviews.officePage.pictureShows'
+    | 'plugins.documentPreviews.officePage.pictureWaits'
     | 'plugins.documentPreviews.officePage.previous'
     | 'plugins.documentPreviews.officePage.quickView'
     | 'plugins.documentPreviews.officePage.quote'
     | 'plugins.documentPreviews.officePage.restAsWas'
     | 'plugins.documentPreviews.officePage.selection'
     | 'plugins.documentPreviews.officePage.slideNamed'
+    | 'plugins.documentPreviews.officePage.textIsNew'
     | 'plugins.documentPreviews.officePage.thePicture'
     | 'plugins.documentPreviews.officePage.undo'
     | 'plugins.documentPreviews.officePage.undoAll'
@@ -18502,6 +18516,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.office.inspect",
   "plugins.documentPreviews.officePage.addToMessage",
   "plugins.documentPreviews.officePage.allChanges",
+  "plugins.documentPreviews.officePage.anotherPicture",
   "plugins.documentPreviews.officePage.answerFirst",
   "plugins.documentPreviews.officePage.applyAgain",
   "plugins.documentPreviews.officePage.before",
@@ -18513,6 +18528,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.copied",
   "plugins.documentPreviews.officePage.copy",
   "plugins.documentPreviews.officePage.couldNotCheck",
+  "plugins.documentPreviews.officePage.croppedSame",
+  "plugins.documentPreviews.officePage.effectsGone",
   "plugins.documentPreviews.officePage.empty",
   "plugins.documentPreviews.officePage.follows",
   "plugins.documentPreviews.officePage.font",
@@ -18528,28 +18545,39 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.keepAll",
   "plugins.documentPreviews.officePage.kept",
   "plugins.documentPreviews.officePage.leaveIt",
+  "plugins.documentPreviews.officePage.mayRemain",
   "plugins.documentPreviews.officePage.moreRows",
+  "plugins.documentPreviews.officePage.newText",
   "plugins.documentPreviews.officePage.newWords",
   "plugins.documentPreviews.officePage.next",
+  "plugins.documentPreviews.officePage.noAnswer",
   "plugins.documentPreviews.officePage.noMessage",
   "plugins.documentPreviews.officePage.notAdded",
+  "plugins.documentPreviews.officePage.notSentYet",
   "plugins.documentPreviews.officePage.notUndone",
   "plugins.documentPreviews.officePage.ofChanges",
   "plugins.documentPreviews.officePage.ok",
   "plugins.documentPreviews.officePage.onSlide",
   "plugins.documentPreviews.officePage.ordinals",
+  "plugins.documentPreviews.officePage.otherSlidesAsWere",
   "plugins.documentPreviews.officePage.paragraph",
   "plugins.documentPreviews.officePage.paragraphNew",
   "plugins.documentPreviews.officePage.paragraphNth",
   "plugins.documentPreviews.officePage.paragraphNthUnder",
   "plugins.documentPreviews.officePage.paragraphUnder",
   "plugins.documentPreviews.officePage.password",
+  "plugins.documentPreviews.officePage.pictureBefore",
+  "plugins.documentPreviews.officePage.pictureKind",
+  "plugins.documentPreviews.officePage.pictureNotTaken",
+  "plugins.documentPreviews.officePage.pictureShows",
+  "plugins.documentPreviews.officePage.pictureWaits",
   "plugins.documentPreviews.officePage.previous",
   "plugins.documentPreviews.officePage.quickView",
   "plugins.documentPreviews.officePage.quote",
   "plugins.documentPreviews.officePage.restAsWas",
   "plugins.documentPreviews.officePage.selection",
   "plugins.documentPreviews.officePage.slideNamed",
+  "plugins.documentPreviews.officePage.textIsNew",
   "plugins.documentPreviews.officePage.thePicture",
   "plugins.documentPreviews.officePage.undo",
   "plugins.documentPreviews.officePage.undoAll",
