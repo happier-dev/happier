@@ -81,8 +81,8 @@ export type ProvidersActionInputById = {
     readonly "providers.connections.create_custom": {
         connectionId: string;
         action: 'createCustom';
-        template: ActionDtoShape_606eac3cdd2b56d4;
         savedSecretId: null | string;
+        template: ActionDtoShape_606eac3cdd2b56d4;
         manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         enable: boolean;
         machineId?: string | undefined;
@@ -117,10 +117,10 @@ export type ProvidersActionInputById = {
     readonly "providers.connections.endpoint.set": {
         scope: 'account' | 'machine';
         expectedRevision: number;
+        baseUrl?: null | string | undefined;
         endpointTemplateId: string;
         connectionId: string;
         action: 'setEndpointOverride';
-        baseUrl?: null | string | undefined;
         publicHeaders?: Record<string, string> | null | undefined;
         machineId?: string | undefined;
     };

@@ -144,8 +144,8 @@ export type MessagingActionInputById = {
                 way: string[];
                 group?: string | undefined;
                 order?: number | undefined;
-                notReached?: string | undefined;
                 worksWhen?: string | undefined;
+                notReached?: string | undefined;
                 alsoTry?: string | undefined;
             };
             evidence?: undefined | {
