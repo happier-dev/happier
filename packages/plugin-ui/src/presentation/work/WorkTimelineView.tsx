@@ -6,6 +6,7 @@ import { useOptionalHappierUiAccessibility } from '../../environment/context.js'
 import { HappierDecorativeSvg } from '../content/DecorativeSvg.js';
 import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
 import { HappierPressable } from '../interaction/Pressable.js';
+import { useHappierTextPresentation } from '../text/Text.js';
 import type {
   HappierWorkTimeline,
   HappierWorkTimelineActor,
@@ -13,7 +14,8 @@ import type {
   HappierWorkTimelineLine,
 } from './workTimeline.js';
 import { softenHappierWorkColor } from './workStatus.js';
-import { resolveHappierWorkHost, useHappierWorkTheme, type HappierWorkHost, type HappierWorkTheme } from './workTheme.js';
+import { measureLongestWord } from './wordWidth.js';
+import { HAPPIER_WORK_TEXT, resolveHappierWorkHost, useHappierWorkTheme, type HappierWorkHost, type HappierWorkTheme } from './workTheme.js';
 
 /**
  * The one Work timeline renderer (agents-at-work lab, story 12): a job as lines through time. The lead is the
@@ -155,7 +157,9 @@ export type HappierWorkTimelineViewProps<TOpen> = Readonly<{
 function HappierWorkTimelineViewInner<TOpen>(props: HappierWorkTimelineViewProps<TOpen>) {
   const { timeline, live, highlightKey = null } = props;
   const theme = useHappierWorkTheme(props.theme);
-  const { Text } = resolveHappierWorkHost(props.host);
+  const host = resolveHappierWorkHost(props.host);
+  const { Text } = host;
+  const { metricScale } = useHappierTextPresentation({ ...(host.textScale === undefined ? {} : { textScale: host.textScale }) });
   const metrics = METRICS[props.size];
   const page = props.size === 'page';
   const items = useMemo(() => orderItems<TOpen>(timeline, live), [live, timeline]);
@@ -252,6 +256,8 @@ function HappierWorkTimelineViewInner<TOpen>(props: HappierWorkTimelineViewProps
         const words = props.describe(item);
         const press = props.readPress?.(item);
         const band = metrics.band;
+        const offstage = props.readOffstage ? offstageActors(item, trackByKey, props.readOffstage)[0] : undefined;
+        const returnToKey = item.kind === 'finished' ? item.line.returnToKey : null;
         const time = item.kind === 'now' ? null : times[index]!;
         const spoken = [
           item.kind === 'now' ? null : item.atMs === null ? props.unknownTimeLabel : time,
@@ -260,14 +266,11 @@ function HappierWorkTimelineViewInner<TOpen>(props: HappierWorkTimelineViewProps
         ].filter(Boolean).join(', ');
         const nowActor = item.kind === 'now' ? item.line?.members[0] ?? timeline.lead : null;
         const dim = highlightKey !== null && !touches(item, trackByKey);
-        const content = (
+        const described = (
           <>
-            {item.kind === 'now' ? (
-              <View style={styles.nowMark}>{props.renderMark(nowActor!.agentId, 15, nowActor!)}</View>
-            ) : (
-              <Text role={page ? 'pageTimelineTime' : 'timelineTime'} style={{ width: timeWidth + TIME_GAP, color: theme.colors.secondaryText }}>{time}</Text>
-            )}
-            <View style={item.kind === 'now' && page ? styles.nowWords : styles.words}>
+            <View style={item.kind === 'now' ? [page ? styles.nowWords : styles.words, {
+              flexBasis: Math.max(NOW_WORDS_MIN, measureLongestWord(spoken, HAPPIER_WORK_TEXT[page ? 'pageTimelineName' : 'timelineName'].fontSize * metricScale)),
+            }] : styles.words}>
               <Text role={page ? 'pageTimelineWords' : 'timelineWords'} strong={words.strong} style={{ color: words.danger ? theme.colors.danger.textForeground ?? theme.colors.danger.foreground : dim ? theme.colors.mutedText : words.strong || item.kind === 'now' ? theme.colors.text : theme.colors.secondaryText }}>
                 {words.title.map((part, at) => typeof part === 'string' ? part : (
                   <Text key={at} role={page ? 'pageTimelineName' : 'timelineName'} strong={words.strong} style={{ color: dim ? theme.colors.secondaryText : theme.colors.text }}>{part.name}</Text>
@@ -276,7 +279,18 @@ function HappierWorkTimelineViewInner<TOpen>(props: HappierWorkTimelineViewProps
               {words.detail ? <Text role="timelineDetail" style={{ color: theme.colors.secondaryText }}>{words.detail}</Text> : null}
               {words.below}
             </View>
-            {words.trailing ? <View style={styles.trailing}>{words.trailing}</View> : null}
+            {words.trailing ? <View style={item.kind === 'now' ? styles.nowTrailing : styles.trailing}>{words.trailing}</View> : null}
+          </>
+        );
+        const content = (
+          <>
+            {item.kind === 'now' ? (
+              <View style={styles.nowMark}>{props.renderMark(nowActor!.agentId, 15, nowActor!)}</View>
+            ) : (
+              <Text role={page ? 'pageTimelineTime' : 'timelineTime'} style={{ width: timeWidth + TIME_GAP, color: theme.colors.secondaryText }}>{time}</Text>
+            )}
+            {/* How it stands goes under the name and its line where the two don't fit beside each other. */}
+            {item.kind === 'now' ? <View style={styles.nowRow}>{described}</View> : described}
           </>
         );
         const textStyle = [styles.text, { marginBottom: gapAfter(index), minHeight: band, paddingVertical: (band - 20) / 2, marginStart: (item.kind === 'now' ? 0 : metrics.textGap) - (item.kind === 'now' ? 0 : TEXT_INSET), borderRadius: theme.radii.control }];
@@ -287,19 +301,20 @@ function HappierWorkTimelineViewInner<TOpen>(props: HappierWorkTimelineViewProps
               style={[styles.gutter, { width: gutter }]}>
               {tracks.map(track => (
                 <TrackSegments key={track.key} track={track} index={index} y={band / 2} bar={bar} mark={mark} dots={theme.colors.mutedText}
-                  returns={item.kind === 'finished' && item.line === track.line && track.line.returnToKey !== null && trackByKey.has(track.line.returnToKey)}
+                  returns={item.kind === 'finished' && item.line === track.line && returnToKey !== null
+                    && (trackByKey.has(returnToKey) || offstage?.key === returnToKey)}
                   turnsToName={item.kind === 'now' && (item.line?.key ?? timeline.lead.key) === track.key}
                   stillAbove={stillFrom(track.key, index - 1)} stillBelow={stillFrom(track.key, index)} />
               ))}
               <Appear moves={moves && isNew(item.key)}>
               <Band item={item} width={gutter} height={band} bar={bar} mark={mark} theme={theme}
-                trackByKey={trackByKey} leadKey={timeline.lead.key} offstageX={offstageX} />
-              {offstageX === undefined ? null : offstageActors(item, trackByKey, props.readOffstage!).slice(0, 1).map(actor => (
-                <View key={actor.key} style={[styles.mark, {
+                trackByKey={trackByKey} leadKey={timeline.lead.key} offstageX={offstage ? offstageX : undefined} />
+              {offstageX !== undefined && offstage && offstage.key !== returnToKey ? (
+                <View style={[styles.mark, {
                   left: offstageX - OFFSTAGE_MARK / 2, top: (band - OFFSTAGE_MARK) / 2, width: OFFSTAGE_MARK, height: OFFSTAGE_MARK, borderRadius: OFFSTAGE_MARK / 2,
                   backgroundColor: theme.colors.surface, borderColor: theme.colors.border,
-                }]}>{props.renderMark(actor.agentId, 12, actor)}</View>
-              ))}
+                }]}>{props.renderMark(offstage.agentId, 12, offstage)}</View>
+              ) : null}
               {marksAt(item, timeline, trackByKey, actorByKey).map(({ track, actor, agentId, count }) => mark === 0 ? (
                 <View key={actor.key} style={[styles.dot, { left: track.x - dot / 2, top: band / 2 - dot / 2, width: dot, height: dot, backgroundColor: track.color, borderColor: theme.colors.surface }]} />
               ) : (
@@ -509,16 +524,23 @@ function Band<TOpen>(props: Readonly<{
       const to = at(event.recipientKey);
       if (!from || !to || from.x === to.x) return null;
       const direction = Math.sign(to.x - from.x);
-      // A dot is "told": what kind of message it was isn't known. The small hole says whose it is.
+      // An open point asks, a full one answers, a dot tells. The small hole says whose it is.
       const tip = to.x - direction * (to.half + 2);
       return draw(<>
         {stroke(`M${from.x + direction * (from.half + 1)} ${y}H${tip - direction * 8}`, mix(0.46), 1.5)}
-        <Circle cx={tip - direction * 4.5} cy={y} r={5.5} fill={mix(0.8)} stroke={paper} strokeWidth={2} />
+        {event.messageKind === 'ask' ? <Path d={diamond(tip - direction * 5.5, y)} fill={paper} stroke={mix(0.8)} strokeWidth={1.5} />
+          : event.messageKind === 'answer' ? <Path d={diamond(tip - direction * 5.5, y)} fill={mix(0.8)} stroke={paper} strokeWidth={1.5} />
+          : <Circle cx={tip - direction * 4.5} cy={y} r={5.5} fill={mix(0.8)} stroke={paper} strokeWidth={2} />}
         {trackByKey.has(event.senderKey) ? <Circle cx={from.x} cy={y} r={Math.min(2.5, bar / 3)} fill={paper} /> : null}
       </>);
     }
   }
 }
+
+/** What a name and its line keep beside how it stands. */
+const NOW_WORDS_MIN = 100;
+/** What a message that asks or answers ends in. */
+const diamond = (x: number, y: number) => `M${x - 5.5} ${y}l5.5 -5.5 5.5 5.5 -5.5 5.5z`;
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row' },
@@ -531,15 +553,17 @@ const styles = StyleSheet.create({
   count: { position: 'absolute', right: -7, bottom: -6, minWidth: 16, height: 16, paddingHorizontal: 3, borderRadius: 8, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   countText: { fontSize: 9, lineHeight: 12 },
   text: { flex: 1, minWidth: 0, flexDirection: 'row', paddingHorizontal: TEXT_INSET },
+  nowRow: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: 8 },
   words: { flex: 1, minWidth: 0 },
   // On a page what it does now stands on its name's line.
   nowWords: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', columnGap: 9 },
   nowMark: { width: 15, height: 20, marginEnd: 8, justifyContent: 'center' },
+  nowTrailing: { minHeight: 20, justifyContent: 'center' },
   trailing: { marginStart: 8, minHeight: 20, alignSelf: 'flex-start', justifyContent: 'center' },
 });
 
 /** The marks this picture is made of, each alone, for the words that say what they mean. */
-export type HappierWorkTimelineLegendMark = 'started' | 'returned' | 'ended' | 'told' | 'person' | 'still';
+export type HappierWorkTimelineLegendMark = 'started' | 'returned' | 'ended' | 'asked' | 'answered' | 'told' | 'person' | 'still';
 
 export function HappierWorkTimelineLegendGlyph(props: Readonly<{ mark: HappierWorkTimelineLegendMark; theme?: HappierWorkTheme }>) {
   const theme = useHappierWorkTheme(props.theme);
@@ -553,6 +577,8 @@ export function HappierWorkTimelineLegendGlyph(props: Readonly<{ mark: HappierWo
       case 'started': return <>{stem('M8 3V19')}{branch('M8 4Q8 11 15 11H31')}<Circle cx={36} cy={11} r={5} fill={paper} stroke={line} strokeWidth={1.5} /></>;
       case 'returned': return <>{stem('M8 3V19')}{branch('M36 1V4Q36 11 29 11H14')}<Circle cx={8} cy={11} r={5.5} fill={theme.colors.text} stroke={paper} strokeWidth={1.5} /></>;
       case 'ended': return <>{stem('M22 1V4')}<Circle cx={22} cy={14} r={5} fill="none" stroke={theme.colors.text} strokeWidth={1.5} strokeDasharray="2.5 2.5" /></>;
+      case 'asked': return <><Path d="M4 11H29" stroke={mix(0.46)} strokeWidth={1.5} /><Path d={diamond(34.5, 11)} fill={paper} stroke={mix(0.8)} strokeWidth={1.5} /></>;
+      case 'answered': return <><Path d="M4 11H29" stroke={mix(0.46)} strokeWidth={1.5} /><Path d={diamond(34.5, 11)} fill={mix(0.8)} /></>;
       case 'told': return <><Path d="M4 11H31" stroke={mix(0.46)} strokeWidth={1.5} /><Circle cx={35} cy={11} r={4.5} fill={mix(0.8)} /></>;
       case 'person': return <Circle cx={22} cy={11} r={6} fill={paper} stroke={theme.colors.text} strokeWidth={2} />;
       case 'still': return <Line x1={22} y1={3} x2={22} y2={20} stroke={theme.colors.mutedText} strokeWidth={3} strokeLinecap="round" strokeDasharray="0 8" />;

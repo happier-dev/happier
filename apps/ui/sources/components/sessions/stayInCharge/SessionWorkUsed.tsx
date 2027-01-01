@@ -13,6 +13,8 @@ import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { Popover } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -222,6 +224,27 @@ export function useSessionWorkUsedAmount({ onPress, ...job }: JobInput & Readonl
     return known?.sessionId === job.sessionId && !job.recordingPrivacyWithheld ? <WorkUsedAmount quiet read={known.read} job={job.job} onPress={onPress} /> : null;
 }
 
+/** The amount in the head of Work over the whole width. A press shows beneath it what it used and how much it may use. */
+export function useSessionWorkUsedBeneath({ lifetime, onSaveAsTasks, ...input }: Omit<JobInput, 'scope'> & Allowing & Readonly<{ onSaveAsTasks: (() => void) | null }>): React.ReactElement | null {
+    const scope = lifetime?.scope ?? null;
+    const anchorRef = React.useRef<View>(null);
+    const [opened, setOpened] = React.useState<SessionWorkUsedReadingProps | null>(null);
+    const read = useReadJob({ ...input, scope });
+    const amount = useSessionWorkUsedAmount({ ...input, scope, onPress: () => setOpened(opened ? null : read?.() ?? null) });
+    const shown = opened?.sessionId === input.sessionId && areServerAccountScopesEqual(opened.scope, scope) ? opened : null;
+    return amount && <>
+        <View ref={anchorRef} collapsable={false}>{amount}</View>
+        {shown ? <Popover open anchorRef={anchorRef} placement="bottom" gap={6} maxWidthCap={USED_WIDTH_PX} phonePresentation="sheet" autoFocusOnOpen
+            portal={USED_PORTAL} accessibilityLabel={t('stayInCharge.usedTitle')} onRequestClose={() => setOpened(null)}>
+            {({ maxHeight, maxWidth }) => <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme" containerStyle={{ width: Math.min(maxWidth, USED_WIDTH_PX) }}>
+                <View style={styles.beneath}><SaveWorkAsTasksContext.Provider value={onSaveAsTasks}>
+                    <SessionWorkUsedPage {...shown} job={input.job} lifetime={lifetime} />
+                </SaveWorkAsTasksContext.Provider></View>
+            </FloatingOverlay>}
+        </Popover> : null}
+    </>;
+}
+
 /** "What it used" of the Work pane, for a job of the person's own with helpers in chats of their own: its menu row, and the page it opens in the pane's place. */
 export function useSessionWorkUsed({ lifetime, ...input }: Omit<JobInput, 'scope'> & Allowing): Readonly<{ action: ItemAction | null; amount: React.ReactElement | null; page: React.ReactElement | null; close: () => void }> {
     const scope = lifetime?.scope ?? null;
@@ -244,6 +267,8 @@ export function useSessionWorkUsed({ lifetime, ...input }: Omit<JobInput, 'scope
     return { action, amount: read && !recordingPrivacyWithheld ? <WorkUsedAmount read={read} job={job.job} onPress={open} /> : null, page: shown ? <SessionWorkUsedPage {...shown} job={job.job} lifetime={lifetime} /> : null, close };
 }
 
+const USED_WIDTH_PX = 380;
+const USED_PORTAL = { web: true, native: true, matchAnchorWidth: false, anchorAlign: 'end' } as const;
 const SCALE_UNITS = { million: 'stayInCharge.usedMillion', thousand: 'stayInCharge.usedThousand', one: 'stayInCharge.usedUnit' } as const;
 
 const PAYER_PROFILE_DEMAND = { profileScope: true, profile: ['connectedAccountsV4'] } as const;
@@ -252,6 +277,7 @@ const NO_ACCOUNTS: readonly QualifiedConnectedAccountProfileV4[] = Object.freeze
 
 const styles = StyleSheet.create(theme => ({
     body: { gap: 18 },
+    beneath: { padding: theme.space.s16 },
     sum: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
     amount: { ...Typography.variant('title', 'semiBold'), fontSize: 40, lineHeight: 44, letterSpacing: -1.6, color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
     sumWords: { flex: 1, minWidth: 0 },

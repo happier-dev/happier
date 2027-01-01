@@ -14,12 +14,12 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { presentWorkItem } from './WorkItemRow';
 import { canChooseWork, groupWorkForBoard, hasWorkOverview, readWorkLeads, type WorkBoardEntry } from './workBoardEntries';
-import { describePieceForReaders, describePieceWork, quietFirst, readPieceQuietSince, useOpenWorkPiece, useRepairWorkCause, WorkPieceAgentMark, WorkPieceMarks } from './WorkPieceRow';
+import { describePieceForReaders, describePieceWork, quietFirst, readPieceQuietSince, useOpenWorkPiece, useRepairWorkCause, WorkPieceAgentMark, WorkPieceMarks, WorkPieceStepMarks } from './WorkPieceRow';
 import { WorkFailureCards } from './WorkFailureCards';
 import { FolderWorkRowActionsContext, useFolderLeadNote, WorkRowEnd } from './WorkRowEnd';
 import { WorkSessionQuestion } from './WorkSessionQuestion';
 import { WorkSection } from './WorkSection';
-import { groupPiecesByCause, type WorkPiece, type WorkPieceFilter } from './workPieces';
+import { groupPiecesByCause, readPieceLevel, type WorkPiece, type WorkPieceFilter } from './workPieces';
 import { useOptionalWorkSelection } from './workSelection';
 import { countWaitingPieces } from './workFlow';
 import { describeExactWorkTime, NoWordFor, renderWorkTime } from './workTime';
@@ -88,7 +88,7 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
     }, [beside, leads]);
     const anatomy = React.useMemo((): CollectionAnatomy<BoardEntry> => ({
         // Where a part's name doesn't say who, the card's own mark does.
-        glyph: ({ group, item }) => item === undefined ? <PieceMark state={group} size={15} theme={theme} />
+        glyph: ({ group, item, piece }) => item === undefined ? <PieceMark state={group} level={readPieceLevel(piece)} size={15} theme={theme} />
             : leads.has(item.key) ? null : <AgentMarkGlyph agentId={item.agentId} iconName={presentWorkItem(item).iconName} size={15} />,
         title: entry => (entry.item ?? entry.piece).title,
         ...(folder ? { titleQuiet: ({ group }: BoardEntry) => group === 'done' } : {}),
@@ -114,6 +114,7 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
                             .map(worker => <WorkPieceAgentMark key={worker.key} piece={entry.piece} worker={worker} size={14} />)}</View>}
                         {entry.workers[0]?.folderSession ? <FolderPieceDoing doing={doing} worker={entry.workers[0]} />
                             : doing === null ? null : <Text variant="meta" numberOfLines={2} style={styles.doing}>{doing}</Text>}
+                        <WorkPieceStepMarks piece={entry.piece} />
                     </>;
                 }
                 const { group, item, key } = entry;

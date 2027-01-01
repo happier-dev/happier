@@ -33,7 +33,7 @@ import type { WorkSpendingJob } from '../work/sessionWorkTaskItems';
 import { describeWorkAgents } from '../work/workAgentsLine';
 import { groupWorkByState } from '../work/workProjection';
 import { WorkStopsProvider } from '../work/workStops';
-import { useSessionWorkUsed, WorkUsed } from './SessionWorkUsed';
+import { useSessionWorkUsed, useSessionWorkUsedBeneath, WorkUsed } from './SessionWorkUsed';
 import { SessionWorkUsedInHead } from './SessionWorkUsedInHead';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -83,6 +83,16 @@ function WorkMenu({ scope, inHead = false, job, showCrew }: Readonly<{
         {page}
         {page ? <Pressable testID="work-used-close" onPress={close} /> : null}
     </>;
+}
+
+function WideWorkHead({ scope }: Readonly<{ scope: ServerAccountScope }>) {
+    const address = { sessionId: 'lead', serverId: scope.serverId };
+    const lifetime = React.useMemo(() => ({ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }), [scope]);
+    const sources = useSessionWorkSourcesOwner({ ...address, accountScope: scope, agentActivity: useSessionAgentActivity(address), ownerMetadata: null });
+    return useSessionWorkUsedBeneath({
+        sessionId: 'lead', agentId: 'claude', reportIds: sources.reportIds, recordingPrivacyWithheld: false,
+        archivedReports: { coverageComplete: true, readingMembership: false }, lifetime, onSaveAsTasks: null,
+    });
 }
 
 const PRESENTED: SessionSurfaceHostPresence = {
@@ -354,6 +364,20 @@ describe('What it used', () => {
         try {
             installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
             const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} inHead />);
+            await expect.poll(() => screen.findByTestId('session-work-used-amount')?.props.accessibilityLabel).toBe(`${t('stayInCharge.usedTitle')}, 37`);
+            await screen.pressByTestIdAsync('session-work-used-amount');
+            await expect.poll(() => screen.getTextContent()).toContain('Visible helper');
+            await screen.unmount();
+        } finally {
+            await home.dispose();
+        }
+    });
+
+    it('says the amount over Work on the whole width, and a press shows what used it beneath', async () => {
+        const home = await setupHome();
+        try {
+            installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
+            const screen = await renderScreenWithHappierUi(<WideWorkHead scope={home.scope} />);
             await expect.poll(() => screen.findByTestId('session-work-used-amount')?.props.accessibilityLabel).toBe(`${t('stayInCharge.usedTitle')}, 37`);
             await screen.pressByTestIdAsync('session-work-used-amount');
             await expect.poll(() => screen.getTextContent()).toContain('Visible helper');

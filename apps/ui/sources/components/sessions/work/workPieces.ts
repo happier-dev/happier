@@ -357,6 +357,20 @@ export function readWorkMinutesRemaining(pace: WorkPace | undefined, nowMs: numb
     return pace && nowMs < pace.staleAtMs ? pace.minutes : undefined;
 }
 
+/** The steps a piece has, where its Task or its Run counts them, and how many of them are behind it. */
+export function readPieceSteps({ steps }: WorkPiece): Readonly<{ completed: number; total: number }> | undefined {
+    const counted = steps?.kind === 'task' ? steps : steps?.progress;
+    if (!counted || counted.total === 0) return undefined;
+    const skipped = steps?.kind === 'workflow' ? steps.progress.skipped ?? 0 : 0;
+    return { completed: counted.completed + skipped, total: counted.total };
+}
+
+/** How full its mark stands while somebody works on it: the steps behind it and half of the one they are at. */
+export function readPieceLevel(piece: WorkPiece): number | undefined {
+    const steps = piece.group === 'working' ? readPieceSteps(piece) : undefined;
+    return steps && Math.min(0.88, Math.max(0.12, (steps.completed + 0.5) / steps.total));
+}
+
 /** Whether a piece already stands for this worker. One that was only given a piece still shows what it does itself. */
 export function isOnWorkPiece(
     { piecesByWorkerKey }: Pick<WorkPieceProjection, 'piecesByWorkerKey'>,

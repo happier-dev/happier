@@ -360,14 +360,19 @@ describe('pieces and agents in the views of a Session’s work', () => {
         const busy = projection.sessions;
         expect(given.assignedKey).toBe(busy[0]!.key);
         expect(describePieceWork(projection.pieces[0]!, busy)).toContain('sessionWork.progress');
+        // What goes on now is said; how many steps are done is in the mark, the lines beside it and the card's words for readers.
+        const atWork = busy.map(worker => ({ ...worker, doing: 'Trying it on a small phone' }));
+        expect(describePieceWork(projection.pieces[0]!, atWork)).toContain('Trying it on a small phone');
+        expect(describePieceForReaders(projection.pieces[0]!, atWork)).toContain('sessionWork.progress');
+        expect(screen.findByTestId(`session-work-piece-steps:${projection.pieces[0]!.key}`)).not.toBeNull();
+        expect(screen.findByTestId(`session-work-piece-steps:${given.key}`)).toBeNull();
         expect(describePieceWork(given, busy)).toContain('Busy helper');
         expect(describePieceWork({ ...given, title: 'Busy helper' }, busy) ?? '').not.toContain('Busy helper');
         const named = { ...given, title: 'Busy helper' };
         expect(describePieceForReaders(given, busy)).toContain('Busy helper');
         expect(describePieceForReaders(named, busy)).toBe(describePieceForReaders(named, []));
         // Back without a word: the agent's mark never stands alone.
-        const { steps: _steps, ...givenWithoutSteps } = given;
-        const back = { ...givenWithoutSteps, title: 'Busy helper', group: 'ready_for_review' as const };
+        const back = { ...given, title: 'Busy helper', group: 'ready_for_review' as const };
         expect(describePieceWork(back, projection.sessions.map(({ doing: _doing, steps: _steps, ...worker }) => worker))).toBe('stepIn.notChecked');
         // With nothing taken, what the Session does itself keeps its own card.
         await screen.update(board(projectWork({

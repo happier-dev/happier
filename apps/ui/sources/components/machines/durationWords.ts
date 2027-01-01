@@ -49,11 +49,15 @@ export function formatElapsedDuration(ms: number, style: 'short' | 'long' = 'sho
     return style === 'long' ? formatLongUnit('second', seconds) : t('tools.common.elapsedSeconds', { seconds: String(seconds) });
 }
 
-/** A rounded estimate uses whole minutes below an hour and half-hours above it. */
+const ENGLISH_HOURS = ['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'] as const;
+
+/** A rounded estimate uses whole minutes below an hour and half-hours above it. English says it as a person does: "an hour and a half". */
 export function formatWorkEstimateDuration(minutes: number): string {
-    if (minutes <= 60) return formatMachineDuration(minutes * MINUTE_MS, 'long');
-    const hours = formatLongUnit('hour', minutes / 60);
-    return getAppFormattingLocale().split('-')[0] === 'en' ? hours.replace('.5', '½') : hours;
+    if (minutes < 60) return formatMachineDuration(minutes * MINUTE_MS, 'long');
+    if (getAppFormattingLocale().split('-')[0] !== 'en') return formatLongUnit('hour', minutes / 60);
+    const half = minutes % 60 === 0 ? '' : ' and a half';
+    const hours = Math.floor(minutes / 60);
+    return hours === 1 ? `an hour${half}` : `${ENGLISH_HOURS[hours - 2] ?? hours}${half} hours`;
 }
 
 /** "4:52" under ten minutes (the countdown a stop warning shows), else the duration ("10 min", "1 h 5 min"). */

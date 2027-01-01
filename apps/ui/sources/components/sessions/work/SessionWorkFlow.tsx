@@ -26,7 +26,7 @@ import { isFinishedPiece, readWorkFlow, readWorkFlowReach, type WorkFlow, type W
 import { WorkPieceOutcomeTray } from './WorkPieceOutcomeTray';
 import { countHeldByQuiet, describePieceForReaders, readPieceQuietSince, useOpenWorkPiece, useRepairWorkCause, WorkPieceAgentMark, WorkPieceRow } from './WorkPieceRow';
 import { NoWordFor } from './workTime';
-import { groupPiecesByCause, type WorkPiece, type WorkPieceFilter } from './workPieces';
+import { groupPiecesByCause, readPieceLevel, type WorkPiece, type WorkPieceFilter } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
 
 type FlowEntry = Extract<WorkBoardEntry, Readonly<{ item?: undefined }>>;
@@ -392,10 +392,10 @@ const PartMarks = React.memo(function PartMarks(props: Readonly<{ pieces: readon
     const size = Math.min(7, (height - (rows - 1) * MARK_GAP_PX) / rows);
     return (
         <View style={[styles.marks, { height }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-            {columns.map((column, index) => <View key={index} style={styles.markColumn}>{column.map(({ group, key }) => group === 'waiting' || group === 'can_start'
+            {columns.map((column, index) => <View key={index} style={styles.markColumn}>{column.map(piece => { const { group, key } = piece; return group === 'waiting' || group === 'can_start'
                 // Too small for an outline: what has not begun is one light square.
                 ? <View key={key} style={{ width: size, height: size, borderRadius: size * 0.24, backgroundColor: theme.colors.text, opacity: 0.16 }} />
-                : <PieceMark key={key} state={group} size={size} theme={theme} />)}</View>)}
+                : <PieceMark key={key} state={group} level={readPieceLevel(piece)} size={size} theme={theme} />; })}</View>)}
         </View>
     );
 });
@@ -419,7 +419,7 @@ const PartPieces = React.memo(function PartPieces(props: Readonly<{
         },
     });
     const anatomy = React.useMemo((): CollectionAnatomy<FlowEntry> => ({
-        glyph: ({ group, piece, workers }) => show === 'agents' && workers[0] ? <WorkPieceAgentMark piece={piece} worker={workers[0]} size={15} /> : <PieceMark state={group} size={15} theme={theme} />,
+        glyph: ({ group, piece, workers }) => show === 'agents' && workers[0] ? <WorkPieceAgentMark piece={piece} worker={workers[0]} size={15} /> : <PieceMark state={group} level={readPieceLevel(piece)} size={15} theme={theme} />,
         columnTitles: { title: '' },
         title: ({ piece }) => piece.title,
         titleMeta: ({ piece, workers }) => show !== 'everything' || workers.length === 0 || isFinishedPiece(piece) ? null : <View style={styles.agents}>

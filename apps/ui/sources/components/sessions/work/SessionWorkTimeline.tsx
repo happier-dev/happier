@@ -32,10 +32,11 @@ import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRow
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { readSessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import { useStorage } from '@/sync/domains/state/storage';
+import { useSessionDisplayNameProjections, useStorage } from '@/sync/domains/state/storage';
 import { findKnownModelName } from '@/sync/domains/models/knownModelName';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { projectSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { joinList } from '@/utils/text/joinList';
 import type { SessionWorkTimelineLocatorV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import type { SessionWorkTimelineHistory } from '@/sync/domains/session/listing/workTimelineHistory';
@@ -73,7 +74,7 @@ function describeHalt(cause: Extract<Extract<TimelineItem, { kind: 'event' }>['e
 const EXCHANGE_WORDS = {
     ask: 'sessionWork.timeline.asked',
     answer: 'sessionWork.timeline.answered',
-    report: 'sessionWork.timeline.reported',
+    report: 'sessionWork.timeline.wrote',
     message: 'sessionWork.timeline.wrote',
 } as const;
 
@@ -145,11 +146,14 @@ function readNews({ lead, branches, events }: TimelineInput): string | null {
 function readMarks({ branches, events }: TimelineInput): readonly HappierWorkTimelineLegendMark[] {
     const ends = new Set(branches.map(({ end }) => end.kind));
     const kinds = new Set(events.map(({ kind }) => kind));
+    const messages = new Set(events.flatMap(event => event.kind === 'exchange' ? [event.messageKind === 'ask' || event.messageKind === 'answer' ? event.messageKind : 'told'] : []));
     return [
         ...(branches.length > 0 ? ['started' as const] : []),
         ...(ends.has('returned') ? ['returned' as const] : []),
         ...(ends.has('ended') ? ['ended' as const] : []),
-        ...(kinds.has('exchange') ? ['told' as const] : []),
+        ...(messages.has('ask') ? ['asked' as const] : []),
+        ...(messages.has('answer') ? ['answered' as const] : []),
+        ...(messages.has('told') ? ['told' as const] : []),
         ...(kinds.has('person_step') ? ['person' as const] : []),
         ...(kinds.has('interruption') ? ['still' as const] : []),
     ];
@@ -224,8 +228,24 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
         return buildHappierWorkTimeline(focusHappierWorkTimeline(shown,
             new Set([lead.key, ...branch, ...input.branches.flatMap(({ key, starterKey }) => starterKey !== null && branch.has(starterKey) ? [key] : [])])));
     }, [group, input, lead.key, oneBranch, showsMessages, shownFollowed, whole]);
+    const externalReturns = React.useMemo(() => {
+        if (!serverId) return [];
+        const keys = new Set(projection.backgroundRuns.flatMap(({ timelineReturn }) =>
+            timelineReturn && timelineReturn.recipientKey !== lead.key && !itemByKey.has(timelineReturn.recipientKey)
+                ? [timelineReturn.recipientKey] : []));
+        return [...keys].map(key => ({ key, sessionId: key.slice('session:'.length), serverId }));
+    }, [itemByKey, lead.key, projection.backgroundRuns, serverId]);
+    const returnTitles = useSessionDisplayNameProjections(externalReturns, projectSessionDisplayTitle);
+    const returnActors = React.useMemo(() => {
+        const actors = new Map<string, HappierWorkTimelineActor>();
+        for (const [index, { key }] of externalReturns.entries()) {
+            actors.set(key, { key, title: returnTitles[index] || t('session.untitled'), agentId: null, startedAtMs: null });
+        }
+        return actors;
+    }, [externalReturns, returnTitles]);
     const nameOf = React.useCallback((key: string) => key === '' ? ''
-        : (key === lead.key ? lead.title : itemByKey.get(key)?.title) || t('session.untitled'), [itemByKey, lead]);
+        : (key === lead.key ? lead.title : itemByKey.get(key)?.title ?? returnActors.get(key)?.title) || t('session.untitled'),
+    [itemByKey, lead, returnActors]);
     // The Home tells that a person wrote, not who. Where nobody else takes part it was the reader.
     const written = React.useMemo(() => [...new Set(input?.events.flatMap(event => event.kind === 'person_step' ? [event.branchKey] : []))], [input]);
     const mine = useStorage(useShallow(state => written.filter(key => {
@@ -313,7 +333,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
         return <AgentMarkGlyph agentId={agentId ?? (historical ? null : work?.agentId ?? null)}
             iconName={work && !historical ? presentWorkItem(work).iconName : undefined} size={size} />;
     }, [history, itemByKey]);
-    const readOffstage = React.useCallback((key: string) => branchByKey.get(key) ?? null, [branchByKey]);
+    const readOffstage = React.useCallback((key: string) => returnActors.get(key) ?? branchByKey.get(key) ?? null, [branchByKey, returnActors]);
     const marks = React.useMemo(() => input ? readMarks(input) : [], [input]);
     const scrollRef = React.useRef<ScrollView>(null);
     // While it goes on, now is what one came to see: the end stays in view as helpers arrive, until the reader looks back.
@@ -353,7 +373,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                     renderMark={renderMark}
                     readPress={readPress}
                     highlightKey={group || oneBranch ? null : shownFollowed}
-                    readOffstage={group || oneBranch ? readOffstage : undefined}
+                    readOffstage={group || oneBranch || returnActors.size > 0 ? readOffstage : undefined}
                     reducedMotion={reducedMotion}
                     choiceKey={[shownFollowed, group?.key, showsMessages].join()}
                     accessibilityLabel={t('sessionWork.view.timeline')}

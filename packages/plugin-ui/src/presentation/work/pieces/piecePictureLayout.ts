@@ -7,6 +7,8 @@ export type PiecePictureMark = Readonly<{
   state: PieceGroup | 'unread' | 'new' | 'gone';
   /** Its step inside its group: pieces that can be done side by side share one. */
   step: number;
+  /** How far work on it is, of one: how full it is drawn while somebody works. Left out where nobody counted its steps. */
+  level?: number;
   /** Not a part of the job, only waited for: drawn round. */
   outside?: boolean;
   /** Not a piece at all: an agent, where nobody wrote a list of pieces. Drawn round, smaller and with more air. */

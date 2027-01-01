@@ -20,7 +20,7 @@ import { canChooseWork, indexWorkItems, readPieceWorkers } from './workBoardEntr
 import { presentWorkItem, WorkRowShell } from './WorkItemRow';
 import { WorkFailureCards } from './WorkFailureCards';
 import type { WorkCauseRepair } from './workFailureCause';
-import { groupPiecesByCause, type WorkPiece } from './workPieces';
+import { groupPiecesByCause, readPieceLevel, readPieceSteps, type WorkPiece } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
 import { WorkSection } from './WorkSection';
 import { WorkRowChoice } from './WorkRowChoice';
@@ -47,7 +47,7 @@ export function WorkPieceMarks(props: Readonly<{ workerKey: string; pieces: read
     return (
         <View testID={`session-work-piece-marks:${workerKey}`} style={styles.marks} accessible accessibilityRole="image"
             accessibilityLabel={t('workStatus.items.done', { done, total: String(pieces.length) })}>
-            {pieces.slice(0, SHOWN_MARKS).map(piece => <PieceMark key={piece.key} state={piece.group} size={props.size ?? 10} theme={theme} />)}
+            {pieces.slice(0, SHOWN_MARKS).map(piece => <PieceMark key={piece.key} state={piece.group} level={readPieceLevel(piece)} size={props.size ?? 10} theme={theme} />)}
             {pieces.length > SHOWN_MARKS ? <Text variant="meta" style={styles.moreMarks}>{`+${pieces.length - SHOWN_MARKS}`}</Text> : null}
         </View>
     );
@@ -64,7 +64,7 @@ export function describePieceWork(piece: WorkPiece, workers: readonly WorkItem[]
         || (piece.group === 'ready_for_review' ? t('stepIn.notChecked') : null);
 }
 
-/** What goes on with a piece: what it waits for, or from whoever is on it now: what is asked, the step it is at, what it does or said last, or that agent's own name. */
+/** What goes on with a piece: what it waits for, or from whoever is on it now: what is asked, the step it is at, what it does or said last, how many steps are done, or that agent's own name. */
 function describePieceDoing(piece: WorkPiece, workers: readonly WorkItem[]): string | null {
     if (piece.waitsFor) {
         const { title: name, more } = piece.waitsFor;
@@ -76,11 +76,21 @@ function describePieceDoing(piece: WorkPiece, workers: readonly WorkItem[]): str
     if (first && first.key === piece.assignedKey) return name;
     if (first?.asks) return first.asks;
     if (first?.steps && first.status.bucket === 'working') return t('stepIn.step', first.steps);
-    if (piece.steps?.kind === 'task') return t('sessionWork.progress', piece.steps);
-    if (piece.steps?.kind === 'workflow') {
-        return describeWorkflowRunProgress(piece.steps.progress) ?? first?.doing ?? name;
-    }
-    return first?.doing ?? name;
+    return first?.doing ?? (piece.group === 'working' ? describePieceSteps(piece) : null) ?? name;
+}
+
+function describePieceSteps({ steps }: WorkPiece): string | null {
+    return steps?.kind === 'task' ? t('sessionWork.progress', steps) : steps ? describeWorkflowRunProgress(steps.progress) : null;
+}
+
+/** One small line for each step of a piece: behind it, at it now, or still to come. Its label for readers says the count. */
+export function WorkPieceStepMarks({ piece }: Readonly<{ piece: WorkPiece }>) {
+    const steps = piece.group === 'working' || piece.group === 'ready_for_review' ? readPieceSteps(piece) : undefined;
+    if (!steps || steps.total < 2 || steps.total > SHOWN_STEPS) return null;
+    return <View testID={`session-work-piece-steps:${piece.key}`} style={styles.steps} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        {Array.from({ length: steps.total }, (_, index) => <View key={index} style={[styles.step,
+            index < steps.completed ? styles.stepDone : index === steps.completed && piece.group === 'working' ? styles.stepNow : null]} />)}
+    </View>;
 }
 
 /** Since when whoever works on a piece gave no word; null while they do, or nobody said so. */
@@ -103,7 +113,8 @@ function describeOutsideAccess(piece: WorkPiece): string | null {
 export function describePieceForReaders(piece: WorkPiece, workers: readonly WorkItem[]): string {
     const quietSinceMs = readPieceQuietSince(piece, workers);
     const sourceAccess = describeOutsideAccess(piece);
-    return [...(sourceAccess === null ? [] : [sourceAccess]), t('sessionWork.row.a11y', { title: piece.title, status: describePieceGroup(piece.group) }), ...(quietSinceMs === null ? [] : [describeNoWord(Date.now() - quietSinceMs)]),
+    const steps = piece.group === 'working' ? describePieceSteps(piece) : null;
+    return [...(sourceAccess === null ? [] : [sourceAccess]), t('sessionWork.row.a11y', { title: piece.title, status: describePieceGroup(piece.group) }), ...(quietSinceMs === null ? [] : [describeNoWord(Date.now() - quietSinceMs)]), ...(steps === null ? [] : [steps]),
         ...workers.map(worker => worker.title).filter(name => name !== piece.title)].join(', ');
 }
 
@@ -177,7 +188,7 @@ export const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
             )}>
             <HappierWorkSummary title={piece.title} phase={piece.group === 'needs_you' ? 'attention' : 'finished'} attentionMark={false}
                 quiet={column === 'waiting' || (alone !== undefined && column === 'done')} facts={NO_FACTS} accessibilityLabel={label} theme={theme} host={WORK_HOST}
-                mark={<View style={byline === null ? null : styles.betweenLines}><PieceMark state={piece.group} size={16} theme={theme} /></View>}
+                mark={<View style={byline === null ? null : styles.betweenLines}><PieceMark state={piece.group} level={readPieceLevel(piece)} size={16} theme={theme} /></View>}
                 byline={byline} />
         </WorkRowShell>
         </View>
@@ -265,6 +276,8 @@ export function quietFirst<T>(all: readonly T[], isQuiet: (one: T) => boolean): 
 const NO_FACTS: readonly string[] = Object.freeze([]);
 const SHOWN_AGENTS = 3;
 const SHOWN_MARKS = 24;
+/** More than these don't fit beside what a card says; there the mark alone says how far it is. */
+const SHOWN_STEPS = 8;
 const FIRST_ROWS = 6;
 const MORE_ROWS = 40;
 
@@ -282,6 +295,10 @@ const styles = StyleSheet.create((theme) => ({
     agents: { flexDirection: 'row', alignItems: 'center', gap: 3 },
     end: { flexDirection: 'row', alignItems: 'center', gap: 10 },
     marks: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 3 },
+    steps: { flexDirection: 'row', alignSelf: 'flex-end', gap: 3, paddingBottom: 5 },
+    step: { width: 9, height: 3, borderRadius: 2, backgroundColor: theme.colors.text.primary, opacity: 0.16 },
+    stepDone: { opacity: 0.46 },
+    stepNow: { opacity: 1 },
     moreMarks: { color: theme.colors.text.secondary },
     // The mark belongs to both lines; its column stands at the first.
     betweenLines: { top: 10 },

@@ -14,6 +14,7 @@ import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/vie
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { useSessionWorkUsedBeneath } from '@/components/sessions/stayInCharge/SessionWorkUsed';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { t } from '@/text';
 
@@ -26,6 +27,8 @@ import { hasWorkFlow } from './workFlow';
 import { SessionWorkList } from './SessionWorkList';
 import { SessionWorkOverview } from './SessionWorkOverview';
 import { SessionWorkTimeline } from './SessionWorkTimeline';
+import { readWorkSpendingJob } from './sessionWorkTaskItems';
+import { useSessionArchivedReports } from './useSessionArchivedReports';
 import { useSessionWorkMap } from './useSessionWorkMap';
 import { filterWorkProjection, selectWorkPieces } from './workPieces';
 import { useLeadAgent } from './useLeadAgent';
@@ -77,7 +80,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     tabs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', alignContent: 'center', columnGap: 24, rowGap: 12, minHeight: 56, marginBottom: -16 },
     // What Show and the menu are for goes to the next line together where the tabs leave no room.
     controls: { flexGrow: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-    more: { marginLeft: 'auto' },
+    more: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     timelineTabs: { paddingHorizontal: 16, paddingBottom: 28 },
 }));
 
@@ -116,6 +119,13 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
         session,
         projection: shownWork,
         active: view === 'map',
+    });
+    const archivedReports = useSessionArchivedReports({ sessionId: props.sessionId, serverId: props.serverId, enabled: presented && projection !== null });
+    const spendingJob = React.useMemo(() => readWorkSpendingJob(sources?.taskItems), [sources?.taskItems]);
+    const used = useSessionWorkUsedBeneath({
+        job: spendingJob, sessionId: props.sessionId, agentId: leadAgentId, reportIds: projection ? sources?.reportIds : undefined,
+        recordingPrivacyWithheld: sources?.recordingPrivacyWithheld === true, archivedReports,
+        lifetime: session && readSessionOwnerMetadataView(session) !== null ? lifetime : null, onSaveAsTasks: saveWorkAction?.onPress ?? null,
     });
     // With the chat away, this page carries the line to whoever leads. Whoever is chosen gets the one bar in its place.
     const { theme } = useUnistyles();
@@ -165,10 +175,11 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
                 activeTabId={view}
                 onSelectTab={setView}
             />
-            {showFilter || actions.length > 0 ? <View style={styles.controls}>
+            {showFilter || used || actions.length > 0 ? <View style={styles.controls}>
                 {showFilter}
-                {actions.length > 0 ? <View style={styles.more}>
-                    <ItemRowActions title={t('sessionWork.title')} actions={actions} overflowOnly overflowTriggerTestID="session-work-wide-more" />
+                {used || actions.length > 0 ? <View style={styles.more}>
+                    {used}
+                    {actions.length > 0 ? <ItemRowActions title={t('sessionWork.title')} actions={actions} overflowOnly overflowTriggerTestID="session-work-wide-more" /> : null}
                 </View> : null}
             </View> : null}
         </View>

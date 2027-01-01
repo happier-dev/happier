@@ -167,6 +167,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 0,
         minWidth: 0,
     },
+    // On a phone every view starts 16 from the screen's edge, as the Board's cards do: the rows bring their own inset.
+    phoneContent: { paddingHorizontal: theme.space.s16 - HAPPIER_WORK_PANE_METRICS.rowInsetPx },
+    phoneEdge: { paddingHorizontal: theme.space.s16 },
+    phoneEdgeSection: { marginHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx - theme.space.s16 },
+    // The Board brings 16 of its own where the rows bring their inset: both start on one edge.
+    board: { gap: 18, marginHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx - theme.space.s16 },
     // A flat page section (Coming up, as Session Info lays its sections) keeps the pane's own text edge: it spans the
     // pane, not the work list's inset column.
     paneEdgeSection: {
@@ -845,7 +851,7 @@ const LeadSessionWorkView = React.memo((props: Readonly<{
 
     if (usedPage) return (
         <View style={styles.container}>
-            <ScrollView testID="session-work-used-scroll" style={styles.scroll} contentContainerStyle={[styles.content, styles.usedContent, { maxWidth: columnMaxWidth }]}>
+            <ScrollView testID="session-work-used-scroll" style={styles.scroll} contentContainerStyle={[styles.content, styles.usedContent, phone ? styles.phoneEdge : null, { maxWidth: columnMaxWidth }]}>
                 <SaveWorkAsTasksContext.Provider value={saveWorkAction?.onPress ?? null}>{usedPage}</SaveWorkAsTasksContext.Provider>
             </ScrollView>
             {savedWorkLine}
@@ -901,12 +907,12 @@ const LeadSessionWorkView = React.memo((props: Readonly<{
             <SaveWorkAsTasksContext.Provider value={saveWorkAction?.onPress ?? null}>
             {/* The views stand on their own line above the work, and stay there while it scrolls: beside the title there is
                 no room for four of them and what is going on. */}
-            {stepRunId || nothingYet ? null : <View style={[styles.viewTabs, { maxWidth: columnMaxWidth }]}>{viewTabs}{showFilter ? <View style={styles.showFilter}><Text variant="body" numberOfLines={1} style={styles.showCount}>{shownCount}</Text>{showFilter}</View> : null}</View>}
+            {stepRunId || nothingYet ? null : <View style={[styles.viewTabs, phone ? styles.phoneEdge : null, { maxWidth: columnMaxWidth }]}>{viewTabs}{showFilter ? <View style={styles.showFilter}><Text variant="body" numberOfLines={1} style={styles.showCount}>{shownCount}</Text>{showFilter}</View> : null}</View>}
             <PluginUiScrollActivityProvider tracker={nearViewport}>
             <WorkViewportContext.Provider value={workViewport.viewport}>
                 {showsTimeline && projection && !sources?.recordingPrivacyWithheld ? (
                     <View style={[styles.scroll, styles.timeline, { maxWidth: columnMaxWidth }]}>
-                        {pausedJobLine}
+                        {phone && pausedJobLine ? <View style={styles.phoneContent}>{pausedJobLine}</View> : pausedJobLine}
                         <SessionWorkTimeline fills endSpace={writesHere ? WORK_MESSAGE_FIELD_SPACE : undefined} lead={timelineLead} live={projection.summary.outstanding > 0} projection={shownWork ?? projection}
                             sessionId={props.sessionId} serverId={sessionServerId} lifetime={presented ? lifetime ?? null : null}
                             size={phone ? 'phone' : 'pane'} onOpenItem={pressItem} canOpenItem={canOpenItem} />
@@ -915,14 +921,14 @@ const LeadSessionWorkView = React.memo((props: Readonly<{
                     ref={scrollRef}
                     testID="session-work-scroll"
                     style={styles.scroll}
-                    contentContainerStyle={[styles.content, { maxWidth: columnMaxWidth }, writesHere ? { paddingBottom: WORK_MESSAGE_FIELD_SPACE } : null]}
+                    contentContainerStyle={[styles.content, phone ? styles.phoneContent : null, { maxWidth: columnMaxWidth }, writesHere ? { paddingBottom: WORK_MESSAGE_FIELD_SPACE } : null]}
                     onScroll={(event) => { nearViewport.onScroll(event); workViewport.onScroll(); }}
                     scrollEventThrottle={100}
                     onLayout={(event) => { nearViewport.onLayout(event); workViewport.onLayout(); }}
                     onContentSizeChange={(width, height) => { nearViewport.onContentSizeChange(width, height); workViewport.onContentSizeChange(); }}
                 >
                     {sources?.recordingPrivacyWithheld ? (
-                        <SurfaceStateCard size="line" kind="empty" title={t('screenCapture.privacy.hiddenSessionsWhileRecording')} />
+                        <View style={phone ? styles.flow : null}><SurfaceStateCard size="line" kind="empty" title={t('screenCapture.privacy.hiddenSessionsWhileRecording')} /></View>
                     ) : null}
                     {stepRunId ? (
                         <>
@@ -988,15 +994,15 @@ const LeadSessionWorkView = React.memo((props: Readonly<{
                     ) : null}
                     <SessionAgentStartDraftRows sessionId={props.sessionId} serverId={sessionServerId} drafts={startDrafts} onOpen={openStartDraft} />
                     {machineNotices.runsUnavailable ? (
-                        <SurfaceStateCard testID="session-work-runs-unavailable" size="line" kind="error"
+                        <View style={phone ? styles.flow : null}><SurfaceStateCard testID="session-work-runs-unavailable" size="line" kind="error"
                             title={t('common.unavailable')}
-                            action={sources ? { label: t('common.retry'), onPress: sources.managedRuns.retry } : undefined} />
+                            action={sources ? { label: t('common.retry'), onPress: sources.managedRuns.retry } : undefined} /></View>
                     ) : null}
                     {/* With no work yet the invite stands where the list will be (lab `convo-ST`). */}
                     {nothingStarted && !sources?.recordingPrivacyWithheld ? (
                         // In flow above Automations, the invite fits its content: no optical lift to fill the pane.
                         <><HappierSurfaceStateFit.Provider value="content">
-                        <View style={styles.empty}>
+                        <View style={[styles.empty, phone ? styles.flow : null]}>
                             {/* The invite (lab `convo-ST`, "Nothing started yet"): the Agents that can take work
                                 here, one way to start and the asks. Without a way to start, the plain empty. */}
                             {launcher.unavailableReason === null ? (
@@ -1032,13 +1038,13 @@ const LeadSessionWorkView = React.memo((props: Readonly<{
                         </View>
                         </HappierSurfaceStateFit.Provider>
                         {projection ? <WorkPieceSection projection={projection} onOpenItem={pressItem} /> : null}
-                    </>) : showsBoard && projection ? (<>
+                    </>) : showsBoard && projection ? (<View style={styles.board}>
                         <SessionWorkOverview projection={projection} size="pane" paused={jobPauseLabel !== undefined} onOpenItem={pressItem} asking={phone ? <WorkAskingCauses projection={projection} onOpenItem={pressItem} /> : undefined} />
                         <SessionWorkBoard projection={projection} show={show} layout={phone ? 'tabs' : 'stacked'} onOpenItem={pressItem} />
-                    </>) : showsFlow && projection ? (
+                    </View>) : showsFlow && projection ? (
                         <View style={styles.flow}><SessionWorkFlow projection={projection} show={show} lead={timelineLead} onOpenItem={pressItem} /></View>
                     ) : view === 'map' && workMap && projection ? (
-                        <SessionWorkMapView map={workMap} projection={shownWork ?? projection} showFacts={false} agentsOnly={show === 'agents'} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} />
+                        <View style={phone ? styles.flow : null}><SessionWorkMapView map={workMap} projection={shownWork ?? projection} showFacts={false} agentsOnly={show === 'agents'} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} /></View>
                     ) : stateGroups ? (<>
                         {projection && show !== 'agents' ? <WorkPieceSection projection={projection} onOpenItem={pressItem} agents={agentsByColumn ?? undefined}
                             workingAction={agentsByColumn ? stopAll : undefined}
@@ -1067,16 +1073,13 @@ const LeadSessionWorkView = React.memo((props: Readonly<{
                         <SessionWorkDigest sessionId={props.sessionId} serverId={sessionServerId} sessionItemById={sessionItemById} listedQuietSessionIds={listedQuietSessionIds} onOpenItem={openItem} />
                     ) : null}
                     {unavailableText && machineNotices.unavailable ? (
-                        <SurfaceStateCard
-                            testID="session-work-unavailable"
-                            size="line"
-                            kind="denied"
-                            title={unavailableText}
-                        />
+                        <View style={phone ? styles.flow : null}>
+                            <SurfaceStateCard testID="session-work-unavailable" size="line" kind="denied" title={unavailableText} />
+                        </View>
                     ) : null}
                     {/* Plugin Work-tab sections (e.g. Work › Tasks) and Coming up share Info's inspector anatomy. */}
                     {sessionServerId ? (
-                        <View collapsable={false} style={styles.paneEdgeSection}>
+                        <View collapsable={false} style={phone ? styles.phoneEdgeSection : styles.paneEdgeSection}>
                             {/* Laid flat in Session Info's inspector anatomy, so the two side panes cannot drift apart. */}
                             <SidePaneInspectorSections>
                                 <SessionWorkPluginSections

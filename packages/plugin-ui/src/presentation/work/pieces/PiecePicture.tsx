@@ -61,7 +61,7 @@ export type PiecePictureProps = Readonly<{
 const NARROW_PX = 560;
 const CORNER = 0.24;
 const EDGE = 1.5;
-/** How full a mark is: empty while it waits, half while somebody works, nearly full when it came back. */
+/** How full a mark is: empty while it waits, half while somebody works and nobody counted its steps, nearly full when it came back. */
 const LEVEL: Partial<Record<PiecePictureMark['state'], number>> = { working: 0.45, needs_you: 0.42, ready_for_review: 0.74, done: 1 };
 
 const n = (value: number) => Number(value.toFixed(2));
@@ -130,7 +130,7 @@ const PieceMarks = memo(function PieceMarks(props: Readonly<{ layout: PiecePictu
       {...(dash === undefined ? {} : { strokeDasharray: dash })} />;
   };
   const fill = (state: PiecePictureMark['state'], color: string, opacity: number, level = 1, id = 'level') => {
-    const d = all(state, box => shape(box, 0, level));
+    const d = all(state, box => shape(box, 0, id === 'level' && state === 'working' ? box.mark.level ?? level : level));
     return d === '' ? null : <Path key={`${state}-${id}`} d={d} fill={color} fillOpacity={opacity} />;
   };
   const line = (state: PiecePictureMark['state'], opacity: number, draw = slash, color = colors.text) => {
@@ -372,17 +372,18 @@ const MINI_INK: Record<PiecePictureMark['state'], number> = {
 
 /** One piece by itself, in front of its name: the picture's own mark. */
 export const PieceMark = memo(function PieceMark(props: Readonly<{ state: PiecePictureMark['state']; size: number; /** An agent, not a piece. */ round?: boolean;
+  /** How far work on it is, of one. */ level?: number;
   /** The name of a group with nothing in it: the same mark, without its colour. */ quiet?: boolean; theme?: HappierWorkTheme }>): ReactElement {
   const { quiet = false, round = false, size, state } = props;
   const theme = useHappierWorkTheme(props.theme);
   const layout = useMemo((): PiecePictureLayout => ({
-    width: size, height: size, spans: [], boxes: [{ key: 'piece', x: 0, y: 0, size, mark: { key: 'piece', state, step: 0, ...(round ? { agent: true } : {}) } }],
-  }), [round, size, state]);
-  const level = quiet ? LEVEL[state] : undefined;
+    width: size, height: size, spans: [], boxes: [{ key: 'piece', x: 0, y: 0, size, mark: { key: 'piece', state, step: 0, ...(props.level === undefined ? {} : { level: props.level }), ...(round ? { agent: true } : {}) } }],
+  }), [props.level, round, size, state]);
+  const quietLevel = quiet ? LEVEL[state] : undefined;
   const box = layout.boxes[0]!;
-  return <Svg width={size} height={size} pointerEvents="none">{level === undefined ? <PieceMarks layout={layout} theme={theme} /> : <>
+  return <Svg width={size} height={size} pointerEvents="none">{quietLevel === undefined ? <PieceMarks layout={layout} theme={theme} /> : <>
     <Path d={shape(box, 0)} fill={theme.colors.text} fillOpacity={0.08} />
-    <Path d={shape(box, 0, level)} fill={theme.colors.text} fillOpacity={0.2} />
+    <Path d={shape(box, 0, quietLevel)} fill={theme.colors.text} fillOpacity={0.2} />
   </>}</Svg>;
 });
 

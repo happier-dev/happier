@@ -18,7 +18,7 @@ import { canChooseWork, groupWorkForBoard, hasWorkOverview, indexWorkItems, read
 import { presentWorkItem } from './WorkItemRow';
 import { readPieceQuietSince, useOpenWorkPiece } from './WorkPieceRow';
 import { SessionWorkComputersLine } from './SessionWorkComputersLine';
-import { readWorkMinutesRemaining, readWorkPace, type WorkPiece } from './workPieces';
+import { readPieceLevel, readWorkMinutesRemaining, readWorkPace, type WorkPiece } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
 import { useWorkSelection } from './workSelection';
 import { readWorkPieceNoun } from './WorkShowFilter';
@@ -64,7 +64,7 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
                     key, title: own[0]!.phase?.title ?? (byPhase.size > 1 ? t('sessionWork.overview.others') : ''),
                     summary: done === own.length ? describePieceGroup('done') : t('workStatus.items.tally', { done: String(done), total: String(own.length) }),
                     progress: done === own.length ? 'done' : done > 0 || own.some(({ group }) => group !== 'waiting' && group !== 'can_start') ? 'now' : 'later',
-                    marks: own.map(({ key: pieceKey, group }) => ({ key: pieceKey, state: group, step: 0 })),
+                    marks: own.map(piece => ({ key: piece.key, state: piece.group, step: 0, level: readPieceLevel(piece) })),
                 };
             });
         }
@@ -107,9 +107,10 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
     const total = String(marks.length);
     const sentence = pieces.length === 0 ? t('sessionWork.overview.ofAgents', { total })
         : t(OF_PIECES[readWorkPieceNoun(pieces)], { total });
-    const workers = said === '' ? null : <Text variant="body" style={[styles.quiet, page ? null : styles.beside]}>{said}</Text>;
     // A folder's Sessions have no common job: no line about the computers it takes, and no piece it all waits for.
     const folder = workingLabel !== undefined;
+    const workers = <WorkersAtWork said={said} beside={!page} pieces={pieces} pieceCounts={projection.pieceCounts}
+        paused={folder || pauseLabel !== undefined || props.paused === true} />;
     const computers = folder ? null : <SessionWorkComputersLine projection={projection} size={props.size} />;
     return (<>
         <View testID="session-work-overview" style={page ? styles.page : styles.pane}>
@@ -123,8 +124,6 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
                 </View>
                 {page ? workers : null}
                 {folder ? null : <LongestPiece projection={projection} onOpen={open} />}
-                {folder ? null : <WorkTimeToGo pieces={pieces} pieceCounts={projection.pieceCounts}
-                    paused={pauseLabel !== undefined || props.paused === true} />}
             </View>
             {page ? null : computers}
             {props.asking}
@@ -137,8 +136,9 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
     </>);
 });
 
-const WorkTimeToGo = React.memo(function WorkTimeToGo(
-    { pieces, pieceCounts, paused }: Pick<WorkProjection, 'pieces' | 'pieceCounts'> & Readonly<{ paused: boolean }>,
+/** How many work, and in the same sentence about how long what is left takes them. */
+const WorkersAtWork = React.memo(function WorkersAtWork(
+    { said, beside, pieces, pieceCounts, paused }: Pick<WorkProjection, 'pieces' | 'pieceCounts'> & Readonly<{ said: string; beside: boolean; paused: boolean }>,
 ) {
     const pace = React.useMemo(() => readWorkPace({ pieces, pieceCounts }, paused), [pieces, pieceCounts, paused]);
     const presented = useLayoutPresentationActive();
@@ -148,8 +148,8 @@ const WorkTimeToGo = React.memo(function WorkTimeToGo(
     ), [pace]);
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, presented && viewed && pace !== undefined);
     const minutes = readWorkMinutesRemaining(pace, nowMs);
-    return minutes === undefined ? null
-        : <Text variant="body" style={styles.quiet}>{t('sessionWork.timeToGo', { duration: formatWorkEstimateDuration(minutes) })}</Text>;
+    const sentence = minutes === undefined ? said : t('sessionWork.timeToGo', { working: said || null, duration: formatWorkEstimateDuration(minutes) });
+    return sentence === '' ? null : <Text testID="session-work-overview-at-work" variant="body" style={[styles.quiet, beside ? styles.beside : null]}>{sentence}</Text>;
 });
 
 /** The piece a person may want to look into: whose helper gives no word, or else the one somebody has long been at. */
