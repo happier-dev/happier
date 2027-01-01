@@ -32,7 +32,6 @@ function mergeRefresh(previous: Refresh | undefined, change: Refresh): Refresh {
 
 function createReader(lifetime: ServerAccountScopeLifetime) {
     const listeners = new Set<() => void>();
-    /** Told what the list says, without being a reason to read it. */
     const controller = new AbortController();
     const execute = scopedHomeActionExecutor(lifetime.scope);
     let snapshot: InventoryRead = LOADING;
