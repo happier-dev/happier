@@ -64,7 +64,7 @@ import { InternalTaskPageDetail } from '../../internalTasks/detail.js';
 import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
 import { TriageTaskChoicesNotice } from '../TaskChoicesNotice.js';
 import { isOutsideTaskSubjectV1 } from '../../internalTasks/identity.js';
-import { INTERNAL_TASK_STATES_V1, internalTaskRef, type IssueTaskWork } from '../../internalTasks/source.js';
+import { INTERNAL_TASK_STATES_V1, internalTaskRef, type IssueFixBlock, type IssueTaskWork } from '../../internalTasks/source.js';
 import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
 import { selectTriageSendRecipientV1 } from '../../sessions/entryStartChoices.js';
 import { useTriageLinkEntryOnly } from './useLinkEntryOnly.js';
@@ -83,7 +83,7 @@ import type { OpenAutomationEventRequest, PluginUiHostApi, PluginUiTargetedContr
 import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksResultV1Schema, normalizeTriageSourceSessionLinksCoverageV1 } from '../../actions/sessionLinksProtocol.js';
 import {
   applyTriageActionLaunchModeV1, planTriageOfferedActionsV1, readTriageActionButtonLaunchModeV1,
-  readTriageActionLaunchModeV1, readTriageActionTitleKeyV1, type TriageActionV1,
+  readTriageActionLaunchModeV1, readTriageActionTitleKeyV1, type TriageActionDeliveryV1, type TriageActionV1,
 } from '../../settings/actions.js';
 import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/plugin-sdk/reviews';
 import {
@@ -481,6 +481,10 @@ function TriagePrSessionAutomations({ links, serverId, label, close }: Readonly<
   );
 }
 
+type TriageDetailFixBlock =
+  | Exclude<IssueFixBlock, { reason: 'task_choices' }>
+  | Readonly<{ reason: 'task_choices'; tasks: readonly Pick<IssueTaskWork, 'address' | 'title' | 'facts'>[] }>;
+
 function TriageEntryScopedActionRegion(props: Readonly<{
   owningTask?: ReviewStartInput['owningTask'];
   takeReturnedReview?: () => boolean;
@@ -500,7 +504,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   review?: TriageEntryActionControlsPropsV1['review'];
   reviewTask?: TriageDetailPanelNavigationV1['reviewTask'];
   agentAtWork: boolean;
-  fixBlock: ReturnType<typeof useDetailTaskLinks>['fixBlock'];
+  fixBlock: Readonly<Record<TriageActionDeliveryV1, TriageDetailFixBlock | null>>;
   archivedTake?: import('../../actions/taskTakeProtocol.js').TriageArchivedOutsideTaskTakeV1;
   fixIssue?: TriageFixIssueRefV1;
   onOpenTask: ReturnType<typeof useDetailTaskLinks>['openTask'];
@@ -594,11 +598,12 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   // The next press reviews the commits that are there now.
   React.useEffect(() => { if (moved !== null) void readAgain.current().catch(() => undefined); }, [moved]);
   const startSession = React.useRef(controller.start);
-  const fixBlock = React.useRef(props.fixBlock);
+  const { compose, send } = props.fixBlock;
+  const fixBlock = React.useRef({ compose, send });
   React.useLayoutEffect(() => {
     startSession.current = controller.start;
-    fixBlock.current = props.fixBlock;
-  }, [controller.start, props.fixBlock]);
+    fixBlock.current = { compose, send };
+  }, [controller.start, compose, send]);
   // A Happier task can be shared through the host's own ShareSheet; an older host without it offers nothing.
   const shareSheet = useHostTaskShareSheet();
   const ownWork = useHostTaskOwnWork();
@@ -839,10 +844,11 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     if (signal?.aborted) return null;
     if (resolved?.kind !== 'ready') return resolved;
     if (resolved.request.action.target.kind === 'agent') {
-      const sendsNow = resolved.request.action.target.delivery === 'send';
+      const { delivery } = resolved.request.action.target;
+      const sendsNow = delivery === 'send';
       const take = planTriageEntryTaskTakeV1(resolved.request.action, resolved.request);
       if (take === null && sendsNow) return { kind: 'unavailable' as const };
-      const block = take && 'kind' in take && take.kind === 'outside' ? fixBlock.current : null;
+      const block = take && 'kind' in take && take.kind === 'outside' ? fixBlock.current[delivery] : null;
       // Several Tasks of this issue are the person's choice, before a field is opened for one of them.
       if (block?.reason === 'task_choices') return { kind: 'severalTasks' as const,
         tasks: block.tasks.map(({ address, title, facts }) => ({ id: triageEntryRowKey(address), title, facts,
@@ -1014,7 +1020,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     <TriageTaskChoicesNotice tasks={choices.map(({ task, title }) => {
       const address = internalTaskRef(task.taskId, task.ownerAccountId, viewerScope?.accountId ?? '');
       const id = triageEntryRowKey(address);
-      const block = props.fixBlock;
+      const block = props.fixBlock.compose;
       const facts = block?.reason === 'task_choices' ? block.tasks.find(item => triageEntryRowKey(item.address) === id)?.facts : undefined;
       return { id, title, ...(facts === undefined ? {} : { facts }), open: () => { void props.onOpenTask(address); } };
     })} />
@@ -1917,6 +1923,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     ? { task: { taskId: workedTask.address.entryId, ownerAccountId: workedTask.ownerAccountId },
       expectedVersion: workedTask.version, replaceAttempt: workedTask.claim.attemptBinding }
     : undefined;
+  const fixBlock = archivedTake === undefined ? taskLinks.fixBlock : null;
+  const sendFixBlock = blockingTask !== null && workedTask === null
+    ? { reason: 'task_choices' as const, tasks: taskLinks.work }
+    : fixBlock;
   const worked = workedTask === null || archivedTake !== undefined ? undefined : workedSessionId === null
     ? { title: text('plugins.triage.surface.actions.openTask', 'Open the Task'), busy: false,
       open: () => { void taskLinks.openTask(workedTask.address); } }
@@ -2832,7 +2842,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           reviewPreparation={reviewPreparation}
           {...(shownReview === undefined ? {} : { review: shownReview })}
           agentAtWork={agentAtWork}
-          fixBlock={archivedTake === undefined ? taskLinks.fixBlock : null}
+          fixBlock={{ compose: fixBlock, send: sendFixBlock }}
           archivedTake={archivedTake}
           fixIssue={props.fixIssue}
           onOpenTask={taskLinks.openTask}

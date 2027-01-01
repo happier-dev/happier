@@ -6,6 +6,8 @@ import { Button } from '@happier-dev/plugin-ui';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { ReviewStartInputSchema, type ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { bindTodoClaimV1, createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { createPluginUiTestkit, createPluginUiActionControlTestHost, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit, PluginUiTestkitOpenSurfaceInput } from '@happier-dev/plugin-sdk/testing';
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from '../actions/resolveResourceProtocol.js';
@@ -64,6 +66,7 @@ import {
 import { TriageListEntriesInputV1Schema } from '../actions/listEntriesProtocol.js';
 import { reobserveTriageEntry } from '../actions/reobserveEntry.js';
 import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema } from '../actions/reobserveEntryProtocol.js';
+import { internalTaskRef } from '../internalTasks/source.js';
 import { toTriageWireObservation } from '../projection/listWindowWire.js';
 import { listTriagePinnedEntries } from '../actions/userMarks.js';
 import {
@@ -98,6 +101,7 @@ import { triageActionImmediateRefusalV1 } from './header/useEntrySessionStart.js
 import {
     TRIAGE_ROUTE_DEFAULT_LENS_V1,
     buildTriageRouteSubPathV1,
+    parseTriageRouteSubPathV1,
 } from './navigation/location.js';
 
 /**
@@ -1728,6 +1732,58 @@ describe('the entry action controls on the mounted detail header', () => {
         harness.setRegistry({ items: [projectRow({ machineId: 'machine-b', rootPath: '/checkouts/repository' })], truncated: false });
         return harness;
     }
+
+    it('offers both Task pages when Fix is pressed from the linked-only Task', async () => {
+        const scope = { serverId: 'server-a', accountId: 'fixture-account' };
+        const claimed = bindTodoClaimV1(createTodoItemV1({
+            id: 'a53badec-991d-4c1a-8747-078c17d09b5f', title: 'Validate the postcode', about: ENTRY_REF,
+        }, 1), { sessionId: 'task-worker' }, 3);
+        const linked = createTodoItemV1({
+            id: 'a53badec-991d-4c1a-8747-078c17d09b50', title: 'Postcode is lost',
+            links: [{ url: testkitLocator().webUrl!, title: ENTRY_TITLE }],
+        }, 2);
+        const rows = [claimed, linked].map(value => ({ key: `todo.${value.id}`, version: 1, value }));
+        const port: AccountJsonKvCollectionPort = {
+            async read(key) { return rows.find(row => row.key === key) ?? { value: null, version: -1 }; },
+            async list() { return structuredClone(rows); },
+            async mutate() { throw new Error('Choosing a Task to open writes nothing'); },
+        };
+        const opens: PluginUiTestkitOpenSurfaceInput[] = [];
+        const harness = oneClickHarness({ issue: true });
+        const shell = await mountShell({ ...harness, async executeAction(request) {
+            if (request.action === 'tasks.internal.list') {
+                return executeInternalTaskAction({
+                    actionId: request.action, input: request.input, scope, port, requireCurrent() {},
+                    createId() { throw new Error('Choosing a Task to open creates nothing'); },
+                });
+            }
+            return harness.executeAction(request);
+        } }, false, undefined, { opens });
+
+        await openTheRow(shell);
+        await shell.findByRole('button', { name: 'Open Session' });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Choose a job' })); });
+        await act(async () => { await shell.press(await shell.getByRole('menuitem', { name: linked.title })); });
+        await pressAction(shell, 'Direct fix with Claude Code');
+
+        for (const task of [linked, claimed]) {
+            const choice = (await shell.queryAllByRole('button')).find(({ name }) => name?.startsWith(`${task.title}, `));
+            expect(choice, `Task choice for ${task.title} after pressing Fix`).toBeDefined();
+            await act(async () => { await shell.press(choice!); });
+            expect(parseTriageRouteSubPathV1(opens.at(-1)?.subPath ?? '').selection)
+                .toEqual(internalTaskRef(task.id, scope.accountId, scope.accountId));
+        }
+        expect(harness.startRequests).toEqual([]);
+
+        await pressAction(shell, 'Direct fix options');
+        await pressMenuItem(shell, 'Add instructions…');
+        expect(newSessionSeeds).toEqual([expect.objectContaining({
+            postCreateAction: expect.objectContaining({ input: expect.objectContaining({
+                entryRef: ENTRY_REF,
+                take: expect.objectContaining({ kind: 'outside' }),
+            }) }),
+        })]);
+    }, 60_000);
 
     it('shows only the current Send outcome when the outer Action reply is lost', async () => {
         const sendMessage = vi.fn((_input: unknown) => ({ status: 'accepted', localId: 'native-receipt' }));
