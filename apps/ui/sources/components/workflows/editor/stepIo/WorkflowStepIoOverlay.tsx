@@ -34,6 +34,7 @@ import { InlineCode } from '@/components/ui/text/InlineCode';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { FloatingScrim } from '@/components/ui/overlays/FloatingScrim';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
@@ -736,6 +737,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
   topInsetPx?: number;
 }>): React.ReactElement {
   const { testID: id, label, outputPane, onSelectOutputResult } = props;
+  const presented = useLayoutPresentationActive();
   const remembered = useWorkflowStepIoPaneWidths();
   // A phone's floating tab bar covers the surface's foot: the open tab ends above it.
   const chromeClearance = useFloatingChromeClearance();
@@ -780,6 +782,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
   );
 
   useEscapeLayer({
+    enabled: presented,
     priority: ESCAPE_LAYER_PRIORITIES.overlay,
     focusReturnRef: props.anchorRef,
     onEscape: () => {
@@ -790,8 +793,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
 
   const onLayout = React.useCallback((event: LayoutChangeEvent) => {
     const width = Math.round(event.nativeEvent.layout.width);
-    setHostWidth((current) => (current === width ? current : width));
-  }, []);
+    if (presented && width > 0) setHostWidth((current) => (current === width ? current : width));
+  }, [presented]);
 
   const centre =
     centreTab === 'step' && renderStepTab !== null
@@ -958,7 +961,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
 
   const flush = tabs || expanded;
   return (
-    <View style={[styles.layer, props.topInsetPx ? { top: props.topInsetPx } : null]} testID={id} onLayout={onLayout}>
+    <View style={[styles.layer, props.topInsetPx ? { top: props.topInsetPx } : null, presented ? null : { display: 'none' }]}
+      testID={id} onLayout={onLayout}>
       <FloatingScrim mode="dim" style={styles.fillAbsolute} />
       <Pressable
         style={styles.fillAbsolute}

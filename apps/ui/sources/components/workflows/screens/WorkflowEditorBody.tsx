@@ -1,3 +1,4 @@
+import { WorkflowCanvasTriggerChips, WorkflowCanvasTriggerInspectorHost } from '../triggers/WorkflowTriggerSentenceLines';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useWorkflowNavigation, selectWorkflowNavigationItem } from '../navigation/workflowNavigation';
 import { openWorkflowNavigationCustomizer, useWorkflowPageNavigationShown, WorkflowPageNavigation, WorkflowCompanionNavigation } from '../navigation/WorkflowNavigationViews';
@@ -1706,7 +1707,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const canvasPage = shownView === 'flow';
     const desktopCanvasFullBleed = canvasPage && !phoneNavigation;
     const layoutActive = useLayoutPresentationActive();
-    const canvasShown = layoutActive && hasPageCommands && !suitePage && !phoneStepOpen && (canvasPage || (detailsPaneAvailable && flowOpen));
+    const canvasAvailable = hasPageCommands && !suitePage && !phoneStepOpen && (canvasPage || (detailsPaneAvailable && flowOpen));
+    const canvasShown = layoutActive && canvasAvailable;
     const explicitRunId = props.testRunId ?? props.debugRun?.runId ?? null;
     const repositoryMachineId = props.repositoryWorkflowRef ? props.projectTarget?.machineId : undefined;
     const repositoryWorkspaceId = props.projectTarget?.workspaceRefId;
@@ -2045,7 +2047,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 ...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef }),
                 ...(props.highlightedBlockIds === undefined ? {} : { highlightedBlockIds: props.highlightedBlockIds }),
                 ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }),
-                triggers: props.triggersSentence ?? null,
+                triggers: props.triggersSentence == null ? null : <WorkflowCanvasTriggerChips>{props.triggersSentence}</WorkflowCanvasTriggerChips>,
                 onOpenSettings: openSettingsDrawer,
                 editable: documentEditable,
                 touchViewport: phoneNavigation,
@@ -2603,7 +2605,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <View testID={testIDPrefix} style={styles.root} ref={liveEventsAnchorRef} collapsable={false}>
             {navigationScope && props.currentWorkflowRef
                 ? <WorkflowStartingComputerNotice serverId={navigationScope.serverId} workflow={props.currentWorkflowRef} /> : null}
-            <WorkflowEditorPaneScopeHost
+            <WorkflowCanvasTriggerInspectorHost canvasAvailable={canvasAvailable}>
+              <WorkflowEditorPaneScopeHost
                 draftStore={draftStore}
                 scopeId={WORKFLOW_EDITOR_PANE_SCOPE_ID}
                 onMainColumnControlsChange={navigation.onMainColumnControlsChange}
@@ -2615,7 +2618,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 // A companion beside the document, not the files drawer: the Run's narrower default.
                 detailsPreferredWidthPx={DEFAULT_SESSION_WIDTH_PX}
                 mainMinWidthPx={WORKFLOW_EDITOR_MAIN_MIN_WIDTH_PX}
-            />
+              />
+            </WorkflowCanvasTriggerInspectorHost>
             {validationPublisher}
             {/* Back leaves the suite's steps for its page, then the page. */}
             <RouteRemovalStepConsumer active={editsSuiteSteps && !settingsPopoverShown} keepsPage consume={() => { backToSuitePage(); return true; }} />

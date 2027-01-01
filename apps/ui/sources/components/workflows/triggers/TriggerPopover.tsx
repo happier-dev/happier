@@ -269,6 +269,7 @@ export type TriggerPopoverShellProps = Readonly<{
     open: true;
     autoFocusOnOpen: true;
     phonePresentation: 'sheet';
+    retainOnPageWithdrawal?: React.ComponentProps<typeof Popover>['retainOnPageWithdrawal'];
     sheetHeaderAction?: React.ReactNode;
     sheetSubtitle?: string;
     accessibilityLabel?: string;

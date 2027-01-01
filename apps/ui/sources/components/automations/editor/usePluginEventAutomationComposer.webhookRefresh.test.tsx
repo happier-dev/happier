@@ -261,20 +261,21 @@ function eligibleEventWithSetupSurface(
 }
 
 function setupProjection(event: DaemonContributionRegistryProjectionAutomationEligibleEventV1) {
+    const pluginId = event.event.identity.pluginId;
     return PluginProjectionV2Schema.parse({
         v: 2, generation: 0,
-        installedPackagesById: { [PLUGIN_ID]: {
-            id: PLUGIN_ID, displayName: 'GitHub', version: '1.0.0', enabled: true,
-            source: { kind: 'path', locator: '/sources/github' },
+        installedPackagesById: { [pluginId]: {
+            id: pluginId, displayName: pluginId, version: '1.0.0', enabled: true,
+            source: { kind: 'path', locator: '/sources/' + pluginId },
             occurrenceId: event.event.occurrenceId, sourceCustody: event.event.sourceCustody,
             executionOrigin: event.observationBinding?.executionOrigin,
         } },
         actionsById: { [event.setupAction.id]: {
-            id: event.setupAction.identity.localId, pluginId: PLUGIN_ID,
+            id: event.setupAction.identity.localId, pluginId,
             occurrenceId: event.setupAction.occurrenceId, title: event.setupAction.title,
             scopes: ['settings'], surfaces: ['plugin'], execution: { target: 'daemon' },
             placementBindings: [], priority: 0, dangerLevel: 'safe', available: true,
-            inputHints: event.setupAction.inputHints,
+            inputHints: event.setupAction.inputHints ?? undefined,
             executionOrigin: event.observationBinding?.executionOrigin,
         } },
     });
@@ -1347,7 +1348,10 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         } finally { dispose(); }
     });
 
-    it('keeps unsaved labelled Task Event settings through resize and after opening Tasks and going Back', async () => {
+    it.each([
+        { name: 'closes the open Task Event panel after the trigger is removed outside it', removeTrigger: true },
+        { name: 'keeps unsaved labelled Task Event settings through resize and after opening Tasks and going Back', removeTrigger: false },
+    ])('$name', async ({ removeTrigger }) => {
         const { LABELLED_TASK_EVENT_SEED_V1 } = await import('@happier-dev/protocol/workflows/builtins/taskWorkExamples');
         const { buildTriageLabelledTaskQueuePageV1 } = await import('@happier-dev/triage-protocol/v1');
         const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
@@ -1382,7 +1386,9 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         const dispose = publishCommittedAppShellPluginUiProjection(() => inputs.pluginUiProjection,
             id => id === pluginId ? facts : null);
         const accountId = 'account-a';
-        const { scope } = captureActiveServerAccountScopeLifetime()!;
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const { scope } = lifetime;
+        watcherEvents.set(WATCHER_MACHINE_ID, event);
         const labelFilter = LABELLED_TASK_EVENT_SEED_V1.initialFilter?.all[0];
         if (labelFilter?.op !== 'contains' || typeof labelFilter.value !== 'string') {
             throw new Error('Expected the task event seed to filter for a label');
@@ -1413,23 +1419,39 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             filter: LABELLED_TASK_EVENT_SEED_V1.initialFilter ?? null,
         };
         try {
-            const { WorkflowTriggerInspector } = await import('@/components/workflows/triggers/WorkflowTriggerSentenceLines');
+            const { WorkflowEditorBody } = await import('@/components/workflows/screens/WorkflowEditorBody');
+            const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+            const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
+            const { EMPTY_WORKFLOW_TRIGGER_DRAFT } = await import('@/components/workflows/triggers/workflowTriggerDraft');
+            const { createWorkflowEditorReadable } = await import('@/components/workflows/editor/workflowEditorDraftStore');
+            const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
+            const { WORKFLOW_RUN_STORAGE_HTTP_PATH } = await import('@happier-dev/protocol/workflows/workflowRunStorageV1');
+            const { WorkflowRunSummariesRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+            const canvasRunReads = (workflow: string) => harness.requestsFor(WORKFLOW_RUN_STORAGE_HTTP_PATH).filter(({ input }) => {
+                if (typeof input !== 'object' || input === null || !('request' in input)
+                    || !('operation' in input) || input.operation !== 'summaries') return false;
+                const request = WorkflowRunSummariesRequestV1Schema.safeParse(input.request);
+                return request.success && 'sourceArtifactIds' in request.data && request.data.sourceArtifactIds.includes(workflow);
+            });
+            harness.answer(serverId, WORKFLOW_RUN_STORAGE_HTTP_PATH, { body: { summaries: [], remainingSourceArtifactIds: [] } });
             const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
             const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
             const { useRouter } = await import('@/components/appShell/workspace/destinationRoute');
             const { hrefForDestinationRef, resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
             const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
-            const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
             const { Switch } = await import('@/components/ui/forms/Switch');
             const completed = vi.fn();
-            function TaskEventForm() {
-                const model = usePluginEventAutomationComposer({
-                    machineId: WATCHER_MACHINE_ID, serverId, projectionPhase: 'ready',
-                    projectionInputs: inputs, initialEditSeed: seed,
-                });
-                return <InlinePluginEventEditor model={model} presentation="inFlow"
-                    onComplete={completed} onCancel={() => {}} />;
-            }
+            const draftStore = createWorkflowEditorReadable(createWorkflowEditorDraft({ draftId: 'labelled-queue' }));
+            const project = { machineId: WATCHER_MACHINE_ID, directory: '/work' };
+            const triggerSection = (triggerPresent: boolean) => <WorkflowTriggerSection set={null} draft={EMPTY_WORKFLOW_TRIGGER_DRAFT}
+                status="ready" onRetry={() => {}} onChangeDraft={completed} presentation="sentence" testIDPrefix="queue"
+                accountLifetime={lifetime} whereTarget={project} whereSummary={null} inputs={[]}
+                incomplete={{ state: { edits: {}, pending: triggerPresent ? [{ clientId: 'labels',
+                    when: { kind: 'pluginEvent', value: null, eventRef }, eventEditSeed: seed,
+                }] : [] }, onChange: () => {} }} />;
+            const composerScope = { kind: 'machine' as const, serverId, ...project, machineHomeDir: null };
+            const originalWorkflow = '10000000-0000-4000-8000-000000000001';
+            const otherWorkflow = '10000000-0000-4000-8000-000000000002';
             const workflowHref = '/workflows/new';
             const tasksHref = buildPluginAppPageRoutePath(buildTriageLabelledTaskQueuePageV1(editedLabel));
             const catalog = resolveCompactAppDestinations({
@@ -1439,7 +1461,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                 const router = useRouter();
                 return <Pressable testID="tasks-back" onPress={() => router.back()} />;
             }
-            function Workspace() {
+            function Workspace({ workflow = originalWorkflow, triggerPresent = true }: { workflow?: string; triggerPresent?: boolean }) {
                 return <WorkspaceProvider enabled catalog={catalog}>{navigation => {
                     const { state } = navigation;
                     const activeTab = state.groups[state.focusedGroupId].activeTabId;
@@ -1450,9 +1472,10 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                         return <DestinationInstanceHost key={tab.id} tabId={tab.id} ref={tab.target}
                             pathname={href.split('?')[0]!} focused={focused} visible={focused}
                             navigation={navigation.navigationForTab(tab.id)}>
-                            {href === workflowHref ? <WorkflowTriggerInspector testID="task-trigger" title="Labelled Task"
-                                glyph="lightning" compact={false} anchorRef={{ current: null }} onClose={() => {}}
-                                renderRows={() => <TaskEventForm />} readInputSchema={() => event.event.payloadSchema ?? null} />
+                            {href === workflowHref ? <AppPaneProvider><WorkflowEditorBody view="flow" onChangeView={() => {}}
+                                draftStore={draftStore} onChange={draftStore.set} selectedBlockId={null} onSelectBlock={() => {}}
+                                onCustomizeBlock={() => {}} onSave={() => {}} machineName="Watcher" composerScope={composerScope}
+                                accountLifetime={lifetime} currentWorkflowRef={workflow} triggersSentence={triggerSection(triggerPresent)} /></AppPaneProvider>
                                 : focused ? <TasksBack /> : null}
                         </DestinationInstanceHost>;
                     });
@@ -1460,7 +1483,24 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             }
             enterExpoUrl(workflowHref);
             const screen = await renderScreen(<Workspace />);
-            const overlay = 'task-trigger-step-io';
+            const canvas = 'workflow-editor-flow-canvas-surface';
+            const detail = 'queue-sentence-trigger:new:labels-detail';
+            const overlay = detail + '-step-io';
+            expect(screen.findByTestId(canvas)).not.toBeNull();
+            expect(screen.findByTestId(overlay)).toBeNull();
+            await screen.pressByTestIdAsync(detail);
+            expect(screen.findByTestId(overlay)).not.toBeNull();
+            if (removeTrigger) {
+                await screen.update(<Workspace triggerPresent={false} />);
+                expect(screen.findByTestId(canvas)).not.toBeNull();
+                expect(screen.findHostByTestId('queue-sentence-trigger:new:labels')).toBeNull();
+                expect(screen.findHostByTestId(overlay) === null, 'Panel for the removed trigger').toBe(true);
+                await screen.update(<Workspace />);
+                expect(screen.findByTestId(detail)).not.toBeNull();
+                expect(screen.findByTestId(overlay)).toBeNull();
+                return;
+            }
+            await screen.pressByTestIdAsync('queue-trigger:new:labels-configure-event');
             const measure = async (width: number) => {
                 const frame = await waitForHomeGovernance(() => {
                     const frame = screen.findAllByTestId(overlay).find(node => typeof node.props.onLayout === 'function');
@@ -1493,25 +1533,31 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                 .toEqual({ filter: editedLabel, includeExisting: true });
             await measure(1440);
             expect(screen.findByTestId(`${overlay}-centre`)).not.toBeNull();
+            await waitForHomeGovernance(() => expect(canvasRunReads(originalWorkflow)).toHaveLength(1));
+            const mountedField = screen.findHostByTestId(filter);
+            expect(mountedField).not.toBeNull();
             await screen.pressByTestIdAsync('automation-event-open-matching-tasks');
-            // Give the workspace the URL written by an Expo caller, just as on a platform route change.
-            await screen.update(<Workspace />);
+            // The Canvas's latest-Run read uses the current Workflow ref.
+            await screen.update(<Workspace workflow={otherWorkflow} />);
+            await flushHookEffects();
+            expect(screen.findByTestId(canvas)).toBeNull();
+            expect(canvasRunReads(otherWorkflow)).toHaveLength(0);
             await screen.pressByTestIdAsync('tasks-back');
             enterExpoUrl(workflowHref);
-            await screen.update(<Workspace />);
-            await waitForHomeGovernance(() => {
-                expect({ filter: readFilter(), includeExisting: toggle()?.props.value, doneDisabled: done()?.props.disabled })
-                    .toEqual({ filter: editedLabel, includeExisting: true, doneDisabled: false });
-            });
+            await screen.update(<Workspace workflow={otherWorkflow} />);
+            expect(screen.findByTestId(canvas)).not.toBeNull();
+            await waitForHomeGovernance(() => expect(canvasRunReads(otherWorkflow)).toHaveLength(1));
+            expect(screen.findHostByTestId(filter) === mountedField).toBe(true);
+            expect({ filter: readFilter(), includeExisting: toggle()?.props.value, doneDisabled: done()?.props.disabled })
+                .toEqual({ filter: editedLabel, includeExisting: true, doneDisabled: false });
             await screen.pressByTestIdAsync('automation-plugin-event-done');
             await waitForHomeGovernance(() => expect(completed).toHaveBeenCalledWith(
-                expect.objectContaining({
+                expect.objectContaining({ adds: [expect.objectContaining({ trigger: expect.objectContaining({
                     eventRef, sourceInstanceId: source.sourceInstanceId,
                     sourceConfig: expect.objectContaining({ v: 1, serverId: scope.serverId,
                         observingSince: expect.any(Number), includeExisting: true }),
                     filter: { v: 1, all: [{ op: 'contains', field: '/labels', value: editedLabel }] },
-                }),
-                expect.anything(),
+                }) })] }),
             ));
         } finally {
             enterExpoUrl('/');

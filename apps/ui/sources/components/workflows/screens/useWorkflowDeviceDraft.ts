@@ -254,10 +254,12 @@ function encode(draft: WorkflowDeviceDraft, saved: WorkflowEditorDraft | null): 
         }
         // A new private Event has no saved setup to recover. Keep it as a pending row.
         const { pluginId, localId } = trigger.eventRef;
+        const eventRef = { pluginId, localId };
         eventsRequiringSetup.push({
             clientId: row.identity.clientId,
             enabled: row.enabled,
-            when: { kind: 'pluginEvent', value: null, eventRef: { pluginId, localId } },
+            when: { kind: 'pluginEvent', value: null, eventRef },
+            ...(trigger.filter === null ? {} : { eventSeed: { eventRef, setupInput: {}, initialFilter: trigger.filter } }),
         });
         omittedOtherPrivateValues = true;
         return false;

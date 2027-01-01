@@ -209,6 +209,37 @@ it('keeps public JSON intact while omitting typed Workflow secrets', async () =>
     await reopened.unmount();
 });
 
+it('reopens a new private Event for source setup with its label filter intact', async () => {
+    const draft = deviceDraft('Labelled queue');
+    const privateValue = 'private-queue-source-fixture';
+    const eventRef = { pluginId: 'fixture.workflow-events', localId: 'labels-changed' };
+    const filter = { v: 1, all: [{ op: 'contains', field: '/labels', value: 'ship-it' }] };
+    const trigger = AutomationTriggerDefinitionInputSchema.parse({
+        kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'source', sourceContractVersion: 1,
+        sourceConfig: { token: privateValue }, displayLabel: 'Labels changed', filter, maximumObservationAgeMs: null,
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+            machineId: 'machine-a', pluginId: eventRef.pluginId, materializationId: 'materialization',
+        } },
+    });
+    const editor = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'new'));
+    editor.getCurrent().write({ ...draft, snapshot: { ...draft.snapshot,
+        triggers: { ...draft.snapshot.triggers, rows: [{ identity: { clientId: 'queue' }, trigger, enabled: true }] },
+    } });
+    const raw = getPersistenceStorage().getString(editor.getCurrent().key!);
+    expect(raw).toBeDefined();
+    expect(raw).not.toContain(privateValue);
+    await editor.unmount();
+
+    const reopened = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'new'));
+    const snapshot = reopened.getCurrent().recovered?.snapshot;
+    expect(snapshot?.triggers.rows).toEqual([]);
+    expect(snapshot?.incompleteTriggers.pending).toEqual([{
+        clientId: 'queue', enabled: true, when: { kind: 'pluginEvent', value: null, eventRef },
+        eventSeed: { eventRef, setupInput: {}, initialFilter: filter },
+    }]);
+    await reopened.unmount();
+});
+
 it('reopens an unsaved Store copy still knowing the listing it came from', async () => {
     const draft = deviceDraft('Custom review');
     const storeCopy = { lineage: { source: { sourceId: 'community', itemId: 'custom-review', version: '1' }, baseContentHash: 'a'.repeat(64) }, automations: [] };
