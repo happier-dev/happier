@@ -1631,7 +1631,7 @@ export function registerAutomationV3Routes(
                 case "machine_reach_denied":
                     return reply.code(403).send({ error: result.error, details: result.details });
                 case "target_unavailable":
-                    return reply.code(422).send({ error: result.error, ...("details" in result ? {
+                    return reply.code(422).send({ error: result.error, ...("details" in result && result.details ? {
                         details: result.details,
                         ...(result.details.reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 ? {
                             message: "This computer does not have a checkout for this Project. Choose another computer or add the checkout and try again.",
