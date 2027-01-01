@@ -221,7 +221,7 @@ const en = {
     changeIn: ({ name }: Name) => `Change it in ${name}`,
     groups: { works: 'How it works', hear: 'What you hear', fails: 'When something doesn’t work' },
   },
-  bot: { title: 'Settings', counts: 'They count wherever this Bot works.', empty: 'Nothing is set here, so it takes what counts for you.', forAgent: 'For the agent', forJob: 'For the whole job' },
+  bot: { title: 'Settings', counts: 'They count wherever this Bot works.', empty: 'Nothing is set here, so it takes what counts for you.', forAgent: 'For the agent', forJob: 'For the whole job', forJobItLeads: 'For the whole job, when it leads' },
   work: {
     quietHelper: 'Quiet helper',
     tellLead: ({ count }: Count) => `Tell the lead after ${count} min`,
@@ -475,7 +475,7 @@ export const leveledSettingsTranslations = {
       changeIn: ({ name }: Name) => `Canvia-ho a ${name}`,
       groups: { works: 'Com funciona', hear: 'De què t’assabentes', fails: 'Quan alguna cosa no funciona' },
     },
-    bot: { title: 'Opcions', counts: 'S’apliquen a tot arreu on treballa aquest Bot.', empty: 'Aquí no hi ha res definit, així que pren el que s’aplica per a tu.', forAgent: 'Per a l’agent', forJob: 'Per a tota la feina' },
+    bot: { title: 'Opcions', counts: 'S’apliquen a tot arreu on treballa aquest Bot.', empty: 'Aquí no hi ha res definit, així que pren el que s’aplica per a tu.', forAgent: 'Per a l’agent', forJob: 'Per a tota la feina', forJobItLeads: 'Per a tota la feina, quan la dirigeix' },
     work: {
       quietHelper: 'Ajudant sense senyals',
       tellLead: ({ count }: Count) => `Avisa qui coordina al cap de ${count} min`,
@@ -715,7 +715,7 @@ export const leveledSettingsTranslations = {
       changeIn: ({ name }: Name) => `In ${name} ändern`,
       groups: { works: 'So läuft es', hear: 'Was du erfährst', fails: 'Wenn etwas nicht klappt' },
     },
-    bot: { title: 'Einstellungen', counts: 'Sie gelten überall, wo dieser Bot arbeitet.', empty: 'Hier ist nichts festgelegt. Der Bot übernimmt, was für dich gilt.', forAgent: 'Für den Agenten', forJob: 'Für die ganze Arbeit' },
+    bot: { title: 'Einstellungen', counts: 'Sie gelten überall, wo dieser Bot arbeitet.', empty: 'Hier ist nichts festgelegt. Der Bot übernimmt, was für dich gilt.', forAgent: 'Für den Agenten', forJob: 'Für die ganze Arbeit', forJobItLeads: 'Für die ganze Arbeit, wenn er sie leitet' },
     work: {
       quietHelper: 'Stiller Helfer',
       tellLead: ({ count }: Count) => `Leitung nach ${count} Min. informieren`,
@@ -955,7 +955,7 @@ export const leveledSettingsTranslations = {
       changeIn: ({ name }: Name) => `Cambiarlo en ${name}`,
       groups: { works: 'Cómo funciona', hear: 'De qué te enteras', fails: 'Cuando algo no funciona' },
     },
-    bot: { title: 'Ajustes', counts: 'Se aplican dondequiera que trabaje este Bot.', empty: 'Aquí no hay nada definido, así que toma lo que se aplica para ti.', forAgent: 'Para el agente', forJob: 'Para todo el trabajo' },
+    bot: { title: 'Ajustes', counts: 'Se aplican dondequiera que trabaje este Bot.', empty: 'Aquí no hay nada definido, así que toma lo que se aplica para ti.', forAgent: 'Para el agente', forJob: 'Para todo el trabajo', forJobItLeads: 'Para todo el trabajo, cuando lo dirige' },
     work: {
       quietHelper: 'Ayudante sin señales',
       tellLead: ({ count }: Count) => `Avisar a quien coordina tras ${count} min`,
@@ -1195,7 +1195,7 @@ export const leveledSettingsTranslations = {
       changeIn: ({ name }: Name) => `Modifier dans ${name}`,
       groups: { works: 'Comment ça marche', hear: 'Ce que tu apprends', fails: 'Quand quelque chose ne va pas' },
     },
-    bot: { title: 'Réglages', counts: 'Ils s’appliquent partout où ce Bot travaille.', empty: 'Rien n’est défini ici : le Bot prend ce qui s’applique pour toi.', forAgent: 'Pour l’agent', forJob: 'Pour tout le travail' },
+    bot: { title: 'Réglages', counts: 'Ils s’appliquent partout où ce Bot travaille.', empty: 'Rien n’est défini ici : le Bot prend ce qui s’applique pour toi.', forAgent: 'Pour l’agent', forJob: 'Pour tout le travail', forJobItLeads: 'Pour tout le travail, quand il le mène' },
     work: {
       quietHelper: 'Assistant silencieux',
       tellLead: ({ count }: Count) => `Prévenir le responsable après ${count} min`,
@@ -1435,7 +1435,7 @@ export const leveledSettingsTranslations = {
       changeIn: ({ name }: Name) => `Modifica in ${name}`,
       groups: { works: 'Come funziona', hear: 'Che cosa vieni a sapere', fails: 'Quando qualcosa non funziona' },
     },
-    bot: { title: 'Impostazioni', counts: 'Valgono ovunque lavori questo Bot.', empty: 'Qui non è impostato nulla, quindi prende ciò che vale per te.', forAgent: 'Per l’agente', forJob: 'Per l’intero lavoro' },
+    bot: { title: 'Impostazioni', counts: 'Valgono ovunque lavori questo Bot.', empty: 'Qui non è impostato nulla, quindi prende ciò che vale per te.', forAgent: 'Per l’agente', forJob: 'Per l’intero lavoro', forJobItLeads: 'Per l’intero lavoro, quando lo guida' },
     work: {
       quietHelper: 'Assistente silenzioso',
       tellLead: ({ count }: Count) => `Avvisa chi coordina dopo ${count} min`,
@@ -1675,7 +1675,7 @@ export const leveledSettingsTranslations = {
       changeIn: ({ name }: Name) => `Alterar em ${name}`,
       groups: { works: 'Como funciona', hear: 'O que você fica sabendo', fails: 'Quando algo não funciona' },
     },
-    bot: { title: 'Definições', counts: 'Valem onde quer que este Bot trabalhe.', empty: 'Nada está definido aqui, por isso ele usa o que vale para você.', forAgent: 'Para o agente', forJob: 'Para o trabalho inteiro' },
+    bot: { title: 'Definições', counts: 'Valem onde quer que este Bot trabalhe.', empty: 'Nada está definido aqui, por isso ele usa o que vale para você.', forAgent: 'Para o agente', forJob: 'Para o trabalho inteiro', forJobItLeads: 'Para o trabalho inteiro, quando o conduz' },
     work: {
       quietHelper: 'Assistente sem notícias',
       tellLead: ({ count }: Count) => `Avisar quem coordena após ${count} min`,
@@ -1915,7 +1915,7 @@ export const leveledSettingsTranslations = {
       changeIn: ({ name }: Name) => `${name}で変更`,
       groups: { works: '進め方', hear: '知らされること', fails: 'うまくいかないとき' },
     },
-    bot: { title: '設定', counts: 'このボットが作業するすべての場所で有効です。', empty: 'ここでは何も設定されていないので、あなたに適用される値を使います。', forAgent: 'エージェント向け', forJob: '作業全体向け' },
+    bot: { title: '設定', counts: 'このボットが作業するすべての場所で有効です。', empty: 'ここでは何も設定されていないので、あなたに適用される値を使います。', forAgent: 'エージェント向け', forJob: '作業全体向け', forJobItLeads: '作業全体向け（まとめ役のとき）' },
     work: {
       quietHelper: '連絡のないヘルパー',
       tellLead: ({ count }: Count) => `${count}分後にリーダーに知らせる`,
@@ -2155,7 +2155,7 @@ export const leveledSettingsTranslations = {
       changeIn: ({ name }: Name) => `Zmień w: ${name}`,
       groups: { works: 'Jak to działa', hear: 'O czym się dowiadujesz', fails: 'Gdy coś nie działa' },
     },
-    bot: { title: 'Ustawienia', counts: 'Obowiązują wszędzie, gdzie pracuje ten Bot.', empty: 'Nic tu nie ustawiono, więc Bot bierze to, co obowiązuje u ciebie.', forAgent: 'Dla agenta', forJob: 'Dla całej pracy' },
+    bot: { title: 'Ustawienia', counts: 'Obowiązują wszędzie, gdzie pracuje ten Bot.', empty: 'Nic tu nie ustawiono, więc Bot bierze to, co obowiązuje u ciebie.', forAgent: 'Dla agenta', forJob: 'Dla całej pracy', forJobItLeads: 'Dla całej pracy, gdy nią kieruje' },
     work: {
       quietHelper: 'Milczący pomocnik',
       tellLead: ({ count }: Count) => `Powiadom koordynatora po ${count} min`,
@@ -2395,7 +2395,7 @@ export const leveledSettingsTranslations = {
       changeIn: ({ name }: Name) => `Изменить в «${name}»`,
       groups: { works: 'Как это работает', hear: 'О чём вы узнаёте', fails: 'Если что-то не получается' },
     },
-    bot: { title: 'Настройки', counts: 'Они действуют везде, где работает этот бот.', empty: 'Здесь ничего не задано, поэтому бот берёт то, что действует для вас.', forAgent: 'Для агента', forJob: 'Для всей работы' },
+    bot: { title: 'Настройки', counts: 'Они действуют везде, где работает этот бот.', empty: 'Здесь ничего не задано, поэтому бот берёт то, что действует для вас.', forAgent: 'Для агента', forJob: 'Для всей работы', forJobItLeads: 'Для всей работы, когда он её ведёт' },
     work: {
       quietHelper: 'Помощник молчит',
       tellLead: ({ count }: Count) => `Сообщить руководителю через ${count} мин`,
@@ -2635,7 +2635,7 @@ export const leveledSettingsTranslations = {
       changeIn: ({ name }: Name) => `在 ${name} 中更改`,
       groups: { works: '工作方式', hear: '你会收到的消息', fails: '出现问题时' },
     },
-    bot: { title: '设置', counts: '无论此机器人在哪里工作都会生效。', empty: '这里没有设置任何内容，因此采用对你生效的值。', forAgent: '用于智能体', forJob: '用于整项工作' },
+    bot: { title: '设置', counts: '无论此机器人在哪里工作都会生效。', empty: '这里没有设置任何内容，因此采用对你生效的值。', forAgent: '用于智能体', forJob: '用于整项工作', forJobItLeads: '用于整项工作（由它牵头时）' },
     work: {
       quietHelper: '无消息的助手',
       tellLead: ({ count }: Count) => `${count} 分钟后通知负责人`,
@@ -2875,7 +2875,7 @@ export const leveledSettingsTranslations = {
       changeIn: ({ name }: Name) => `在 ${name} 中變更`,
       groups: { works: '運作方式', hear: '你會收到的訊息', fails: '出現問題時' },
     },
-    bot: { title: '設定', counts: '無論此機器人在哪裡工作都會生效。', empty: '這裡沒有設定任何內容，因此採用對你生效的值。', forAgent: '用於代理', forJob: '用於整項工作' },
+    bot: { title: '設定', counts: '無論此機器人在哪裡工作都會生效。', empty: '這裡沒有設定任何內容，因此採用對你生效的值。', forAgent: '用於代理', forJob: '用於整項工作', forJobItLeads: '用於整項工作（由它帶頭時）' },
     work: {
       quietHelper: '沒有訊息的助手',
       tellLead: ({ count }: Count) => `${count} 分鐘後通知負責人`,

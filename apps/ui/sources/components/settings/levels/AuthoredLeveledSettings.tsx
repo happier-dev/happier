@@ -92,14 +92,14 @@ export const AuthoredLeveledSettings = React.memo(function AuthoredLeveledSettin
     const open = [
         ...ids.filter(id => !stands(id) && !(bot && SETTINGS_NOT_ADDED_ON_BOT.includes(id))).map(id => {
             const setting = offeredLeveledSetting(id);
-            return { ...setting, ...(bot ? { mark: leveledSettingMark(id), category: setting.descriptor.scope } : { mark: undefined, category: undefined }) };
+            return { ...setting, mark: leveledSettingMark(id), category: setting.descriptor.scope };
         }),
         ...owners.flatMap(({ owner, settings: own }) => own.filter(({ id }) => !stands(id)).map(setting => ({ ...setting, mark: undefined, category: owner.key }))),
     ];
-    const categoryTitles = bot || owners.length > 0 ? {
-        ...(bot ? { agent: t('leveledSettings.bot.forAgent'), job: t('leveledSettings.bot.forJob') } : {}),
+    const categoryTitles = {
+        agent: t('leveledSettings.bot.forAgent'), job: t(bot ? 'leveledSettings.bot.forJob' : 'leveledSettings.bot.forJobItLeads'),
         ...Object.fromEntries(owners.map(({ owner }) => [owner.key, t(`leveledSettings.owner.${owner.kind}`, { name: owner.name })])),
-    } : undefined;
+    };
     const others = declared ? 0 : Object.keys(settings).length - rows.filter(isSet).length;
     const filled = rows.length + agentRows.length + others > 0;
     const row = { settings, bot, onChange: change, onTakeOut: takeOut, popoverBoundaryRef: props.popoverBoundaryRef };

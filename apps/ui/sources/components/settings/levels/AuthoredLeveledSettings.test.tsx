@@ -129,6 +129,13 @@ it('doesn’t offer helpers at the same time on a Bot, and still shows a number 
     expect(stored.getTextContent(stored.findByTestId(`more-${atOnceId}`)!)).toContain('6');
 });
 
+it('sorts what a Preset can add by what it counts for: its Agent, then the whole job when it leads', async () => {
+    const screen = await renderScreen(<AuthoredLeveledSettings testID="more" title="Settings" settings={{}} onChange={() => {}} />);
+    const menu = menuOf(screen, 'more-add').props;
+    expect([...new Set((menu.items as readonly DropdownMenuItem[]).map(item => menu.categoryTitles?.[item.category!]))])
+        .toEqual(['For the agent', 'For the whole job, when it leads']);
+});
+
 it('sorts what a Bot can add by what it counts for: its Agent, then the whole job', async () => {
     const screen = await renderScreen(<AuthoredLeveledSettings testID="more" title="Settings" settings={{}} onChange={() => {}} bot={{
         ...bot(), involvement: { value: 'imp', write: { saving: false, failure: null, retry: async () => {} }, onChange: () => {} },
