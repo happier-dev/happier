@@ -3,6 +3,7 @@ import {
     reviewCommentTextSnapshotHasBidiControlsV1,
     reviewCommentTextSnapshotIsLikelyMinifiedV1,
 } from '@happier-dev/protocol/reviews/comments/snapshots';
+import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import type { ReviewCommentCreateRequestV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type {
     ReviewCommentCreateResponseV1,
@@ -11,10 +12,12 @@ import type {
 import { mapReviewCommentDraftAnchorToDurableV1Target } from '@/sync/domains/input/reviewComments/anchors/reviewCommentDraftAnchor';
 import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 
+export type ReviewDraftComparison = Pick<ScmComparison, 'source' | 'endpoints' | 'pullRequest'>;
+
 export function buildDurableReviewCommentCreateRequestFromDraft(params: Readonly<{
     draft: ReviewCommentDraft;
     clientMutationId: string;
-    pullRequestUrl?: string;
+    comparison?: ReviewDraftComparison;
     workspaceId?: string;
     sessionId?: string;
     runId?: string;
@@ -29,6 +32,16 @@ export function buildDurableReviewCommentCreateRequestFromDraft(params: Readonly
     if (!anchor) {
         throw new Error('Review comment draft cannot be promoted without a durable anchor target');
     }
+
+    const comparison = params.comparison;
+    const pullRequestUrl = comparison?.pullRequest?.url;
+    const baseSha = comparison?.endpoints.before;
+    const headSha = comparison?.endpoints.after;
+    // A worktree file line or a diff without an explicit side has no provider position.
+    const diffContext = params.draft.source === 'diff' && comparison?.source.kind === 'pullRequest'
+        && anchor.side !== undefined && baseSha !== undefined && headSha !== undefined
+        ? { side: anchor.side, baseSha, headSha }
+        : undefined;
 
     const allLines = [
         ...params.draft.snapshot.beforeContext,
@@ -55,14 +68,15 @@ export function buildDurableReviewCommentCreateRequestFromDraft(params: Readonly
             capturedAt: params.draft.createdAt,
             fileLength: allLines.length,
             source: params.draft.source === 'diff' ? 'diffSide' : 'workingTree',
-            isUncommitted: true,
+            isUncommitted: diffContext === undefined,
+            ...(diffContext === undefined ? {} : { diffContext }),
             isUntracked: false,
             truncated: false,
             hasBidiControls: reviewCommentTextSnapshotHasBidiControlsV1(allLines),
             likelyMinified: reviewCommentTextSnapshotIsLikelyMinifiedV1(allLines),
         },
         body: params.draft.body,
-        linkedRefs: params.pullRequestUrl ? [{ kind: 'pullRequest', url: params.pullRequestUrl }] : undefined,
+        linkedRefs: pullRequestUrl ? [{ kind: 'pullRequest', url: pullRequestUrl }] : undefined,
         authorIntent: 'propose',
         clientMutationId: params.clientMutationId,
         authorDeviceId: params.authorDeviceId,
@@ -73,7 +87,7 @@ export function buildDurableReviewCommentCreateRequestFromDraft(params: Readonly
 export type SubmitDurableReviewCommentDraftParams = Readonly<{
     draft: ReviewCommentDraft;
     clientMutationId: string;
-    pullRequestUrl?: string;
+    comparison?: ReviewDraftComparison;
     actions: Readonly<{
         create: (input: ReviewCommentCreateRequestV1) => Promise<ReviewCommentCreateResponseV1>;
     }>;
@@ -99,7 +113,7 @@ export async function submitDurableReviewCommentDraft(
         runId: params.runId,
         engineId: params.engineId,
         draft: params.draft,
-        pullRequestUrl: params.pullRequestUrl,
+        comparison: params.comparison,
         clientMutationId: params.clientMutationId,
         authorDeviceId: params.authorDeviceId,
         clientLamport: params.clientLamport,

@@ -191,9 +191,9 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
         observation: 'keyed' });
     const limits = SCM_REVIEW_LIMITS;
     const writeGutterComment = useReviewCommentDraftWriter(scope, props.reviewId, props.roundOrdinal);
-    const pullRequestUrl = index.comparison?.pullRequest?.url;
-    const saveGutterComment = React.useCallback((draft: ReviewCommentDraft) => writeGutterComment(draft, pullRequestUrl),
-        [writeGutterComment, pullRequestUrl]);
+    const capturedComparison = index.comparison;
+    const saveGutterComment = React.useCallback((draft: ReviewCommentDraft) => writeGutterComment(draft, capturedComparison ?? undefined),
+        [writeGutterComment, capturedComparison]);
     const openFile = React.useCallback((path: string) => {
         if (props.onOpenFile) props.onOpenFile(path);
         else requestActiveReviewFileForComparison(identity, path, comparison);

@@ -1567,9 +1567,9 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         loadNextChangedPath,
     });
     const writeReviewComment = props.reviewCommentsBinding?.save;
-    const pullRequestUrl = changesReview.comparison?.pullRequest?.url;
-    const saveCapturedReviewComment = React.useCallback((draft: ReviewCommentDraft) => writeReviewComment?.(draft, pullRequestUrl),
-        [writeReviewComment, pullRequestUrl]);
+    const capturedComparison = changesReview.comparison;
+    const saveCapturedReviewComment = React.useCallback((draft: ReviewCommentDraft) => writeReviewComment?.(draft, capturedComparison ?? undefined),
+        [writeReviewComment, capturedComparison]);
     const share = useFilePageSharing({
         scope, filePath, accountScope: editorAccountScope, sessionId, fileRootPath: props.initialView?.rootPath,
         workspaceRefId: props.workspaceRefId, targetKind: props.targetKind ?? props.openableContentViewer?.targetKind,
